@@ -22,12 +22,7 @@ const errors: unknown[][] = [];
  * Console errors that upstream itself produces, by fixture. Each one is an
  * upstream bug reproduced faithfully (docs/CONTRACT.md "Open questions").
  */
-const UPSTREAM_ERRORS: Record<string, RegExp[]> = {
-  // components/tokens/OneClickShareX.tsx passes `fileName: () => <span/>` to
-  // t.rich for "Downloads {fileName} ...", where {fileName} is a plain argument,
-  // not a tag: React gets a function as a child (dev warning, empty in prod).
-  "dashboard-tokens": [/^Functions are not valid as a React child/],
-};
+const UPSTREAM_ERRORS: Record<string, RegExp[]> = {};
 
 beforeAll(() => {
   vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {

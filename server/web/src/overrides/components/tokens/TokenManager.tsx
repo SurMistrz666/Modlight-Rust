@@ -1,3 +1,12 @@
+// Port of upstream components/tokens/TokenManager.tsx.
+// @upstream components/tokens/TokenManager.tsx
+// Deviations (not upstream, docs/SHAREX.md, docs/SKELETON.md section 9 item 48):
+// the `links` scope is known; the created-token dialog offers a ShareX file only
+// for a token a ShareX file may hold (`upload`: uploads, `links`: short links;
+// upstream wrote whatever scope was made, `full` included, into it), built by
+// src/sharex/sxcu.ts, and the bash uploader only for a token that may upload;
+// for the other scopes the dialog's first line does not promise one;
+// the dialogs scroll on a short screen, the picker having grown a row.
 "use client";
 
 import { useState, useTransition } from "react";
@@ -18,7 +27,7 @@ import {
 import { toast } from "sonner";
 import { useLocale, useTranslations } from "next-intl";
 import { relativeTime } from "@/lib/format";
-import { narrowerScopes, type TokenScope } from "@/lib/api-scopes";
+import { isTokenScope, narrowerScopes, scopeGrants, type TokenScope } from "@/lib/api-scopes";
 import { createUploadToken, narrowTokenScope, revokeUploadToken } from "@/app/actions/tokens";
 import { ScopeBadge, ScopePicker } from "@/components/tokens/ScopePicker";
 import { Button } from "@/components/ui/button";
@@ -40,6 +49,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { downloadText, type ConfigScope } from "../../../sharex/download";
+import { safePart, shortLinkSxcu, sxcuText, uploadSxcu } from "../../../sharex/sxcu";
 
 interface TokenView {
   id: string;
@@ -59,9 +70,7 @@ interface TokenView {
 
 /** Narrow a stored string to a scope, or null if this build does not know it. */
 function asScope(value: string): TokenScope | null {
-  return (["upload", "read", "write", "full"] as const).includes(value as TokenScope)
-    ? (value as TokenScope)
-    : null;
+  return isTokenScope(value) ? value : null;
 }
 
 interface TokenManagerProps {
@@ -71,27 +80,6 @@ interface TokenManagerProps {
   userCode?: string | null;
   userName?: string | null;
   userEmail: string;
-}
-
-/** Build the ShareX custom uploader (.sxcu) JSON from an app URL + token. */
-function buildSxcu(appUrl: string, name: string, token: string): string {
-  return JSON.stringify(
-    {
-      Version: "16.1.0",
-      Name: name,
-      DestinationType: "ImageUploader, TextUploader, FileUploader",
-      RequestMethod: "POST",
-      RequestURL: `${appUrl}/upload`,
-      Headers: { "x-api-key": token },
-      Body: "MultipartFormData",
-      FileFormName: "upload",
-      URL: "{json:url}",
-      ThumbnailURL: "{json:raw_url}",
-      DeletionURL: "{json:deletionUrl}",
-    },
-    null,
-    2,
-  );
 }
 
 /** Build a portable bash uploader that pipes the URL to the clipboard. */
@@ -156,6 +144,7 @@ export function TokenManager({
 }: TokenManagerProps) {
   const t = useTranslations("tokens");
   const tc = useTranslations("common");
+  const ts = useTranslations("sharex.manager");
   const [createOpen, setCreateOpen] = useState(false);
   // relativeTime formats through Intl, so it has to be told whose language
   // this is; without it a Polish reader gets English ages.
@@ -224,18 +213,12 @@ export function TokenManager({
     });
   }
 
-  function downloadSxcu(tokenName: string, token: string) {
-    const safe = (tokenName || appName).replace(/[^a-z0-9-_]+/gi, "-").replace(/^-+|-+$/g, "") || appName;
-    const content = buildSxcu(appUrl, `${appName} — ${tokenName}`, token);
-    const blob = new Blob([content], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${safe}.sxcu`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+  function downloadSxcu(tokenName: string, token: string, scope: ConfigScope) {
+    const safe = safePart(tokenName || appName, appName);
+    const name = `${appName} — ${tokenName}`;
+    const file =
+      scope === "links" ? shortLinkSxcu({ appUrl, name, token }) : uploadSxcu({ appUrl, name, token });
+    downloadText(sxcuText(file), `${safe}.sxcu`);
     toast.success(t("manager.downloadSuccess"));
   }
 
@@ -381,7 +364,7 @@ export function TokenManager({
       </Card>
 
       <Dialog open={createOpen} onOpenChange={(o) => (o ? setCreateOpen(true) : closeCreate())}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md">
           {!created ? (
             <>
               <DialogHeader>
@@ -433,7 +416,9 @@ export function TokenManager({
                   {t("dialog.createdTitle")}
                 </DialogTitle>
                 <DialogDescription>
-                  {t("dialog.createdDesc")}
+                  {created.scope === "upload" || created.scope === "links"
+                    ? t("dialog.createdDesc")
+                    : ts("createdDesc")}
                 </DialogDescription>
               </DialogHeader>
 
@@ -463,31 +448,52 @@ export function TokenManager({
 
               <Separator />
 
-              <div className="grid gap-2 sm:grid-cols-2">
-                <Button
-                  onClick={() => downloadSxcu(created.name, created.token)}
-                  className="w-full"
-                >
-                  <Download />
-                  {t("dialog.sxcuButton")}
-                </Button>
-                <CopyButton
-                  value={buildBashUploader(appUrl, created.token)}
-                  label={t("dialog.copyBash")}
-                  variant="outline"
-                  className="w-full"
-                />
-              </div>
-
-              <div className="bg-muted/40 ring-foreground/10 rounded-lg p-3 ring-1">
-                <div className="text-muted-foreground mb-1.5 flex items-center gap-1.5 text-[11px] font-medium tracking-wide uppercase">
-                  <Terminal className="size-3" />
-                  {t("dialog.bashUploader")}
+              {created.scope === "upload" || created.scope === "links" ? (
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <Button
+                    onClick={() => downloadSxcu(created.name, created.token, created.scope as ConfigScope)}
+                    className={created.scope === "links" ? "w-full sm:col-span-2" : "w-full"}
+                    data-sxcu={created.scope}
+                  >
+                    <Download />
+                    {created.scope === "links" ? ts("linksConfig") : t("dialog.sxcuButton")}
+                  </Button>
+                  {created.scope === "upload" && (
+                    <CopyButton
+                      value={buildBashUploader(appUrl, created.token)}
+                      label={t("dialog.copyBash")}
+                      variant="outline"
+                      className="w-full"
+                    />
+                  )}
                 </div>
-                <pre className="overflow-x-auto font-mono text-[11px] leading-relaxed whitespace-pre">
-                  {buildBashUploader(appUrl, created.token)}
-                </pre>
-              </div>
+              ) : (
+                <div className="grid gap-2">
+                  <p className="text-muted-foreground text-xs leading-relaxed" data-sxcu="none">
+                    {ts("noConfig")}
+                  </p>
+                  {scopeGrants(created.scope, "upload") && (
+                    <CopyButton
+                      value={buildBashUploader(appUrl, created.token)}
+                      label={t("dialog.copyBash")}
+                      variant="outline"
+                      className="w-full"
+                    />
+                  )}
+                </div>
+              )}
+
+              {scopeGrants(created.scope, "upload") && (
+                <div className="bg-muted/40 ring-foreground/10 rounded-lg p-3 ring-1">
+                  <div className="text-muted-foreground mb-1.5 flex items-center gap-1.5 text-[11px] font-medium tracking-wide uppercase">
+                    <Terminal className="size-3" />
+                    {t("dialog.bashUploader")}
+                  </div>
+                  <pre className="overflow-x-auto font-mono text-[11px] leading-relaxed whitespace-pre">
+                    {buildBashUploader(appUrl, created.token)}
+                  </pre>
+                </div>
+              )}
 
               <div className="flex justify-end">
                 <Button variant="ghost" onClick={closeCreate}>
@@ -508,7 +514,7 @@ export function TokenManager({
           }
         }}
       >
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <ShieldMinus className="text-primary size-4" />

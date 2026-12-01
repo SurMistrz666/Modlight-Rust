@@ -85,7 +85,7 @@
     "step1Title": "Generate a token",
     "step1Desc": "Create an upload token from your dashboard and download the .sxcu file.",
     "step2Title": "Import into ShareX",
-    "step2Desc": "Double-click the .sxcu - ShareX sets it as your active uploader automatically.",
+    "step2Desc": "Double-click the .sxcu and answer Yes when ShareX asks whether to make it your active uploader.",
     "step3Title": "Capture & share",
     "step3Desc": "Hit your hotkey. The screenshot uploads and the public link is on your clipboard.",
     "readGuide": "Read the ShareX guide"

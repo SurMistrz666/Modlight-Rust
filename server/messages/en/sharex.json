@@ -1,0 +1,46 @@
+{
+  "more": "More options and short links",
+  "downloadsHint": "Downloads <file>{fileName}</file> - double-click it and answer Yes when ShareX asks whether to use it.",
+  "title": "ShareX configuration",
+  "desc": "Choose what ShareX (14 or newer) does with this account. Every file you download here gets a token of its own, limited to what that file needs.",
+  "tokenName": "Token name",
+  "downloaded": "Downloaded {fileName} - double-click it to import",
+  "error": "Couldn't create the ShareX config. Try again.",
+  "secret": "The file holds its token in plain text. Keep it like a password, and revoke the token in the list on this page when you stop using the file.",
+  "addressTooLong": "That address is too long: at most {max} characters.",
+  "uploads": {
+    "title": "Uploads",
+    "kinds": "What ShareX sends here",
+    "images": "Images",
+    "imagesHint": "Screenshots and other pictures.",
+    "text": "Text",
+    "textHint": "Text from the clipboard, stored as text files.",
+    "files": "Files",
+    "filesHint": "Recordings and every other file.",
+    "kindsNone": "Choose at least one.",
+    "folder": "Folder",
+    "folderDefault": "Default folder from your profile",
+    "folderRoot": "No folder",
+    "folderHint": "Saved in the file and sent with every upload. If the folder is deleted later, uploads land in your default folder.",
+    "foldersError": "Couldn't load your folders.",
+    "link": "Link ShareX copies",
+    "account": "As set in your profile",
+    "accountHint": "Follows your profile, also when you change it later.",
+    "page": "Page",
+    "pageHint": "The page with the preview and the download button.",
+    "raw": "Direct file",
+    "rawHint": "The file itself, for embedding.",
+    "download": "Download upload config"
+  },
+  "links": {
+    "title": "Short links",
+    "desc": "Lets ShareX shorten addresses on this server (Destinations, URL shortener). Its token can create short links and nothing else: it cannot see your links, your files or your account.",
+    "noTag": "Your account has no tag yet, and short links need one. Set it in your profile first.",
+    "download": "Download short links config"
+  },
+  "manager": {
+    "createdDesc": "Put the token where it is needed: the app, a script or the API.",
+    "linksConfig": "ShareX short links config (.sxcu)",
+    "noConfig": "A ShareX config holds its token in plain text, so it is only made from a token limited to uploading or to short links."
+  }
+}

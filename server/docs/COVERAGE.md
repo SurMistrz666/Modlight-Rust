@@ -26,7 +26,7 @@ the 501 "not ported" placeholder. No page and no handler answers 501.
 | `app/api/uploads/check/route.ts` | `routes/api/uploads_check.rs` | `library_routes.py` |
 | `app/api/folders/route.ts` | `routes/api/folders.rs` | `library_routes.py` |
 | `app/api/duplicates/route.ts` | `routes/api/duplicates.rs` | `library_routes.py` |
-| `app/api/shortlinks/route.ts` | `routes/api/shortlinks.rs` | `library_routes.py` |
+| `app/api/shortlinks/route.ts` | `routes/api/shortlinks.rs` | `library_routes.py`, `tests/sharex_db.rs` (9.48) |
 | `app/api/link-info/route.ts` | `routes/api/link_info.rs` | `library.py` (link_info) |
 | `app/api/avatar/route.ts` | `routes/api/avatar.rs` + `avatar_store.rs` | `library.py` (avatars), `tests/library_routes_db.rs` (9.39) |
 | `app/api/background/route.ts` | `routes/api/background.rs` | `library.py` (avatars), `tests/library_routes_db.rs` (9.39) |
@@ -47,7 +47,7 @@ Metadata routes `app/icon.svg`, `app/apple-icon.png`: static files
 | Upstream | Rust | Parity / tests |
 |---|---|---|
 | `server.ts`: raw paths `/api/files*` (tus 2.4.1, file and S3 stores) | `upload/tus.rs`, `upload/tus_server/*` | `library.py` (tus), `tus_client.cjs` via `_scratch/.../tus_parity.py`, `tests/tus_s3_store.rs`, `tests/library_s3_e2e.rs`, unit test of 9.38 |
-| `server.ts`: `POST /upload`, `POST /api/upload` (ShareX) | `upload/sharex.rs`, `upload/busboy.rs` | `library.py` (sharex), `tests/security_fixes_db.rs` (fix 2), e2e |
+| `server.ts`: `POST /upload`, `POST /api/upload` (ShareX) | `upload/sharex.rs`, `upload/busboy.rs`, `http/linger.rs` (9.48) | `library.py` (sharex), `tests/security_fixes_db.rs` (fix 2), `tests/sharex_db.rs`, e2e |
 | `server.ts`: `fail()`, socket error handling, request timeouts off | `http.rs`, `error.rs` | `tests/http_edge.rs` |
 | `server.ts`: timers | `jobs.rs` (section 6 below) | unit tests in `upload/tus.rs`, `maintenance/trash.rs` |
 | `server.ts`: `reportRuntimeLimits` | `main.rs` + `docker/entrypoint.sh` | image start log |
@@ -130,7 +130,7 @@ that also run on the server) exist on both sides.
 | `lib/admin-users.ts` | `admin_users.rs` |
 | `lib/api-caller.ts` | `api_caller.rs` |
 | `lib/api-json.ts` | `api_json.rs` |
-| `lib/api-scopes.ts` | `api_scopes.rs` (also in the SPA: client component code) |
+| `lib/api-scopes.ts` | `api_scopes.rs` (also in the SPA: client component code, a port since 9.48) |
 | `lib/api-token.ts` | `api_token.rs` |
 | `lib/audit.ts` | `audit.rs` |
 | `lib/auth-client.ts` | browser only (SPA: web/lib/auth-client.ts) |

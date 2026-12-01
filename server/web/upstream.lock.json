@@ -64,10 +64,7 @@
     "components/theme-applier.tsx": "8d4d70b229d39e69ece4391c899769d446c262b399e365c79df48c03d6a88a1b",
     "components/theme-provider.tsx": "03dbb33d93ab5483aa7987fc9d6a39d5cdfa60d2ea361095276235878e83f142",
     "components/theme-toggle.tsx": "2e2887fa1b9d0283a0e9befc491caf7bcbe7cbd0ad374506c91674c45b347337",
-    "components/tokens/OneClickShareX.tsx": "7c5556b341ff4abb625ba35ca87337806babc8646214748fc2ff4ee8590745e7",
-    "components/tokens/ScopePicker.tsx": "ee12c3363e5c90197181ffe4727fe957047c77c96c19fed3a12a10475c7a5d15",
     "components/tokens/SetupGuide.tsx": "3b84b23a2a2948669f8906e93373f5682801b3a590c5adf81a6cc4ade2ee2f2d",
-    "components/tokens/TokenManager.tsx": "3699d9039745036b8cbe8dca06d012e74e94ad86b554c4b31a317ac9a8038cc0",
     "components/transfers/GlobalDropZone.tsx": "6b7772b78d53868ea348bafae3324901bfb102b339fe6c3d2f87d3656688afaf",
     "components/transfers/TransferDock.tsx": "498bb7f469b52458f760f478fa050b504eb5679fc6d5ae323917bd85b0242208",
     "components/transfers/TransfersProvider.tsx": "c13f1c0b2342c537435dca20b709b11411a1d782ec0b2cf8df57bbfcdaafc398",
@@ -125,7 +122,6 @@
     "components/viewer/decrypted-presentation.ts": "4fad082eb5acfa4ac92ac99a3bd3c76007d6986118207d60ec226b5895c0d62c",
     "hooks/use-mobile.ts": "ad0936f84f1df79d3697bfbff9c18f8ad58431c1cbaf2359c6a853b0fcc9f28b",
     "lib/admin-users.ts": "6d7060fd5c912b28327669610a9d6c79cc6910f7a18124d57bf40973fe10f2ab",
-    "lib/api-scopes.ts": "5154423dd8c046505ee0d4d95fe2d718b75210332114627a35cb002fbbc90209",
     "lib/auth-client.ts": "c165dabad6c2fe3994a0fb7fc9000abc7a194950a01b75aae3cc49ef029c6fba",
     "lib/authorize/loopback.ts": "a1135852ee628d6db15d4a6c92798ff6999f1689bdebe5b72f0f3eddbf2be79b",
     "lib/avatar.ts": "04528f6dcffbde7c70be2dd0bd4227de2b4ef5ba64d6b3f3da399e121dfe84bf",
@@ -605,10 +601,34 @@
         "src/overrides/components/tokens/AppCard.tsx"
       ]
     },
+    "components/tokens/OneClickShareX.tsx": {
+      "sha256": "7c5556b341ff4abb625ba35ca87337806babc8646214748fc2ff4ee8590745e7",
+      "ports": [
+        "src/overrides/components/tokens/OneClickShareX.tsx"
+      ]
+    },
+    "components/tokens/ScopePicker.tsx": {
+      "sha256": "ee12c3363e5c90197181ffe4727fe957047c77c96c19fed3a12a10475c7a5d15",
+      "ports": [
+        "src/overrides/components/tokens/ScopePicker.tsx"
+      ]
+    },
+    "components/tokens/TokenManager.tsx": {
+      "sha256": "3699d9039745036b8cbe8dca06d012e74e94ad86b554c4b31a317ac9a8038cc0",
+      "ports": [
+        "src/overrides/components/tokens/TokenManager.tsx"
+      ]
+    },
     "components/viewer/MediaViewer.tsx": {
       "sha256": "345f067e79bbef6bc058127088c13438d2af19072221bbd8846df61e7f57f972",
       "ports": [
         "src/overrides/components/viewer/MediaViewer.tsx"
+      ]
+    },
+    "lib/api-scopes.ts": {
+      "sha256": "5154423dd8c046505ee0d4d95fe2d718b75210332114627a35cb002fbbc90209",
+      "ports": [
+        "src/overrides/lib/api-scopes.ts"
       ]
     },
     "lib/api-token.ts": {

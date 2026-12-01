@@ -55,6 +55,7 @@ class Area(object):
         self.prefix = prefix
         self.pair = run.pair()
         self.names = {}
+        self.tidy = None  # what every call's bodies go through, unless it names its own
 
     def name(self, value, label):
         self.names[value] = label
@@ -111,7 +112,7 @@ class Area(object):
             elif raw is not None:
                 kw["raw"] = raw
             out.append(br.request(method, o.get("path", path), **kw))
-        shapes = [self.shape(r, extra, tidy=tidy) for r in out]
+        shapes = [self.shape(r, extra, tidy=tidy or self.tidy) for r in out]
         if internal_error:
             # A thrown error: an empty 500 without a content type on both
             # (SKELETON 9.24); the status, the type and the body compared.
@@ -138,14 +139,38 @@ class Area(object):
         self.pair.rust.cookies.pop(parity.SESSION_COOKIE, None)
 
 
-def common_refusals(a, method, path, full, reader, uploader, body, write):
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "messages", "en", "links.json"),
+          encoding="utf-8") as f:
+    ISSUE_WORDS = set(json.load(f)["issue"].values())
+
+
+def shorten_refusal(body):
+    """Not upstream (SKELETON.md 9.48): creating a short link asks for the
+    `shorten` capability, whose narrowest scope is `links`, where upstream asks
+    for `write`. The port's refusal names both scopes; compared as the
+    reference's words. A refusal upstream sends with a `reason` alone also
+    carries the panel's words for it as `message` here (ShareX shows a field of
+    the answer as it is), which is left out of the comparison."""
+    if isinstance(body, dict) and body.get("message") in ISSUE_WORDS:
+        body = {k: v for k, v in body.items() if k != "message"}
+    if isinstance(body, dict) and body.get("reason") == "insufficient_scope":
+        body = dict(body)
+        if body.get("required_scope") == "links":
+            body["required_scope"] = "write"
+        body["message"] = str(body.get("message")).replace(
+            'needs "links" or "write". Create a token with the "links" scope (short links only) or the "write" scope',
+            'needs "write". Create a token with the "write" scope')
+    return body
+
+
+def common_refusals(a, method, path, full, reader, uploader, body, write, tidy=None):
     """Credential refusals every token surface shares."""
     a.call(method + " without auth", method, path, body=body)
     a.call(method + " unknown token", method, path, token="nope", body=body)
     a.call(method + " bearer unknown", method, path, headers={"Authorization": "Bearer nope"}, body=body)
     a.call(method + " empty x-api-key", method, path, headers={"x-api-key": ""}, body=body)
     if write:
-        a.call(method + " read-scoped token", method, path, token=reader, body=body)
+        a.call(method + " read-scoped token", method, path, token=reader, body=body, tidy=tidy)
     else:
         a.call(method + " upload-scoped token", method, path, token=uploader, body=body)
     if body is not None:
@@ -532,6 +557,7 @@ RANDOM_URL = (r'(/s/(?:L[a-z]+<sfx>/)?)[A-Za-z0-9]{7}(")', r"\1<random>\2")
 
 def shortlinks_api(run, lib):
     a = Area(run, lib, "shortlinks")
+    a.tidy = shorten_refusal
     owner, tag = lib.seed_user("sa")
     full = lib.seed_token(owner, "full")
     reader = lib.seed_token(owner, "read")
@@ -560,7 +586,10 @@ def shortlinks_api(run, lib):
     a.call("GET read token, nothing yet", "GET", path, token=reader)
     a.call("PUT is not a method", "PUT", path, token=full, body={})
     a.call("OPTIONS", "OPTIONS", path)
-    common_refusals(a, "POST", path, full, reader, uploader, {"target": "https://example.com"}, write=True)
+    common_refusals(a, "POST", path, full, reader, uploader, {"target": "https://example.com"}, write=True,
+                    tidy=shorten_refusal)
+    # (The `links` scope exists on the port only, so it cannot be compared:
+    # tests/sharex_db.rs.)
 
     body = lambda **kw: dict({"target": "https://example.com/" + sfx}, **kw)
     a.call("POST no target", "POST", path, token=full, body={})

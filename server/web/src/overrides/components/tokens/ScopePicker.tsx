@@ -1,6 +1,10 @@
+// Port of upstream components/tokens/ScopePicker.tsx with the `links` scope added.
+// @upstream components/tokens/ScopePicker.tsx
+// Deviations (not upstream, docs/SKELETON.md section 9 item 48): an icon and a
+// colour for `links`; the comments count no rows.
 "use client";
 
-import { Eye, PenLine, ShieldAlert, Upload, Check } from "lucide-react";
+import { Eye, Link2, PenLine, ShieldAlert, Upload, Check } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { TOKEN_SCOPES, type TokenScope } from "@/lib/api-scopes";
 import { Badge } from "@/components/ui/badge";
@@ -9,7 +13,7 @@ import { cn } from "@/lib/utils";
 /**
  * Choosing what a token may do, and showing what it may do afterwards.
  *
- * The picker is a list of four rows rather than a `<select>` on purpose. A
+ * The picker is a list of rows rather than a `<select>` on purpose. A
  * dropdown shows one option at a time, so the person choosing sees the name of
  * the scope they landed on and never the sentence that explains it — and a
  * choice made without reading the sentence is the choice that ends up as `full`
@@ -21,6 +25,7 @@ import { cn } from "@/lib/utils";
 
 const ICONS: Record<TokenScope, React.ComponentType<{ className?: string }>> = {
   upload: Upload,
+  links: Link2,
   read: Eye,
   write: PenLine,
   full: ShieldAlert,
@@ -29,6 +34,7 @@ const ICONS: Record<TokenScope, React.ComponentType<{ className?: string }>> = {
 /** `full` is the one that deserves a warning colour: it is the whole account. */
 const TONE: Record<TokenScope, string> = {
   upload: "text-emerald-600 dark:text-emerald-400",
+  links: "text-teal-600 dark:text-teal-400",
   read: "text-sky-600 dark:text-sky-400",
   write: "text-amber-600 dark:text-amber-400",
   full: "text-destructive",
@@ -53,7 +59,7 @@ interface ScopePickerProps {
   value: TokenScope;
   onChange: (scope: TokenScope) => void;
   /**
-   * Which scopes may be picked. Omitted means all four (creating a token);
+   * Which scopes may be picked. Omitted means all of them (creating a token);
    * supplied means "only these" (narrowing an existing one, where anything
    * wider is refused by the server anyway and must not be offered here).
    */

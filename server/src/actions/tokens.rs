@@ -233,6 +233,24 @@ mod tests {
         assert_eq!(f.created.lock().unwrap()[0], ("u1".into(), "laptop".into(), TokenScope::Write));
     }
 
+    /// Not upstream: the scope of ShareX's link shortener is its own; nothing
+    /// falls to it, and it never becomes anything else.
+    #[tokio::test]
+    async fn links_is_a_scope_and_not_the_default() {
+        let f = Fake::default();
+        let out =
+            create_upload_token_with(&f, "u1", Some(&json!("ShareX links")), Some(&json!("links"))).await.unwrap();
+        assert_eq!(out, json!({ "token": "plaintext-token", "scope": "links" }));
+        assert_eq!(f.created.lock().unwrap()[0], ("u1".into(), "ShareX links".into(), TokenScope::Links));
+        for (junk, want) in [("Links", "upload"), ("link", "upload"), ("shorten", "upload")] {
+            let out = create_upload_token_with(&f, "u1", Some(&json!("x")), Some(&json!(junk))).await.unwrap();
+            assert_eq!(out["scope"], want);
+        }
+        *f.narrow_answer.lock().unwrap() = Some(NarrowResult::Ok(TokenScope::Links));
+        let (out, _) = narrow_token_scope_with(&f, "u1", Some(&json!("tok-1")), Some(&json!("links"))).await.unwrap();
+        assert_eq!(out, json!({ "ok": true, "scope": "links" }));
+    }
+
     #[tokio::test]
     async fn falls_to_the_narrowest_scope_when_none_was_given() {
         let f = Fake::default();

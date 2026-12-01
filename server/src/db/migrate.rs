@@ -160,13 +160,16 @@ mod tests {
     #[test]
     fn reads_the_shipped_journal() {
         let files = read_migration_files(&Paths::crate_dir().migrations).unwrap();
-        // 0000..0017: 0015 (releases, Downloads), 0016 (per-account file
-        // encryption) and 0017 (removing metadata on upload) are not upstream.
-        assert_eq!(files.len(), 18);
+        // 0000..0018: 0015 (releases, Downloads), 0016 (per-account file
+        // encryption), 0017 (removing metadata on upload) and 0018 (the `links`
+        // token scope) are not upstream.
+        assert_eq!(files.len(), 19);
         assert_eq!(files[15].tag, "0015_releases");
         assert_eq!(files[16].tag, "0016_file_vaults");
         assert_eq!(files[17].tag, "0017_strip_metadata");
         assert_eq!(files[17].statements.len(), 2);
+        assert_eq!(files[18].tag, "0018_links_token_scope");
+        assert_eq!(files[18].statements.len(), 2);
         assert_eq!(files[0].tag, "0000_init_folders_naming");
         assert_eq!(files[0].folder_millis, 1785441450828);
         assert_eq!(files[13].tag, "0013_upload_av_metadata");

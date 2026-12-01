@@ -748,7 +748,13 @@ async fn shortlinks_refuse_with_ok_false_and_mint_through_the_shared_core() {
     );
 
     let js = post(&me, json!({ "target": "javascript:alert(1)" })).await;
-    assert_eq!((js.status, js.json()), (StatusCode::BAD_REQUEST, json!({ "ok": false, "reason": "invalid-url" })));
+    assert_eq!(
+        (js.status, js.json()),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "ok": false, "reason": "invalid-url", "message": "Enter a valid http(s) URL" })
+        )
+    );
     let made = post(&me, json!({ "target": "example.com/a", "customCode": "My Code", "password": "pw" })).await;
     assert_eq!(made.status, StatusCode::CREATED);
     assert_eq!(

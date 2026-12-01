@@ -60,6 +60,7 @@ export default function TokensPage({ props }: { props: TokensPageProps }) {
           appUrl={appUrl}
           appName={config.appName}
           username={username}
+          userCode={props.user.userCode}
           showDomainNote={multiDomain}
         />
       </section>

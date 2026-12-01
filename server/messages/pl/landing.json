@@ -85,7 +85,7 @@
     "step1Title": "Wygeneruj token",
     "step1Desc": "Utwórz token przesyłania w swoim panelu i pobierz plik .sxcu.",
     "step2Title": "Zaimportuj do ShareX",
-    "step2Desc": "Kliknij dwukrotnie plik .sxcu - ShareX automatycznie ustawi go jako Twój aktywny uploader.",
+    "step2Desc": "Kliknij dwukrotnie plik .sxcu i odpowiedz Tak, gdy ShareX zapyta, czy ma być Twoim aktywnym uploaderem.",
     "step3Title": "Przechwyć i udostępnij",
     "step3Desc": "Naciśnij skrót klawiszowy. Zrzut ekranu się prześle, a publiczny link wyląduje w schowku.",
     "readGuide": "Przeczytaj przewodnik po ShareX"

@@ -186,12 +186,23 @@ pub async fn authenticate_api_token(
 }
 
 /// The body of a scope refusal, identical on every surface.
+///
+/// Not upstream: `shorten` names both scopes that fit, because the two kinds
+/// of client that read it need different ones: the desktop app shows this text
+/// to somebody who needs `write` for everything else, a ShareX link shortener
+/// should get `links` and no more.
 pub fn scope_refusal_body(scope: TokenScope, required: TokenCapability) -> Value {
     let needed = scope_for(required);
-    json!({
-        "message": format!(
+    let message = match required {
+        TokenCapability::Shorten => format!(
+            "This API token is scoped to \"{scope}\" and this call needs \"links\" or \"write\". Create a token with the \"links\" scope (short links only) or the \"write\" scope (or wider) in Integrations."
+        ),
+        _ => format!(
             "This API token is scoped to \"{scope}\" and this call needs \"{needed}\". Create a token with the \"{needed}\" scope (or wider) in Integrations."
         ),
+    };
+    json!({
+        "message": message,
         "reason": "insufficient_scope",
         "scope": scope.as_str(),
         "required_scope": needed.as_str(),
@@ -441,6 +452,53 @@ mod tests {
         assert_eq!(body["required_scope"], "write");
     }
 
+    /// Not upstream: `shorten`. `links`, `write` and `full` have it, and the
+    /// refusal names both scopes a client may want (the desktop app shows it).
+    #[tokio::test]
+    async fn short_links_need_links_write_or_full() {
+        for stored in ["links", "write", "full"] {
+            let db = FakeDb::default();
+            have(&db, stored, me());
+            let auth = authenticate_api_token_with(&db, Some("tok"), C::Shorten).await.unwrap();
+            assert!(matches!(auth, TokenAuth::Ok { .. }), "{stored}");
+        }
+        for stored in ["upload", "read"] {
+            let db = FakeDb::default();
+            have(&db, stored, me());
+            let auth = authenticate_api_token_with(&db, Some("tok"), C::Shorten).await.unwrap();
+            let (status, body) = token_refusal(&auth, "x").unwrap();
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(
+                body,
+                json!({
+                    "message": format!("This API token is scoped to \"{stored}\" and this call needs \"links\" or \"write\". Create a token with the \"links\" scope (short links only) or the \"write\" scope (or wider) in Integrations."),
+                    "reason": "insufficient_scope",
+                    "scope": stored,
+                    "required_scope": "links",
+                })
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_links_token_passes_no_other_check() {
+        for cap in [C::Identify, C::Upload, C::Read, C::Write, C::Admin] {
+            let db = FakeDb::default();
+            have(&db, "links", user("u1", false, Some("admin")));
+            let auth = authenticate_api_token_with(&db, Some("tok"), cap).await.unwrap();
+            let (status, body) = token_refusal(&auth, "x").unwrap();
+            assert_eq!((status, &body["scope"]), (StatusCode::FORBIDDEN, &json!("links")), "{cap:?}");
+            // Every other refusal reads as it always did.
+            let needed = scope_for(cap);
+            assert_eq!(
+                body["message"],
+                format!(
+                    "This API token is scoped to \"links\" and this call needs \"{needed}\". Create a token with the \"{needed}\" scope (or wider) in Integrations."
+                )
+            );
+        }
+    }
+
     #[tokio::test]
     async fn still_stamps_last_used_at_when_it_then_refuses_on_scope() {
         let db = FakeDb::default();
@@ -558,9 +616,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn narrows_a_write_token_to_links() {
+        let db = FakeDb::default();
+        stored(&db, "write", false);
+        assert_eq!(
+            narrow_api_token_scope_with(&db, "t1", "u1", TokenScope::Links).await.unwrap(),
+            NarrowResult::Ok(TokenScope::Links)
+        );
+        assert_eq!(*db.updated_to.lock().unwrap(), Some(TokenScope::Links));
+    }
+
+    #[tokio::test]
     async fn refuses_every_widening_and_writes_nothing() {
         use TokenScope::*;
-        for (from, to) in [("read", Write), ("read", Full), ("upload", Write), ("upload", Full), ("write", Full)] {
+        for (from, to) in [
+            ("read", Write),
+            ("read", Full),
+            ("upload", Write),
+            ("upload", Full),
+            ("write", Full),
+            ("links", Upload),
+            ("links", Read),
+            ("links", Write),
+            ("links", Full),
+            ("upload", Links),
+            ("read", Links),
+        ] {
             let db = FakeDb::default();
             stored(&db, from, false);
             assert_eq!(narrow_api_token_scope_with(&db, "t1", "u1", to).await.unwrap(), NarrowResult::NotNarrower);

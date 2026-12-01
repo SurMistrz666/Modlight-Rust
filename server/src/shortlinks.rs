@@ -72,7 +72,7 @@ pub struct CreateShortLinkInput {
 }
 
 /// Longest raw target this will even try to parse.
-const TARGET_MAX: usize = 4096;
+pub const TARGET_MAX: usize = 4096;
 /// Longest raw custom code accepted before slugifying.
 const CUSTOM_CODE_MAX: usize = 256;
 /// Longest expiry a caller may ask for, in days (10 years).

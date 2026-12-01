@@ -142,7 +142,12 @@ def shape(res, origin):
     for h in ("content-type", "cache-control", "allow"):
         d[h] = res.header(h)
     d["set-cookie"] = cookie_shapes(res)
-    d["body"] = parity.normalize_text(res.body.decode("utf-8", "replace").replace(origin, "<origin>"))
+    text = res.body.decode("utf-8", "replace").replace(origin, "<origin>")
+    if origin == RUST_ORIGIN:
+        # Not upstream (SKELETON.md 9.48): `write` and `full` tokens name one
+        # more capability in GET /api/me.
+        text = text.replace('"write","shorten"', '"write"')
+    d["body"] = parity.normalize_text(text)
     return d
 
 

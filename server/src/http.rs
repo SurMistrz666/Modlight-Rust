@@ -6,7 +6,8 @@
 //! 1. **Raw upload paths** (`server.ts`): `/api/files*` (tus, any method) and
 //!    `POST /upload` / `POST /api/upload` (ShareX) go straight to their
 //!    handlers, before everything below: no path normalisation, no proxy, no
-//!    config headers, no body limit, no timeout.
+//!    config headers, no body limit, no timeout. A ShareX body whose answer
+//!    came early is read on for a while ([`linger`]).
 //! 2. **Path normalisation** (Next): repeated slashes or a backslash, then a
 //!    trailing slash, are answered with a 308 to the clean path
 //!    (`Location` + `Refresh: 0;url=...`, the location as body).
@@ -30,6 +31,7 @@
 pub mod compression;
 pub mod cookies;
 pub mod headers;
+pub mod linger;
 pub mod proxy;
 pub mod set_cookie;
 pub mod static_files;
@@ -311,7 +313,16 @@ pub async fn serve(
                 let service = hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
                     let app = app.clone();
                     async move {
-                        let mut req = req.map(Body::new);
+                        let mut req = if linger::applies(req.method(), &whatwg_pathname(req.uri())) {
+                            let (mut parts, body) = req.into_parts();
+                            let client = linger::client_key(&parts.headers, peer, app.state.config.trust_proxy);
+                            let accepted = linger::TokenAccepted::default();
+                            parts.extensions.insert(accepted.clone());
+                            let body = linger::LingeringBody::new(body, &parts.headers, client, accepted);
+                            Request::from_parts(parts, Body::new(body))
+                        } else {
+                            req.map(Body::new)
+                        };
                         req.extensions_mut().insert(ConnectInfo(peer));
                         Ok::<_, Infallible>(app.handle(req).await)
                     }

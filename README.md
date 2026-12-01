@@ -34,6 +34,9 @@ both directions. The only intended differences are security and bug fixes, liste
   tokens, administration (accounts, quotas, disk, mail, registration).
 - Uploads: ShareX-compatible `POST /upload` streamed with constant memory, and resumable
   uploads over tus 1.0 (`/api/files`) for the panel (Uppy) and the desktop app.
+- Works with the real ShareX too, as an option: the panel generates its configurations for
+  uploads and for short links, each with a token limited to that
+  ([`server/docs/SHAREX.md`](server/docs/SHAREX.md)).
 - Storage on local disk or any S3-compatible service.
 - Public file pages, galleries and albums with ZIP download; previews for Discord, Telegram,
   Slack and other link unfurlers (Open Graph, oEmbed, rendered cards).

@@ -1,3 +1,9 @@
+// Port of upstream lib/api-scopes.ts with the `links` scope added.
+// @upstream lib/api-scopes.ts
+// Deviations (not upstream, docs/SKELETON.md section 9 item 48): the scope
+// `links`, which grants the new capability `shorten` (create a short link) and
+// nothing else, not even `identify`; `write` and `full` grant `shorten` too, as
+// they always could. Mirrors server/src/api_scopes.rs.
 /**
  * The API-token scope lattice: pure data and pure functions, no database.
  *
@@ -16,24 +22,25 @@
  * one without minting a replacement and re-configuring every client that held
  * the old one.
  *
- * Four scopes, and four is the number because each one answers a question
- * somebody actually asks, in one line:
+ * Each scope answers a question somebody actually asks, in one line:
  *
  *   upload  Put files in. Cannot see, change or delete anything.   (ShareX)
+ *   links   Create short links. Nothing else at all.               (ShareX)
  *   read    See files, folders and links. Cannot change anything.  (a viewer)
  *   write   Everything above, plus changing and deleting.          (the app)
  *   full    Everything, including administrator endpoints.
  *
- * A fifth would have to be explained twice, and a scope nobody can explain gets
- * set wrong.
+ * `links` is the fifth, and not upstream: ShareX's URL shortener is an uploader
+ * of its own with a token of its own, in a plain text file. `upload` must not
+ * grow powers it did not have, and `write` in that file would be the library.
  *
- * They are deliberately NOT a rank. `upload` and `read` are incomparable —
- * neither contains the other — so every comparison below is a SUBSET test over
- * the capability sets, never `a >= b`. A rank would have had to put one of the
- * two first, and whichever it was, "narrow this token" would have silently
- * granted the other one's power. */
+ * They are deliberately NOT a rank. `upload`, `read` and `links` are
+ * incomparable (none contains another), so every comparison below is a SUBSET
+ * test over the capability sets, never `a >= b`. A rank would have had to put
+ * one of them first, and whichever it was, "narrow this token" would have
+ * silently granted the other one's power. */
 
-export const TOKEN_SCOPES = ["upload", "read", "write", "full"] as const;
+export const TOKEN_SCOPES = ["upload", "links", "read", "write", "full"] as const;
 export type TokenScope = (typeof TOKEN_SCOPES)[number];
 
 /**
@@ -43,8 +50,9 @@ export type TokenScope = (typeof TOKEN_SCOPES)[number];
  * argument to `authenticateApiToken` on purpose: a new endpoint cannot be
  * written that forgets to say what it needs, because it would not compile.
  *
- * `identify` is the exception that proves it: every scope grants it, and exactly
- * one surface asks for it (`GET /api/me`). It exists so "any valid token" is
+ * `identify` is the exception that proves it: every scope but `links` grants it,
+ * and `GET /api/me` (and, not upstream, Downloads) asks for it. It exists so
+ * "any valid token" is
  * something a route STATES rather than something it achieves by leaving the
  * argument off. Answering "who am I and how much room is left" is how a client
  * verifies its own config and preflights a queue, so refusing it to an
@@ -52,13 +60,14 @@ export type TokenScope = (typeof TOKEN_SCOPES)[number];
  * tokens we most want people to choose - and it discloses nothing the holder
  * could not already learn by uploading a byte and reading the 507.
  */
-export type TokenCapability = "identify" | "upload" | "read" | "write" | "admin";
+export type TokenCapability = "identify" | "upload" | "read" | "write" | "shorten" | "admin";
 
 const GRANTS: Record<TokenScope, readonly TokenCapability[]> = {
   upload: ["identify", "upload"],
+  links: ["shorten"],
   read: ["identify", "read"],
-  write: ["identify", "upload", "read", "write"],
-  full: ["identify", "upload", "read", "write", "admin"],
+  write: ["identify", "upload", "read", "write", "shorten"],
+  full: ["identify", "upload", "read", "write", "shorten", "admin"],
 };
 
 /**
@@ -67,12 +76,12 @@ const GRANTS: Record<TokenScope, readonly TokenCapability[]> = {
  * people end up minting `full` for everything.
  */
 export const SCOPE_FOR: Record<TokenCapability, TokenScope> = {
-  // Every scope grants it, so `upload` is simply the narrowest of them. This
-  // entry can never actually be printed in a refusal.
+  // Every scope but `links` grants it, so `upload` is the narrowest of them.
   identify: "upload",
   upload: "upload",
   read: "read",
   write: "write",
+  shorten: "links",
   admin: "full",
 };
 

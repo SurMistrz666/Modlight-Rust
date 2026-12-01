@@ -22,9 +22,10 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::db::models::{JsDate, User};
 use crate::media::mime::{MediaKind, media_kind};
+use crate::media::paths::{clamp_filename, stored_ext};
 use crate::media::sniff::{UploadTypeInput, resolve_upload_type};
 use crate::media::strip::{Cleaned, KeptReason, Outcome, Source, strip_upload};
-use crate::media::urls::{LinkOwner, delete_url, ext_of, media_urls, storage_key_for, user_base_url};
+use crate::media::urls::{LinkOwner, delete_url, media_urls, storage_key_for, user_base_url};
 use crate::naming::{CodeBaseInput, allocate_code, is_naming_scheme, is_reserved_tag, local_now, plan_code};
 use crate::storage::StorageDriver;
 use crate::upload::disk::{fits_on_disk, free_bytes_for_uploads, same_filesystem};
@@ -350,10 +351,12 @@ pub async fn finalize_upload(
     input: FinalizeInput<'_>,
 ) -> Result<FinalizeResult, FinalizeError> {
     let owner = input.owner;
-    let filename = input.filename;
+    // Not upstream: as the row can hold them.
+    let filename = clamp_filename(input.filename);
+    let filename = filename.as_str();
 
     // 1) code (custom or generated): no side effects, so it comes first.
-    let ext = ext_of(filename);
+    let ext = stored_ext(filename);
     let code = match input.custom_code.filter(|c| !c.is_empty()) {
         Some(raw) => {
             let custom = sanitize_custom_code(raw);

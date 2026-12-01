@@ -72,6 +72,9 @@ pub const NAMESPACES: &[&str] = &[
     // Not upstream: removing metadata from files on upload (src/media/strip.rs):
     // the Settings card.
     "stripMetadata",
+    // Not upstream: ShareX as a client (docs/SHAREX.md): the generator on the
+    // Integrations page.
+    "sharex",
 ];
 
 /// The resolution rule itself, on plain values.

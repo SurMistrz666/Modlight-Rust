@@ -35,14 +35,17 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("src/routes/api/uploads_check.rs", &["read"]),
     ("src/routes/api/duplicates.rs", &["read", "write"]),
     ("src/routes/api/folders.rs", &["read", "write", "write", "write"]),
-    ("src/routes/api/shortlinks.rs", &["read", "write"]),
+    // Not upstream: creating asks for `shorten` (upstream: `write`), which the
+    // `links` scope consists of.
+    ("src/routes/api/shortlinks.rs", &["read", "shorten"]),
     ("src/routes/api/client_settings.rs", &["read", "write"]),
     ("src/routes/api/theme.rs", &["read", "write"]),
     ("src/routes/api/me.rs", &["identify"]),
     ("src/routes/api/releases_app.rs", &["admin"]),
     ("src/routes/api/admin_disk.rs", &["admin"]),
     ("src/routes/api/link_info.rs", &["read"]),
-    // Not upstream: Downloads. Listing and downloading take any token (identify);
+    // Not upstream: Downloads. Listing and downloading take any token but a
+    // `links` one (identify);
     // publishing and deleting an administrator's `full` one (or the publish token).
     ("src/routes/api/downloads.rs", &["admin", "identify"]),
     // Not upstream: per-account file encryption (status, the app's unlock).
@@ -108,7 +111,7 @@ fn calls(src: &str) -> Vec<String> {
 }
 
 fn capability(args: &str) -> Option<String> {
-    for cap in ["Identify", "Upload", "Read", "Write", "Admin"] {
+    for cap in ["Identify", "Upload", "Read", "Write", "Shorten", "Admin"] {
         if args.contains(&format!("TokenCapability::{cap}")) || args.contains(&format!("C::{cap}")) {
             return Some(cap.to_lowercase());
         }

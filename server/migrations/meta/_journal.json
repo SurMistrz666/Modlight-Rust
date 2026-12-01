@@ -127,6 +127,13 @@
       "when": 1794009600000,
       "tag": "0017_strip_metadata",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796040000000,
+      "tag": "0018_links_token_scope",
+      "breakpoints": true
     }
   ]
 }

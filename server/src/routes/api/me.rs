@@ -13,13 +13,16 @@
 //! Returns nothing that is not already the caller's own - the role included:
 //! an account already knows whether it administers the server.
 //!
-//! SCOPE: `identify`, which every scope grants. This is the one surface a
-//! token of any width may reach, because it is how a client checks that its
-//! config works at all - refusing it to an upload-only token would break the
-//! test-connection button on exactly the tokens we want people to choose. It
-//! answers with the token's own scope for the same reason: a client that can
-//! see "this credential may only upload" can say so, instead of letting the
-//! user discover it as an unexplained 403 three screens later.
+//! SCOPE: `identify`, which every scope but `links` grants: it is how a client
+//! checks that its config works at all - refusing it to an upload-only token
+//! would break the test-connection button on exactly the tokens we want people
+//! to choose. It answers with the token's own scope for the same reason: a
+//! client that can see "this credential may only upload" can say so, instead
+//! of letting the user discover it as an unexplained 403 three screens later.
+//!
+//! Not upstream: a `links` token (short links only, the ShareX URL shortener)
+//! is refused here, 403 `insufficient_scope`. No client that holds one asks
+//! who it is, and the answer (name, e-mail, role, quota) is the account's.
 
 use axum::Router;
 use axum::extract::State;
@@ -176,6 +179,7 @@ fn capability_name(capability: TokenCapability) -> &'static str {
         TokenCapability::Upload => "upload",
         TokenCapability::Read => "read",
         TokenCapability::Write => "write",
+        TokenCapability::Shorten => "shorten",
         TokenCapability::Admin => "admin",
     }
 }
@@ -278,12 +282,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_scope_may_identify_itself_and_reports_its_capabilities() {
+    async fn every_scope_but_links_may_identify_itself_and_reports_its_capabilities() {
         for (scope, caps) in [
             (TokenScope::Upload, vec!["identify", "upload"]),
             (TokenScope::Read, vec!["identify", "read"]),
-            (TokenScope::Write, vec!["identify", "upload", "read", "write"]),
-            (TokenScope::Full, vec!["identify", "upload", "read", "write", "admin"]),
+            (TokenScope::Write, vec!["identify", "upload", "read", "write", "shorten"]),
+            (TokenScope::Full, vec!["identify", "upload", "read", "write", "shorten", "admin"]),
         ] {
             let callers = FakeCallers::token_ok(scope);
             let (status, _, body) = call(&callers, Some(me_row()), key()).await;
@@ -293,6 +297,32 @@ mod tests {
             assert_eq!(v["token"]["capabilities"], json!(caps));
             assert_eq!(callers.token_calls.lock().unwrap()[0].1, TokenCapability::Identify);
         }
+    }
+
+    #[test]
+    fn every_capability_has_its_name() {
+        for cap in crate::api_scopes::TOKEN_CAPABILITIES {
+            // The wire name is serde's, which `/api/me` spells by hand.
+            assert_eq!(json!(cap), json!(capability_name(cap)));
+        }
+    }
+
+    /// Not upstream: short links only means the account stays unnamed.
+    #[tokio::test]
+    async fn a_links_token_is_refused_and_told_why() {
+        let callers = FakeCallers::default();
+        *callers.token.lock().unwrap() = Some(TokenAuth::Scope {
+            scope: TokenScope::Links,
+            required: TokenCapability::Identify,
+            user: user("u1", false, Some("user")),
+        });
+        let (status, headers, body) = call(&callers, Some(me_row()), key()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["reason"], "insufficient_scope");
+        assert_eq!((v["scope"].clone(), v["required_scope"].clone()), (json!("links"), json!("upload")));
+        assert!(!body.contains("alicja"), "{body}");
     }
 
     #[tokio::test]

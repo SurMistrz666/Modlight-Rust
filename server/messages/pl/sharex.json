@@ -1,0 +1,46 @@
+{
+  "more": "Więcej opcji i krótkie linki",
+  "downloadsHint": "Pobiera <file>{fileName}</file> - kliknij plik dwukrotnie i odpowiedz Tak, gdy ShareX zapyta, czy go używać.",
+  "title": "Konfiguracja ShareX",
+  "desc": "Wybierz, co ShareX (14 lub nowszy) ma robić z tym kontem. Każdy pobrany tu plik dostaje własny token, ograniczony do tego, czego ten plik potrzebuje.",
+  "tokenName": "Nazwa tokenu",
+  "downloaded": "Pobrano {fileName} - kliknij dwukrotnie, aby zaimportować",
+  "error": "Nie udało się utworzyć konfiguracji ShareX. Spróbuj ponownie.",
+  "secret": "Plik zawiera token jawnym tekstem. Pilnuj go jak hasła, a gdy przestaniesz go używać, unieważnij token na liście na tej stronie.",
+  "addressTooLong": "Ten adres jest za długi: najwyżej {max} znaków.",
+  "uploads": {
+    "title": "Wysyłanie",
+    "kinds": "Co ShareX ma tu wysyłać",
+    "images": "Obrazy",
+    "imagesHint": "Zrzuty ekranu i inne obrazy.",
+    "text": "Tekst",
+    "textHint": "Tekst ze schowka, zapisywany jako pliki tekstowe.",
+    "files": "Pliki",
+    "filesHint": "Nagrania i wszystkie inne pliki.",
+    "kindsNone": "Wybierz przynajmniej jedno.",
+    "folder": "Folder",
+    "folderDefault": "Domyślny folder z Twojego profilu",
+    "folderRoot": "Bez folderu",
+    "folderHint": "Zapisany w konfiguracji i wysyłany z każdym plikiem. Jeśli folder zostanie później usunięty, pliki trafią do folderu domyślnego.",
+    "foldersError": "Nie udało się wczytać folderów.",
+    "link": "Link, który kopiuje ShareX",
+    "account": "Jak ustawiono w profilu",
+    "accountHint": "Zgodnie z profilem, także gdy później to zmienisz.",
+    "page": "Strona",
+    "pageHint": "Strona z podglądem i przyciskiem pobierania.",
+    "raw": "Plik bezpośrednio",
+    "rawHint": "Sam plik, do osadzania.",
+    "download": "Pobierz konfigurację wysyłania"
+  },
+  "links": {
+    "title": "Krótkie linki",
+    "desc": "Pozwala ShareX skracać adresy na tym serwerze (Destinations, URL shortener). Token tej konfiguracji może tworzyć krótkie linki i nic więcej: nie widzi Twoich linków, plików ani konta.",
+    "noTag": "Twoje konto nie ma jeszcze tagu, a krótkie linki go wymagają. Ustaw go najpierw w profilu.",
+    "download": "Pobierz konfigurację krótkich linków"
+  },
+  "manager": {
+    "createdDesc": "Wklej token tam, gdzie jest potrzebny: w aplikacji, skrypcie albo API.",
+    "linksConfig": "Konfiguracja krótkich linków ShareX (.sxcu)",
+    "noConfig": "Konfiguracja ShareX zawiera token jawnym tekstem, dlatego powstaje tylko z tokenu ograniczonego do wysyłania albo do krótkich linków."
+  }
+}

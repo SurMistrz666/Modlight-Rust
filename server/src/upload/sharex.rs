@@ -37,6 +37,7 @@ use tokio::io::AsyncWriteExt;
 use crate::api_scopes::TokenCapability;
 use crate::api_token::{TokenAuth, UserRow, authenticate_api_token, token_refusal};
 use crate::config::{Config, js_number};
+use crate::http::linger::TokenAccepted;
 use crate::state::AppState;
 use crate::upload::busboy::{BodyType, PartKind, body_type, classify_part, decode_field};
 use crate::upload::disk::{has_room_for, still_has_room};
@@ -171,6 +172,8 @@ pub async fn handle_sharex_upload(State(state): State<AppState>, req: axum::extr
 
 async fn upload(state: &AppState, req: axum::extract::Request) -> anyhow::Result<Response> {
     let (parts, body) = req.into_parts();
+    // Not upstream (`http::linger`): told when a token is accepted.
+    let accepted = parts.extensions.get::<TokenAccepted>().cloned().unwrap_or_default();
     let headers = parts.headers;
     let config: &Config = &state.config;
 
@@ -191,7 +194,10 @@ async fn upload(state: &AppState, req: axum::extract::Request) -> anyhow::Result
     if let Some(token) = bearer_from_headers(&headers) {
         let auth = authenticate_api_token(&state.db, Some(&token), TokenCapability::Upload).await?;
         match auth {
-            TokenAuth::Ok { user, .. } => progress.owner = Some(user),
+            TokenAuth::Ok { user, .. } => {
+                accepted.set();
+                progress.owner = Some(user);
+            }
             other => return Ok(refuse(&other)),
         }
     }
@@ -227,7 +233,9 @@ async fn upload(state: &AppState, req: axum::extract::Request) -> anyhow::Result
             }
             if failed { Err(Abort::StreamFailed) } else { Ok(()) }
         }
-        BodyType::Multipart { boundary } => stream_multipart(state, body, boundary, &tmp_path, &mut progress).await,
+        BodyType::Multipart { boundary } => {
+            stream_multipart(state, body, boundary, &tmp_path, &mut progress, &accepted).await
+        }
     };
     match streamed {
         Ok(()) => {}
@@ -391,6 +399,7 @@ async fn stream_multipart(
     boundary: String,
     tmp_path: &std::path::Path,
     p: &mut Progress,
+    accepted: &TokenAccepted,
 ) -> Result<(), Abort> {
     let config = &state.config;
     let max_size = if config.uploads.max_size > 0 { Some(config.uploads.max_size as u64) } else { None };
@@ -429,6 +438,7 @@ async fn stream_multipart(
                         },
                     )?;
                     if let TokenAuth::Ok { user, .. } = &auth {
+                        accepted.set();
                         p.owner = Some(user.clone());
                     }
                     p.pending_auth = Some(auth);

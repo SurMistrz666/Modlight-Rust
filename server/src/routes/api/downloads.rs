@@ -11,9 +11,10 @@
 //! | `DELETE /api/downloads/{id}` | administrator | -> `{id, deleted: true}` |
 //!
 //! "Signed in" is a session cookie or an API token (`Authorization: Bearer`
-//! or `x-api-key`) of any scope: the desktop app checks for updates with the
-//! token it uses for everything else, whatever its scope, and the list says
-//! nothing about any account. A publisher is `RELEASE_PUBLISH_TOKEN` as a
+//! or `x-api-key`) of any scope but `links`: the desktop app checks for updates
+//! with the token it uses for everything else, whatever its scope, and the list
+//! says nothing about any account. A `links` token creates short links and does
+//! nothing else (403 `insufficient_scope` here too). A publisher is `RELEASE_PUBLISH_TOKEN` as a
 //! bearer token, an administrator's session, or an administrator's `full` API
 //! token. The publish token opens the three publish routes and nothing else:
 //! anywhere else it is an API token nobody issued (401).
@@ -170,8 +171,8 @@ fn is_admin(user: &User) -> bool {
     user.role.as_deref() == Some("admin")
 }
 
-/// A signed-in account: an API token of any scope (it decides alone when one
-/// is offered), else the session.
+/// A signed-in account: an API token of any scope but `links` (it decides alone
+/// when one is offered), else the session.
 async fn reader(
     state: &AppState,
     session: &RequestSession,

@@ -1,13 +1,23 @@
+// Port of upstream components/tokens/OneClickShareX.tsx.
+// @upstream components/tokens/OneClickShareX.tsx
+// Deviations (not upstream, docs/SHAREX.md, docs/SKELETON.md section 9 item 48):
+// the file is built by src/sharex/sxcu.ts (as before, plus ErrorMessage) around
+// a token the server confirmed to be `upload`; the hint under the button names
+// the file that is really saved (upstream passed a function for the plain
+// argument {fileName}, so nothing was shown: CONTRACT.md 12.18); "More options
+// and short links" opens the generator (src/sharex/ShareXGenerator.tsx).
 "use client";
 
 import { useState, useTransition } from "react";
 import { Loader2, Check, Globe, MousePointerClick } from "lucide-react";
 import { toast } from "sonner";
 import { useTranslations } from "next-intl";
-import { createUploadToken } from "@/app/actions/tokens";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
+import { ShareXGenerator } from "../../../sharex/ShareXGenerator";
+import { downloadText, mintConfigToken } from "../../../sharex/download";
+import { sxcuFileName, sxcuText, uploadSxcu } from "../../../sharex/sxcu";
 
 interface OneClickShareXProps {
   /** The hostname this user publishes on — baked into the .sxcu RequestURL. */
@@ -15,6 +25,8 @@ interface OneClickShareXProps {
   appName: string;
   /** Used to name the downloaded file: "<username>-Modlight.sxcu". */
   username: string;
+  /** The account's tag, which its short links need. */
+  userCode?: string | null;
   /**
    * Whether the deployment answers on more than one hostname. When it does, the
    * config file is domain-specific, and changing that choice later means
@@ -56,36 +68,18 @@ function hostOf(origin: string): string {
   }
 }
 
-/** Build the ShareX custom uploader (.sxcu) JSON from an app URL + token. */
-function buildSxcu(appUrl: string, appName: string, token: string): string {
-  return JSON.stringify(
-    {
-      Version: "16.1.0",
-      Name: appName,
-      DestinationType: "ImageUploader, TextUploader, FileUploader",
-      RequestMethod: "POST",
-      RequestURL: `${appUrl}/upload`,
-      Headers: { "x-api-key": token },
-      Body: "MultipartFormData",
-      FileFormName: "upload",
-      URL: "{json:url}",
-      ThumbnailURL: "{json:raw_url}",
-      DeletionURL: "{json:deletionUrl}",
-    },
-    null,
-    2,
-  );
-}
-
 export function OneClickShareX({
   appUrl,
   appName,
   username,
+  userCode = null,
   showDomainNote = false,
 }: OneClickShareXProps) {
   const t = useTranslations("tokens");
+  const ts = useTranslations("sharex");
   const [pending, startTransition] = useTransition();
   const [done, setDone] = useState(false);
+  const fileName = sxcuFileName(username, appName);
 
   function handleDownload() {
     startTransition(async () => {
@@ -95,20 +89,8 @@ export function OneClickShareX({
         // of the ShareX destinations window, and the only thing it ever does is
         // POST a file. This button is where most tokens on this deployment come
         // from, so it is where the default actually gets decided.
-        const { token } = await createUploadToken("ShareX", "upload");
-        const content = buildSxcu(appUrl, appName, token);
-        const safeUser =
-          (username || "user").replace(/[^a-z0-9-_]+/gi, "-").replace(/^-+|-+$/g, "") || "user";
-
-        const blob = new Blob([content], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `${safeUser}-${appName}.sxcu`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
+        const token = await mintConfigToken("ShareX", "upload");
+        downloadText(sxcuText(uploadSxcu({ appUrl, name: appName, token })), fileName);
 
         setDone(true);
         setTimeout(() => setDone(false), 4000);
@@ -159,14 +141,15 @@ export function OneClickShareX({
 
         <p className="text-muted-foreground flex items-center justify-center gap-1.5 text-xs">
           <MousePointerClick className="text-primary size-3.5" />
-          {t.rich("oneClick.downloadsHint", {
-            fileName: () => (
-              <span className="font-mono">
-                {username || "user"}-{appName}.sxcu
-              </span>
-            ),
-          })}
+          <span>
+            {ts.rich("downloadsHint", {
+              fileName,
+              file: (chunks) => <span className="font-mono">{chunks}</span>,
+            })}
+          </span>
         </p>
+
+        <ShareXGenerator appUrl={appUrl} appName={appName} username={username} userCode={userCode} />
 
         {showDomainNote && (
           <div className="border-primary/25 bg-primary/5 flex max-w-md items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left">

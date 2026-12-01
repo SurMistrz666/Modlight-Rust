@@ -50,6 +50,7 @@ action errors), so upstream `.env` files keep their meaning.
 |---|---|---|
 | `main.rs` | `server.ts`, `migrate.ts` | done: CLI, runtime dirs, migrate-then-serve, jobs, graceful shutdown |
 | `http.rs` | `server.ts` request handling | done: raw upload bypass, path normalisation, router assembly, hyper loop without timeouts |
+| `http/linger.rs` | Node's `_dump()` of an unread body, for the ShareX paths | done (bounded; 9.48) |
 | `http/proxy.rs` | `proxy.ts` | done |
 | `http/headers.rs` | `next.config.ts` `headers()` | done (CSP computed at startup) |
 | `http/cookies.rs`, `http/set_cookie.rs` | Next / better-call / better-auth cookie parsing and serialisation | done |
@@ -710,7 +711,7 @@ Deliberate, each for a reason:
     - *Routes* (`routes/api/downloads.rs`; errors JSON `{"error","code"}`,
       `Cache-Control: private, no-store`): `GET /api/downloads` and
       `GET /downloads/{id}/{filename}` for any signed-in account, by session
-      or by an API token of any scope (capability `identify`: the list
+      or by an API token of any scope but `links` (capability `identify`: the list
       reveals nothing about an account, and the desktop app must find its
       updates whatever its token's scope); the file with `Content-Length`,
       `Content-Disposition: attachment`, `ETag` = the quoted SHA-256,
@@ -934,6 +935,78 @@ Deliberate, each for a reason:
       checksums and duplicates of the cleaned file, a broken file kept and
       listed, an encrypted account, a docx, the switch off storing byte for
       byte), `routes::api::strip_metadata::tests`, `web/tests/strip-metadata.test.tsx`.
+
+48. **Intended addition: ShareX as a client** (2026-11-30, the owner's request;
+    for a person setting ShareX up: `docs/SHAREX.md`, the panel's side:
+    CONTRACT.md section 11). The real ShareX program uploads here (as upstream's
+    `POST /upload` always allowed) and shortens links here. Existing tokens,
+    configurations and clients are unaffected.
+    - *Scope* `links` with the capability `shorten` (`api_scopes.rs`), which
+      `write` and `full` grant too. It grants nothing else. `identify` was
+      decided against: it would tell whoever finds the token (it sits in a plain
+      text file) the account's name, e-mail, role and quota, and no client that
+      holds such a token asks. So `identify` is granted by every scope but this
+      one, and `GET /api/me` and the reading routes of Downloads (item 45) refuse
+      it. `GET /api/link-info`, which answers anybody, treats it as a stranger.
+      `upload` does not grant `shorten`: the `upload` tokens in people's ShareX
+      files must not become more powerful than the day they were made.
+    - *Migration* 0018 (drizzle journal and snapshot like the others): the check
+      `api_tokens_scope_check` is dropped and added again with `'links'`. No row
+      changes. *Rollback*: a server from before 0018 (or the TypeScript one) runs on such
+      a database and refuses a `links` token with 403 `invalid_scope` (fail
+      closed); other tokens are unaffected and nothing has to be undone. Putting
+      the old check back by hand fails while rows with the scope `links` exist
+      (revoked ones too): delete them first.
+    - *`POST /api/shortlinks`* asks for `shorten`. The refusal's `message` is
+      special-cased in `api_token::scope_refusal_body`, because its two readers
+      need different advice: the desktop app shows it to somebody who needs
+      `write`, a ShareX link shortener should get `links`.
+      `tests/parity/library_routes.py` and `api_misc.py` compare the refusal and
+      `/api/me`'s capabilities as the reference's words. A `links` caller may not
+      choose a code or leave out the tag (403) and creates at most 500 links a day
+      per account (in memory): the token is easily found, and `https://host/login`
+      pointing elsewhere would be phishing on the owner's domain (security review
+      M5). Every refusal has a `message` (additive; the panel's `links.issue.*` in
+      the request's language).
+    - *An early answer reaches a client that is still sending*
+      (`http/linger.rs`). The ShareX endpoint answers before the body is read
+      whenever it can. Upstream's Node then read and dropped the rest (`_dump`);
+      hyper closes the connection once the body is dropped, so a ShareX upload
+      over about 700 KB with a revoked token, or over the quota, ended in a
+      connection error instead of the message. In `http::serve` (the connection,
+      not the handler) the body of `POST /upload` and `POST /api/upload` is
+      wrapped: dropped half read, a task discards what is left. Limits (security
+      review M6): 64 MiB for a caller whose token was not accepted, 256 MiB for
+      one whose token was (the handler says so through `TokenAccepted` in the
+      request's extensions), nothing when the body states more than that; 60 s,
+      5 s of silence, 64 KiB/s on average after the first 5 s; 32 bodies at once.
+      A client address (`password::client_ip`) has 12 of them, as long as their
+      stated lengths add up to at most 128 MiB (refused) or 512 MiB (accepted),
+      a chunked body counting as the most it may bring: ShareX starts all its
+      queued uploads at once, and with two per address three of five refused
+      recordings ended in a connection error (verified with the real client,
+      2026-12-01). Past a limit the connection closes as before. Not for a client that sent `Expect: 100-continue` and
+      was not told to continue. Security fix 2 is untouched: nothing is read
+      before the answer is decided, nothing is written.
+    - *File names* (`upload/busboy.rs`): a `filename` that is one RFC 2047 word
+      (`=?utf-8?B?...?=`) is decoded before `basename`. .NET's
+      `ContentDispositionHeaderValue`, which newer ShareX builds (HttpClient)
+      use, writes any name with a non-ASCII character that way; taken literally, the name was base64 cut at its last `/` and the
+      file lost its extension. A NUL in a file name is dropped (PostgreSQL
+      refuses it, so the upload failed with a 500).
+    - *Long names* (`media::paths::{clamp_filename, stored_ext}`, used by
+      `upload::finalize` (so `/upload` and tus, the panel and the app) and by
+      `swap_filename_ext` for conversions): a name over 512 characters is cut, its
+      extension kept, and an extension over 32 characters is stored as none;
+      both failed the whole upload with a 500, as upstream's do.
+    - Tests: `api_scopes::tests`, `api_token::tests`, `actions::tokens::tests`,
+      `routes::api::me::tests`, `http::linger::tests`, `upload::busboy::tests`,
+      `tests/token_scope_coverage.rs`, `tests/sharex_db.rs` (requests as both
+      generations of ShareX build them, written from its sources, over real
+      sockets: names, text, folders, codes, the legacy token field, other bodies,
+      early answers, `Expect`, chunked; short links by scope; a `links` token of an
+      administrator against every token surface; migration 0018 on a database
+      with tokens), `web/tests/sharex.test.tsx`.
 
 ## 10. Verified on 2026-10-18
 

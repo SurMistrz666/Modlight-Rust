@@ -14,6 +14,9 @@
 //! - a part without `Content-Type` is `text/plain`;
 //! - header bytes are latin1 and parameter values are decoded as UTF-8
 //!   (`defParamCharset: "utf8"` upstream), invalid sequences replaced.
+//!
+//! Not upstream: a `filename` that is one RFC 2047 encoded word is decoded
+//! ([`encoded_word`]), and a NUL is dropped from a file name.
 
 /// `TOKEN` of busboy: RFC 7230 token characters.
 fn is_token(c: u8) -> bool {
@@ -303,6 +306,26 @@ pub fn basename(path: &str) -> String {
     if tail == "." || tail == ".." { String::new() } else { tail.to_string() }
 }
 
+/// Not upstream: a `filename` as .NET's HttpClient sends one with a non-ASCII
+/// character in it (`ContentDispositionHeaderValue.FileName`, which the newer
+/// builds of ShareX use): the whole value is one RFC 2047 encoded word,
+/// `=?utf-8?B?<base64>?=`. busboy takes that literally, and since base64 may
+/// hold a `/`, its `basename` then kept the tail of the base64 as the name and
+/// lost the extension. `None` for anything that is not exactly that form.
+pub fn encoded_word(value: &str) -> Option<String> {
+    use base64::Engine;
+    let inner = value.strip_prefix("=?")?.strip_suffix("?=")?;
+    let mut parts = inner.splitn(3, '?');
+    let (charset, encoding, text) = (parts.next()?, parts.next()?, parts.next()?);
+    if !matches!(charset.to_ascii_lowercase().as_str(), "utf-8" | "utf8") || !encoding.eq_ignore_ascii_case("b") {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(text).ok()?;
+    let name = String::from_utf8(bytes).ok()?;
+    // The header form cannot carry a control character; the decoded one could.
+    Some(name.chars().filter(|c| !c.is_control()).collect())
+}
+
 /// How busboy classifies one part.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PartKind {
@@ -331,8 +354,14 @@ pub fn classify_part(disposition: Option<&[u8]>, content_type: Option<&[u8]>) ->
     let filename = disp
         .param("filename*")
         .filter(|f| !f.is_empty())
-        .or_else(|| disp.param("filename").filter(|f| !f.is_empty()))
-        .map(basename);
+        .map(str::to_string)
+        .or_else(|| {
+            let raw = disp.param("filename").filter(|f| !f.is_empty())?;
+            Some(encoded_word(raw).unwrap_or_else(|| raw.to_string()))
+        })
+        // Not upstream: PostgreSQL stores no NUL, so a name with one
+        // (`filename*=utf-8''a%00.png`) failed the whole upload with a 500.
+        .map(|f| basename(&f.replace('\0', "")));
     let mut part_type = "text/plain".to_string();
     let mut charset = "utf8".to_string();
     if let Some(ct) = content_type
@@ -399,6 +428,77 @@ mod tests {
         ));
         assert_eq!(classify_part(None, None), PartKind::Skip);
         assert_eq!(classify_part(Some(b"attachment; name=x"), None), PartKind::Skip);
+    }
+
+    fn file_name(disposition: &str) -> Option<String> {
+        match classify_part(Some(disposition.as_bytes()), Some(b"image/png")) {
+            PartKind::File { filename, .. } => filename,
+            other => panic!("not a file: {other:?}"),
+        }
+    }
+
+    /// .NET's HttpClient (the newer builds of ShareX) and what is not that form.
+    #[test]
+    fn encoded_word_file_names() {
+        use base64::Engine;
+        let encode = |name: &str| base64::engine::general_purpose::STANDARD.encode(name);
+        let net = |name: &str| format!("form-data; name=\"upload\"; filename=\"=?utf-8?B?{}?=\"", encode(name));
+        for name in ["zażółć gęślą jaźń.png", "スクリーンショット 2026.png", "naïve ?? >>.txt", "🦀.png"]
+        {
+            assert_eq!(file_name(&net(name)).as_deref(), Some(name));
+        }
+        // Base64 holds a `/`: `basename` ran before the decoding upstream.
+        let slashed = "ÿÿÿ?.png";
+        assert!(encode(slashed).contains('/'), "{}", encode(slashed));
+        assert_eq!(file_name(&net(slashed)).as_deref(), Some(slashed));
+        // The decoded name goes through the same rules as any other.
+        assert_eq!(file_name(&net("..\\..\\zło/ż.png")).as_deref(), Some("ż.png"));
+        assert_eq!(file_name(&net("ż\0\r\n\u{7}.png")).as_deref(), Some("ż.png"));
+        assert_eq!(file_name(&net("ż/..")).as_deref(), Some(""));
+        // Taken literally: another charset, quoted-printable, not base64, not
+        // UTF-8, or only a part of the value.
+        for raw in [
+            "=?iso-8859-1?B?YWJj?=",
+            "=?utf-8?Q?abc?=",
+            "=?utf-8?B?***?=",
+            "=?utf-8?B?//8=?=",
+            "=?utf-8?B?YWJj?= x.png",
+            "x =?utf-8?B?YWJj?=",
+            "=?utf-8?B?=",
+            "=??=",
+        ] {
+            assert_eq!(encoded_word(raw), None, "{raw}");
+        }
+        assert_eq!(encoded_word("=?UTF-8?b?YWJj?=").as_deref(), Some("abc"));
+        // `filename*` wins, as before.
+        assert_eq!(
+            file_name("form-data; name=f; filename=\"=?utf-8?B?YWJj?=\"; filename*=utf-8''d%C5%BC.png").as_deref(),
+            Some("dż.png")
+        );
+    }
+
+    #[test]
+    fn a_nul_is_dropped_from_a_file_name() {
+        assert_eq!(file_name("form-data; name=f; filename*=utf-8''a%00b.png").as_deref(), Some("ab.png"));
+    }
+
+    /// The forms ShareX writes: raw UTF-8 and no escaping (HttpWebRequest),
+    /// quotes and backslashes escaped (HttpClient).
+    #[test]
+    fn sharex_file_names() {
+        assert_eq!(
+            file_name("form-data; name=\"upload\"; filename=\"zrzut – ąę (1) 100%; a=b.png\"").as_deref(),
+            Some("zrzut – ąę (1) 100%; a=b.png")
+        );
+        assert_eq!(
+            file_name(r#"form-data; name="upload"; filename="say \"hi\" back\\slash.png""#).as_deref(),
+            Some("slash.png")
+        );
+        assert_eq!(
+            file_name(r#"form-data; name="upload"; filename="say \"hi\".png""#).as_deref(),
+            Some(r#"say "hi".png"#)
+        );
+        assert_eq!(file_name("form-data; name=upload; filename=plain.png").as_deref(), Some("plain.png"));
     }
 
     #[test]

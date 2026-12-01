@@ -144,12 +144,17 @@ so ShareX from another computer will not connect until the server is
 made available on the network (that requires a reverse proxy with HTTPS and is not done).
 The configuration, when it is needed:
 
-1. Panel → **Integracje** (Integrations) (`/dashboard/tokens`) → create a token.
-2. „Pobierz konfigurację ShareX” ("Download ShareX config") (or „Konfiguracja ShareX (.sxcu)” ("ShareX config (.sxcu)") in the window
-   of a new token) saves a ready `.sxcu` file; open it by double-clicking in ShareX.
-   Manually: upload with `POST <address>/upload`, the file field `upload`, the header
-   `x-api-key: <token>`; the file address in the response is `{json:url}`, the deletion
-   address `{json:deletionUrl}`.
+1. Panel → **Integracje** (Integrations) (`/dashboard/tokens`), section ShareX.
+   „Pobierz konfigurację ShareX” ("Download ShareX config") saves a ready `.sxcu` file;
+   „Więcej opcji i krótkie linki” ("More options and short links") makes one for chosen kinds
+   of files, a folder and the link to copy, and a second one for ShareX's URL shortener. Each
+   file holds a token of its own (scope `upload` or `links`).
+2. Double-click the file and answer **Yes** when ShareX asks whether to use it.
+
+By hand: upload with `POST <address>/upload`, the file field `upload`, the header
+`x-api-key: <token>`; the file address in the response is `{json:url}`, the deletion
+address `{json:deletionUrl}`, an error `{json:message}`. Everything else (folders, codes,
+short links, ShareX versions, errors, limits, security) is in [`docs/SHAREX.md`](docs/SHAREX.md).
 
 On this Mac you can check the same contract with the command:
 
@@ -192,7 +197,7 @@ credentials, 403 for an account that may not do it):
 
 | Route | Who | What |
 |---|---|---|
-| `GET /api/downloads` | signed in (session cookie, or the API token the desktop app uses, any scope) | `{"platforms":[{"platform":"macos","builds":[...]},{"platform":"windows","builds":[...]}],"keep":5,"admin":false,"publishToken":null}`, builds newest first; `publishToken` (is the token set) only for administrators |
+| `GET /api/downloads` | signed in (session cookie, or the API token the desktop app uses, any scope but `links`) | `{"platforms":[{"platform":"macos","builds":[...]},{"platform":"windows","builds":[...]}],"keep":5,"admin":false,"publishToken":null}`, builds newest first; `publishToken` (is the token set) only for administrators |
 | `GET /downloads/{id}/{filename}` | signed in | the file: attachment, `Content-Length`, `ETag` = the quoted SHA-256, `Range` |
 | `POST /api/downloads/upload` | publish token or administrator | JSON `{"platform","arch","version","build","built","size","sha256","filename","note"}` -> `{"upload":"<id>","chunkSize":52428800}` |
 | `PUT /api/downloads/upload/{upload}/{n}` | publish token or administrator | the raw bytes of chunk `n` (0, 1, 2, ...), each at most `chunkSize` |
