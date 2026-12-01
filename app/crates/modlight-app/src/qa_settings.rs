@@ -44,6 +44,27 @@ pub const PAGES: &[(&str, &str)] = &[
     ("settings-print", "application.print"),
     ("settings-proxy", "application.proxy"),
     ("settings-advanced", "application.advanced"),
+    (
+        "settings-custom-uploaders-off",
+        "application.custom-uploaders",
+    ),
+    ("settings-custom-uploaders", "application.custom-uploaders"),
+    (
+        "settings-custom-uploaders-import",
+        "application.custom-uploaders",
+    ),
+    (
+        "settings-custom-uploaders-editor",
+        "application.custom-uploaders",
+    ),
+    (
+        "settings-custom-uploaders-failed",
+        "application.custom-uploaders",
+    ),
+    (
+        "settings-custom-uploaders-long",
+        "application.custom-uploaders",
+    ),
 ];
 
 /// The screens this module draws.
@@ -76,6 +97,12 @@ pub const SCREENS: &[&str] = &[
     "settings-print",
     "settings-proxy",
     "settings-advanced",
+    "settings-custom-uploaders-off",
+    "settings-custom-uploaders",
+    "settings-custom-uploaders-import",
+    "settings-custom-uploaders-editor",
+    "settings-custom-uploaders-failed",
+    "settings-custom-uploaders-long",
     "settings-hotkeys",
     "settings-hotkeys-capturing",
     "settings-hotkeys-reset",
@@ -150,6 +177,7 @@ pub fn prepare(screen: &str, state: &mut AppState) -> Option<Vec2> {
             );
         }
         let mut window = crate::settings::SettingsWindow::new(section, &state.options.skin);
+        crate::custom_uploaders_page::qa_prepare(screen, state, &mut window.custom);
         window.task_pages.selected_action = (screen == "settings-actions").then_some(0);
         window.task_pages.editor = match screen {
             "settings-action-editor" => {
@@ -187,6 +215,13 @@ pub fn prepare(screen: &str, state: &mut AppState) -> Option<Vec2> {
             ));
         }
         state.windows.settings = Some(window);
+        // The editor is under the list: the window is tall enough to show it.
+        if matches!(
+            screen,
+            "settings-custom-uploaders-editor" | "settings-custom-uploaders-failed"
+        ) {
+            return Some(vec2(crate::settings::WIDTH, 1800.0));
+        }
         return Some(vec2(crate::settings::WIDTH, crate::settings::HEIGHT));
     }
     if screen.starts_with("settings-hotkeys") {

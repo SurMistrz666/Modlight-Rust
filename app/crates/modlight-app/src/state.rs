@@ -120,6 +120,8 @@ pub struct AppState {
     pub scroll_to_top: bool,
     /// Files dragged in from Finder are over the window.
     pub drop_hover: bool,
+    /// What hovers is for the custom uploaders page, not for an upload.
+    pub drop_import: bool,
     /// The details drawer was the last thing clicked: arrows and Escape go to it.
     pub drawer_has_keys: bool,
     /// How the app was started (set by the window).
@@ -235,6 +237,7 @@ impl AppState {
             visible_range: None,
             scroll_to_top: false,
             drop_hover: false,
+            drop_import: false,
             drawer_has_keys: false,
             mode: crate::app::Mode::Normal,
             uploads,

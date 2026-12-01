@@ -1101,33 +1101,44 @@ pub fn combo_rounded<T: Clone + PartialEq>(
         .gap(2.0)
         .show(|ui| {
             ui.set_min_width(width - 12.0);
-            for (value, label) in options {
-                let selected = value == current;
-                let (r, row) = ui.allocate_exact_size(vec2(width - 12.0, 30.0), Sense::click());
-                if selected || row.hovered() {
-                    ui.painter()
-                        .rect_filled(r, 4.0, colors.control_background_hover());
-                }
-                let g = layout(
-                    ui,
-                    trimmed(
-                        label,
-                        13.0,
-                        Weight::Normal,
+            // A list longer than the window scrolls.
+            let rows = |ui: &mut Ui, picked: &mut Option<T>| {
+                for (value, label) in options {
+                    let selected = value == current;
+                    let (r, row) = ui.allocate_exact_size(vec2(width - 12.0, 30.0), Sense::click());
+                    if selected || row.hovered() {
+                        ui.painter()
+                            .rect_filled(r, 4.0, colors.control_background_hover());
+                    }
+                    let g = layout(
+                        ui,
+                        trimmed(
+                            label,
+                            13.0,
+                            Weight::Normal,
+                            colors.text(),
+                            r.width() - 16.0,
+                            1,
+                        ),
+                    );
+                    ui.painter().galley(
+                        pos2(r.left() + 8.0, r.center().y - g.size().y / 2.0),
+                        g,
                         colors.text(),
-                        r.width() - 16.0,
-                        1,
-                    ),
-                );
-                ui.painter().galley(
-                    pos2(r.left() + 8.0, r.center().y - g.size().y / 2.0),
-                    g,
-                    colors.text(),
-                );
-                if row.clicked() {
-                    picked = Some(value.clone());
-                    ui.close();
+                    );
+                    if row.clicked() {
+                        *picked = Some(value.clone());
+                        ui.close();
+                    }
                 }
+            };
+            let screen = ui.ctx().content_rect().height();
+            if options.len() as f32 * 34.0 > screen - 24.0 {
+                egui::ScrollArea::vertical()
+                    .max_height((screen * 0.6).max(120.0))
+                    .show(ui, |ui| rows(ui, &mut picked));
+            } else {
+                rows(ui, &mut picked);
             }
         });
     picked

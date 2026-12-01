@@ -10,7 +10,7 @@ use egui::{Id, Rect, Sense, Stroke, Ui, pos2, vec2};
 use modlight_api::AccountInfo;
 use modlight_core::format::cloud_size;
 use modlight_core::icons;
-use modlight_core::l10n::{Arg, Key, avalonia, format, s, t};
+use modlight_core::l10n::{Arg, Key, avalonia, format, port, s, t};
 use modlight_core::theme::{SKINS, resolve_skin};
 
 use crate::commands::Command;
@@ -212,6 +212,13 @@ pub static GROUPS: [Group; 11] = [
                 icons::UPLOAD,
                 s::SettingsWindow_HintUploadLimits,
                 "upload uploader retry buffer metadata exif gps location privacy metadane prywatność"
+            ),
+            section!(
+                "application.custom-uploaders",
+                port::CustomUploaders,
+                icons::PLUG,
+                port::CustomUploaderPageHint,
+                "custom uploader uploaders sharex sxcu import host server service destination imgur własny serwer serwis niestandardowy"
             ),
             section!(
                 "application.history",
@@ -562,7 +569,6 @@ pub struct StripSwitch {
 /// How a failed call reads on the upload page.
 pub fn strip_error_text(error: &modlight_api::ApiError) -> String {
     use modlight_api::ApiError;
-    use modlight_core::l10n::port;
     let detail = match error {
         ApiError::NotSupported => return t(port::StripMetadataNotSupported).to_string(),
         ApiError::Unauthorized => t(s::ModlightSignIn_TokenRejected).to_string(),
@@ -622,6 +628,8 @@ pub struct SettingsWindow {
     pub embedded: bool,
     /// Not upstream: the account's metadata switch (the upload page).
     pub strip: StripSwitch,
+    /// Not upstream: the custom uploaders page.
+    pub custom: crate::custom_uploaders_page::CustomUploadersPage,
 }
 
 impl SettingsWindow {
@@ -644,6 +652,7 @@ impl SettingsWindow {
             title: t(s::SettingsWindow_WindowTitle).to_string(),
             embedded: false,
             strip: StripSwitch::default(),
+            custom: Default::default(),
         };
         window.reveal(section);
         window
@@ -843,6 +852,7 @@ impl AppState {
     /// The window closed: settings are saved and a changed skin goes to the server once
     /// (`ApplicationSettingsViewModel.Dispose`).
     pub fn close_settings(&mut self) {
+        self.commit_custom_draft();
         let Some(window) = self.windows.settings.take() else {
             return;
         };
@@ -1391,6 +1401,9 @@ fn page(
         | "application.print"
         | "application.proxy"
         | "application.advanced" => app_page(ui, state, colors, section, asks),
+        crate::custom_uploaders_page::SECTION => {
+            crate::custom_uploaders_page::page(ui, state, colors)
+        }
         "application.components" => crate::components_window::settings_page(ui, state, colors),
         "hotkeys.list" => {
             let area = state

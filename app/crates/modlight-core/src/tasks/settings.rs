@@ -654,6 +654,14 @@ pub struct TaskSettings {
     /// never read from or written to the file.
     #[serde(skip)]
     pub modlight_folder_id: Option<String>,
+    /// THIS upload is for Modlight whatever the custom uploaders say: it was started on My
+    /// space or by something called "Send to Modlight". Memory only.
+    #[serde(skip)]
+    pub modlight_only: bool,
+    /// Nobody started THIS task by hand (auto capture, a watched folder), so nobody is
+    /// there to answer a custom uploader's question. Memory only.
+    #[serde(skip)]
+    pub unattended: bool,
     /// What the Shorten URL dialog asked for. Memory only: it can carry a password.
     #[serde(skip)]
     pub modlight_short_link: Option<modlight_api::ShortLinkOptions>,
@@ -704,6 +712,8 @@ impl Default for TaskSettings {
             watch_folder_enabled: false,
             watch_folder_list: Vec::new(),
             modlight_folder_id: None,
+            modlight_only: false,
+            unattended: false,
             modlight_short_link: None,
             hotkey: None,
         }
@@ -717,6 +727,16 @@ impl TaskSettings {
             .get("DefaultTaskSettings")
             .and_then(|value| serde_json::from_value(value.clone()).ok())
             .unwrap_or_default()
+    }
+
+    /// Whether these settings are for Modlight only: told so, aimed at one folder, or upload
+    /// settings of their own (a hotkey's, a watched folder's) name a folder.
+    pub fn targets_modlight_only(&self) -> bool {
+        let names_one = |folder: &Option<String>| folder.as_deref().is_some_and(|f| !f.is_empty());
+        self.modlight_only
+            || names_one(&self.modlight_folder_id)
+            || (!self.use_default_upload_settings
+                && names_one(&self.upload_settings.modlight_folder_id))
     }
 
     /// `GetFileDestinationByDataType`.

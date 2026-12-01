@@ -159,6 +159,7 @@ fn through_the_task_flow(
         personal_folder: profile.to_path_buf(),
         auto_increment: Arc::new(AtomicI64::new(0)),
         strip_png_color_space: Arc::new(AtomicBool::new(false)),
+        custom_uploaders: Default::default(),
     };
     let mut tasks = TaskManager::new(None);
     let settings = TaskSettings::default();

@@ -227,6 +227,18 @@ pub fn radio_row(
     label: &str,
     enabled: bool,
 ) -> Response {
+    radio_row_within(ui, colors, checked, label, enabled, 600.0)
+}
+
+/// [`radio_row`] whose label ends within `label_w`.
+pub fn radio_row_within(
+    ui: &mut Ui,
+    colors: &Colors,
+    checked: bool,
+    label: &str,
+    enabled: bool,
+    label_w: f32,
+) -> Response {
     let galley = layout(
         ui,
         trimmed(
@@ -238,7 +250,7 @@ pub fn radio_row(
             } else {
                 colors.text_secondary()
             },
-            600.0,
+            label_w,
             1,
         ),
     );

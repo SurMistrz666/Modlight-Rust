@@ -4,8 +4,9 @@
 
 use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
 use modlight_api::ShortLinkOptions;
+use modlight_core::custom_uploader::CustomTarget;
 use modlight_core::icons;
-use modlight_core::l10n::{s, t};
+use modlight_core::l10n::{Arg, format, port, s, t};
 
 use super::background;
 use super::chrome::{header_band, input_card};
@@ -28,6 +29,11 @@ pub struct ShortenUrl {
     pub expiry: Option<i64>,
     pub password: String,
     pub use_tag: bool,
+    /// Short links come from this custom uploader (not upstream): the options are
+    /// Modlight's, so they are not shown.
+    pub custom: Option<CustomTarget>,
+    /// The person wants the custom uploaders page.
+    pub open_settings: bool,
     select_initial: bool,
     focused: bool,
     pub content_height: f32,
@@ -48,6 +54,8 @@ impl ShortenUrl {
             expiry: None,
             password: String::new(),
             use_tag: true,
+            custom: None,
+            open_settings: false,
             select_initial: initial.is_some_and(|i| !i.is_empty()),
             focused: false,
             content_height: 560.0,
@@ -66,83 +74,18 @@ impl ShortenUrl {
         .to_string()
     }
 
-    /// `Some(Some(request))` on Shorten, `Some(None)` on Cancel.
-    pub fn ui(&mut self, ui: &mut Ui, colors: &Colors) -> Option<Option<ShortenRequest>> {
-        background(ui, colors);
-        let full = ui.max_rect();
-        let band = header_band(
-            ui,
-            colors,
-            full.min,
-            full.width(),
-            icons::LINK_2,
-            t(s::ShortenURLWindow_Heading),
-            19.0,
-            None,
-            6.0,
-            false,
-        );
-        let card_left = full.left() + 18.0;
-        let card_width = full.width() - 36.0;
+    /// The link's options, under the address; returns where they end.
+    fn options(
+        &mut self,
+        ui: &mut Ui,
+        colors: &Colors,
+        top: f32,
+        card_left: f32,
+        card_width: f32,
+    ) -> f32 {
         let inner_left = card_left + 12.0;
         let inner_width = card_width - 24.0;
-        let hint = |ui: &Ui, text: &str| {
-            layout(
-                ui,
-                // `TextBlock.hint` sets no weight: the global SemiBold stays.
-                wrapped(
-                    text,
-                    12.0,
-                    Weight::SemiBold,
-                    colors.text_secondary(),
-                    inner_width,
-                ),
-            )
-        };
-
-        // The address.
-        let url_hint = hint(ui, t(s::ShortenURLWindow_URLHint));
-        let card = Rect::from_min_size(
-            pos2(card_left, band.bottom() + 14.0),
-            vec2(
-                card_width,
-                12.0 + 18.0 + 6.0 + 32.0 + 6.0 + url_hint.size().y + 12.0,
-            ),
-        );
-        input_card(ui, colors, card);
-        let mut y = card.top() + 12.0;
-        label(
-            ui,
-            colors,
-            pos2(inner_left, y),
-            inner_width,
-            t(s::ShortenURLWindow_URL),
-            true,
-        );
-        y += 18.0 + 6.0;
-        let url_id = egui::Id::new("shorten-url-field");
-        let response = field(
-            ui,
-            colors,
-            Rect::from_min_size(pos2(inner_left, y), vec2(inner_width, 32.0)),
-            &mut self.url,
-            "https://example.com/long-url",
-            url_id,
-            false,
-        );
-        if !self.focused {
-            response.request_focus();
-            if self.select_initial {
-                select_all(ui, url_id, &self.url);
-            }
-            self.focused = true;
-        }
-        y += 32.0 + 6.0;
-        let hint_h = url_hint.size().y;
-        ui.painter()
-            .galley(pos2(inner_left, y), url_hint, colors.text_secondary());
-        let _ = hint_h;
-
+        let hint = |ui: &Ui, text: &str| option_hint(ui, colors, text, inner_width);
         // The options.
         let code_hint = hint(ui, t(s::ShortenURLWindow_CustomCodeHint));
         let password_hint = hint(ui, t(s::ShortenURLWindow_PasswordHint));
@@ -159,7 +102,7 @@ impl ShortenUrl {
             + (32.0 + 4.0 + tag_hint.size().y)
             + 12.0;
         let options = Rect::from_min_size(
-            pos2(card_left, card.bottom() + 10.0),
+            pos2(card_left, top + 10.0),
             vec2(card_width, options_height),
         );
         input_card(ui, colors, options);
@@ -270,15 +213,122 @@ impl ShortenUrl {
         y += 32.0 + 4.0;
         ui.painter()
             .galley(pos2(inner_left, y), tag_hint, colors.text_secondary());
+        options.bottom()
+    }
+
+    /// `Some(Some(request))` on Shorten, `Some(None)` on Cancel.
+    pub fn ui(&mut self, ui: &mut Ui, colors: &Colors) -> Option<Option<ShortenRequest>> {
+        background(ui, colors);
+        let full = ui.max_rect();
+        let band = header_band(
+            ui,
+            colors,
+            full.min,
+            full.width(),
+            icons::LINK_2,
+            t(s::ShortenURLWindow_Heading),
+            19.0,
+            None,
+            6.0,
+            false,
+        );
+        let card_left = full.left() + 18.0;
+        let card_width = full.width() - 36.0;
+        let inner_left = card_left + 12.0;
+        let inner_width = card_width - 24.0;
+        let hint = |ui: &Ui, text: &str| option_hint(ui, colors, text, inner_width);
+
+        // The address.
+        // Modlight completes an address; a custom uploader gets it as it is.
+        let url_hint = self
+            .custom
+            .is_none()
+            .then(|| hint(ui, t(s::ShortenURLWindow_URLHint)));
+        let url_hint_h = url_hint.as_ref().map_or(0.0, |g| 6.0 + g.size().y);
+        let card = Rect::from_min_size(
+            pos2(card_left, band.bottom() + 14.0),
+            vec2(card_width, 12.0 + 18.0 + 6.0 + 32.0 + url_hint_h + 12.0),
+        );
+        input_card(ui, colors, card);
+        let mut y = card.top() + 12.0;
+        label(
+            ui,
+            colors,
+            pos2(inner_left, y),
+            inner_width,
+            t(s::ShortenURLWindow_URL),
+            true,
+        );
+        y += 18.0 + 6.0;
+        let url_id = egui::Id::new("shorten-url-field");
+        let response = field(
+            ui,
+            colors,
+            Rect::from_min_size(pos2(inner_left, y), vec2(inner_width, 32.0)),
+            &mut self.url,
+            "https://example.com/long-url",
+            url_id,
+            false,
+        );
+        if !self.focused {
+            response.request_focus();
+            if self.select_initial {
+                select_all(ui, url_id, &self.url);
+            }
+            self.focused = true;
+        }
+        y += 32.0 + 6.0;
+        if let Some(url_hint) = url_hint {
+            ui.painter()
+                .galley(pos2(inner_left, y), url_hint, colors.text_secondary());
+        }
+
+        let options_bottom = match self.custom.clone() {
+            Some(CustomTarget::NotSet(kind)) => {
+                let said = layout(
+                    ui,
+                    wrapped(
+                        kind.not_set_text(),
+                        12.0,
+                        Weight::SemiBold,
+                        super::ERROR_COLOR,
+                        inner_width,
+                    ),
+                );
+                let top = card.bottom() + 10.0;
+                let height = said.size().y;
+                ui.painter()
+                    .galley(pos2(inner_left, top), said, super::ERROR_COLOR);
+                top + height
+            }
+            Some(target) => {
+                let goes = option_hint(
+                    ui,
+                    colors,
+                    &format(
+                        t(port::CustomUploaderPageShortens),
+                        &[Arg::from(target.name())],
+                    ),
+                    inner_width,
+                );
+                let top = card.bottom() + 10.0;
+                let height = goes.size().y;
+                ui.painter()
+                    .galley(pos2(inner_left, top), goes, colors.text_secondary());
+                top + height
+            }
+            None => self.options(ui, colors, card.bottom(), card_left, card_width),
+        };
 
         // Cancel, then Shorten (enabled once there is an address).
-        let top = options.bottom() + 14.0;
+        let top = options_bottom + 14.0;
         let (cancel, shorten) = (
             t(s::ShortenURLWindow_Cancel),
             t(s::ShortenURLWindow_Shorten),
         );
         let (plain, primary) = compact_looks(colors);
-        let can_submit = !self.url.trim().is_empty();
+        let not_set = matches!(self.custom, Some(CustomTarget::NotSet(_)));
+        let can_submit = !self.url.trim().is_empty() && !not_set;
         let shorten_w = button_width(ui, &primary, Content::label(shorten));
         let cancel_w = button_width(ui, &plain, Content::label(cancel));
         let shorten_rect = Rect::from_min_size(
@@ -289,6 +339,16 @@ impl ShortenUrl {
             pos2(shorten_rect.left() - 7.0 - cancel_w, top),
             vec2(cancel_w, 40.0),
         );
+        if not_set {
+            let open = t(port::CustomUploaderPageOpenSettings);
+            let open_w = button_width(ui, &plain, Content::label(open));
+            let open_rect = Rect::from_min_size(
+                pos2(cancel_rect.left() - 7.0 - open_w, top),
+                vec2(open_w, 40.0),
+            );
+            self.open_settings =
+                button_at(ui, colors, &plain, Content::label(open), true, open_rect).clicked();
+        }
         let mut outcome = None;
         if button_at(
             ui,
@@ -333,6 +393,14 @@ impl ShortenUrl {
         self.content_height = bottom - full.top();
         outcome
     }
+}
+
+/// `TextBlock.hint`: it sets no weight, the global SemiBold stays.
+fn option_hint(ui: &Ui, colors: &Colors, text: &str, width: f32) -> std::sync::Arc<egui::Galley> {
+    layout(
+        ui,
+        wrapped(text, 12.0, Weight::SemiBold, colors.text_secondary(), width),
+    )
 }
 
 /// A caption: `TextBlock.field` and the unclassed ones alike are SemiBold (the global

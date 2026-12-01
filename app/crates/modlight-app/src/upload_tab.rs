@@ -51,6 +51,8 @@ pub struct HistoryRow {
     pub canceled: bool,
     pub reason: String,
     pub retry_path: Option<PathBuf>,
+    /// Whether it went to Modlight (a retry goes there again).
+    pub to_modlight: bool,
     /// Until when the copy button shows a tick (UI seconds).
     pub copied_until: f64,
 }
@@ -215,6 +217,9 @@ impl UploadTab {
                 String::new()
             },
             retry_path: file_for(info.file_path()),
+            // One that never started was not decided yet: its retry follows the settings.
+            to_modlight: info.settings.targets_modlight_only()
+                || (info.task_start_time.is_some() && info.custom_uploader().is_none()),
             destination: info.uploader_host().unwrap_or_default(),
             copied_until: 0.0,
         }
@@ -246,6 +251,7 @@ impl UploadTab {
             } else {
                 file_for(&outcome.item.source_path)
             },
+            to_modlight: true,
             destination: "Modlight".into(),
             copied_until: 0.0,
         }
@@ -274,6 +280,7 @@ impl UploadTab {
             canceled: false,
             reason: String::new(),
             retry_path: file_for(&item.file_path),
+            to_modlight: item.host == "Modlight",
             destination: item.host.clone(),
             copied_until: 0.0,
         }
@@ -611,7 +618,8 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, rect: Rect) {
         .iter()
         .map(|item| queue_row(item, now, binary))
         .collect();
-    let signed_out = !state.account.is_signed_in();
+    let signed_out = !state.account.is_signed_in() && !state.custom_takes_uploads();
+    let where_to = state.where_uploads_go();
     let tab = &state.upload_tab;
     let show_empty = transfers.is_empty()
         && queue.is_empty()
@@ -642,6 +650,16 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, rect: Rect) {
                         }
                         first = false;
                     };
+                    if !where_to.is_empty() {
+                        gap(ui);
+                        if crate::custom_uploaders_page::where_to_lines(
+                            ui, &colors, &where_to, width,
+                        ) {
+                            state.pending.push(Command::ShowSettings(Some(
+                                crate::custom_uploaders_page::SECTION,
+                            )));
+                        }
+                    }
                     if !transfers.is_empty() {
                         gap(ui);
                         section_label(ui, &colors, t(s::Upload_ActiveTitle), width);
@@ -719,6 +737,7 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, rect: Rect) {
                                     HistoryAction::Open => Command::OpenUrl(row.link.clone()),
                                     HistoryAction::Retry => Command::RetryUpload(
                                         row.retry_path.clone().unwrap_or_default(),
+                                        row.to_modlight,
                                     ),
                                 });
                             }

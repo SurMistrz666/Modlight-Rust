@@ -64,6 +64,10 @@ pub fn keep_locally(info: &mut TaskInfo) {
 }
 
 fn uses_uploader(info: &TaskInfo) -> bool {
+    // A custom uploader needs no account, and the offline queue knows only Modlight.
+    if info.custom_uploader().is_some() {
+        return false;
+    }
     let settings = &info.settings;
     match info.upload_destination() {
         DataType::Image => settings.image_destination == ImageDestination::Modlight,
@@ -80,6 +84,7 @@ fn uses_uploader(info: &TaskInfo) -> bool {
 fn uses_shortener(info: &TaskInfo) -> bool {
     if info.job == TaskJob::ShareUrl
         || info.settings.url_shortener_destination != UrlShortenerType::Modlight
+        || info.custom_shortener().is_some()
     {
         return false;
     }

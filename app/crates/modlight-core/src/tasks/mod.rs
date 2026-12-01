@@ -7,6 +7,7 @@
 
 pub mod actions;
 pub mod context;
+pub mod custom;
 pub mod gate;
 pub mod host;
 pub mod image;
@@ -21,7 +22,9 @@ pub mod uploader;
 pub mod worker;
 
 pub use context::TaskContext;
-pub use host::{TaskAnswer, TaskChannel, TaskEffect, TaskEvent, TaskMessage, TaskQuestion};
+pub use host::{
+    PrivateText, TaskAnswer, TaskChannel, TaskEffect, TaskEvent, TaskMessage, TaskQuestion,
+};
 pub use info::{DataType, TaskInfo, TaskJob, TaskStatus, UploadResult, UploaderErrors};
 pub use manager::TaskManager;
 pub use settings::{AppUploadSettings, TaskSettings};

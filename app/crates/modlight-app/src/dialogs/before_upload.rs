@@ -7,8 +7,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use modlight_core::custom_uploader::{CustomTarget, UploaderKind};
 use modlight_core::icons;
-use modlight_core::l10n::{Arg, format, s, t};
+use modlight_core::l10n::{Arg, format, port, s, t};
 use modlight_core::tasks::info::{DataType, TaskInfo};
 use modlight_core::tasks::settings::{
     FileDestination, ImageDestination, TaskSettings, TextDestination,
@@ -41,7 +42,8 @@ enum Destination {
 pub struct BeforeUpload {
     pub task: u64,
     pub info: TaskInfo,
-    options: Vec<(Destination, String)>,
+    /// Each with the reason it cannot work (a custom uploader nobody chose).
+    options: Vec<(Destination, String, Option<&'static str>)>,
     selected: Option<usize>,
     pub image: Option<Arc<image::RgbaImage>>,
     texture: Option<egui::TextureHandle>,
@@ -53,6 +55,8 @@ pub enum BeforeUploadOutcome {
     Upload(Box<TaskSettings>),
     Cancel,
     CopyImage,
+    /// The custom uploaders page: nothing is chosen there for this kind.
+    OpenSettings,
 }
 
 impl BeforeUpload {
@@ -61,44 +65,58 @@ impl BeforeUpload {
         let mut options = Vec::new();
         let mut selected = None;
         // Only destinations whose account is configured are offered
-        // (`UploadersConfigValidator`): Modlight, when signed in.
-        if signed_in {
-            let mut add = |destination: Destination, is_selected: bool| {
-                if is_selected && selected.is_none() {
-                    selected = Some(options.len());
-                }
-                options.push((destination, "Modlight".to_string()));
-            };
-            match info.data_type {
-                DataType::Image => {
-                    add(
-                        Destination::Image(ImageDestination::Modlight),
-                        settings.image_destination == ImageDestination::Modlight,
-                    );
-                    add(
-                        Destination::ImageFile(FileDestination::Modlight),
-                        settings.image_destination == ImageDestination::FileUploader
-                            && settings.image_file_destination == FileDestination::Modlight,
-                    );
-                }
-                DataType::Text => {
-                    add(
-                        Destination::Text(TextDestination::Modlight),
-                        settings.text_destination == TextDestination::Modlight,
-                    );
-                    add(
-                        Destination::TextFile(FileDestination::Modlight),
-                        settings.text_destination == TextDestination::FileUploader
-                            && settings.text_file_destination == FileDestination::Modlight,
-                    );
-                }
-                DataType::File => add(
-                    Destination::File(FileDestination::Modlight),
-                    settings.file_destination == FileDestination::Modlight,
+        // (`UploadersConfigValidator`): Modlight, when signed in; a custom uploader where
+        // the kind goes to one (not upstream), which needs no account.
+        let custom = info.custom_uploaders.as_deref();
+        let mut add = |destination: Destination, kind: UploaderKind, is_selected: bool| {
+            let (label, problem) = match custom.and_then(|c| c.target(kind)) {
+                Some(CustomTarget::NotSet(kind)) => (
+                    t(port::CustomUploaderPageNotSetLabel).to_string(),
+                    Some(kind.not_set_text()),
                 ),
-                DataType::Url => add(Destination::Shortener, true),
-                DataType::Default => {}
+                Some(target) => (target.name(), None),
+                None if signed_in => ("Modlight".to_string(), None),
+                None => return,
+            };
+            if is_selected && selected.is_none() {
+                selected = Some(options.len());
             }
+            options.push((destination, label, problem));
+        };
+        match info.data_type {
+            DataType::Image => {
+                add(
+                    Destination::Image(ImageDestination::Modlight),
+                    UploaderKind::Image,
+                    settings.image_destination == ImageDestination::Modlight,
+                );
+                add(
+                    Destination::ImageFile(FileDestination::Modlight),
+                    UploaderKind::File,
+                    settings.image_destination == ImageDestination::FileUploader
+                        && settings.image_file_destination == FileDestination::Modlight,
+                );
+            }
+            DataType::Text => {
+                add(
+                    Destination::Text(TextDestination::Modlight),
+                    UploaderKind::Text,
+                    settings.text_destination == TextDestination::Modlight,
+                );
+                add(
+                    Destination::TextFile(FileDestination::Modlight),
+                    UploaderKind::File,
+                    settings.text_destination == TextDestination::FileUploader
+                        && settings.text_file_destination == FileDestination::Modlight,
+                );
+            }
+            DataType::File => add(
+                Destination::File(FileDestination::Modlight),
+                UploaderKind::File,
+                settings.file_destination == FileDestination::Modlight,
+            ),
+            DataType::Url => add(Destination::Shortener, UploaderKind::UrlShortener, true),
+            DataType::Default => {}
         }
         let mut image = info.metadata.image.clone();
         if image.is_none() {
@@ -122,9 +140,23 @@ impl BeforeUpload {
         }
     }
 
+    #[cfg(test)]
+    pub fn destination_names(&self) -> Vec<String> {
+        self.options
+            .iter()
+            .map(|(_, name, _)| name.clone())
+            .collect()
+    }
+
+    /// Why the chosen destination cannot take it.
+    fn problem(&self) -> Option<&'static str> {
+        self.options.get(self.selected?)?.2
+    }
+
     fn prompt(&self) -> String {
         match self.selected.and_then(|i| self.options.get(i)) {
-            Some((_, label)) => format(
+            Some((_, _, Some(problem))) => (*problem).to_string(),
+            Some((_, label, None)) => format(
                 t(s::BeforeUploadWindow_UploadPrompt),
                 &[Arg::from(&self.info.file_name), Arg::from(label)],
             ),
@@ -413,20 +445,44 @@ impl BeforeUpload {
         {
             outcome = Some(BeforeUploadOutcome::Cancel);
         }
-        if button_at(
-            ui,
-            colors,
-            &primary,
-            Content::label(upload),
-            true,
-            upload_rect,
-        )
-        .clicked()
-            || ui.input(|i| i.key_pressed(egui::Key::Enter))
+        let problem = self.problem().is_some();
+        if problem {
+            let open = t(port::CustomUploaderPageOpenSettings);
+            let open_w = button_width(ui, &plain, Content::label(open));
+            let open_rect = Rect::from_min_size(
+                pos2(cancel_rect.left() - 7.0 - open_w, buttons_top),
+                vec2(open_w, 40.0),
+            );
+            if button_at(ui, colors, &plain, Content::label(open), true, open_rect).clicked() {
+                outcome = Some(BeforeUploadOutcome::OpenSettings);
+            }
+        }
+        if !problem
+            && (button_at(
+                ui,
+                colors,
+                &primary,
+                Content::label(upload),
+                true,
+                upload_rect,
+            )
+            .clicked()
+                || ui.input(|i| i.key_pressed(egui::Key::Enter)))
         {
             outcome = Some(BeforeUploadOutcome::Upload(Box::new(
                 self.info.settings.clone(),
             )));
+        }
+        if problem {
+            // Nothing to press: it could only fail.
+            let _ = button_at(
+                ui,
+                colors,
+                &primary,
+                Content::label(upload),
+                false,
+                upload_rect,
+            );
         }
         outcome
     }

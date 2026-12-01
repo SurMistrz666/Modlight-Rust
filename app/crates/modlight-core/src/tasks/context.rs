@@ -8,6 +8,7 @@ use std::sync::{Arc, RwLock};
 
 use modlight_api::{Api, Credential, TusClient};
 
+use crate::custom_uploader::CustomUploaders;
 use crate::tasks::host::{MessageIcon, TaskChannel, TaskEffect};
 use crate::tasks::info::TaskMetadata;
 use crate::tasks::naming;
@@ -35,9 +36,31 @@ pub struct TaskContext {
     pub auto_increment: Arc<AtomicI64>,
     /// `PNGStripColorSpaceInformation`.
     pub strip_png_color_space: Arc<std::sync::atomic::AtomicBool>,
+    /// The custom uploaders as of the last save; the window refreshes them.
+    pub custom_uploaders: CustomUploaderSlot,
 }
 
+/// Where the tasks find the custom uploaders: a copy they can carry.
+pub type CustomUploaderSlot = Arc<RwLock<Arc<CustomUploaders>>>;
+
 impl TaskContext {
+    /// The custom uploaders, when anything goes to one at all.
+    pub fn custom_uploaders(&self) -> Option<Arc<CustomUploaders>> {
+        let slot = self
+            .custom_uploaders
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        slot.in_use().then(|| Arc::clone(&slot))
+    }
+
+    /// Hand the tasks a new copy of the custom uploaders.
+    pub fn set_custom_uploaders(&self, config: Arc<CustomUploaders>) {
+        *self
+            .custom_uploaders
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = config;
+    }
+
     pub fn app_settings(&self) -> AppUploadSettings {
         self.settings.read().map(|s| s.clone()).unwrap_or_default()
     }

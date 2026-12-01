@@ -2,10 +2,12 @@
 //! `UploaderErrorManager` and the enums around them.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
+use crate::custom_uploader::{CustomTarget, CustomUploaders, UploaderKind};
 use crate::history::{HistoryItem, HistoryTags};
 use crate::tasks::settings::{FileDestination, ImageDestination, TaskSettings, TextDestination};
 use crate::upload::progress::ProgressManager;
@@ -250,6 +252,9 @@ pub struct TaskInfo {
     pub modlight_folder_id: Option<String>,
     /// The folder the server says it landed in.
     pub modlight_landed_folder_id: Option<String>,
+    /// The custom uploaders as they were when the task started, when it may go to one
+    /// (decided once, as the folder is). `None`: everything goes to Modlight.
+    pub custom_uploaders: Option<Arc<CustomUploaders>>,
 }
 
 impl TaskInfo {
@@ -270,7 +275,21 @@ impl TaskInfo {
             result: UploadResult::default(),
             modlight_folder_id: None,
             modlight_landed_folder_id: None,
+            custom_uploaders: None,
         }
+    }
+
+    /// The custom uploader the image, text or file goes to; `None` is Modlight.
+    pub fn custom_uploader(&self) -> Option<CustomTarget> {
+        let kind = crate::tasks::custom::kind_of(self.upload_destination())?;
+        self.custom_uploaders.as_ref()?.target(kind)
+    }
+
+    /// The custom uploader short links come from; `None` is Modlight.
+    pub fn custom_shortener(&self) -> Option<CustomTarget> {
+        self.custom_uploaders
+            .as_ref()?
+            .target(UploaderKind::UrlShortener)
     }
 
     pub fn file_path(&self) -> &str {
@@ -324,6 +343,9 @@ impl TaskInfo {
         if !self.is_upload_job() {
             return None;
         }
+        if let Some(target) = self.custom_uploader() {
+            return Some(target.name());
+        }
         let name = match self.upload_destination() {
             DataType::Image => match self.settings.image_destination {
                 ImageDestination::Modlight => "Modlight".to_string(),
@@ -339,6 +361,8 @@ impl TaskInfo {
             DataType::Url => {
                 if self.job == TaskJob::ShareUrl {
                     sharing_service_name(self.settings.url_sharing_service_destination)
+                } else if let Some(target) = self.custom_shortener() {
+                    target.name()
                 } else {
                     "Modlight".to_string()
                 }

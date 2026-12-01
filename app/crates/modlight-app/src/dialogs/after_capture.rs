@@ -7,8 +7,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use modlight_core::custom_uploader::{CustomTarget, UploaderKind};
 use modlight_core::icons;
-use modlight_core::l10n::{helpers as h, s, t};
+use modlight_core::l10n::{helpers as h, port, s, t};
 use modlight_core::tasks::TaskContext;
 use modlight_core::tasks::info::TaskMetadata;
 use modlight_core::tasks::settings::{
@@ -161,12 +162,21 @@ impl AfterCapture {
             .collect();
         // `UploadersConfigValidator`: Modlight is the one destination; its file uploader
         // form is offered beside it, as upstream lists both.
+        // Not upstream: the name of the custom uploader where images (files) go to one.
+        let custom = ctx
+            .custom_uploaders()
+            .filter(|_| !settings.targets_modlight_only());
+        let name = |kind: UploaderKind| match custom.as_ref().and_then(|c| c.target(kind)) {
+            Some(CustomTarget::NotSet(_)) => t(port::CustomUploaderPageNotSetLabel).to_string(),
+            Some(target) => target.name(),
+            None => "Modlight".to_string(),
+        };
         let destinations = vec![
-            (ImageDestination::Modlight, None, "Modlight".to_string()),
+            (ImageDestination::Modlight, None, name(UploaderKind::Image)),
             (
                 ImageDestination::FileUploader,
                 Some(FileDestination::Modlight),
-                "Modlight".to_string(),
+                name(UploaderKind::File),
             ),
         ];
         let (file_name, image) = match file {
@@ -211,6 +221,14 @@ impl AfterCapture {
 
     pub fn title() -> &'static str {
         t(s::AfterCaptureWindow_Title)
+    }
+
+    #[cfg(test)]
+    pub fn destination_names(&self) -> Vec<String> {
+        self.destinations
+            .iter()
+            .map(|(_, _, name)| name.clone())
+            .collect()
     }
 
     fn selected_destination(&self, index: usize) -> bool {

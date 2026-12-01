@@ -334,7 +334,10 @@ impl AppState {
             ShortenURL => {
                 let opens = self.uploads.windows.shorten_url.is_none();
                 self.open_shorten_url();
-                if opens && self.uploads.windows.shorten_url.is_some() {
+                if opens && let Some(window) = self.uploads.windows.shorten_url.as_mut() {
+                    if settings.targets_modlight_only() {
+                        window.custom = Option::None;
+                    }
                     self.captures.upload_jobs.shorten = Some(settings);
                 }
             }
@@ -1223,6 +1226,7 @@ impl AppState {
             .settings
             .clone()
             .unwrap_or_else(|| self.default_task_settings());
+        settings.unattended = true;
         settings.after_capture_job = settings
             .after_capture_job
             .remove(AfterCaptureTasks::AnnotateImage);

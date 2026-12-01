@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use tokio_util::sync::CancellationToken;
 
+use crate::custom_uploader::CustomTarget;
 use crate::l10n::{Arg, format, s, t};
 use crate::tasks::context::TaskContext;
+use crate::tasks::custom;
 use crate::tasks::gate;
 use crate::tasks::host::{MessageIcon, TaskAnswer, TaskEffect, TaskEvent, TaskQuestion};
 use crate::tasks::info::{DataType, TaskInfo, TaskJob, TaskMetadata, TaskStatus, UploadResult};
@@ -414,7 +416,7 @@ impl WorkerTask {
     // ------------------------------------------------------------------ the work
 
     async fn thread_do_work(&self, ctx: &TaskContext) {
-        self.create_task_reference();
+        self.create_task_reference(ctx);
 
         // Asked before the capture work, answered after it: with no account, the only
         // chance to make sure a capture survives is to turn the local save on before
@@ -511,8 +513,20 @@ impl WorkerTask {
     /// Where this one file is going, decided once (`CreateTaskReferenceHelper`): what
     /// the task was told, else the folder the upload settings name, else the folder My
     /// space is standing in.
-    fn create_task_reference(&self) {
+    fn create_task_reference(&self, ctx: &TaskContext) {
+        // Whether it goes to a custom uploader is decided here too: what the settings say
+        // now, unless the task is for Modlight.
+        let custom = ctx.custom_uploaders();
         self.with(|s| {
+            s.info.custom_uploaders = custom.filter(|_| !s.info.settings.targets_modlight_only());
+            if s.info.job == TaskJob::ShortenUrl
+                && let Some(target) = s.info.custom_shortener()
+            {
+                s.info.file_name = format(
+                    t(s::UploadTask_CreateURLShortenerTask_Shorten_URL___0__),
+                    &[Arg::from(target.name())],
+                );
+            }
             let configured = s
                 .info
                 .settings
@@ -1081,12 +1095,12 @@ impl WorkerTask {
             log::info!("{text}");
         }
 
-        let mut is_error = self.do_upload(ctx, 0).await;
+        let (mut is_error, mut may_retry) = self.do_upload(ctx, 0).await;
         let retries = app.max_upload_fail_retry.max(0);
         let mut retry = 1;
-        while !self.stop_requested() && is_error && retry <= retries {
+        while !self.stop_requested() && is_error && may_retry && retry <= retries {
             log::info!("Upload failed. Retrying upload.");
-            is_error = self.do_upload(ctx, retry).await;
+            (is_error, may_retry) = self.do_upload(ctx, retry).await;
             retry += 1;
         }
 
@@ -1194,8 +1208,9 @@ impl WorkerTask {
         }
     }
 
-    /// One attempt (`DoUpload`). Returns whether it ended in an error.
-    async fn do_upload(&self, ctx: &TaskContext, retry: i64) -> bool {
+    /// One attempt (`DoUpload`). Returns whether it ended in an error, and whether it may
+    /// be tried again.
+    async fn do_upload(&self, ctx: &TaskContext, retry: i64) -> (bool, bool) {
         if retry > 0 {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
@@ -1206,7 +1221,7 @@ impl WorkerTask {
             info.upload_destination(),
             DataType::Image | DataType::Text | DataType::File
         ) {
-            return info.result.is_error();
+            return (info.result.is_error(), true);
         }
         let started = Instant::now();
         let id = self.id;
@@ -1221,6 +1236,7 @@ impl WorkerTask {
         let mut live = self.with(|s| s.live_session.take());
         let outcome = uploader::upload(
             ctx,
+            self.id,
             &info,
             data,
             self.upload_cancel.clone(),
@@ -1243,7 +1259,7 @@ impl WorkerTask {
             // `AddErrorMessage(uploader.Errors)`: everything the uploader recorded.
             result.errors.add_all(&outcome.errors);
             s.info.result = result;
-            s.info.result.is_error()
+            (s.info.result.is_error(), !outcome.no_retry)
         })
     }
 
@@ -1273,11 +1289,17 @@ impl WorkerTask {
                 || job == TaskJob::ShortenUrl
                 || (auto_length > 0 && result.url.chars().count() as i64 > auto_length))
         {
-            let shortened = uploader::shorten(ctx, &settings, &result.url).await;
-            self.with(|s| {
-                s.info.result.shortened_url = shortened.shortened_url.clone();
-                s.info.result.errors.add_all(&shortened.errors);
-            });
+            if let Some(target) = info.custom_shortener() {
+                if !self.shorten_custom(ctx, &info, target, &result.url).await {
+                    return;
+                }
+            } else {
+                let shortened = uploader::shorten(ctx, &settings, &result.url).await;
+                self.with(|s| {
+                    s.info.result.shortened_url = shortened.shortened_url.clone();
+                    s.info.result.errors.add_all(&shortened.errors);
+                });
+            }
         }
 
         if job != TaskJob::ShortenUrl
@@ -1322,6 +1344,49 @@ impl WorkerTask {
             ctx.channel
                 .effect(TaskEffect::ShowQrCode(info.result.to_string()));
         }
+    }
+
+    /// The short link from a custom uploader. Returns whether the after-upload work goes
+    /// on. A failed "Shorten URL" is a failed task: the long address is not handed out in
+    /// its place. After an upload the upload stays what it is and the person is told.
+    async fn shorten_custom(
+        &self,
+        ctx: &TaskContext,
+        info: &TaskInfo,
+        target: CustomTarget,
+        url: &str,
+    ) -> bool {
+        let name = target.name();
+        let alone = info.job == TaskJob::ShortenUrl;
+        let (shortened, stopped) =
+            custom::shorten(ctx, self.id, info, target, url, self.upload_cancel.clone()).await;
+        let without = shortened.shortened_url.is_empty();
+        self.with(|s| {
+            s.info.result.shortened_url = shortened.shortened_url.clone();
+            s.info.result.errors.add_all(&shortened.errors);
+            if alone && stopped {
+                s.stop_requested = true;
+            }
+            if alone && without {
+                s.info.result.url.clear();
+                s.info.result.is_url_expected = shortened.is_url_expected;
+            }
+        });
+        if self.stop_requested() {
+            return false;
+        }
+        if without
+            && !alone
+            && !stopped
+            && let Some(error) = shortened.errors.errors.first()
+        {
+            ctx.channel.effect(TaskEffect::ShowNotificationTip {
+                text: error.text.clone(),
+                title: format!("Modlight - {name}"),
+                duration_ms: Some(5000.0),
+            });
+        }
+        !(alone && without)
     }
 
     /// `OnTaskCompleted`: the final status, then the one event the task list acts on.
@@ -1425,6 +1490,7 @@ mod tests {
             personal_folder: profile.to_path_buf(),
             auto_increment: Arc::new(AtomicI64::new(0)),
             strip_png_color_space: Arc::new(AtomicBool::new(false)),
+            custom_uploaders: Default::default(),
         };
         (ctx, receiver)
     }

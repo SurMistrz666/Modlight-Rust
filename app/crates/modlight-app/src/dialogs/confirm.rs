@@ -24,6 +24,11 @@ pub enum ConfirmAction {
     DeleteLocalFile(std::path::PathBuf),
     /// A component we fetched, deleted from its folder (Settings -> Components, Remove).
     RemoveComponent(String),
+    /// Settings -> Custom uploaders, Delete: its place and its name.
+    DeleteCustomUploader(usize, String),
+    /// Custom uploaders' files dropped on the window, off their page: up as ordinary
+    /// files, to My space or where the settings say.
+    UploadSxcu(Vec<std::path::PathBuf>, bool),
     /// Settings -> Backup, Reset settings (`ResetAsync`).
     ResetSettings,
     /// A `.sxie` was imported: turn "Add image effects" on (`ImportImageEffect`).

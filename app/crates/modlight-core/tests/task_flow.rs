@@ -235,6 +235,7 @@ impl Host {
             personal_folder: profile.to_path_buf(),
             auto_increment: Arc::new(AtomicI64::new(0)),
             strip_png_color_space: Arc::new(AtomicBool::new(false)),
+            custom_uploaders: Default::default(),
         };
         Host {
             runtime,
@@ -315,6 +316,15 @@ impl Host {
                         TaskQuestion::ImageEffects(image, _) => {
                             self.questions.push("image effects".into());
                             TaskAnswer::Annotated(Some(image))
+                        }
+                        // Only custom uploaders ask these (`custom_uploader_flow.rs`).
+                        TaskQuestion::CustomUploaderInput { .. } => {
+                            self.questions.push("custom uploader input".into());
+                            TaskAnswer::CustomUploaderInput(None)
+                        }
+                        TaskQuestion::CustomUploaderSelect { .. } => {
+                            self.questions.push("custom uploader select".into());
+                            TaskAnswer::CustomUploaderSelect(None)
                         }
                     };
                     let _ = reply.send(answer);

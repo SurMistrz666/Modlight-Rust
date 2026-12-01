@@ -46,6 +46,39 @@ pub struct NotificationConfig {
     pub url: String,
 }
 
+/// A text that may be a secret (what a custom uploader asks for or shows): its `Debug`
+/// hides it.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct PrivateText(String);
+
+impl PrivateText {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl From<&str> for PrivateText {
+    fn from(text: &str) -> Self {
+        PrivateText(text.to_string())
+    }
+}
+
+impl From<String> for PrivateText {
+    fn from(text: String) -> Self {
+        PrivateText(text)
+    }
+}
+
+impl std::fmt::Debug for PrivateText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<hidden>")
+    }
+}
+
 /// A message-box icon (`MessageBoxIcon`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageIcon {
@@ -112,6 +145,15 @@ pub enum TaskEffect {
     DisableMultiUploadWarning,
     /// The folder the file picker last used (`FileUploadDefaultDirectory`).
     SetFileUploadDefaultDirectory(String),
+    /// A custom uploader's `{outputbox}`: a text to read and copy, in a window of its own.
+    /// The task does not wait for it. The title and the text are the uploader's: show whose
+    /// they are.
+    ShowCustomUploaderOutput {
+        uploader: String,
+        host: String,
+        title: String,
+        text: PrivateText,
+    },
 }
 
 /// A question a task waits on.
@@ -136,6 +178,23 @@ pub enum TaskQuestion {
     /// preset applied, after the Image effects window when the task asks for it. The
     /// answer is `Annotated`; `None` (an effect left no picture) ends the task.
     ImageEffects(Arc<image::RgbaImage>, Box<TaskSettings>),
+    /// A custom uploader's `{inputbox}`: one line of text. The answer is
+    /// `CustomUploaderInput`; closing the window cancels the upload.
+    /// `title` and `default` are the uploader's own words and can say anything: the window
+    /// shows `uploader` and `host` apart from them.
+    CustomUploaderInput {
+        uploader: String,
+        host: String,
+        title: String,
+        default: PrivateText,
+    },
+    /// A custom uploader's `{select}`: one of these. The answer is `CustomUploaderSelect`;
+    /// closing the window cancels the upload.
+    CustomUploaderSelect {
+        uploader: String,
+        host: String,
+        values: Vec<PrivateText>,
+    },
 }
 
 /// The answer to a [`TaskQuestion`].
@@ -157,6 +216,10 @@ pub enum TaskAnswer {
     /// The annotated picture (or the one image effects made), or `None` when the editor
     /// was closed without it.
     Annotated(Option<Arc<image::RgbaImage>>),
+    /// The text, or `None` when the window was closed.
+    CustomUploaderInput(Option<PrivateText>),
+    /// Which of the values, or `None` when the window was closed.
+    CustomUploaderSelect(Option<usize>),
 }
 
 /// What happened to a task (the `WorkerTask` events the task list follows).

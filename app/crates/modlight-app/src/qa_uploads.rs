@@ -18,9 +18,10 @@ use modlight_core::tasks::worker::WorkerTask;
 use modlight_core::upload::progress::ProgressManager;
 use modlight_core::upload::{QueueItem, QueueReason, QueueState};
 
+use crate::dialogs::uploader_question::{Asked, UploaderQuestion};
 use crate::dialogs::{
     after_upload, before_upload, clipboard_upload, drop_window, file_exists, message, paste,
-    shorten_url, text_upload, upload_confirm, url_upload,
+    shorten_url, text_upload, upload_confirm, uploader_question, url_upload,
 };
 use crate::state::AppState;
 use crate::upload_tab::HistoryRow;
@@ -70,6 +71,7 @@ pub(crate) fn row(state: &mut AppState, name: &str, minutes: i64) -> HistoryRow 
         canceled: false,
         reason: String::new(),
         retry_path: None,
+        to_modlight: true,
         copied_until: 0.0,
     }
 }
@@ -139,6 +141,37 @@ pub fn prepare(screen: &str, state: &mut AppState, picture: Option<RgbaImage>) -
                     .into(),
             )));
             vec2(text_upload::WIDTH, text_upload::HEIGHT)
+        }
+        "custom-uploader-input" | "custom-uploader-select" | "custom-uploader-output" => {
+            let (title, asked) = match screen {
+                "custom-uploader-input" => (
+                    "The password of the album, which came with the invitation and has to be entered for every upload",
+                    Asked::Input("sunset".into()),
+                ),
+                "custom-uploader-select" => (
+                    "",
+                    Asked::Select(
+                        vec![
+                            "Public".into(),
+                            "Only with the link".into(),
+                            "A very long choice that does not fit into the width of this window"
+                                .into(),
+                        ],
+                        1,
+                    ),
+                ),
+                _ => (
+                    "Keep this",
+                    Asked::Output("https://upload.example.com/manage/q8\nUntil: 2027-01-01".into()),
+                ),
+            };
+            let window = UploaderQuestion::new(title, "Example host", "upload.example.com", asked);
+            if screen == "custom-uploader-output" {
+                windows.custom_outputs.push_back(window);
+            } else {
+                windows.custom_question = Some(window);
+            }
+            vec2(uploader_question::WIDTH, 260.0)
         }
         "url-upload" => {
             windows.url_upload = Some(url_upload::UrlUpload::new(Some(
@@ -301,6 +334,16 @@ pub fn draw(screen: &str, ui: &mut Ui, state: &mut AppState) -> Option<Option<f3
             let _ = w.ui(ui, &colors);
             w.content_height
         }),
+        "custom-uploader-input" | "custom-uploader-select" => {
+            windows.custom_question.as_mut().map(|w| {
+                let _ = w.ui(ui, &colors);
+                w.content_height
+            })
+        }
+        "custom-uploader-output" => windows.custom_outputs.front_mut().map(|w| {
+            let _ = w.ui(ui, &colors);
+            w.content_height
+        }),
         "shorten-url" => windows.shorten_url.as_mut().map(|w| {
             let _ = w.ui(ui, &colors);
             w.content_height
@@ -368,6 +411,9 @@ pub fn is_dialog(screen: &str) -> bool {
             | "paste-languages"
             | "text-upload"
             | "url-upload"
+            | "custom-uploader-input"
+            | "custom-uploader-select"
+            | "custom-uploader-output"
             | "shorten-url"
             | "clipboard-upload"
             | "clipboard-upload-text"

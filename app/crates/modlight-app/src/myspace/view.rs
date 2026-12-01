@@ -290,7 +290,7 @@ fn header_ui(ui: &mut Ui, state: &mut AppState, rect: Rect) {
         .on_hover_text(label)
         .clicked()
         {
-            state.push(Command::UploadTo(state.space.current_folder.clone()));
+            state.push(Command::UploadToMySpace(state.space.current_folder.clone()));
         }
         right -= w;
     } else if state.space.trashed {
@@ -1149,7 +1149,7 @@ fn folder_tile(
         let send = send.on_hover_text(t(s::MySpace_UploadToFolder));
         if send.clicked() {
             state.space.select_folder_tile(Some(&folder.id));
-            state.push(Command::UploadTo(Some(folder.id.clone())));
+            state.push(Command::UploadToMySpace(Some(folder.id.clone())));
             pressed = true;
         }
     }

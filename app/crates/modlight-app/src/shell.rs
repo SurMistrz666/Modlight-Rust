@@ -1248,6 +1248,21 @@ fn drop_overlay(ui: &mut Ui, state: &mut AppState, full: Rect) {
         return;
     }
     let colors = state.colors.clone();
+    // Not upstream: where they go, when a custom uploader takes them. My space is Modlight's.
+    let custom = state
+        .where_dropped_files_go()
+        .filter(|_| !state.shows_tab(crate::state::Tab::MySpace));
+    let (heading, description) = match &custom {
+        _ if state.drop_import => (
+            t(port::CustomUploaderPageDropImport),
+            t(port::CustomUploaderPageDropImportBody),
+        ),
+        Some(text) => (t(s::MainWindow_ReleaseToUploadFiles), text.as_str()),
+        None => (
+            t(s::MainWindow_ReleaseToUploadFiles),
+            t(s::MainWindow_FilesDroppedUploadDescription),
+        ),
+    };
     let ctx = ui.ctx().clone();
     egui::Area::new(Id::new("drop-overlay"))
         .order(Order::Foreground)
@@ -1260,24 +1275,20 @@ fn drop_overlay(ui: &mut Ui, state: &mut AppState, full: Rect) {
             let inner_w = width - 64.0;
             let title = layout(
                 ui,
-                wrapped(
-                    t(s::MainWindow_ReleaseToUploadFiles),
-                    22.0,
-                    Weight::SemiBold,
-                    colors.text(),
-                    inner_w,
-                ),
+                wrapped(heading, 22.0, Weight::SemiBold, colors.text(), inner_w),
             );
-            let body = layout(
-                ui,
-                wrapped(
-                    t(s::MainWindow_FilesDroppedUploadDescription),
+            let body = layout(ui, {
+                let mut job = wrapped(
+                    description,
                     13.0,
                     Weight::Normal,
                     colors.text_secondary(),
                     inner_w,
-                ),
-            );
+                );
+                // Several lines are centred, as the heading is.
+                job.halign = egui::Align::Center;
+                job
+            });
             let icon = icon_galley(ui, icons::UPLOAD, 48.0, colors.accent_start());
             let h = 32.0 + icon.size().y + 12.0 + title.size().y + 12.0 + body.size().y + 32.0;
             let card = Rect::from_center_size(full.center(), vec2(width, h));
@@ -1303,11 +1314,7 @@ fn drop_overlay(ui: &mut Ui, state: &mut AppState, full: Rect) {
                 colors.text(),
             );
             y += title_h + 12.0;
-            painter.galley(
-                pos2(card.center().x - body.size().x / 2.0, y),
-                body,
-                colors.text_secondary(),
-            );
+            painter.galley(pos2(card.center().x, y), body, colors.text_secondary());
         });
 }
 

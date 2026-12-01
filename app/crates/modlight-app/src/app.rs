@@ -243,7 +243,17 @@ impl ModlightApp {
         // folder when they land.
         let (hovering, dropped) =
             ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone()));
-        state.drop_hover = hovering && state.account.is_signed_in();
+        // Over the open custom uploaders page, files that can be imported there.
+        state.drop_import = hovering
+            && state.takes_dropped_sxcu()
+            && ctx.input(|i| {
+                i.raw.hovered_files.iter().all(|f| {
+                    let path = f.path.as_deref();
+                    path.is_some_and(crate::custom_uploaders_page::is_sxcu)
+                })
+            });
+        state.drop_hover = hovering
+            && (state.drop_import || state.account.is_signed_in() || state.custom_takes_uploads());
         let paths: Vec<std::path::PathBuf> = dropped
             .iter()
             .map(|f| f.path().to_path_buf())
@@ -252,7 +262,7 @@ impl ModlightApp {
         if !paths.is_empty() && self.mode != Mode::Shot {
             // `DragDropUpload`: the default settings; the open folder is the ambient
             // target the task picks up.
-            state.drop_on_window(paths);
+            state.drop_on_main_window(paths);
         }
         let modal = state.windows.modal_open() || state.uploads.modal_open();
         // My space on screen, not under a settings or Information page of the side panel.
@@ -280,7 +290,7 @@ impl ModlightApp {
             && !ctx.egui_wants_keyboard_input()
             && self.mode != Mode::Shot
         {
-            state.push(crate::commands::Command::ClipboardUpload);
+            state.push(crate::commands::Command::PasteToMySpace);
         }
         state.details_tick(ctx);
         state.tick_motion(ctx);
@@ -383,6 +393,7 @@ impl ModlightApp {
         if !ctx.input(|i| i.viewport().close_requested()) || self.allow_close {
             return;
         }
+        self.state.commit_custom_draft();
         if self.tray.is_some() && self.state.config.show_tray() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -412,6 +423,7 @@ impl ModlightApp {
         }
         if self.state.quit_requested {
             self.state.quit_requested = false;
+            self.state.commit_custom_draft();
             self.state.save_config();
             self.allow_close = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -665,10 +677,45 @@ impl ModlightApp {
     fn upload_viewports(&mut self, ctx: &egui::Context, main: Option<Rect>) {
         use crate::dialogs::{
             after_upload, before_upload, clipboard_upload, file_exists, message, paste,
-            shorten_url, text_upload, upload_confirm, url_upload,
+            shorten_url, text_upload, upload_confirm, uploader_question, url_upload,
         };
         let state = &mut self.state;
         let colors = state.colors.clone();
+
+        if let Some(window) = state.uploads.windows.custom_question.as_mut() {
+            let title = window.heading();
+            let (outcome, close) = dialog(
+                ctx,
+                "custom-uploader-question",
+                title,
+                vec2(uploader_question::WIDTH, window.content_height),
+                Placement::screen(true),
+                true,
+                |ui| window.ui(ui, &colors),
+            );
+            if let Some(outcome) = outcome {
+                state.custom_question_finished(outcome == uploader_question::Outcome::Ok);
+            } else if close {
+                state.custom_question_finished(false);
+            }
+        }
+        if let Some(window) = state.uploads.windows.custom_outputs.front_mut() {
+            let title = window.heading();
+            let (outcome, close) = dialog(
+                ctx,
+                "custom-uploader-output",
+                title,
+                vec2(uploader_question::WIDTH, window.content_height),
+                Placement::screen(false),
+                false,
+                |ui| window.ui(ui, &colors),
+            );
+            if let Some(outcome) = outcome {
+                state.custom_output_outcome(outcome);
+            } else if close {
+                state.custom_output_outcome(uploader_question::Outcome::Cancel);
+            }
+        }
 
         if let Some(window) = state.uploads.windows.messages.front_mut() {
             let title = window.title.clone();
@@ -838,7 +885,11 @@ impl ModlightApp {
                 false,
                 |ui| window.ui(ui, &colors),
             );
-            if let Some(request) = outcome {
+            let open_settings = std::mem::take(&mut window.open_settings);
+            if open_settings {
+                state.shorten_url_finished(None);
+                state.show_settings(Some(crate::custom_uploaders_page::SECTION));
+            } else if let Some(request) = outcome {
                 state.shorten_url_finished(request);
             } else if close {
                 state.shorten_url_finished(None);
@@ -1061,6 +1112,7 @@ impl eframe::App for ModlightApp {
 
     fn on_exit(&mut self) {
         self.state.downloads_shutdown();
+        self.state.commit_custom_draft();
         self.state.save_config();
     }
 }

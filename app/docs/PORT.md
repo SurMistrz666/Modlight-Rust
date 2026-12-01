@@ -100,6 +100,16 @@ C#/.NET 10 with an Avalonia UI, GPL-3.0). The upstream checkout is the
   of the credential it was given for, and is kept like the token (Keychain / Credential
   Manager, item `vault-grant`) only when the person asks to be remembered. A `423 Locked`
   is never read as a refused token: 401 alone means signing in again.
+- Not upstream's fork: ShareX's custom uploaders (`modlight-core/src/custom_uploader`),
+  an option that is off by default. `CustomUploaders.json` holds secrets: written
+  privately (0600, on Windows an owner-only access list), never part of the settings
+  sync, a backup, the task settings or the debug log; errors show the host only and no
+  value the request carried as a secret. Their HTTP client shares nothing with the
+  account's: no token, no cookies, redirects at most ten and without the uploader's
+  headers on another host, answers up to 5 MiB, one attempt unless nothing can have
+  arrived. What is for Modlight (My space, "Send to Modlight", a folder that is named)
+  goes to Modlight whatever is chosen there, and a missing choice is an error, never
+  Modlight instead. A hostile `.sxcu` or answer is bounded by `custom_uploader/limits.rs`.
 - The app updates itself only from the server it is signed in to (its Downloads,
   `GET /api/downloads`), over https (plain http only on the loopback interface), with
   the account's token in `x-api-key` and no redirect followed; a build's size and SHA-256

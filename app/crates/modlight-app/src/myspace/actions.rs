@@ -809,6 +809,12 @@ impl AppState {
             ConfirmAction::RemoveComponent(id) => {
                 crate::components_window::remove_confirmed(self, &id)
             }
+            ConfirmAction::UploadSxcu(paths, to_my_space) => {
+                self.drop_on_window_for(paths, to_my_space)
+            }
+            ConfirmAction::DeleteCustomUploader(index, name) => {
+                self.remove_custom_uploader(index, &name)
+            }
             ConfirmAction::ResetSettings => self.reset_settings_confirmed(),
             ConfirmAction::EnableImageEffects => self.enable_image_effects(),
             ConfirmAction::OpenScreenRecordingSettings => {

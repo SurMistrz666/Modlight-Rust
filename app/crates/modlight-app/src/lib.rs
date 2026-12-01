@@ -17,6 +17,7 @@ pub mod capture_flow;
 pub mod capture_windows;
 pub mod commands;
 pub mod controls;
+pub mod custom_uploaders_page;
 pub mod dialogs;
 pub mod editor_window;
 pub mod ffmpeg_window;

@@ -39,6 +39,8 @@ pub enum Command {
     ShowInPanel(String),
     DeleteFolder(String),
     UploadTo(Option<String>),
+    /// Upload from My space, into the folder it shows or none: to Modlight always.
+    UploadToMySpace(Option<String>),
 
     // Files.
     ShowDetails(String),
@@ -61,6 +63,8 @@ pub enum Command {
     // Uploading (`MainMenuBuilder.BuildUploadMenu` and the Upload tab).
     UploadFolder,
     ClipboardUpload,
+    /// Cmd+V on My space: the clipboard, to Modlight always.
+    PasteToMySpace,
     UploadText,
     PasteText,
     UploadUrl,
@@ -72,7 +76,8 @@ pub enum Command {
     RefreshUploadHistory,
     CopyHistoryLink(u64),
     OpenUrl(String),
-    RetryUpload(std::path::PathBuf),
+    /// The file, and whether it went to Modlight.
+    RetryUpload(std::path::PathBuf, bool),
     ToggleAfterUploadTask(u32),
     ToggleAfterCaptureTask(u32),
     /// The tray's image effect preset (`SelectedImageEffectPreset` of the defaults).
@@ -163,6 +168,7 @@ impl AppState {
             Command::ShowInPanel(id) => self.show_in_panel(&id),
             Command::DeleteFolder(id) => self.ask_delete_folder(&id),
             Command::UploadTo(folder) => self.pick_and_upload(folder),
+            Command::UploadToMySpace(folder) => self.pick_and_upload_to_my_space(folder),
             Command::ShowDetails(id) => self.show_details(&id, ctx),
             Command::CopyLinks(ids) => self.copy_links(&ids),
             Command::CopyAs(ids, format) => self.copy_as(&ids, format),
@@ -186,6 +192,7 @@ impl AppState {
             Command::ScanDuplicates => self.scan_duplicates(),
             Command::UploadFolder => self.pick_folder_and_upload(),
             Command::ClipboardUpload => self.clipboard_upload_main_window(),
+            Command::PasteToMySpace => self.paste_to_my_space(),
             Command::UploadText => self.open_text_upload(),
             Command::PasteText => self.open_paste_window(),
             Command::UploadUrl => self.open_url_upload(),
@@ -201,7 +208,7 @@ impl AppState {
             Command::RefreshUploadHistory => self.refresh_upload_history(),
             Command::CopyHistoryLink(key) => self.copy_history_link(key),
             Command::OpenUrl(url) => self.open_url(&url),
-            Command::RetryUpload(path) => self.retry_upload(path),
+            Command::RetryUpload(path, to_modlight) => self.retry_upload(path, to_modlight),
             Command::ToggleAfterUploadTask(bit) => self.toggle_after_upload_task(bit),
             Command::ToggleAfterCaptureTask(bit) => self.toggle_after_capture_task(bit),
             Command::SelectImageEffectPreset(index) => self.select_image_effect_preset(index),

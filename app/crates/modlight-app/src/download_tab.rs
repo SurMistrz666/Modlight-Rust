@@ -296,6 +296,8 @@ impl AppState {
             .get(id)
             .is_some_and(|i| i.destination == Destination::Both);
         let mut settings = self.default_task_settings();
+        // "Send to Modlight" means Modlight, whatever the custom uploaders say.
+        settings.modlight_only = true;
         let general = &mut settings.general_settings;
         let mut buttons = Vec::new();
         if both {

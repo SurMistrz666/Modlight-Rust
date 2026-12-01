@@ -32,6 +32,15 @@ libc = "0.2"
 # Phase 5, the background remover's model (`background_removal`).
 anyhow.workspace = true
 ort.workspace = true
+# Custom uploaders (`custom_uploader`). `{regex:...}` needs lookaround and backreferences
+# with a bound on backtracking, which the regex crate has not; pinned, because its
+# optimizations change with every release (they are switched off, see `pattern.rs`). The
+# others were in the tree already: XML answers, charsets, `{base64:...}`, streamed bodies.
+fancy-regex = "=0.20.2"
+base64.workspace = true
+futures-util.workspace = true
+roxmltree.workspace = true
+encoding_rs = "0.8"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 ort = { workspace = true, features = ["coreml"] }

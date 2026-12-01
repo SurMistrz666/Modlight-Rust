@@ -26,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::l10n::{Arg, format, s, t, uploaders};
 use crate::tasks::context::TaskContext;
+use crate::tasks::custom;
 use crate::tasks::info::{DataType, ResponseInfo, TaskInfo, UploadResult, UploaderErrors};
 use crate::tasks::naming;
 use crate::tasks::settings::{TaskSettings, UrlSharingServices};
@@ -46,6 +47,8 @@ pub struct UploadOutcome {
     /// The folder the server says the file landed in, when this upload reports it:
     /// `Some(None)` is "no folder".
     pub landed_folder: Option<Option<String>>,
+    /// Not to be tried again by itself: a custom uploader's host may have taken it.
+    pub no_retry: bool,
 }
 
 /// Which service carries this upload, and what it was built with
@@ -177,19 +180,27 @@ fn response_info(answer: &ServerAnswer) -> ResponseInfo {
     }
 }
 
-/// One upload through the Modlight uploader (`UploadData` + `Modlight.Upload`).
+/// One upload through the uploader the task goes to: a custom one, or Modlight's
+/// (`UploadData` + `Modlight.Upload`).
+///
+/// A custom uploader needs no account and has nothing resumable, so it comes first; what
+/// follows is about Modlight.
 ///
 /// A file larger than one tus chunk goes over tus (see the module notes); `live` is the
 /// session such an upload of this task left on an earlier attempt, resumed here, and is
 /// written back for the next attempt (or `None` when there is nothing to resume).
 pub async fn upload(
     ctx: &TaskContext,
+    task: u64,
     info: &TaskInfo,
     data: Option<TaskData>,
     cancel: CancellationToken,
     mut on_progress: Box<dyn FnMut(ProgressManager) + Send>,
     live: &mut Option<LiveSession>,
 ) -> UploadOutcome {
+    if let Some(target) = info.custom_uploader() {
+        return custom::upload(ctx, task, info, target, data, cancel, on_progress).await;
+    }
     let Some(credential) = ctx.credential() else {
         return UploadOutcome {
             result: Some(invalid_config(ctx)),
@@ -319,8 +330,8 @@ pub async fn upload(
                 result: Some(result),
                 errors,
                 answer: status,
-                stopped: false,
                 landed_folder: landed,
+                ..UploadOutcome::default()
             }
         }
     }
@@ -400,10 +411,10 @@ async fn upload_resumable(
                 result: Some(upload),
                 errors,
                 answer: result.status,
-                stopped: false,
                 // The folder the session was made with: the one asked for, or none when
                 // the server refused it and the file went to the default folder.
                 landed_folder: service.reports_landing.then(|| session.folder_id.clone()),
+                ..UploadOutcome::default()
             }
         }
         TusOutcome::Retry | TusOutcome::Blocked => match conclusive_status(&result) {

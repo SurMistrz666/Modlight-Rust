@@ -17,7 +17,7 @@ pub fn background(state: &AppState) -> Vec<Entry> {
         entries.push(Entry::item(
             t(s::MySpace_UploadHere),
             icons::UPLOAD,
-            Command::UploadTo(space.current_folder.clone()),
+            Command::UploadToMySpace(space.current_folder.clone()),
         ));
         let label = if space.can_go_up() {
             t(s::MySpace_NewSubfolder)
@@ -61,7 +61,7 @@ pub fn folder(state: &AppState, folder: &CloudFolder) -> Vec<Entry> {
     entries.push(Entry::item(
         t(s::MySpace_UploadToFolder),
         icons::UPLOAD,
-        Command::UploadTo(Some(id.clone())),
+        Command::UploadToMySpace(Some(id.clone())),
     ));
     entries.push(Entry::Separator);
     entries.push(Entry::item(

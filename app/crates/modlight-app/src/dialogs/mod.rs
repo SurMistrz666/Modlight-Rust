@@ -22,6 +22,7 @@ pub mod quick_task_menu;
 pub mod shorten_url;
 pub mod text_upload;
 pub mod upload_confirm;
+pub mod uploader_question;
 pub mod url_upload;
 
 use egui::{Color32, Rect, Sense, Stroke, Ui, pos2, vec2};

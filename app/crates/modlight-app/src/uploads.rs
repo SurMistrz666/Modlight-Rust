@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64};
 use std::sync::{Arc, RwLock};
 
+use modlight_core::custom_uploader::{CustomUploaderStore, CustomUploaders};
 use modlight_core::history::HistoryStore;
-use modlight_core::l10n::{Arg, format, s, t};
+use modlight_core::l10n::{Arg, format, port, s, t};
 use modlight_core::tasks::context::TaskContext;
 use modlight_core::tasks::host::{
     MessageIcon, NotificationSound, TaskAnswer, TaskChannel, TaskEffect, TaskEvent, TaskMessage,
@@ -34,6 +35,7 @@ use crate::dialogs::paste::{PasteOutcome, PasteWindow};
 use crate::dialogs::shorten_url::ShortenUrl;
 use crate::dialogs::text_upload::TextUpload;
 use crate::dialogs::upload_confirm::{UploadConfirm, UploadConfirmOutcome, UploadQuestion};
+use crate::dialogs::uploader_question::{Asked, Outcome as QuestionOutcome, UploaderQuestion};
 use crate::dialogs::url_upload::UrlUpload;
 use crate::state::{AppState, Effect};
 use crate::upload_tab::COPY_ACKNOWLEDGEMENT;
@@ -99,6 +101,9 @@ pub struct UploadWindows {
     pub clipboard_upload: Option<(ClipboardUpload, TaskSettings)>,
     pub drop_window: Option<DropWindow>,
     pub messages: VecDeque<MessageBox>,
+    /// What a custom uploader asks, for the oldest such question; and what it shows.
+    pub custom_question: Option<UploaderQuestion>,
+    pub custom_outputs: VecDeque<UploaderQuestion>,
 }
 
 /// Everything uploading needs, held by the app state.
@@ -116,6 +121,9 @@ pub struct Uploads {
     pub watch_events: Option<std::sync::mpsc::Receiver<(PathBuf, usize)>>,
     /// Each watched folder, by its index in the channel, and whose settings it runs with.
     pub watch_settings: Vec<(modlight_core::watch::WatchFolderSettings, WatchSource)>,
+    /// `CustomUploaders.json`. Change it through [`AppState::change_custom_uploaders`], so
+    /// that the tasks hear of it.
+    pub custom_uploaders: CustomUploaderStore,
 }
 
 /// Whose task settings a watched folder uploads with (`WatchFolder.TaskSettings`).
@@ -126,6 +134,13 @@ pub enum WatchSource {
     /// A hotkey's own `TaskSettings`, as stored; resolved against the defaults when a
     /// file arrives (`GetSafeTaskSettings`).
     Hotkey(serde_json::Value),
+}
+
+fn is_custom_question(question: &TaskQuestion) -> bool {
+    matches!(
+        question,
+        TaskQuestion::CustomUploaderInput { .. } | TaskQuestion::CustomUploaderSelect { .. }
+    )
 }
 
 impl Uploads {
@@ -162,6 +177,7 @@ impl Uploads {
             personal_folder: profile.to_path_buf(),
             auto_increment: Arc::new(AtomicI64::new(auto_increment)),
             strip_png_color_space: Arc::new(AtomicBool::new(false)),
+            custom_uploaders: Default::default(),
         };
         Uploads {
             tasks: TaskManager::new(None),
@@ -175,6 +191,7 @@ impl Uploads {
             watchers: Vec::new(),
             watch_events: None,
             watch_settings: Vec::new(),
+            custom_uploaders: CustomUploaderStore::default(),
         }
     }
 
@@ -200,11 +217,58 @@ impl AppState {
         TaskSettings::defaults_from(&self.config)
     }
 
-    /// Settings aimed at one folder (`TargetedSettings`).
+    /// Settings aimed at one folder (`TargetedSettings`), or at My space with none: for
+    /// Modlight, whatever the custom uploaders say.
     pub fn targeted_settings(&self, folder: Option<String>) -> TaskSettings {
         let mut settings = self.default_task_settings();
         settings.modlight_folder_id = folder;
+        settings.modlight_only = true;
         settings
+    }
+
+    /// Read `CustomUploaders.json`; a file that cannot be read is said out loud.
+    pub fn load_custom_uploaders(&mut self) {
+        let mut store = CustomUploaderStore::load(&self.env.profile);
+        if let Some(problem) = store.take_problem() {
+            self.uploads.windows.messages.push_back(MessageBox::new(
+                "Modlight",
+                &problem.text(),
+                MessageIcon::Warning,
+            ));
+        }
+        self.uploads.custom_uploaders = store;
+        self.publish_custom_uploaders();
+    }
+
+    /// Hand the tasks the custom uploaders as they are now. Those that run keep theirs.
+    pub fn publish_custom_uploaders(&mut self) {
+        let snapshot = self.uploads.custom_uploaders.snapshot();
+        self.uploads.ctx.set_custom_uploaders(snapshot);
+    }
+
+    /// Change the custom uploaders, save them and tell the tasks. A failed save is said
+    /// out loud; the change holds for this run.
+    pub fn change_custom_uploaders<R>(
+        &mut self,
+        change: impl FnOnce(&mut CustomUploaders) -> R,
+    ) -> R {
+        let (result, saved) = self.uploads.custom_uploaders.change(change);
+        // Every key typed on the page saves; one failure is said once.
+        let said = |error: &String| {
+            let last = self.uploads.windows.messages.back();
+            last.is_some_and(|m| m.text == *error)
+        };
+        if let Err(error) = saved
+            && !said(&error)
+        {
+            self.uploads.windows.messages.push_back(MessageBox::new(
+                "Modlight",
+                &error,
+                MessageIcon::Error,
+            ));
+        }
+        self.publish_custom_uploaders();
+        result
     }
 
     /// `Program.Settings.NameParserAutoIncrementNumber` changed outside a task (the naming
@@ -225,6 +289,7 @@ impl AppState {
     pub fn start_uploads(&mut self) {
         self.sync_upload_settings();
         self.sync_account_slot();
+        self.load_custom_uploaders();
         self.uploads.queue.initialize(&self.rt.handle());
         // `HistoryManagerSQLite`: History.db in the personal folder.
         let path = self
@@ -360,7 +425,9 @@ impl AppState {
         }
         self.answer_sign_in_asks();
         self.pump_watch_folders();
+        self.drop_stopped_questions();
         self.open_next_ask();
+        self.commit_custom_draft_left();
     }
 
     fn queue_snapshot_stale(&self) -> bool {
@@ -404,11 +471,15 @@ impl AppState {
         if !info.is_upload_job() || state.status == TaskStatus::Stopped {
             return;
         }
+        // A custom uploader has no folders, and nothing of it lands in My space.
+        let custom = info.custom_uploader().is_some();
         let folder = info
             .modlight_landed_folder_id
             .clone()
-            .or_else(|| info.modlight_folder_id.clone());
+            .or_else(|| info.modlight_folder_id.clone())
+            .filter(|_| !custom);
         let landed = state.status != TaskStatus::Failed
+            && !custom
             && !matches!(
                 info.job,
                 modlight_core::tasks::info::TaskJob::ShortenUrl
@@ -425,7 +496,11 @@ impl AppState {
             let reason = crate::upload_tab::reason_for(info);
             self.toast_upload(t(s::MainWindow_ToastFailed), &name, &reason, true);
         } else {
-            let place = self.space.folder_name_for(folder.as_deref());
+            let place = if custom {
+                String::new()
+            } else {
+                self.space.folder_name_for(folder.as_deref())
+            };
             let title = if place.is_empty() {
                 t(s::MainWindow_ToastUploaded).to_string()
             } else {
@@ -517,6 +592,7 @@ impl AppState {
         if windows.large_file.is_some()
             || windows.file_exists.is_some()
             || windows.before_upload.is_some()
+            || windows.custom_question.is_some()
         {
             return;
         }
@@ -547,6 +623,99 @@ impl AppState {
             | TaskQuestion::Annotate(_)
             | TaskQuestion::Beautify(_)
             | TaskQuestion::ImageEffects(..) => {}
+            TaskQuestion::CustomUploaderInput {
+                uploader,
+                host,
+                title,
+                default,
+            } => {
+                self.uploads.windows.custom_question = Some(UploaderQuestion::new(
+                    title,
+                    uploader,
+                    host,
+                    Asked::Input(default.as_str().to_string()),
+                ));
+            }
+            TaskQuestion::CustomUploaderSelect {
+                uploader,
+                host,
+                values,
+            } => {
+                let values = values.iter().map(|v| v.as_str().to_string()).collect();
+                self.uploads.windows.custom_question = Some(UploaderQuestion::new(
+                    t(port::CustomUploaderPageSelectTitle),
+                    uploader,
+                    host,
+                    Asked::Select(values, 0),
+                ));
+            }
+        }
+    }
+
+    /// A custom uploader's question whose task was stopped: nobody waits for the answer,
+    /// so its window goes.
+    fn drop_stopped_questions(&mut self) {
+        if let Some(index) = self.custom_question_at()
+            && self.uploads.asks[index].reply.is_closed()
+        {
+            self.uploads.windows.custom_question = None;
+        }
+        self.uploads
+            .asks
+            .retain(|ask| !(is_custom_question(&ask.question) && ask.reply.is_closed()));
+    }
+
+    /// The oldest question of a custom uploader: the one its window is about.
+    fn custom_question_at(&self) -> Option<usize> {
+        self.uploads
+            .asks
+            .iter()
+            .position(|ask| is_custom_question(&ask.question))
+    }
+
+    /// The window of a custom uploader's question closed; without OK the upload is
+    /// cancelled.
+    pub fn custom_question_finished(&mut self, ok: bool) {
+        let Some(window) = self.uploads.windows.custom_question.take() else {
+            return;
+        };
+        let Some(index) = self.custom_question_at() else {
+            return;
+        };
+        let Some(ask) = self.uploads.asks.remove(index) else {
+            return;
+        };
+        let answer = match (&ask.question, window.asked) {
+            (TaskQuestion::CustomUploaderSelect { .. }, Asked::Select(_, selected)) => {
+                TaskAnswer::CustomUploaderSelect(ok.then_some(selected))
+            }
+            (TaskQuestion::CustomUploaderInput { .. }, Asked::Input(text)) => {
+                TaskAnswer::CustomUploaderInput(ok.then(|| text.into()))
+            }
+            // Not this window's question: unanswered, so the upload ends.
+            _ => return,
+        };
+        let _ = ask.reply.send(answer);
+    }
+
+    /// What was done in the window that shows a custom uploader's text.
+    pub fn custom_output_outcome(&mut self, outcome: QuestionOutcome) {
+        match outcome {
+            QuestionOutcome::Copy => {
+                if let Some(Asked::Output(text)) = self
+                    .uploads
+                    .windows
+                    .custom_outputs
+                    .front()
+                    .map(|w| &w.asked)
+                {
+                    let text = text.clone();
+                    self.copy_text(&text);
+                }
+            }
+            QuestionOutcome::Ok | QuestionOutcome::Cancel => {
+                self.uploads.windows.custom_outputs.pop_front();
+            }
         }
     }
 
@@ -631,6 +800,10 @@ impl AppState {
                 }
                 return;
             }
+            BeforeUploadOutcome::OpenSettings => {
+                self.show_settings(Some(crate::custom_uploaders_page::SECTION));
+                return;
+            }
             BeforeUploadOutcome::Upload(settings) => TaskAnswer::BeforeUpload {
                 accepted: true,
                 settings,
@@ -710,6 +883,21 @@ impl AppState {
                 self.save_config();
                 self.sync_upload_settings();
             }
+            TaskEffect::ShowCustomUploaderOutput {
+                uploader,
+                host,
+                title,
+                text,
+            } => self
+                .uploads
+                .windows
+                .custom_outputs
+                .push_back(UploaderQuestion::new(
+                    &title,
+                    &uploader,
+                    &host,
+                    Asked::Output(text.into_string()),
+                )),
         }
     }
 
@@ -1001,13 +1189,30 @@ impl AppState {
     }
 
     /// Files dropped anywhere else on the window (`DragDropUpload` with the defaults).
+    /// Dropped on My space they are for it.
     pub fn drop_on_window(&mut self, paths: Vec<PathBuf>) {
-        let settings = self.default_task_settings();
+        let to_my_space = self.shows_tab(crate::state::Tab::MySpace);
+        self.drop_on_window_for(paths, to_my_space);
+    }
+
+    /// The same, with where they were dropped known from before.
+    pub fn drop_on_window_for(&mut self, paths: Vec<PathBuf>, to_my_space: bool) {
+        let mut settings = self.default_task_settings();
+        settings.modlight_only = to_my_space;
         self.upload_files_with(paths, settings);
     }
 
     /// The file picker (`UploadManager.UploadFile()`), into `folder` when one is named.
     pub fn pick_and_upload(&mut self, folder: Option<String>) {
+        let settings = match &folder {
+            Some(_) => self.targeted_settings(folder.clone()),
+            None => self.default_task_settings(),
+        };
+        self.pick_and_upload_with(folder, settings);
+    }
+
+    /// The file picker from My space: the folder it shows, or none at its top.
+    pub fn pick_and_upload_to_my_space(&mut self, folder: Option<String>) {
         let settings = self.targeted_settings(folder.clone());
         self.pick_and_upload_with(folder, settings);
     }
@@ -1140,6 +1345,18 @@ impl AppState {
     /// `ClipboardUploadMainWindow`: the viewer first, unless told not to show it.
     pub fn clipboard_upload_main_window(&mut self) {
         let settings = self.default_task_settings();
+        self.clipboard_upload_with(settings);
+    }
+
+    /// The same started on My space (Cmd+V there), so for it: the viewer and the upload
+    /// behind it carry that along.
+    pub fn paste_to_my_space(&mut self) {
+        let mut settings = self.default_task_settings();
+        settings.modlight_only = true;
+        self.clipboard_upload_with(settings);
+    }
+
+    fn clipboard_upload_with(&mut self, settings: TaskSettings) {
         if self.app_upload_settings().show_clipboard_content_viewer {
             self.open_clipboard_viewer(settings, true);
         } else {
@@ -1273,7 +1490,13 @@ impl AppState {
                 .clipboard_text()
                 .map(|t| t.trim().to_string())
                 .filter(|t| modlight_core::names::url_helpers::is_valid_url(t));
-            self.uploads.windows.shorten_url = Some(ShortenUrl::new(text.as_deref()));
+            let mut window = ShortenUrl::new(text.as_deref());
+            window.custom = self
+                .uploads
+                .custom_uploaders
+                .config()
+                .target(modlight_core::custom_uploader::UploaderKind::UrlShortener);
+            self.uploads.windows.shorten_url = Some(window);
         }
     }
 
@@ -1368,9 +1591,12 @@ impl AppState {
         }
     }
 
-    pub fn retry_upload(&mut self, path: PathBuf) {
+    /// Try a failed upload again; one that went to Modlight goes there again, whatever the
+    /// custom uploaders say by now.
+    pub fn retry_upload(&mut self, path: PathBuf, to_modlight: bool) {
         if path.is_file() {
-            let settings = self.default_task_settings();
+            let mut settings = self.default_task_settings();
+            settings.modlight_only = to_modlight;
             let ctx = self.uploads.ctx.clone();
             upload_manager::upload_file(&mut self.uploads.tasks, &path, &settings, &ctx);
         }
@@ -1461,7 +1687,16 @@ impl AppState {
                     .get("DefaultTaskSettings")
                     .cloned()
                     .unwrap_or_default();
-                modlight_core::hotkeys::resolve_task_settings(task, &defaults)
+                let mut settings = modlight_core::hotkeys::resolve_task_settings(task, &defaults);
+                // `TaskSettingsReference`: the hotkey these are, as it is now.
+                settings.hotkey = self
+                    .captures
+                    .hotkeys
+                    .hotkeys
+                    .iter()
+                    .find(|hotkey| hotkey.task == *task)
+                    .map(|hotkey| hotkey.serial);
+                settings
             }
         }
     }
@@ -1512,7 +1747,8 @@ impl AppState {
             let Some((folder, source)) = self.uploads.watch_settings.get(index).cloned() else {
                 continue;
             };
-            let settings = self.watch_task_settings(&source);
+            let mut settings = self.watch_task_settings(&source);
+            settings.unattended = true;
             let mut destination = path.clone();
             if folder.move_files_to_screenshots_folder {
                 let ctx = self.uploads.ctx.clone();
@@ -2086,5 +2322,278 @@ mod tests {
             [Files, Image, Text]
         };
         assert_eq!(CLIPBOARD_ORDER, expected);
+    }
+
+    /// A `.sxcu` for `host.example`, as the import reads it.
+    fn uploader() -> modlight_core::custom_uploader::CustomUploaderItem {
+        modlight_core::custom_uploader::import::read_text(
+            r#"{"Version":"15.0.0","Name":"Host","DestinationType":"FileUploader",
+            "RequestURL":"https://host.example/up","Body":"Binary","URL":"{response}"}"#,
+        )
+        .unwrap()
+        .uploaders
+        .remove(0)
+        .item
+    }
+
+    /// What is started on My space, or for Modlight by name, is for Modlight whatever the
+    /// custom uploaders say; what is started elsewhere goes where they say.
+    #[test]
+    fn uploads_from_my_space_are_for_modlight() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        for folder in [None, Some("folder-1".to_string())] {
+            let settings = state.targeted_settings(folder);
+            assert!(settings.modlight_only && settings.targets_modlight_only());
+        }
+        assert!(!state.default_task_settings().targets_modlight_only());
+        // Commands of My space name it.
+        state.space.current_folder = None;
+        let entries = crate::myspace::menus::background(&state);
+        let upload = entries.iter().find_map(|entry| match entry {
+            Entry::Item { command, .. } => match command {
+                Some(Command::UploadToMySpace(folder)) => Some(folder.clone()),
+                Some(Command::UploadTo(_)) => panic!("not for My space"),
+                _ => None,
+            },
+            _ => None,
+        });
+        assert_eq!(upload, state.space.can_upload().then_some(None));
+    }
+
+    /// The tasks hear of a change at once, and the file holds it.
+    #[test]
+    fn a_change_of_the_custom_uploaders_reaches_the_tasks() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        let profile = tempfile::tempdir().unwrap();
+        state.env.profile = profile.path().to_path_buf();
+        state.load_custom_uploaders();
+        assert!(state.uploads.ctx.custom_uploaders().is_none());
+        state.change_custom_uploaders(|config| {
+            config.add(uploader());
+            config.enabled = true;
+            config.set_used(modlight_core::custom_uploader::UploaderKind::File, true);
+        });
+        assert!(state.uploads.ctx.custom_uploaders().is_some());
+        assert!(state.uploads.windows.messages.is_empty());
+        let mut again = crate::qa::state(&crate::qa::Look::default(), true);
+        again.env.profile = profile.path().to_path_buf();
+        again.load_custom_uploaders();
+        assert_eq!(again.uploads.custom_uploaders.config().list.len(), 1);
+        assert!(again.uploads.ctx.custom_uploaders().is_some());
+        state.change_custom_uploaders(|config| config.enabled = false);
+        assert!(state.uploads.ctx.custom_uploaders().is_none());
+    }
+
+    #[test]
+    fn a_damaged_file_of_custom_uploaders_is_said_out_loud() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        let profile = tempfile::tempdir().unwrap();
+        state.env.profile = profile.path().to_path_buf();
+        let path = profile
+            .path()
+            .join(modlight_core::custom_uploader::CUSTOM_UPLOADERS_FILE);
+        std::fs::write(&path, "{ damaged").unwrap();
+        state.load_custom_uploaders();
+        let messages = &state.uploads.windows.messages;
+        assert_eq!(messages.len(), 1);
+        assert!(
+            messages[0].text.contains("CustomUploaders"),
+            "{}",
+            messages[0].text
+        );
+        assert!(!path.exists());
+    }
+
+    /// Until they have windows of their own: a question of a custom uploader ends
+    /// unanswered (the upload says that nobody is there), and its output is a message.
+    #[test]
+    fn a_custom_uploaders_question_is_never_left_hanging() {
+        use modlight_core::tasks::PrivateText;
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        for question in [
+            TaskQuestion::CustomUploaderInput {
+                uploader: "Host".into(),
+                host: "host.example".into(),
+                title: "Title".into(),
+                default: PrivateText::from("x"),
+            },
+            TaskQuestion::CustomUploaderSelect {
+                uploader: "Host".into(),
+                host: "host.example".into(),
+                values: vec![PrivateText::from("a")],
+            },
+        ] {
+            let (reply, mut answer) = oneshot::channel();
+            state.task_ask(1, question, reply);
+            match answer.try_recv() {
+                // Answered or closed: either ends the wait.
+                Ok(_) | Err(oneshot::error::TryRecvError::Closed) => {}
+                Err(oneshot::error::TryRecvError::Empty) => {
+                    assert!(!state.uploads.asks.is_empty(), "a window will answer");
+                }
+            }
+        }
+        let context = egui::Context::default();
+        let effect = TaskEffect::ShowCustomUploaderOutput {
+            uploader: "Host".into(),
+            host: "host.example".into(),
+            title: "Output".into(),
+            text: PrivateText::from("shown"),
+        };
+        assert!(!format!("{effect:?}").contains("shown"));
+        state.task_effect(effect, &context);
+        assert!(state.uploads.windows.custom_outputs.iter().any(|w| {
+            matches!(&w.asked, Asked::Output(text) if text == "shown")
+                && w.from.contains("host.example")
+        }));
+    }
+
+    /// The windows of a custom uploader's questions come one at a time; OK answers with
+    /// what is in them, closing one cancels, and a stopped task takes its window along.
+    #[test]
+    fn a_custom_uploaders_questions_are_answered_in_turn() {
+        use modlight_core::tasks::PrivateText;
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        let mut answers = Vec::new();
+        for task in 1..=2 {
+            let (reply, answer) = oneshot::channel();
+            let question = TaskQuestion::CustomUploaderInput {
+                uploader: "Host".into(),
+                host: "host.example".into(),
+                title: "Title".into(),
+                default: PrivateText::from("x"),
+            };
+            state.task_ask(task, question, reply);
+            answers.push(answer);
+        }
+        let (reply, mut select) = oneshot::channel();
+        let values = vec![PrivateText::from("a"), PrivateText::from("b")];
+        let question = TaskQuestion::CustomUploaderSelect {
+            uploader: "Host".into(),
+            host: "host.example".into(),
+            values,
+        };
+        state.task_ask(3, question, reply);
+        state.open_next_ask();
+        match state.uploads.windows.custom_question.as_mut() {
+            Some(window) => window.asked = Asked::Input("typed".into()),
+            None => panic!("the first question has a window"),
+        }
+        state.custom_question_finished(true);
+        assert!(matches!(
+            answers[0].try_recv(),
+            Ok(TaskAnswer::CustomUploaderInput(Some(text))) if text.as_str() == "typed"
+        ));
+        state.open_next_ask();
+        state.custom_question_finished(false);
+        assert!(matches!(
+            answers[1].try_recv(),
+            Ok(TaskAnswer::CustomUploaderInput(None))
+        ));
+        state.open_next_ask();
+        assert!(state.uploads.windows.custom_question.is_some());
+        select.close();
+        state.drop_stopped_questions();
+        assert!(state.uploads.windows.custom_question.is_none());
+        assert!(state.uploads.asks.is_empty());
+    }
+
+    /// A custom upload lands in no folder: no "uploaded to" notice, and My space is left
+    /// alone. A failed one is tried again with the settings; one to Modlight at Modlight.
+    #[test]
+    fn a_custom_upload_is_not_news_for_my_space() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        let mut config = CustomUploaders {
+            enabled: true,
+            ..CustomUploaders::default()
+        };
+        config.add(uploader());
+        config.set_used(modlight_core::custom_uploader::UploaderKind::File, true);
+        let task = modlight_core::tasks::worker::WorkerTask::data_upload(
+            DataType::File,
+            b"x".to_vec(),
+            "a.bin",
+            state.default_task_settings(),
+        );
+        task.with(|s| {
+            s.status = TaskStatus::Completed;
+            s.info.result.url = "https://host.example/a".into();
+            s.info.modlight_folder_id = Some("folder-1".into());
+        });
+        // Stopped before it started: where it goes was not decided, and a retry follows the
+        // settings.
+        let waiting = state.upload_tab.row_from_task(1, &task.snapshot());
+        assert!(!waiting.to_modlight);
+        task.with(|s| s.info.settings.modlight_only = true);
+        let meant = state.upload_tab.row_from_task(1, &task.snapshot());
+        assert!(meant.to_modlight, "unless it was for Modlight");
+        task.with(|s| {
+            s.info.settings.modlight_only = false;
+            s.info.task_start_time = Some(chrono::Utc::now());
+        });
+        let to_modlight = state.upload_tab.row_from_task(1, &task.snapshot());
+        assert!(to_modlight.to_modlight);
+        assert_eq!(to_modlight.destination, "Modlight");
+        task.with(|s| s.info.custom_uploaders = Some(Arc::new(config)));
+        let row = state.upload_tab.row_from_task(2, &task.snapshot());
+        assert!(!row.to_modlight);
+        assert_eq!(row.destination, "Host");
+        state.toasts.clear();
+        state.report_finished(&task.snapshot());
+        assert_eq!(state.toasts.len(), 1);
+        assert_eq!(state.toasts[0].title, t(s::MainWindow_ToastUploaded));
+    }
+
+    /// A hotkey's watched folder that names its own Modlight folder is for Modlight, whatever
+    /// the custom uploaders say: it runs unattended.
+    #[test]
+    fn a_watched_folder_with_its_own_modlight_folder_is_for_modlight() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        let mut own = HotkeySettings::new(HotkeyType::ClipboardUpload, 0);
+        own.task["WatchFolderEnabled"] = json!(true);
+        own.task["WatchFolderList"] = json!([{"FolderPath": "/watched/own"}]);
+        own.task["UseDefaultUploadSettings"] = json!(false);
+        own.task["UploadSettings"] = json!({"ModlightFolderId": "folder-1"});
+        let mut plain = HotkeySettings::new(HotkeyType::ClipboardUpload, 0);
+        plain.task["WatchFolderEnabled"] = json!(true);
+        plain.task["WatchFolderList"] = json!([{"FolderPath": "/watched/plain"}]);
+        modlight_core::hotkeys::save(&mut state.config, &[own.clone(), plain]);
+        // As the app starts.
+        state.captures.hotkeys.hotkeys = modlight_core::hotkeys::load(&state.config);
+        let entries = state.watch_folder_entries();
+        let settings: Vec<TaskSettings> = entries
+            .iter()
+            .map(|(_, source)| state.watch_task_settings(source))
+            .collect();
+        assert!(settings[0].targets_modlight_only());
+        assert!(!settings[1].targets_modlight_only());
+        assert!(settings[0].hotkey.is_some(), "the hotkey these are");
+        // A hotkey that is gone by now decides the same.
+        state.captures.hotkeys.hotkeys.clear();
+        let settings = state.watch_task_settings(&WatchSource::Hotkey(own.task));
+        assert!(settings.hotkey.is_none() && settings.targets_modlight_only());
+    }
+
+    /// Cmd+V on My space is for it, through the viewer and without; the tile and the menus
+    /// elsewhere go where the settings say.
+    #[test]
+    fn a_paste_on_my_space_is_for_modlight() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        state.qa_clipboard = Some(ClipboardContent::Text("some text".into()));
+        state.paste_to_my_space();
+        let (_, settings) = state.uploads.windows.clipboard_upload.take().unwrap();
+        assert!(settings.targets_modlight_only());
+        state.clipboard_upload_main_window();
+        let (_, settings) = state.uploads.windows.clipboard_upload.take().unwrap();
+        assert!(!settings.targets_modlight_only());
+        state.config.set("ShowClipboardContentViewer", json!(false));
+        state.sync_upload_settings();
+        state.paste_to_my_space();
+        let task = state.uploads.tasks.tasks.last().unwrap();
+        assert!(task.info().settings.modlight_only);
+        // The key on My space is that command.
+        let source = include_str!("app.rs");
+        assert!(source.contains("state.push(crate::commands::Command::PasteToMySpace)"));
+        assert!(!source.contains("Command::ClipboardUpload"));
     }
 }

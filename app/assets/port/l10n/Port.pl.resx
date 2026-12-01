@@ -145,4 +145,451 @@
   <data name="StripMetadataRefused" xml:space="preserve">
     <value>Logowanie tej aplikacji nie pozwala tego zmienić.</value>
   </data>
+  <data name="CustomUploaders" xml:space="preserve">
+    <value>Własne serwisy</value>
+  </data>
+  <data name="CustomUploaderUnnamed" xml:space="preserve">
+    <value>Nowy serwis</value>
+  </data>
+  <data name="CustomUploaderNotSetImages" xml:space="preserve">
+    <value>Nie wybrano własnego serwisu dla obrazów. Wybierz go w: Ustawienia &gt; Wysyłanie i linki &gt; Własne serwisy.</value>
+  </data>
+  <data name="CustomUploaderNotSetText" xml:space="preserve">
+    <value>Nie wybrano własnego serwisu dla tekstu. Wybierz go w: Ustawienia &gt; Wysyłanie i linki &gt; Własne serwisy.</value>
+  </data>
+  <data name="CustomUploaderNotSetFiles" xml:space="preserve">
+    <value>Nie wybrano własnego serwisu dla plików. Wybierz go w: Ustawienia &gt; Wysyłanie i linki &gt; Własne serwisy.</value>
+  </data>
+  <data name="CustomUploaderNotSetLinks" xml:space="preserve">
+    <value>Nie wybrano własnego serwisu dla krótkich linków. Wybierz go w: Ustawienia &gt; Wysyłanie i linki &gt; Własne serwisy.</value>
+  </data>
+  <data name="CustomUploaderLinkOptions" xml:space="preserve">
+    <value>Własny serwis nie może nadać krótkiemu linkowi własnego kodu, daty ważności ani hasła. Pomiń te opcje albo użyj Modlight do krótkich linków.</value>
+  </data>
+  <data name="CustomUploaderNothingToSend" xml:space="preserve">
+    <value>Nie ma czego wysłać.</value>
+  </data>
+  <data name="CustomUploaderInternal" xml:space="preserve">
+    <value>Własny serwis zatrzymał się z powodu błędu aplikacji. Więcej jest w dzienniku debugowania.</value>
+  </data>
+  <data name="CustomUploaderUnsupported" xml:space="preserve">
+    <value>Nieobsługiwany własny serwis</value>
+  </data>
+  <data name="CustomUploaderUnsupportedFormat" xml:space="preserve">
+    <value>Nieobsługiwany format żądania: {0}</value>
+  </data>
+  <data name="CustomUploaderRequestUrlMissing" xml:space="preserve">
+    <value>Wpisz adres żądania.</value>
+  </data>
+  <data name="CustomUploaderFormNameMissing" xml:space="preserve">
+    <value>Wpisz nazwę pola pliku.</value>
+  </data>
+  <data name="CustomUploaderInvalidAddress" xml:space="preserve">
+    <value>Adres żądania nie jest adresem strony (http lub https).</value>
+  </data>
+  <data name="CustomUploaderInvalidHeaderName" xml:space="preserve">
+    <value>To nie jest poprawna nazwa nagłówka: {0}</value>
+  </data>
+  <data name="CustomUploaderInvalidHeaderValue" xml:space="preserve">
+    <value>Wartość nagłówka {0} zawiera znaki, których nagłówek nie może przenieść.</value>
+  </data>
+  <data name="CustomUploaderTextTooLarge" xml:space="preserve">
+    <value>Tekst jest większy niż {0} MB, a ten serwis nie może umieścić takiego w żądaniu. Użyj serwisu, który wysyła go jako plik.</value>
+  </data>
+  <data name="CustomUploaderInvalidJson" xml:space="preserve">
+    <value>Host ({0}) zwrócił nieprawidłową treść odpowiedzi; oczekiwano JSON.</value>
+  </data>
+  <data name="CustomUploaderUnableToParse" xml:space="preserve">
+    <value>Nie można przeanalizować treści odpowiedzi zwróconej przez hosta ({0}).</value>
+  </data>
+  <data name="CustomUploaderRefused" xml:space="preserve">
+    <value>{0} odpowiedział kodem {1} {2}.</value>
+  </data>
+  <data name="CustomUploaderUnreachable" xml:space="preserve">
+    <value>Nie udało się połączyć z {0}: {1}</value>
+  </data>
+  <data name="CustomUploaderBroken" xml:space="preserve">
+    <value>Połączenie z {0} zerwało się przed odpowiedzią, więc nie wiadomo, czy plik dotarł: {1}</value>
+  </data>
+  <data name="CustomUploaderTimedOut" xml:space="preserve">
+    <value>{0} nie odpowiedział na czas, więc nie wiadomo, czy plik dotarł.</value>
+  </data>
+  <data name="CustomUploaderAnswerTooLarge" xml:space="preserve">
+    <value>Odpowiedź {0} jest większa niż {1} MB, więc nie została odczytana.</value>
+  </data>
+  <data name="CustomUploaderSourceFailed" xml:space="preserve">
+    <value>Nie udało się odczytać pliku: {0}</value>
+  </data>
+  <data name="CustomUploaderFunctionNameEmpty" xml:space="preserve">
+    <value>Nazwa funkcji nie może być pusta.</value>
+  </data>
+  <data name="CustomUploaderInvalidFunction" xml:space="preserve">
+    <value>Nieprawidłowa nazwa funkcji: {0}</value>
+  </data>
+  <data name="CustomUploaderMinimumParameters" xml:space="preserve">
+    <value>Minimalna liczba parametrów funkcji "{0}" wynosi {1}.</value>
+  </data>
+  <data name="CustomUploaderNoResponseYet" xml:space="preserve">
+    <value>Funkcja "{0}" czyta odpowiedź, więc można jej użyć tylko w polach odpowiedzi.</value>
+  </data>
+  <data name="CustomUploaderTooDeep" xml:space="preserve">
+    <value>Składnia jest zbyt głęboko zagnieżdżona.</value>
+  </data>
+  <data name="CustomUploaderTooLong" xml:space="preserve">
+    <value>Wynik składni jest zbyt długi.</value>
+  </data>
+  <data name="CustomUploaderCannotAsk" xml:space="preserve">
+    <value>Ten serwis o coś pyta, a nie ma teraz nikogo, kto mógłby odpowiedzieć.</value>
+  </data>
+  <data name="CustomUploaderInputTitle" xml:space="preserve">
+    <value>Wpisz wartość</value>
+  </data>
+  <data name="CustomUploaderOutputTitle" xml:space="preserve">
+    <value>Wynik</value>
+  </data>
+  <data name="CustomUploaderImportTooLarge" xml:space="preserve">
+    <value>Plik jest za duży jak na własny serwis.</value>
+  </data>
+  <data name="CustomUploaderImportNotJson" xml:space="preserve">
+    <value>To nie jest plik własnego serwisu (.sxcu).</value>
+  </data>
+  <data name="CustomUploaderImportNothing" xml:space="preserve">
+    <value>Nie ma w tym własnego serwisu.</value>
+  </data>
+  <data name="CustomUploaderWarnHttp" xml:space="preserve">
+    <value>Ten serwis wysyła przez http, a nie https: każdy po drodze może to odczytać.</value>
+  </data>
+  <data name="CustomUploaderWarnHeaders" xml:space="preserve">
+    <value>Ten serwis wysyła nagłówki: {0}</value>
+  </data>
+  <data name="CustomUploaderWarnSecrets" xml:space="preserve">
+    <value>Ten serwis wysyła wartości, które wyglądają na tajne: {0}</value>
+  </data>
+  <data name="CustomUploaderWarnAsks" xml:space="preserve">
+    <value>Ten serwis pyta o coś przy każdym wysyłaniu.</value>
+  </data>
+  <data name="CustomUploaderWarnComputerName" xml:space="preserve">
+    <value>Ten serwis wysyła nazwę tego komputera lub jego użytkownika.</value>
+  </data>
+  <data name="CustomUploaderWarnUnknownHost" xml:space="preserve">
+    <value>Adres powstaje przy każdym wysyłaniu, więc host nie jest znany.</value>
+  </data>
+  <data name="CustomUploaderWarnNoDestination" xml:space="preserve">
+    <value>Nie wybrano przeznaczenia tego serwisu.</value>
+  </data>
+  <data name="CustomUploaderWarnMigrated" xml:space="preserve">
+    <value>Ten serwis powstał dla starszego ShareX i został dostosowany.</value>
+  </data>
+  <data name="CustomUploaderWarnSharing" xml:space="preserve">
+    <value>Ten serwis jest dla usługi udostępniania linku, której Modlight nie używa.</value>
+  </data>
+  <data name="CustomUploaderWarnBody" xml:space="preserve">
+    <value>Ta treść żądania nie nadaje się do rodzaju: {0}</value>
+  </data>
+  <data name="CustomUploaderWarnField" xml:space="preserve">
+    <value>{0}: {1}</value>
+  </data>
+  <data name="CustomUploaderFileKeptAside" xml:space="preserve">
+    <value>Nie udało się odczytać własnych serwisów, ponieważ plik {0} jest uszkodzony. Plik zachowano jako {1}, a lista zaczyna się od pustej.</value>
+  </data>
+  <data name="CustomUploaderFileLocked" xml:space="preserve">
+    <value>Nie udało się odczytać pliku {0}, więc własne serwisy są wyłączone i nic nie zostanie zapisane do ponownego uruchomienia aplikacji: {1}</value>
+  </data>
+  <data name="CustomUploaderSaveFailed" xml:space="preserve">
+    <value>Nie udało się zapisać pliku {0}: {1}</value>
+  </data>
+  <data name="CustomUploaderPageHint" xml:space="preserve">
+    <value>Wysyłanie na własny serwis zgodny z ShareX</value>
+  </data>
+  <data name="CustomUploaderPageEnable" xml:space="preserve">
+    <value>Używaj własnych serwisów</value>
+  </data>
+  <data name="CustomUploaderPageAbout" xml:space="preserve">
+    <value>Własne serwisy to konfiguracje ShareX (.sxcu), które wysyłają obrazy, teksty, pliki lub linki na wybrany przez ciebie serwer. Domyślnie wszystko nadal trafia do Modlight: gdzie indziej idą tylko rodzaje wybrane na tej stronie. Konfiguracja może zawierać klucze i hasła; jest trzymana tylko na tym komputerze, nie jest synchronizowana ani dodawana do kopii zapasowej.</value>
+  </data>
+  <data name="CustomUploaderPageList" xml:space="preserve">
+    <value>Serwisy</value>
+  </data>
+  <data name="CustomUploaderPageEmpty" xml:space="preserve">
+    <value>Nie ma jeszcze własnych serwisów</value>
+  </data>
+  <data name="CustomUploaderPageEmptyExample" xml:space="preserve">
+    <value>Zaimportuj plik .sxcu albo skopiuj jego treść i zaimportuj ją ze schowka.</value>
+  </data>
+  <data name="CustomUploaderPageImportFile" xml:space="preserve">
+    <value>Importuj .sxcu</value>
+  </data>
+  <data name="CustomUploaderPageImportClipboard" xml:space="preserve">
+    <value>Importuj ze schowka</value>
+  </data>
+  <data name="CustomUploaderPageDuplicate" xml:space="preserve">
+    <value>Powiel</value>
+  </data>
+  <data name="CustomUploaderPageExport" xml:space="preserve">
+    <value>Eksportuj</value>
+  </data>
+  <data name="CustomUploaderPageExportWarning" xml:space="preserve">
+    <value>Wyeksportowany plik zawiera klucze i hasła tego serwisu.</value>
+  </data>
+  <data name="CustomUploaderPageExportFailed" xml:space="preserve">
+    <value>Nie udało się zapisać pliku: {0}</value>
+  </data>
+  <data name="CustomUploaderPageReadFailed" xml:space="preserve">
+    <value>Nie udało się odczytać pliku: {0}</value>
+  </data>
+  <data name="CustomUploaderPageClipboardEmpty" xml:space="preserve">
+    <value>W schowku nie ma tekstu.</value>
+  </data>
+  <data name="CustomUploaderPageFull" xml:space="preserve">
+    <value>Lista jest pełna.</value>
+  </data>
+  <data name="CustomUploaderPageDeleteQuestion" xml:space="preserve">
+    <value>Usunąć {0}? Tego nie można cofnąć.</value>
+  </data>
+  <data name="CustomUploaderPageDelete" xml:space="preserve">
+    <value>Usuń</value>
+  </data>
+  <data name="CustomUploaderPageCancel" xml:space="preserve">
+    <value>Anuluj</value>
+  </data>
+  <data name="CustomUploaderPageName" xml:space="preserve">
+    <value>Nazwa</value>
+  </data>
+  <data name="CustomUploaderPageDestinations" xml:space="preserve">
+    <value>Przeznaczenie</value>
+  </data>
+  <data name="CustomUploaderPageRequest" xml:space="preserve">
+    <value>Żądanie</value>
+  </data>
+  <data name="CustomUploaderPageBody" xml:space="preserve">
+    <value>Treść</value>
+  </data>
+  <data name="CustomUploaderPageHeaders" xml:space="preserve">
+    <value>Nagłówki</value>
+  </data>
+  <data name="CustomUploaderPageParameters" xml:space="preserve">
+    <value>Parametry</value>
+  </data>
+  <data name="CustomUploaderPageArguments" xml:space="preserve">
+    <value>Argumenty</value>
+  </data>
+  <data name="CustomUploaderPageReveal" xml:space="preserve">
+    <value>Pokaż tajne wartości</value>
+  </data>
+  <data name="CustomUploaderPageUse" xml:space="preserve">
+    <value>Co trafia do własnego serwisu</value>
+  </data>
+  <data name="CustomUploaderPageUseImages" xml:space="preserve">
+    <value>Obrazy</value>
+  </data>
+  <data name="CustomUploaderPageUseText" xml:space="preserve">
+    <value>Teksty</value>
+  </data>
+  <data name="CustomUploaderPageUseFiles" xml:space="preserve">
+    <value>Pliki</value>
+  </data>
+  <data name="CustomUploaderPageUseLinks" xml:space="preserve">
+    <value>Krótkie linki</value>
+  </data>
+  <data name="CustomUploaderPageNotSet" xml:space="preserve">
+    <value>Nie wybrano</value>
+  </data>
+  <data name="CustomUploaderPageDoesNotFit" xml:space="preserve">
+    <value>Wybrany serwis nie obsługuje tego rodzaju.</value>
+  </data>
+  <data name="CustomUploaderPageImportTitle" xml:space="preserve">
+    <value>Zaimportować te serwisy?</value>
+  </data>
+  <data name="CustomUploaderPageImportSecure" xml:space="preserve">
+    <value>Bezpieczne połączenie (https)</value>
+  </data>
+  <data name="CustomUploaderPageImportUse" xml:space="preserve">
+    <value>Używaj od razu (dla każdego rodzaju pierwszego, który go obsługuje)</value>
+  </data>
+  <data name="CustomUploaderPageImportConfirm" xml:space="preserve">
+    <value>Importuj</value>
+  </data>
+  <data name="CustomUploaderPageNew" xml:space="preserve">
+    <value>Nowy</value>
+  </data>
+  <data name="CustomUploaderPageMoveUp" xml:space="preserve">
+    <value>W górę</value>
+  </data>
+  <data name="CustomUploaderPageMoveDown" xml:space="preserve">
+    <value>W dół</value>
+  </data>
+  <data name="CustomUploaderPageMethod" xml:space="preserve">
+    <value>Metoda</value>
+  </data>
+  <data name="CustomUploaderPageUrl" xml:space="preserve">
+    <value>Adres żądania</value>
+  </data>
+  <data name="CustomUploaderPageFormName" xml:space="preserve">
+    <value>Nazwa pola pliku</value>
+  </data>
+  <data name="CustomUploaderPageData" xml:space="preserve">
+    <value>Dane</value>
+  </data>
+  <data name="CustomUploaderPageDataHidden" xml:space="preserve">
+    <value>Ukryte, bo mogą tu być tajne wartości.</value>
+  </data>
+  <data name="CustomUploaderPageAddRow" xml:space="preserve">
+    <value>Dodaj</value>
+  </data>
+  <data name="CustomUploaderPageRowName" xml:space="preserve">
+    <value>nazwa</value>
+  </data>
+  <data name="CustomUploaderPageRowValue" xml:space="preserve">
+    <value>wartość</value>
+  </data>
+  <data name="CustomUploaderPageAnswer" xml:space="preserve">
+    <value>Odpowiedź</value>
+  </data>
+  <data name="CustomUploaderPageUrlField" xml:space="preserve">
+    <value>Adres URL</value>
+  </data>
+  <data name="CustomUploaderPageThumbnailField" xml:space="preserve">
+    <value>Adres miniatury</value>
+  </data>
+  <data name="CustomUploaderPageDeletionField" xml:space="preserve">
+    <value>Adres do usunięcia</value>
+  </data>
+  <data name="CustomUploaderPageErrorField" xml:space="preserve">
+    <value>Komunikat błędu</value>
+  </data>
+  <data name="CustomUploaderPageSyntax" xml:space="preserve">
+    <value>W tych polach {json:ścieżka}, {xml:ścieżka}, {regex:wzorzec|grupa}, {header:nazwa}, {response} i {responseurl} pobierają części odpowiedzi. {filename}, {input}, {base64:tekst}, {random:a|b}, {select:a|b}, {inputbox:tytuł|domyślnie} i {outputbox:tytuł|tekst} działają też w żądaniu. Pusty adres URL oznacza, że cała odpowiedź jest linkiem.</value>
+  </data>
+  <data name="CustomUploaderPageShortens" xml:space="preserve">
+    <value>Krótki link utworzy serwis: {0}.</value>
+  </data>
+  <data name="CustomUploaderPageCopy" xml:space="preserve">
+    <value>Kopiuj</value>
+  </data>
+  <data name="CustomUploaderPageSelectTitle" xml:space="preserve">
+    <value>Wybierz wartość</value>
+  </data>
+  <data name="CustomUploaderPageOpen" xml:space="preserve">
+    <value>Otwórz</value>
+  </data>
+  <data name="CustomUploaderPageTest" xml:space="preserve">
+    <value>Test</value>
+  </data>
+  <data name="CustomUploaderPageTestNote" xml:space="preserve">
+    <value>Test wysyła na prawdziwy serwer małą próbkę utworzoną przez Modlight, razem z kluczami i nagłówkami podanymi wyżej.</value>
+  </data>
+  <data name="CustomUploaderPageTestSend" xml:space="preserve">
+    <value>Wyślij próbkę</value>
+  </data>
+  <data name="CustomUploaderPageTestStopped" xml:space="preserve">
+    <value>Test przerwano.</value>
+  </data>
+  <data name="CustomUploaderRedirect" xml:space="preserve">
+    <value>{0} chce przekazać wysyłanie do {1}, czyli do innego hosta. Zatrzymano je: jeśli ufasz temu hostowi, wpisz go jako adres żądania.</value>
+  </data>
+  <data name="CustomUploaderRedirectPrivate" xml:space="preserve">
+    <value>{0} prowadzi do {1}, adresu w sieci lokalnej. Zatrzymano wysyłanie.</value>
+  </data>
+  <data name="CustomUploaderRedirectInsecure" xml:space="preserve">
+    <value>{0} prowadzi z https do http ({1}). Zatrzymano wysyłanie.</value>
+  </data>
+  <data name="CustomUploaderTooManyQuestions" xml:space="preserve">
+    <value>Ten serwis zadaje za dużo pytań.</value>
+  </data>
+  <data name="CustomUploaderTooManyFields" xml:space="preserve">
+    <value>Ten serwis ma więcej niż {0} parametrów, nagłówków lub pól formularza.</value>
+  </data>
+  <data name="CustomUploaderTookTooLong" xml:space="preserve">
+    <value>Przetwarzanie tego serwisu trwa zbyt długo.</value>
+  </data>
+  <data name="CustomUploaderImportOld" xml:space="preserve">
+    <value>Powstał dla ShareX starszego niż 12.3.2: zapisz go ponownie w nowszym ShareX.</value>
+  </data>
+  <data name="CustomUploaderPageGoesTo" xml:space="preserve">
+    <value>Do własnych serwisów: {0}.</value>
+  </data>
+  <data name="CustomUploaderPageRest" xml:space="preserve">
+    <value>Reszta trafia do Modlight.</value>
+  </data>
+  <data name="CustomUploaderPageRestSignIn" xml:space="preserve">
+    <value>Reszta wymaga zalogowania.</value>
+  </data>
+  <data name="CustomUploaderPageLinksFrom" xml:space="preserve">
+    <value>Krótkie linki tworzy: {0}.</value>
+  </data>
+  <data name="CustomUploaderPageOpenSettings" xml:space="preserve">
+    <value>Otwórz ustawienia</value>
+  </data>
+  <data name="CustomUploaderPageNotSetHere" xml:space="preserve">
+    <value>Nie wybrano serwisu.</value>
+  </data>
+  <data name="CustomUploaderPageNotSetLabel" xml:space="preserve">
+    <value>Własny serwis (nie wybrano)</value>
+  </data>
+  <data name="CustomUploaderPageAdded" xml:space="preserve">
+    <value>Dodano. Zaznacz wyżej, do czego go używać.</value>
+  </data>
+  <data name="CustomUploaderPageOff" xml:space="preserve">
+    <value>Wyłączone: wszystko trafia do Modlight. Zapisane serwisy: {0}.</value>
+  </data>
+  <data name="CustomUploaderPageImportOff" xml:space="preserve">
+    <value>Własne serwisy są wyłączone: zaimportowane zostaną zapisane, ale nie będą używane, dopóki ich nie włączysz.</value>
+  </data>
+  <data name="CustomUploaderPageImportRefused" xml:space="preserve">
+    <value>Nie można zaimportować</value>
+  </data>
+  <data name="CustomUploaderPageImportProblems" xml:space="preserve">
+    <value>Serwis z błędami nie będzie używany od razu.</value>
+  </data>
+  <data name="CustomUploaderPageDeleteUsed" xml:space="preserve">
+    <value>Jest używany do: {0}. Wysyłanie ich nie zadziała, dopóki nie wybierzesz innego.</value>
+  </data>
+  <data name="CustomUploaderPageRowUnnamed" xml:space="preserve">
+    <value>Wpisz nazwę, inaczej wiersz nie zostanie zapisany.</value>
+  </data>
+  <data name="CustomUploaderPageClose" xml:space="preserve">
+    <value>Zamknij</value>
+  </data>
+  <data name="CustomUploaderPageDropImport" xml:space="preserve">
+    <value>Zwolnij, aby zaimportować</value>
+  </data>
+  <data name="CustomUploaderPageDropImportBody" xml:space="preserve">
+    <value>Własny serwis zostanie pokazany przed zapisaniem. Nie zostanie nigdzie wysłany.</value>
+  </data>
+  <data name="CustomUploaderPageDropQuestion" xml:space="preserve">
+    <value>{0} to własny serwis ShareX i może zawierać klucze i hasła. Aby go użyć, upuść go na: Ustawienia &gt; Wysyłanie i linki &gt; Własne serwisy. Wysłać go jako zwykły plik?</value>
+  </data>
+  <data name="CustomUploaderPageDropNotice" xml:space="preserve">
+    <value>{0} to własny serwis ShareX i może zawierać klucze i hasła. Jest wysyłany jako zwykły plik.</value>
+  </data>
+  <data name="CustomUploaderPageBodyNone" xml:space="preserve">
+    <value>Brak</value>
+  </data>
+  <data name="CustomUploaderPageBodyMultipart" xml:space="preserve">
+    <value>MultipartFormData (plik w formularzu)</value>
+  </data>
+  <data name="CustomUploaderPageBodyForm" xml:space="preserve">
+    <value>FormURLEncoded (pola formularza)</value>
+  </data>
+  <data name="CustomUploaderPageBodyBinary" xml:space="preserve">
+    <value>Binary (sam plik)</value>
+  </data>
+  <data name="CustomUploaderPageShow" xml:space="preserve">
+    <value>Pokaż</value>
+  </data>
+  <data name="CustomUploaderPageFrom" xml:space="preserve">
+    <value>Własny serwis: {0}</value>
+  </data>
+  <data name="CustomUploaderPageNotReady" xml:space="preserve">
+    <value>Niegotowy: brak poprawnego adresu żądania</value>
+  </data>
+  <data name="CustomUploaderPageNotReadyHere" xml:space="preserve">
+    <value>Wybrany serwis nie jest gotowy: nie ma adresu żądania albo nie jest to adres strony.</value>
+  </data>
+  <data name="CustomUploaderPageNotReadyUsed" xml:space="preserve">
+    <value>Serwis wybrany do wysyłania nie jest gotowy: nie ma adresu żądania albo nie jest to adres strony.</value>
+  </data>
+  <data name="CustomUploaderPageNotReadyLinks" xml:space="preserve">
+    <value>Serwis wybrany do krótkich linków nie jest gotowy: nie ma adresu żądania albo nie jest to adres strony.</value>
+  </data>
 </root>
