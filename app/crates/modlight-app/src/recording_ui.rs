@@ -671,22 +671,32 @@ impl AppState {
             self.play_task_sound(NotificationSound::ActionCompleted, &recording.settings);
         }
         if let Some(error) = outcome.error.filter(|_| !outcome.aborted) {
+            // The app stays open to show it.
+            self.quitting = None;
             // The frame source said macOS refused the screen (its error, as text).
             if error == CaptureError::NotPermitted.to_string() {
                 self.screen_recording_refused();
-                return;
+            } else {
+                // `FFmpegCLIManager.ShowError`: ffmpeg's output in the output box
+                // (phase 5).
+                self.open_output_box(
+                    &error,
+                    modlight_core::l10n::t(
+                        modlight_core::l10n::helpers::FFmpegCLIManager_Error_title,
+                    ),
+                    true,
+                );
             }
-            // `FFmpegCLIManager.ShowError`: ffmpeg's output in the output box (phase 5).
-            self.open_output_box(
-                &error,
-                modlight_core::l10n::t(modlight_core::l10n::helpers::FFmpegCLIManager_Error_title),
-                true,
-            );
-            return;
+            // Below, what was recorded before the pause that this followed, if any.
         }
         let Some(path) = outcome.path else {
             return;
         };
+        if self.quitting.is_some() {
+            // The app closes now: the file stays where it was recorded.
+            log::info!("Recorded before closing: {}", path.display());
+            return;
+        }
         self.run_image_task(PendingImage {
             metadata: recording.metadata,
             settings: recording.settings,

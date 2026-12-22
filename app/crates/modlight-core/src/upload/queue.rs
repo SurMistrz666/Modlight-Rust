@@ -228,6 +228,8 @@ pub struct TakeOver {
     /// The resumable session a live upload of these same bytes left on the server, to
     /// carry on from rather than send everything again.
     pub session: Option<LiveSession>,
+    /// The account the upload began with; `None`: whoever is signed in now.
+    pub account: Option<QueueAccount>,
 }
 
 /// A resumable session a live upload left on the server, and the length of the file it
@@ -483,7 +485,8 @@ impl UploadQueue {
         if !is_worth_queuing(request.answer) {
             return false;
         }
-        let Some(account) = self.shared.account.read().unwrap().clone() else {
+        let signed_in = || self.shared.account.read().unwrap().clone();
+        let Some(account) = request.account.clone().or_else(signed_in) else {
             // Nothing to queue this against: an item with no account could never be
             // matched to one later without guessing.
             return false;

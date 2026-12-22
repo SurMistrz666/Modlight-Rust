@@ -105,6 +105,31 @@ describe("RPC", () => {
   });
 });
 
+describe("the refresh after an action", () => {
+  it("is shared by actions sent together, and starts after the last of them", async () => {
+    let finished = 0;
+    const seen: number[] = [];
+    const router = {
+      revalidate: async () => {
+        seen.push(finished);
+        await new Promise((r) => setTimeout(r, 20));
+      },
+    };
+    installRouter(router as unknown as Parameters<typeof installRouter>[0], routes);
+    setActionTransport(async (_m, _n, args) => {
+      await new Promise((r) => setTimeout(r, Number(args[0])));
+      finished += 1;
+      return { ok: null, revalidate: true };
+    });
+    await Promise.all(Array.from({ length: 15 }, (_, i) => callAction("uploads", "trashUpload", [i])));
+    // It was one page load per file.
+    expect(seen.length).toBeLessThanOrEqual(3);
+    expect(seen.at(-1)).toBe(15);
+    await callAction("uploads", "trashUpload", [0]);
+    expect(seen.at(-1)).toBe(16);
+  });
+});
+
 describe("page data URL", () => {
   it("puts path first and keeps the page's own parameters, even one named path", () => {
     const url = new URL("https://x.test/dashboard?folder=a&path=b&page=2");

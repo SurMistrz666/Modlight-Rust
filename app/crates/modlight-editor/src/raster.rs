@@ -282,28 +282,94 @@ fn box_passes(sigma: f32) -> Vec<(usize, isize)> {
     }
 }
 
+/// Columns taken in one sweep down the image: read one at a time, every pixel of a tall
+/// image is a cache miss.
+const COLUMNS: usize = 16;
+
+/// From this many pixels on the rows and the columns are shared between threads.
+const PARALLEL_FROM: usize = 1 << 18;
+
+/// Every line is independent of the others, so the order they are done in, and by which
+/// thread, does not show in the result.
 fn blur_planes(planes: &mut Planes, sigma: f32) {
     let passes = box_passes(sigma);
     let (w, h) = (planes.width, planes.height);
-    let mut line = Vec::new();
-    let mut out = Vec::new();
-    for &(size, left) in &passes {
-        for y in 0..h {
+    if w == 0 || h == 0 {
+        return;
+    }
+    let threads = if w * h < PARALLEL_FROM {
+        1
+    } else {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+    };
+    let passes = &passes;
+
+    let blur_rows = |rows: &mut [[f32; 4]]| {
+        let (mut line, mut out) = (Vec::new(), Vec::new());
+        for row in rows.chunks_mut(w) {
             line.clear();
-            line.extend_from_slice(&planes.data[y * w..(y + 1) * w]);
-            box_line(&line, &mut out, size, left);
-            planes.data[y * w..(y + 1) * w].copy_from_slice(&out);
+            line.extend_from_slice(row);
+            for &(size, left) in passes {
+                box_line(&line, &mut out, size, left);
+                std::mem::swap(&mut line, &mut out);
+            }
+            row.copy_from_slice(&line);
+        }
+    };
+    let rows = h.div_ceil(threads) * w;
+    if threads == 1 {
+        blur_rows(&mut planes.data);
+    } else {
+        std::thread::scope(|scope| {
+            for part in planes.data.chunks_mut(rows) {
+                scope.spawn(|| blur_rows(part));
+            }
+        });
+    }
+
+    // Each thread's share of the columns, as its piece of every row.
+    let columns = w.div_ceil(threads).next_multiple_of(COLUMNS);
+    let mut shares: Vec<Vec<&mut [[f32; 4]]>> = Vec::new();
+    shares.resize_with(w.div_ceil(columns), || Vec::with_capacity(h));
+    for row in planes.data.chunks_mut(w) {
+        for (share, piece) in shares.iter_mut().zip(row.chunks_mut(columns)) {
+            share.push(piece);
         }
     }
-    for &(size, left) in &passes {
-        for x in 0..w {
-            line.clear();
-            line.extend((0..h).map(|y| planes.data[y * w + x]));
-            box_line(&line, &mut out, size, left);
-            for (y, v) in out.iter().enumerate() {
-                planes.data[y * w + x] = *v;
+    let blur_columns = |mut share: Vec<&mut [[f32; 4]]>| {
+        let width = share[0].len();
+        let mut lines = vec![Vec::with_capacity(h); COLUMNS];
+        let mut out = Vec::new();
+        for x in (0..width).step_by(COLUMNS) {
+            let end = (x + COLUMNS).min(width);
+            let lines = &mut lines[..end - x];
+            lines.iter_mut().for_each(Vec::clear);
+            for piece in &share {
+                for (line, pixel) in lines.iter_mut().zip(&piece[x..end]) {
+                    line.push(*pixel);
+                }
+            }
+            for line in lines.iter_mut() {
+                for &(size, left) in passes {
+                    box_line(line, &mut out, size, left);
+                    std::mem::swap(line, &mut out);
+                }
+            }
+            for (y, piece) in share.iter_mut().enumerate() {
+                for (line, pixel) in lines.iter().zip(&mut piece[x..end]) {
+                    *pixel = line[y];
+                }
             }
         }
+    };
+    if threads == 1 {
+        shares.into_iter().for_each(blur_columns);
+    } else {
+        std::thread::scope(|scope| {
+            for share in shares {
+                scope.spawn(|| blur_columns(share));
+            }
+        });
     }
 }
 
@@ -365,6 +431,58 @@ pub fn extend_clamped(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The blur as it was first written, one line after another.
+    fn blur_planes_plainly(planes: &mut Planes, sigma: f32) {
+        let passes = box_passes(sigma);
+        let (w, h) = (planes.width, planes.height);
+        let mut line = Vec::new();
+        let mut out = Vec::new();
+        for &(size, left) in &passes {
+            for y in 0..h {
+                line.clear();
+                line.extend_from_slice(&planes.data[y * w..(y + 1) * w]);
+                box_line(&line, &mut out, size, left);
+                planes.data[y * w..(y + 1) * w].copy_from_slice(&out);
+            }
+        }
+        for &(size, left) in &passes {
+            for x in 0..w {
+                line.clear();
+                line.extend((0..h).map(|y| planes.data[y * w + x]));
+                box_line(&line, &mut out, size, left);
+                for (y, v) in out.iter().enumerate() {
+                    planes.data[y * w + x] = *v;
+                }
+            }
+        }
+    }
+
+    /// The sweeps of columns and the threads change no pixel.
+    #[test]
+    fn a_blur_in_parts_is_the_same_blur() {
+        // The last one is large enough for threads; none is a multiple of the sweep.
+        for (w, h, sigma) in [(1, 1, 2.0), (37, 5, 0.6), (5, 61, 7.3), (701, 523, 11.0)] {
+            let mut seed = 7u32;
+            let data: Vec<[f32; 4]> = (0..w * h)
+                .map(|_| {
+                    std::array::from_fn(|_| {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        (seed >> 24) as f32
+                    })
+                })
+                .collect();
+            let planes = || Planes {
+                width: w,
+                height: h,
+                data: data.clone(),
+            };
+            let (mut a, mut b) = (planes(), planes());
+            blur_planes(&mut a, sigma);
+            blur_planes_plainly(&mut b, sigma);
+            assert!(a.data == b.data, "{w}x{h}, sigma {sigma}");
+        }
+    }
 
     #[test]
     fn premultiply_round_trip_keeps_opaque_pixels() {

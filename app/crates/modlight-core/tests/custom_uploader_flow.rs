@@ -942,6 +942,95 @@ fn a_short_link_after_an_upload() {
     )));
 }
 
+/// Stop pressed while the link of an uploaded file is being shortened: the file is up,
+/// so the task finishes with the long address. It ended as "Stopped", with the address
+/// neither copied nor in the history.
+#[test]
+fn a_stop_during_the_short_link_keeps_the_upload() {
+    let host = Host::new(|request, _| {
+        if request.target.starts_with("/up") {
+            answer(200, r#"{"url":"https://h/long"}"#)
+        } else {
+            Reply::Silence
+        }
+    });
+    let mut app = App::new();
+    let mut config = CustomUploaders {
+        enabled: true,
+        ..CustomUploaders::default()
+    };
+    config.add(uploader(&sxcu(&host.origin, MULTIPART)));
+    let short = config.add(uploader(
+        &sxcu(
+            &host.origin,
+            r#""Body":"FormURLEncoded","Arguments":{"u":"{input}"}"#,
+        )
+        .replace("/up\"", "/short\""),
+    ));
+    config.set_used(UploaderKind::File, true);
+    config.set_used(UploaderKind::UrlShortener, true);
+    config.select(UploaderKind::UrlShortener, short);
+    app.ctx.set_custom_uploaders(Arc::new(config));
+    let mut settings = app.settings();
+    settings.after_upload_job =
+        AfterUploadTasks::UseURLShortener.with(AfterUploadTasks::CopyURLToClipboard);
+    let path = app.file("a.bin", b"x");
+    let task = WorkerTask::file_upload(&path, settings, &app.ctx).unwrap();
+    let id = app.start(task.clone());
+    let state = app.wait(id, |app, event| {
+        if event == TaskEvent::UploadCompleted {
+            let (task, ctx) = (task.clone(), app.ctx.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                task.stop(&ctx);
+            });
+        }
+    });
+    assert_eq!(state.status, TaskStatus::Completed, "{}", errors(&state));
+    assert_eq!(state.info.result.url, "https://h/long");
+    assert_eq!(app.copied(), ["https://h/long"]);
+}
+
+/// The short link needs a Modlight account, the file does not: declining to sign in
+/// skips the short link. It cancelled the upload to the custom host as well.
+#[test]
+fn declining_to_sign_in_only_costs_the_short_link() {
+    let host = Host::new(|_, _| answer(200, r#"{"url":"https://h/long"}"#));
+    let mut app = App::new();
+    let mut config = CustomUploaders {
+        enabled: true,
+        ..CustomUploaders::default()
+    };
+    config.add(uploader(&sxcu(&host.origin, MULTIPART)));
+    config.set_used(UploaderKind::File, true);
+    app.ctx.set_custom_uploaders(Arc::new(config));
+    app.answers = vec![TaskAnswer::SignIn(false)];
+    let mut settings = app.settings();
+    settings.after_upload_job =
+        AfterUploadTasks::UseURLShortener.with(AfterUploadTasks::CopyURLToClipboard);
+    let path = app.file("a.bin", b"x");
+    let state = app.upload_path(&path, settings);
+    assert_eq!(app.questions, ["sign in"]);
+    assert_eq!(state.status, TaskStatus::Completed, "{}", errors(&state));
+    assert_eq!(app.copied(), ["https://h/long"]);
+    assert!(app.effects.iter().any(|e| matches!(
+        e,
+        TaskEffect::ShowNotificationTip { text, .. } if text.contains("not shortened")
+    )));
+}
+
+/// A pasted text whose upload fails for good is kept as a file, which "Retry" sends. It
+/// existed only in the task, which lets go of it.
+#[test]
+fn a_text_that_could_not_be_uploaded_is_kept() {
+    let host = Host::new(|_, _| answer(403, "no"));
+    let mut app = App::with(&sxcu(&host.origin, MULTIPART));
+    let state = app.upload_text("only here");
+    assert_eq!(state.status, TaskStatus::Failed);
+    let kept = std::fs::read_to_string(state.info.file_path()).expect("the text is on disk");
+    assert_eq!(kept.trim_start_matches('\u{feff}'), "only here");
+}
+
 // ---------------------------------------------------------------------------------
 // Refusals and failures
 // ---------------------------------------------------------------------------------

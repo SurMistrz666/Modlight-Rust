@@ -13,7 +13,7 @@ use crate::tasks::host::{MessageIcon, TaskChannel, TaskEffect};
 use crate::tasks::info::TaskMetadata;
 use crate::tasks::naming;
 use crate::tasks::settings::{AppUploadSettings, TaskSettings};
-use crate::upload::queue::{AccountSlot, UploadQueue};
+use crate::upload::queue::{AccountSlot, QueueAccount, UploadQueue};
 
 /// The name of the folder captures and saved texts go to inside the personal folder.
 pub const SCREENSHOTS_FOLDER_NAME: &str = "Screenshots";
@@ -71,6 +71,24 @@ impl TaskContext {
             .read()
             .ok()
             .and_then(|a| a.as_ref().map(|a| Credential::new(&a.host, &a.token)))
+    }
+
+    /// Who is signed in now.
+    pub fn signed_in_account(&self) -> Option<QueueAccount> {
+        self.account.read().ok().and_then(|a| a.clone())
+    }
+
+    /// This context for work that belongs to `account`, whoever is signed in now. The
+    /// same account signed in again brings its new token.
+    pub fn for_account(&self, account: QueueAccount) -> TaskContext {
+        let account = self
+            .signed_in_account()
+            .filter(|now| !now.tag.is_empty() && now.tag == account.tag && now.host == account.host)
+            .unwrap_or(account);
+        TaskContext {
+            account: Arc::new(RwLock::new(Some(account))),
+            ..self.clone()
+        }
     }
 
     pub fn png_strip_color_space(&self) -> bool {

@@ -55,7 +55,20 @@ pub fn highlighted_source(source: &RgbaImage, fill: &str) -> RgbaImage {
 /// source's generation.
 #[derive(Default)]
 pub struct EffectCache {
-    entries: VecDeque<(u64, String, Arc<RgbaImage>)>,
+    entries: VecDeque<(u64, String, Processed)>,
+}
+
+/// One processed copy, and the same premultiplied once a turned annotation needed it.
+#[derive(Clone)]
+pub struct Processed {
+    pub image: Arc<RgbaImage>,
+    pixmap: Arc<std::sync::OnceLock<Pixmap>>,
+}
+
+impl Processed {
+    fn pixmap(&self) -> &Pixmap {
+        self.pixmap.get_or_init(|| raster::to_pixmap(&self.image))
+    }
 }
 
 const CACHE_SIZE: usize = 4;
@@ -66,7 +79,7 @@ impl EffectCache {
         generation: u64,
         key: &str,
         make: impl FnOnce() -> RgbaImage,
-    ) -> Arc<RgbaImage> {
+    ) -> Processed {
         if let Some(pos) = self
             .entries
             .iter()
@@ -77,7 +90,10 @@ impl EffectCache {
             self.entries.push_front(entry);
             return image;
         }
-        let image = Arc::new(make());
+        let image = Processed {
+            image: Arc::new(make()),
+            pixmap: Arc::default(),
+        };
         self.entries
             .push_front((generation, key.to_string(), image.clone()));
         while self.entries.len() > CACHE_SIZE {
@@ -131,7 +147,7 @@ pub fn update_effect(
     let bitmap = match effect {
         EffectKind::Magnify => magnify(&rect, a.rotation, amount, source, &processed),
         _ if a.rotation != 0.0 => from_processed_source(&rect, a.rotation, &processed),
-        _ => from_aligned_cache(&rect, source, &processed),
+        _ => from_aligned_cache(&rect, source, &processed.image),
     };
     if let Some(data) = a.effect_data_mut() {
         data.bitmap = bitmap.map(Arc::new);
@@ -165,7 +181,7 @@ fn from_aligned_cache(rect: &Rect, source: &RgbaImage, cached: &RgbaImage) -> Op
 
 /// `UpdateEffectFromProcessedSource`: the processed image drawn under the inverse of the
 /// annotation's rotation, so the visual (rotated back) shows the pixels beneath it.
-fn from_processed_source(rect: &Rect, rotation: f32, processed: &RgbaImage) -> Option<RgbaImage> {
+fn from_processed_source(rect: &Rect, rotation: f32, processed: &Processed) -> Option<RgbaImage> {
     let full_w = rect.width() as i32;
     let full_h = rect.height() as i32;
     let mut target = Pixmap::new(full_w as u32, full_h as u32)?;
@@ -174,11 +190,10 @@ fn from_processed_source(rect: &Rect, rotation: f32, processed: &RgbaImage) -> O
         .pre_rotate(-rotation)
         .pre_translate(-cx, -cy)
         .pre_translate(-rect.left, -rect.top);
-    let source = raster::to_pixmap(processed);
     target.draw_pixmap(
         0,
         0,
-        source.as_ref(),
+        processed.pixmap().as_ref(),
         &PixmapPaint {
             quality: FilterQuality::Nearest,
             ..PixmapPaint::default()
@@ -196,7 +211,7 @@ fn magnify(
     rotation: f32,
     amount: f32,
     source: &RgbaImage,
-    draw_source: &RgbaImage,
+    draw_source: &Processed,
 ) -> Option<RgbaImage> {
     let full_w = rect.width() as i32;
     let full_h = rect.height() as i32;
@@ -208,11 +223,10 @@ fn magnify(
             .pre_scale(zoom, zoom)
             .pre_rotate(-rotation)
             .pre_translate(-rect.mid_x(), -rect.mid_y());
-        let src = raster::to_pixmap(draw_source);
         target.draw_pixmap(
             0,
             0,
-            src.as_ref(),
+            draw_source.pixmap().as_ref(),
             &PixmapPaint {
                 quality: FilterQuality::Bicubic,
                 ..PixmapPaint::default()
@@ -254,7 +268,7 @@ fn magnify(
     if capture.width() <= 0 || capture.height() <= 0 {
         return Some(result);
     }
-    let region = raster::crop(draw_source, capture);
+    let region = raster::crop(&draw_source.image, capture);
     let scaled = raster::resize(
         &region,
         valid.width() as u32,

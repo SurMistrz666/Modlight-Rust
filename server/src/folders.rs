@@ -361,8 +361,11 @@ pub async fn delete_folder_for(
     tx.commit().await?;
     // Outside the transaction: storage is not transactional.
     if let Some(storage) = storage {
-        for upload_id in &trashed {
-            crate::media::derived_cache::purge_derived(storage, &upload_id.to_string()).await;
+        for slice in trashed.chunks(16) {
+            futures_util::future::join_all(slice.iter().map(|upload_id| async move {
+                crate::media::derived_cache::purge_derived(storage, &upload_id.to_string()).await
+            }))
+            .await;
         }
     }
     Ok(DeleteFolderResult { folders: subtree.len() as i64, trashed: trashed.len() as i64 })

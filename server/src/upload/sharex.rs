@@ -217,7 +217,7 @@ async fn upload(state: &AppState, req: axum::extract::Request) -> anyhow::Result
 
     tokio::fs::create_dir_all(&config.uploads.tmp_path).await?;
     let tmp_path = PathBuf::from(&config.uploads.tmp_path).join(uuid::Uuid::new_v4().to_string());
-    let _guard = TempFile(tmp_path.clone());
+    let guard = TempFile(tmp_path.clone());
 
     let streamed = match kind {
         BodyType::UrlEncoded => {
@@ -306,27 +306,38 @@ async fn upload(state: &AppState, req: axum::extract::Request) -> anyhow::Result
 
     // ── finalize ──
     let streamed_checksum = checksum.clone();
-    let storage = state.storage.get()?;
     let custom_code = progress.fields.get("code").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string);
     let filename = progress.filename.clone().unwrap_or_else(|| "file".to_string());
-    let result = finalize_upload(
-        &state.db,
-        config,
-        storage.as_ref(),
-        FinalizeInput {
-            owner: &owner,
-            filename: &filename,
-            mime: &progress.mime,
-            size: progress.size as i64,
-            head: Some(Bytes::from(std::mem::take(&mut progress.head))),
-            local_path: Some(&tmp_path),
-            existing_key: None,
-            checksum: Some(checksum),
-            custom_code: custom_code.as_deref(),
-            folder_id,
-        },
-    )
-    .await;
+    // Not upstream: on a task of its own. A client that hangs up drops this
+    // handler, and a finalize dropped half way neither gave its quota back nor
+    // removed the object it had written; the whole file is here, so it finishes.
+    let task = {
+        let (state, owner) = (state.clone(), owner.clone());
+        let (mime, size, head) = (progress.mime, progress.size as i64, Bytes::from(progress.head));
+        tokio::spawn(async move {
+            let guard = guard;
+            let storage = state.storage.get()?;
+            finalize_upload(
+                &state.db,
+                &state.config,
+                storage.as_ref(),
+                FinalizeInput {
+                    owner: &owner,
+                    filename: &filename,
+                    mime: &mime,
+                    size,
+                    head: Some(head),
+                    local_path: Some(&guard.0),
+                    existing_key: None,
+                    checksum: Some(checksum),
+                    custom_code: custom_code.as_deref(),
+                    folder_id,
+                },
+            )
+            .await
+        })
+    };
+    let result = task.await?;
     match result {
         Ok(result) => {
             // Not upstream (SKELETON.md 9.47): the stored bytes are the cleaned

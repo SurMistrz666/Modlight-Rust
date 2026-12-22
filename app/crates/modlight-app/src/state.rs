@@ -106,6 +106,8 @@ pub struct AppState {
     pub started: Instant,
     /// Exit was asked for (tray, menu).
     pub quit_requested: bool,
+    /// The quit that waits for an editor's answer or a recording.
+    pub quitting: Option<crate::quit::Quitting>,
     /// Commands raised while drawing, run after the frame.
     pub pending: Vec<crate::commands::Command>,
     /// When the library panel last started to slide (UI seconds).
@@ -229,6 +231,7 @@ impl AppState {
             effects: Vec::new(),
             started: Instant::now(),
             quit_requested: false,
+            quitting: None,
             pending: Vec::new(),
             panel_moved_at: f64::NEG_INFINITY,
             drag: Default::default(),

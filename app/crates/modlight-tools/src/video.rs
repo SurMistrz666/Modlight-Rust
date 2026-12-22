@@ -96,23 +96,33 @@ impl Conversion {
         options.auto_open_folder = self.auto_open_folder;
     }
 
-    /// `LoadInput`: the folder and the name follow the input when they are empty.
+    /// `LoadInput`: the folder and the name follow the input when they are empty, and
+    /// when they are still what the input before gave them. Upstream kept the first
+    /// one's, so the next video was written over the last result, in its folder.
     pub fn load_input(&mut self, path: &str) {
+        let (old_folder, old_name) = Self::output_for(&self.input);
+        let (folder, name) = Self::output_for(path);
         self.input = path.to_string();
-        let file = Path::new(path);
-        if self.output_folder.trim().is_empty() {
-            self.output_folder = file
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default();
+        if self.output_folder.trim().is_empty() || self.output_folder == old_folder {
+            self.output_folder = folder;
         }
-        if self.output_name.trim().is_empty() {
-            let stem = file
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            self.output_name = format!("{stem}-output");
+        if self.output_name.trim().is_empty() || self.output_name == old_name {
+            self.output_name = name;
         }
+    }
+
+    /// The folder and the name an input gives its result.
+    fn output_for(input: &str) -> (String, String) {
+        let file = Path::new(input);
+        let folder = file
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let stem = file
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        (folder, format!("{stem}-output"))
     }
 
     /// `ShowsQualityControls`.
@@ -197,6 +207,11 @@ impl Conversion {
 
     /// `BuildArguments`, as a vector.
     pub fn arguments(&self) -> Vec<String> {
+        self.arguments_to(self.output_path())
+    }
+
+    /// The same, writing to `output`.
+    pub fn arguments_to(&self, output: String) -> Vec<String> {
         let mut args: Vec<String> = vec!["-i".into(), self.input.clone()];
         let quality = (self.quality.round() as i64)
             .clamp(self.quality_minimum() as i64, self.quality_maximum() as i64);
@@ -336,7 +351,7 @@ impl Conversion {
             args.extend(audio.iter().map(|s| s.to_string()));
         }
         args.push("-y".into());
-        args.push(self.output_path());
+        args.push(output);
         args
     }
 }
@@ -449,7 +464,7 @@ mod tests {
                 "palettegen=stats_mode=full[palette],[0:v][palette]paletteuse=dither=sierra2_4a"
                     .to_string(),
                 "-y".to_string(),
-                native("/v/clip-output.gif")
+                native("/v/anim-output.gif")
             ]
         );
         // An animated input loses the audio encoder.
@@ -458,6 +473,24 @@ mod tests {
         let text = c.arguments().join(" ");
         assert!(text.contains("-tag:v hvc1"));
         assert!(!text.contains("-c:a"));
+    }
+
+    /// The next video gets a name of its own; a folder or a name somebody chose stays.
+    #[test]
+    fn the_next_input_does_not_take_the_last_results_name() {
+        let mut c = conversion(C::X264);
+        c.load_input(&native("/w/other.mov"));
+        assert_eq!(c.output_path(), native("/w/other-output.mp4"));
+        // Reopened later with what was saved.
+        let mut options = VideoConverterOptions::default();
+        c.write_options(&mut options);
+        let c = Conversion::from_options(&options, Some(&native("/x/third.mov")));
+        assert_eq!(c.output_path(), native("/x/third-output.mp4"));
+        let mut c = conversion(C::X264);
+        c.output_folder = native("/chosen");
+        c.output_name = "mine".into();
+        c.load_input(&native("/w/other.mov"));
+        assert_eq!(c.output_path(), native("/chosen/mine.mp4"));
     }
 
     #[cfg(not(windows))]

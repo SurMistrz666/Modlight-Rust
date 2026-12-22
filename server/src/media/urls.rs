@@ -13,6 +13,23 @@ pub fn storage_key_for(user_code: &str, code: &str, ext: &str) -> String {
     if ext.is_empty() { format!("{user_code}/{code}") } else { format!("{user_code}/{code}.{ext}") }
 }
 
+/// Not upstream: [`storage_key_for`] with 48 random bits, for a NEW object. A code
+/// can be given away (the file's link is renamed, and the next upload takes the
+/// name) while the object stays under the key it was stored at, and two uploads
+/// can pass the code check together. With the bare key the later one replaced the
+/// earlier one's bytes, or its cleanup deleted them.
+pub fn new_storage_key(user_code: &str, code: &str, ext: &str) -> String {
+    fresh_key(&storage_key_for(user_code, code, ext))
+}
+
+/// `freshKey(preferred)`: a key nothing else can be using, by construction
+/// rather than by checking (two concurrent conversions of the same file to
+/// the same format would otherwise compute the same key, and the loser's
+/// cleanup would delete the winner's bytes). 48 random bits, hex.
+pub fn fresh_key(preferred: &str) -> String {
+    suffix_key(preferred, &hex::encode(rand::random::<[u8; 6]>()))
+}
+
 /// `trim().replace(/\/+$/, "").toLowerCase()`
 fn origin_key(value: &str) -> String {
     js_trim(value).trim_end_matches('/').to_lowercase()

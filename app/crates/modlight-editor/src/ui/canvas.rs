@@ -95,6 +95,8 @@ pub struct Canvas {
     image: Option<ImageTexture>,
     image_pixmap: Option<(usize, Arc<Pixmap>)>,
     overlay: Option<(OverlayKey, egui::TextureHandle)>,
+    /// The background, shadow and card of the last frame drawn with them.
+    base: Option<(frame::BaseKey, Pixmap)>,
     /// The scroll viewer's offset in points.
     pub scroll: Vec2,
     panning: Option<(Pos2, Vec2)>,
@@ -605,6 +607,7 @@ impl Canvas {
             background || !editor.core.annotations().is_empty() || editor.input.pending.is_some();
         if !has_content {
             self.overlay = None;
+            self.base = None;
             return;
         }
         let px = [
@@ -661,7 +664,19 @@ impl Canvas {
                 None
             };
             let (annotations, hidden) = editor.scene_annotations();
-            frame::draw(
+            if state.active {
+                let key = frame::BaseKey::new(&target, transform, &state, &layout, top_left);
+                match &self.base {
+                    Some((kept, base)) if *kept == key => target.clone_from(base),
+                    _ => {
+                        frame::draw_base(&mut target, transform, &state, &layout, top_left);
+                        self.base = Some((key, target.clone()));
+                    }
+                }
+            } else {
+                self.base = None;
+            }
+            frame::draw_content(
                 &mut target,
                 transform,
                 &state,
@@ -674,7 +689,6 @@ impl Canvas {
                     spotlight_blur: blur.as_deref(),
                     draw_image: background,
                 },
-                top_left,
             );
             let color =
                 egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], target.data());

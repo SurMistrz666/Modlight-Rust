@@ -2185,6 +2185,14 @@ impl Editor {
 
     /// `NewImageCommand`.
     pub fn modal_new_image(&mut self) {
+        if self.asks_about_changes() {
+            self.request(Request::NewImage);
+        } else {
+            self.show_new_image_dialog();
+        }
+    }
+
+    pub fn show_new_image_dialog(&mut self) {
         self.modal = Some(Modal::NewImage(super::NewImageState::default()));
     }
 
@@ -2667,5 +2675,41 @@ mod tests {
         // Tool hotkeys.
         assert!(key_down(&mut e, egui::Key::E, egui::Modifiers::NONE));
         assert_eq!(e.tools.active_tool, EditorTool::Ellipse);
+    }
+
+    /// Another picture over unsaved edits asks first; upstream only did so on closing.
+    #[test]
+    fn another_picture_over_unsaved_edits_asks_first() {
+        let recent = || Request::OpenRecent("/x/a.png".into());
+        let mut e = editor();
+        let _ = e.take_requests();
+        e.is_dirty = false;
+        e.request(recent());
+        assert_eq!(e.take_requests(), vec![recent()], "nothing to lose");
+
+        e.is_dirty = true;
+        for (answer, expected) in [
+            (None, vec![]),
+            (Some(false), vec![recent()]),
+            (Some(true), vec![Request::Save, recent()]),
+        ] {
+            e.request(recent());
+            assert_eq!(e.modal, Some(Modal::Confirmation));
+            assert!(e.take_requests().is_empty());
+            e.confirmation_answer(answer);
+            assert_eq!(e.take_requests(), expected);
+            assert_eq!(e.modal, None);
+        }
+        e.modal_new_image();
+        assert_eq!(e.modal, Some(Modal::Confirmation));
+        // Dismissed, then the window is closed: the answer is about closing.
+        e.close_modal();
+        e.request_close(false);
+        e.confirmation_answer(Some(false));
+        assert_eq!(e.take_requests(), vec![Request::Close]);
+        // The question can be turned off.
+        e.options.show_exit_confirmation = false;
+        e.modal_new_image();
+        assert!(matches!(e.modal, Some(Modal::NewImage(_))));
     }
 }

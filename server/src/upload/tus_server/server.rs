@@ -59,6 +59,7 @@ const ALLOWED_METHODS: &str = "POST, HEAD, PATCH, OPTIONS, DELETE";
 const MAX_AGE: u64 = 86_400;
 
 /// What a request looks like to the hooks.
+#[derive(Clone)]
 pub struct TusRequest {
     pub method: Method,
     /// The absolute URL srvx builds: `http://<host><path?query>`.
@@ -448,25 +449,32 @@ impl TusServer {
             let mut slots = self.finishes.0.lock().unwrap_or_else(|e| e.into_inner());
             slots.entry(upload.id.clone()).or_default().clone()
         };
-        let mut done = slot.lock().await;
-        if let Some(patch) = done.as_ref() {
-            return Ok(patch.clone());
-        }
-        let result = self.hooks.on_upload_finish(req, upload).await;
-        if let Ok(patch) = &result {
-            *done = Some(patch.clone());
-        }
-        drop(done);
-        // Forget the slot once nobody can ask for this upload any more.
-        let (finishes, id) = (self.finishes.clone(), upload.id.clone());
-        tokio::spawn(async move {
-            tokio::time::sleep(FINISH_MEMORY).await;
-            let mut slots = finishes.0.lock().unwrap_or_else(|e| e.into_inner());
-            if slots.get(&id).is_some_and(|s| Arc::ptr_eq(s, &slot)) {
-                slots.remove(&id);
+        // On a task of its own: a client that hangs up drops the request, and a
+        // finish dropped half way left the quota reserved and its object without
+        // a row, and remembered nothing for the client's next try.
+        let (hooks, req, upload) = (self.hooks.clone(), req.clone(), upload.clone());
+        let finishes = self.finishes.clone();
+        let finish = tokio::spawn(async move {
+            let mut done = slot.lock().await;
+            if let Some(patch) = done.as_ref() {
+                return Ok(patch.clone());
             }
+            let result = hooks.on_upload_finish(&req, &upload).await;
+            if let Ok(patch) = &result {
+                *done = Some(patch.clone());
+            }
+            drop(done);
+            // Forget the slot once nobody can ask for this upload any more.
+            tokio::spawn(async move {
+                tokio::time::sleep(FINISH_MEMORY).await;
+                let mut slots = finishes.0.lock().unwrap_or_else(|e| e.into_inner());
+                if slots.get(&upload.id).is_some_and(|s| Arc::ptr_eq(s, &slot)) {
+                    slots.remove(&upload.id);
+                }
+            });
+            result
         });
-        result
+        finish.await.map_err(|e| StoreError::Other(e.into()))?
     }
 
     fn on_error(&self, ctx: &Context, headers: Headers, err: StoreError) -> Response {

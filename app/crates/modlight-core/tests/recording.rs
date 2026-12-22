@@ -578,3 +578,162 @@ fn every_part_that_ends_is_counted_for_the_sound() {
     assert!(outcome.aborted);
     assert_eq!(control.snapshot().parts_ended, 1, "the aborted wait");
 }
+
+/// Records a part, pauses, and lets `then` resume it.
+#[cfg(unix)]
+fn paused(
+    p: SessionParams,
+    area: IRect,
+) -> (
+    Arc<RecorderControl>,
+    std::thread::JoinHandle<modlight_core::recording::session::SessionOutcome>,
+) {
+    let control = RecorderControl::new(area, 0.0);
+    let worker = {
+        let control = control.clone();
+        std::thread::spawn(move || run_session(p, control))
+    };
+    wait_for(&control, RecordingStatus::Recording);
+    std::thread::sleep(Duration::from_millis(400));
+    control.pause_resume();
+    wait_for(&control, RecordingStatus::Paused);
+    while control.snapshot().parts_ended == 0 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    (control, worker)
+}
+
+/// The screen goes away while a recording is paused: what was recorded before the pause
+/// is delivered with the error. Upstream deleted it.
+#[cfg(unix)]
+#[test]
+fn a_part_that_fails_after_a_pause_keeps_what_came_before() {
+    if ffmpeg().is_none() {
+        eprintln!("no ffmpeg on this computer: skipped");
+        return;
+    }
+    for (codec, two_pass) in [
+        (FFmpegVideoCodec::libx264, false),
+        (FFmpegVideoCodec::gif, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = params(dir.path(), codec, two_pass);
+        p.duration = 0.0;
+        let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (screen, lost) = (p.frames.clone(), gone.clone());
+        p.frames = Arc::new(move |rect, cursor| {
+            if lost.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("display gone".into());
+            }
+            screen(rect, cursor)
+        });
+        let (control, worker) = paused(p, IRect::new(0, 0, 32, 32));
+        gone.store(true, std::sync::atomic::Ordering::SeqCst);
+        control.pause_resume();
+        let outcome = worker.join().unwrap();
+        assert_eq!(outcome.error.as_deref(), Some("display gone"));
+        assert!(!outcome.aborted);
+        let path = outcome.path.expect("the first part");
+        assert!(std::fs::metadata(&path).unwrap().len() > 100);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
+/// Parts that cannot be joined are both kept and the error names them. Upstream handed
+/// over the last one as the whole recording.
+#[cfg(unix)]
+#[test]
+fn parts_that_cannot_be_joined_are_both_kept() {
+    let Some(real) = ffmpeg() else {
+        eprintln!("no ffmpeg on this computer: skipped");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    let tool = script(
+        tools.path(),
+        "ffmpeg",
+        &format!(
+            "case \"$*\" in *\"-f concat\"*) echo 'No space left on device' >&2; exit 1;; esac\n\
+             exec \"{}\" \"$@\"\n",
+            real.display()
+        ),
+    );
+    let mut p = params_with(dir.path(), tool, FFmpegVideoCodec::libx264, false);
+    p.duration = 0.0;
+    let (control, worker) = paused(p, IRect::new(0, 0, 32, 32));
+    control.pause_resume();
+    wait_for(&control, RecordingStatus::Recording);
+    std::thread::sleep(Duration::from_millis(400));
+    control.start_stop();
+    let outcome = worker.join().unwrap();
+    assert_eq!(outcome.path, None);
+    let error = outcome.error.expect("why");
+    assert!(error.contains("No space left on device"), "{error}");
+    for part in ["clip-part1.mp4", "clip-part2.mp4"] {
+        assert!(error.contains(part), "{error}");
+        assert!(std::fs::metadata(dir.path().join(part)).unwrap().len() > 100);
+    }
+}
+
+/// The area moves to a screen of another scale during a pause: the next part keeps the
+/// first one's frame size, which joining them without encoding again needs.
+#[cfg(unix)]
+#[test]
+fn a_part_from_a_screen_of_another_scale_keeps_the_frame_size() {
+    if ffmpeg().is_none() {
+        eprintln!("no ffmpeg on this computer: skipped");
+        return;
+    }
+    struct Scaled(StillFrames);
+    impl FrameSource for Scaled {
+        fn size(&self) -> (u32, u32) {
+            self.0.size()
+        }
+        fn start(&mut self) -> Result<(), String> {
+            self.0.start()
+        }
+        fn latest(&mut self) -> Option<Arc<Vec<u8>>> {
+            self.0.latest()
+        }
+        fn stop(&mut self) {
+            self.0.stop();
+        }
+        fn scale_to(&mut self, size: (u32, u32)) {
+            self.0 = StillFrames::new(&RgbaImage::new(size.0, size.1));
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = params(dir.path(), FFmpegVideoCodec::libx264, false);
+    p.duration = 0.0;
+    let started = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = started.clone();
+    p.frames = Arc::new(move |rect: IRect, _cursor: bool| {
+        // The screen on the left has two pixels a point.
+        let scale = if rect.x < 100 { 2 } else { 1 };
+        let size = (rect.width as u32 * scale, rect.height as u32 * scale);
+        log.lock().unwrap().push(size);
+        Ok(Box::new(Scaled(StillFrames::new(&RgbaImage::new(size.0, size.1)))) as _)
+    });
+    let (control, worker) = paused(p, IRect::new(0, 0, 32, 32));
+    control.move_region(IRect::new(200, 0, 32, 32));
+    control.pause_resume();
+    wait_for(&control, RecordingStatus::Recording);
+    std::thread::sleep(Duration::from_millis(400));
+    control.start_stop();
+    let outcome = worker.join().unwrap();
+    assert_eq!(outcome.error, None);
+    let sizes = started.lock().unwrap().clone();
+    assert!(sizes.contains(&(64, 64)) && sizes.contains(&(32, 32)));
+    // Every frame of the joined file decodes at the one size.
+    let check = std::process::Command::new(ffmpeg().unwrap())
+        .args(["-v", "error", "-i"])
+        .arg(outcome.path.unwrap())
+        .args(["-f", "null", "-"])
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success() && check.stderr.is_empty(),
+        "{check:?}"
+    );
+}

@@ -216,7 +216,11 @@ impl Dialogs {
             let text_w = width - 50.0 - 40.0 - 25.0;
             let g = label_galley(
                 ui,
-                t(s::ConfirmationDialogView_Message),
+                if editor.confirms_another_picture() {
+                    t(modlight_core::l10n::port::ReplacePictureConfirmation)
+                } else {
+                    t(s::ConfirmationDialogView_Message)
+                },
                 colors.text_secondary(),
                 text_w,
                 Weight::Normal,

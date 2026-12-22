@@ -113,6 +113,20 @@ const GENERAL_SOUND_PATHS: &[&str] = &[
     "CustomErrorSoundPath",
 ];
 
+/// Where ffmpeg is on one machine.
+const FFMPEG_PATHS: &[&str] = &["OverrideCLIPath", "CLIPath"];
+
+/// Sections that do not travel while their switch says "use the defaults".
+const DEFAULTED_SECTIONS: &[(&str, &str)] = &[
+    ("UseDefaultGeneralSettings", "GeneralSettings"),
+    ("UseDefaultImageSettings", "ImageSettings"),
+    ("UseDefaultCaptureSettings", "CaptureSettings"),
+    ("UseDefaultUploadSettings", "UploadSettings"),
+    ("UseDefaultActions", "ExternalPrograms"),
+    ("UseDefaultToolsSettings", "ToolsSettings"),
+    ("UseDefaultAdvancedSettings", "AdvancedSettings"),
+];
+
 /// Everything this machine would send.
 pub fn build(config: &AppConfig) -> Map<String, Value> {
     let mut app = Map::new();
@@ -147,17 +161,9 @@ pub fn build(config: &AppConfig) -> Map<String, Value> {
 
 /// Strip a TaskSettings node to what may travel, and to one canonical form.
 pub fn normalize_task_settings(task: &mut Map<String, Value>) {
-    for (flag, member) in [
-        ("UseDefaultGeneralSettings", "GeneralSettings"),
-        ("UseDefaultImageSettings", "ImageSettings"),
-        ("UseDefaultCaptureSettings", "CaptureSettings"),
-        ("UseDefaultUploadSettings", "UploadSettings"),
-        ("UseDefaultActions", "ExternalPrograms"),
-        ("UseDefaultToolsSettings", "ToolsSettings"),
-        ("UseDefaultAdvancedSettings", "AdvancedSettings"),
-    ] {
-        if task.get(flag) == Some(&Value::Bool(true)) {
-            task.remove(member);
+    for (flag, member) in DEFAULTED_SECTIONS {
+        if task.get(*flag) == Some(&Value::Bool(true)) {
+            task.remove(*member);
         }
     }
 
@@ -174,8 +180,9 @@ pub fn normalize_task_settings(task: &mut Map<String, Value>) {
     if let Some(Value::Object(capture)) = task.get_mut("CaptureSettings")
         && let Some(Value::Object(ffmpeg)) = capture.get_mut("FFmpegOptions")
     {
-        ffmpeg.remove("OverrideCLIPath");
-        ffmpeg.remove("CLIPath");
+        for member in FFMPEG_PATHS {
+            ffmpeg.remove(*member);
+        }
     }
 
     if let Some(Value::Object(tools)) = task.get_mut("ToolsSettings") {
@@ -344,11 +351,117 @@ pub fn read_hotkeys(remote_hotkeys: Option<&Map<String, Value>>) -> Option<Map<S
 
 /// Put an adopted hotkeys document in place of this machine's.
 ///
+/// What never travels (a folder, a sound file, an ffmpeg path, the AI keys, a section
+/// that is switched to the defaults) is missing from what arrives, so each hotkey takes
+/// it from the one it was here. `build` strips it again, so the digest is the same.
+///
 /// The whole object, not only the list: the Mac has no hotkey settings of its own yet,
 /// and taking every member keeps the document it builds next time byte-identical to the
 /// one it adopted, so it is not mistaken for a machine holding an unsent change.
-pub fn apply_hotkeys(config: &mut AppConfig, hotkeys: Map<String, Value>) {
+pub fn apply_hotkeys(config: &mut AppConfig, mut hotkeys: Map<String, Value>) {
+    if let Some(Value::Array(local)) = config.hotkeys().and_then(|h| h.get("Hotkeys"))
+        && let Some(Value::Array(incoming)) = hotkeys.get_mut("Hotkeys")
+    {
+        keep_local_members(local, incoming);
+    }
     config.set_hotkeys(hotkeys);
+}
+
+/// Give every incoming hotkey the members that stayed on this machine, from the local
+/// hotkey it corresponds to. Hotkeys carry no identity, so the surest sign goes first:
+/// the same key and settings, the same key, the same settings, the same place and job.
+fn keep_local_members(local: &[Value], incoming: &mut [Value]) {
+    struct Sign {
+        key: Option<Value>,
+        task: Value,
+        job: Option<Value>,
+    }
+    let sign = |entry: &Value| {
+        let mut task = entry.get("TaskSettings").cloned().unwrap_or_default();
+        if let Value::Object(task) = &mut task {
+            normalize_task_settings(task);
+        }
+        let info = entry.get("HotkeyInfo");
+        Sign {
+            key: info
+                .filter(|info| info.get("Hotkey").is_some_and(|key| key != "None"))
+                .map(|info| json!([info.get("Hotkey"), info.get("Win")])),
+            job: task.get("Job").cloned(),
+            task: canonical(&task),
+        }
+    };
+    let here: Vec<Sign> = local.iter().map(sign).collect();
+    let there: Vec<Sign> = incoming.iter().map(sign).collect();
+    let rules: [fn(&Sign, &Sign, bool) -> bool; 4] = [
+        |a, b, _| a.key == b.key && a.task == b.task,
+        |a, b, _| a.key.is_some() && a.key == b.key,
+        |a, b, _| a.task == b.task,
+        |a, b, same_place| same_place && a.job == b.job,
+    ];
+    let mut source: Vec<Option<usize>> = vec![None; there.len()];
+    let mut used = vec![false; here.len()];
+    for rule in rules {
+        for (i, theirs) in there.iter().enumerate() {
+            if source[i].is_some() {
+                continue;
+            }
+            let found = (0..here.len()).find(|&j| !used[j] && rule(&here[j], theirs, i == j));
+            if let Some(j) = found {
+                used[j] = true;
+                source[i] = Some(j);
+            }
+        }
+    }
+    for (entry, source) in incoming.iter_mut().zip(source) {
+        if let Some(Value::Object(ours)) = source.and_then(|j| local[j].get("TaskSettings"))
+            && let Some(Value::Object(task)) = entry.get_mut("TaskSettings")
+        {
+            restore_stripped(task, ours);
+        }
+    }
+}
+
+/// Undo [`normalize_task_settings`] on `task` with this machine's values.
+fn restore_stripped(task: &mut Map<String, Value>, ours: &Map<String, Value>) {
+    fn copy(to: &mut Map<String, Value>, from: &Map<String, Value>, members: &[&str]) {
+        for member in members {
+            if !to.contains_key(*member)
+                && let Some(value) = from.get(*member)
+            {
+                to.insert((*member).to_string(), value.clone());
+            }
+        }
+    }
+    for (flag, member) in DEFAULTED_SECTIONS {
+        if task.get(*flag) == Some(&Value::Bool(true)) {
+            copy(task, ours, &[*member]);
+        }
+    }
+    copy(task, ours, TASK_SETTINGS_PATHS);
+    if let (Some(Value::Object(to)), Some(Value::Object(from))) =
+        (task.get_mut("GeneralSettings"), ours.get("GeneralSettings"))
+    {
+        copy(to, from, GENERAL_SOUND_PATHS);
+    }
+    let ffmpeg = ours
+        .get("CaptureSettings")
+        .and_then(|capture| capture.get("FFmpegOptions"));
+    if let (Some(Value::Object(to)), Some(Value::Object(from))) = (
+        task.get_mut("CaptureSettings")
+            .and_then(|capture| capture.get_mut("FFmpegOptions")),
+        ffmpeg,
+    ) {
+        copy(to, from, FFMPEG_PATHS);
+    }
+    if let (Some(Value::Object(to)), Some(Value::Object(from))) =
+        (task.get_mut("ToolsSettings"), ours.get("ToolsSettings"))
+    {
+        for (member, value) in from {
+            if !TOOLS_MEMBERS.contains(&member.as_str()) && !to.contains_key(member) {
+                to.insert(member.clone(), value.clone());
+            }
+        }
+    }
 }
 
 /// What the server holds, as far as this build can tell.
@@ -599,6 +712,56 @@ mod tests {
             Value::Object(remote.clone())
         );
         assert_eq!(digest(Some(&rebuilt)), digest(Some(remote)));
+    }
+
+    /// Settings adopted from another machine leave a hotkey its own folder, sounds,
+    /// ffmpeg, keys and switched-off sections. They were wiped at every adopt.
+    #[test]
+    fn adopted_hotkeys_keep_what_never_travels() {
+        let mine = json!({
+            "Job": "RectangleRegion",
+            "OverrideScreenshotsFolder": true,
+            "ScreenshotsFolder": "/Users/x/Work",
+            "UseDefaultImageSettings": true,
+            "ImageSettings": {"ImageFormat": "PNG"},
+            "GeneralSettings": {"PlaySoundAfterCapture": true, "UseCustomCaptureSound": true, "CustomCaptureSoundPath": "/a.wav"},
+            "CaptureSettings": {"FFmpegOptions": {"VideoCodec": "x264", "OverrideCLIPath": true, "CLIPath": "/ffmpeg"}},
+            "ToolsSettings": {"AIOptions": {"OpenAIAPIKey": "sk-x"}, "UseLegacyImageEditor": false}
+        });
+        let other = json!({"Job": "PrintScreen", "ScreenshotsFolder": "/Users/x/Other"});
+        let mut config = AppConfig::in_memory();
+        config.set_hotkeys(
+            json!({"Hotkeys": [
+                {"HotkeyInfo": {"Hotkey": "PrintScreen"}, "TaskSettings": mine},
+                {"HotkeyInfo": {"Hotkey": "None"}, "TaskSettings": other}
+            ]})
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        // The other machine changed a setting of the first, moved it down, added one and
+        // deleted the second.
+        let mut remote = build(&config);
+        let list = remote["hotkeys"]["Hotkeys"].as_array_mut().unwrap();
+        list.remove(1);
+        list[0]["TaskSettings"]["GeneralSettings"]["PlaySoundAfterCapture"] = json!(false);
+        list.insert(
+            0,
+            json!({"HotkeyInfo": {"Hotkey": "F5"}, "TaskSettings": {"Job": "ScreenRecorder"}}),
+        );
+        let hotkeys = read_hotkeys(remote["hotkeys"].as_object()).unwrap();
+        apply_hotkeys(&mut config, hotkeys);
+
+        let kept = config.hotkeys().unwrap()["Hotkeys"].as_array().unwrap();
+        let mut expected = mine.clone();
+        expected["GeneralSettings"]["PlaySoundAfterCapture"] = json!(false);
+        assert_eq!(kept[1]["TaskSettings"], expected);
+        assert_eq!(
+            kept[0]["TaskSettings"],
+            json!({"Job": "ScreenRecorder"}),
+            "a new hotkey takes nobody's folder"
+        );
+        assert_eq!(digest(Some(&build(&config))), digest(Some(&remote)));
     }
 
     #[test]

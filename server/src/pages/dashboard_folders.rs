@@ -5,9 +5,7 @@
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::data::folders::{
-    CountSize, Crumb, FolderNode, build_folder_tree, folder_path, list_user_folders, unfiled_stats,
-};
+use crate::data::folders::{CountSize, Crumb, FolderNode, build_folder_tree, folder_path, unfiled_stats};
 use crate::pages::meta::PageMeta;
 use crate::pages::{PageCtx, PageData, PageError, PageResult};
 
@@ -88,7 +86,7 @@ pub async fn load(ctx: PageCtx) -> PageResult {
     let folder_id = ctx.search.get("folder").filter(|f| !f.is_empty()).map(str::to_string);
 
     let (rows, breadcrumb, unsorted) = tokio::try_join!(
-        list_user_folders(db, &user.id),
+        ctx.account.folders(db, &session),
         async {
             match &folder_id {
                 Some(id) => folder_path(db, &user.id, id).await,
@@ -103,7 +101,7 @@ pub async fn load(ctx: PageCtx) -> PageResult {
         },
     )?;
 
-    let tree = build_folder_tree(&rows);
+    let tree = build_folder_tree(rows);
     let current = folder_id.as_deref().and_then(|id| find_node(&tree, id));
     if folder_id.is_some() && current.is_none() {
         return Err(PageError::NotFound);

@@ -207,6 +207,9 @@ impl AppState {
     pub fn save_hotkeys(&mut self) {
         modlight_core::hotkeys::save(&mut self.config, &self.captures.hotkeys.hotkeys);
         self.save_config();
+        // A hotkey may watch folders: one removed or reset went on uploading from them,
+        // and one changed did so with the settings it had before.
+        self.update_watch_folders();
     }
 
     /// Hotkeys pressed since the last frame, and those QA pressed. Whether any ran.

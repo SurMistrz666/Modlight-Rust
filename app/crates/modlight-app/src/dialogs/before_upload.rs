@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use modlight_core::custom_uploader::{CustomTarget, UploaderKind};
+use modlight_core::custom_uploader::{CustomTarget, CustomUploaders, UploaderKind};
 use modlight_core::icons;
 use modlight_core::l10n::{Arg, format, port, s, t};
 use modlight_core::tasks::info::{DataType, TaskInfo};
@@ -61,6 +61,49 @@ pub enum BeforeUploadOutcome {
 
 impl BeforeUpload {
     pub fn new(task: u64, info: TaskInfo, signed_in: bool) -> BeforeUpload {
+        let (options, selected) = Self::destinations(&info, signed_in);
+        let mut image = info.metadata.image.clone();
+        if image.is_none() {
+            let path = info.file_path();
+            if !path.is_empty()
+                && Path::new(path).is_file()
+                && modlight_core::names::file_helpers::is_image_file(path)
+            {
+                image = modlight_core::image_decode::open(Path::new(path))
+                    .ok()
+                    .map(|i| Arc::new(i.into_rgba8()));
+            }
+        }
+        BeforeUpload {
+            task,
+            info,
+            options,
+            selected,
+            image,
+            texture: None,
+        }
+    }
+
+    /// Whether a custom uploader nobody chose is among the destinations.
+    pub fn misses_uploader(&self) -> bool {
+        self.options.iter().any(|(_, _, problem)| problem.is_some())
+    }
+
+    /// The custom uploaders changed while this window waits (its own button opens their
+    /// page): offer what can be chosen now.
+    pub fn offer(&mut self, uploaders: Option<Arc<CustomUploaders>>, signed_in: bool) {
+        self.info.custom_uploaders = uploaders;
+        (self.options, self.selected) = Self::destinations(&self.info, signed_in);
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn destinations(
+        info: &TaskInfo,
+        signed_in: bool,
+    ) -> (
+        Vec<(Destination, String, Option<&'static str>)>,
+        Option<usize>,
+    ) {
         let settings = &info.settings;
         let mut options = Vec::new();
         let mut selected = None;
@@ -118,26 +161,7 @@ impl BeforeUpload {
             DataType::Url => add(Destination::Shortener, UploaderKind::UrlShortener, true),
             DataType::Default => {}
         }
-        let mut image = info.metadata.image.clone();
-        if image.is_none() {
-            let path = info.file_path();
-            if !path.is_empty()
-                && Path::new(path).is_file()
-                && modlight_core::names::file_helpers::is_image_file(path)
-            {
-                image = modlight_core::image_decode::open(Path::new(path))
-                    .ok()
-                    .map(|i| Arc::new(i.into_rgba8()));
-            }
-        }
-        BeforeUpload {
-            task,
-            info,
-            options,
-            selected,
-            image,
-            texture: None,
-        }
+        (options, selected)
     }
 
     #[cfg(test)]

@@ -35,6 +35,7 @@ pub mod qa;
 pub mod qa_capture;
 pub mod qa_editor;
 pub mod qa_uploads;
+pub mod quit;
 pub mod recording_ui;
 pub mod region_overlay;
 pub mod runtime;

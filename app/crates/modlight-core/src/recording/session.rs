@@ -14,6 +14,7 @@ use super::args::{RecordingInput, ScreenRecordingOptions, gif_encode_args};
 use super::ffmpeg::{FFmpegListener, FFmpegRun, concatenate, run};
 use super::options::{FFmpegOptions, FFmpegVideoCodec};
 use crate::capture::geometry::IRect;
+use crate::l10n::{Arg, format, port, t};
 
 /// `ScreenRecordingStatus`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -385,6 +386,10 @@ pub trait FrameSource: Send {
     /// The newest frame, BGRA, `width * height * 4` bytes; `None` until the first one.
     fn latest(&mut self) -> Option<Arc<Vec<u8>>>;
     fn stop(&mut self);
+    /// Deliver frames of this size instead, scaled, when the source can (before
+    /// `start`): the parts of one recording are joined without encoding them again, so
+    /// they must be equally large even when the area moved to a screen of another scale.
+    fn scale_to(&mut self, _size: (u32, u32)) {}
 }
 
 /// Makes a frame source for an area of the desktop.
@@ -412,7 +417,8 @@ pub struct SessionParams {
 /// How a session ended.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionOutcome {
-    /// The finished file, when there is one.
+    /// The finished file, when there is one. With an `error`, what was recorded before
+    /// the pause the failed part followed.
     pub path: Option<PathBuf>,
     pub aborted: bool,
     /// ffmpeg's output when it failed (shown in the output box upstream).
@@ -461,6 +467,7 @@ fn record_once(
     let pipe = options.input() == RecordingInput::Pipe;
     let mut source = if pipe {
         let mut source = (params.frames)(options.capture_area, options.draw_cursor)?;
+        source.scale_to(options.frame_size);
         source.start()?;
         Some(source)
     } else {
@@ -564,6 +571,10 @@ pub fn run_session(params: SessionParams, control: Arc<RecorderControl>) -> Sess
     let mut abort_requested = false;
     let mut recorded = false;
     let mut error = None;
+    // The frame size of the first part, which the later ones keep.
+    let mut frame_size = None;
+    // What was recorded before a pause outlives a failure after it.
+    let mut kept = false;
 
     while !abort_requested
         && matches!(
@@ -588,6 +599,7 @@ pub fn run_session(params: SessionParams, control: Arc<RecorderControl>) -> Sess
 
         if control.consume_restart() {
             recorded = false;
+            frame_size = None;
             let _ = std::fs::remove_file(&path);
             let _ = std::fs::remove_file(&concat_path);
             let _ = std::fs::remove_file(&temp_path);
@@ -612,10 +624,16 @@ pub fn run_session(params: SessionParams, control: Arc<RecorderControl>) -> Sess
             };
             // The frame size is the source's; ask it once before building the arguments.
             let options = match (params.frames)(region, params.draw_cursor) {
-                Ok(probe) => ScreenRecordingOptions {
-                    frame_size: probe.size(),
-                    ..options
-                },
+                Ok(mut probe) => {
+                    if let Some(size) = frame_size {
+                        probe.scale_to(size);
+                    }
+                    frame_size = Some(probe.size());
+                    ScreenRecordingOptions {
+                        frame_size: probe.size(),
+                        ..options
+                    }
+                }
                 Err(message) if options.input() == RecordingInput::Pipe => {
                     error = Some(message);
                     abort_requested = true;
@@ -650,16 +668,44 @@ pub fn run_session(params: SessionParams, control: Arc<RecorderControl>) -> Sess
         // joined.
         control.part_ended();
 
-        if concat_path.exists()
-            && path.exists()
-            && concatenate(
-                &params.ffmpeg_path,
-                &[concat_path.clone(), path.clone()],
-                &temp_path,
-                true,
-            )
-        {
-            let _ = std::fs::rename(&temp_path, &path);
+        if concat_path.exists() && path.exists() {
+            let parts = [concat_path.clone(), path.clone()];
+            match concatenate(&params.ffmpeg_path, &parts, &temp_path, true) {
+                Ok(()) => {
+                    let _ = std::fs::rename(&temp_path, &path);
+                }
+                // Upstream went on with the last part alone and deleted the others.
+                Err(output) if !control.is_aborted() => {
+                    let first = append_to_file_name(&path, "-part1");
+                    let second = append_to_file_name(&path, "-part2");
+                    let _ = std::fs::rename(&concat_path, &first);
+                    let _ = std::fs::rename(&path, &second);
+                    error = Some(format!(
+                        "{}\n\n{output}",
+                        format(
+                            t(port::RecordingPartsNotJoined),
+                            &[
+                                Arg::from(first.display().to_string()),
+                                Arg::from(second.display().to_string()),
+                            ],
+                        )
+                    ));
+                    recorded = false;
+                    break;
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    // A part that failed after a pause takes only itself away: what was recorded before
+    // it is delivered, with the error. Upstream deleted both.
+    if error.is_some() && !control.is_aborted() && concat_path.exists() {
+        let _ = std::fs::remove_file(&path);
+        if std::fs::rename(&concat_path, &path).is_ok() {
+            abort_requested = false;
+            recorded = true;
+            kept = true;
         }
     }
 
@@ -675,6 +721,7 @@ pub fn run_session(params: SessionParams, control: Arc<RecorderControl>) -> Sess
         final_path = output;
         if failure.is_some() {
             error = failure;
+            kept = false;
         }
         // The abort hotkey works while the window is hidden for the second pass.
         if control.is_aborted() {
@@ -692,7 +739,7 @@ pub fn run_session(params: SessionParams, control: Arc<RecorderControl>) -> Sess
 
     let exists = final_path.exists();
     SessionOutcome {
-        path: (!abort_requested && error.is_none() && exists).then_some(final_path),
+        path: (!abort_requested && (error.is_none() || kept) && exists).then_some(final_path),
         aborted: abort_requested && error.is_none(),
         error,
     }

@@ -592,4 +592,20 @@
   <data name="CustomUploaderPageNotReadyLinks" xml:space="preserve">
     <value>The uploader chosen for short links is not ready: its request URL is missing or is not a web address.</value>
   </data>
+  <data name="RecordingPartsNotJoined" xml:space="preserve">
+    <value>The parts of the recording could not be joined. Both were kept:
+{0}
+{1}</value>
+  </data>
+  <data name="ReplacePictureConfirmation" xml:space="preserve">
+    <value>There are unsaved changes.
+
+Would you like to save them before another picture takes the place of this one?</value>
+  </data>
+  <data name="ShortLinkNeedsSignIn" xml:space="preserve">
+    <value>Nobody is signed in to Modlight, so the link was not shortened.</value>
+  </data>
+  <data name="QuitFinishesRecording" xml:space="preserve">
+    <value>The recording is being finished. Modlight closes right after.</value>
+  </data>
 </root>

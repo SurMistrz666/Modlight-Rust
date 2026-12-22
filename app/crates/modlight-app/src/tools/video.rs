@@ -166,8 +166,13 @@ impl VideoWindow {
         self.status = t(tl::VideoConverterViewModel_Converting).to_string();
         let control = Arc::new(Control::default());
         self.control = Some(control.clone());
-        let args = self.conversion.arguments();
-        let output = self.conversion.output_path();
+        // Never over a file that is there (ffmpeg is given `-y`): "name (2)" instead.
+        let output = modlight_core::tasks::naming::unique_file_path(std::path::Path::new(
+            &self.conversion.output_path(),
+        ))
+        .to_string_lossy()
+        .into_owned();
+        let args = self.conversion.arguments_to(output.clone());
         let auto_open = self.conversion.auto_open_folder;
         let key = self.key;
         state.rt.spawn_blocking(move || {

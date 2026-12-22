@@ -19,10 +19,9 @@ use uuid::Uuid;
 use crate::actions::account::{UrlPrefs, url_prefs};
 use crate::avatar::avatar_url;
 use crate::background::background_url;
-use crate::data::folders::{FolderNode, folder_tree};
+use crate::data::folders::{FolderNode, build_folder_tree};
 use crate::data::sessions::{SessionView, list_my_sessions};
 use crate::data::uploads::{UserStats, user_stats};
-use crate::data::user_prefs::get_user_prefs;
 use crate::pages::meta::PageMeta;
 use crate::pages::{PageCtx, PageData, PageResult};
 
@@ -103,8 +102,8 @@ pub async fn load(ctx: PageCtx) -> PageResult {
     // stale is a list that can show a session somebody just revoked.
     let (stats, prefs, tree, url_prefs, sessions) = tokio::try_join!(
         user_stats(db, &u.id),
-        get_user_prefs(db, &u.id),
-        folder_tree(db, &u.id),
+        ctx.account.prefs(db, &session),
+        async { Ok(build_folder_tree(ctx.account.folders(db, &session).await?)) },
         url_prefs(db, &ctx.state.config, &u.id),
         list_my_sessions(db, &session),
     )?;

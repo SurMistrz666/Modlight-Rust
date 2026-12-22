@@ -340,21 +340,26 @@ pub fn list_devices(ffmpeg: &Path) -> std::io::Result<super::args::Devices> {
     Ok(super::args::parse_devices(&text))
 }
 
-/// `ConcatenateVideos`.
-pub fn concatenate(ffmpeg: &Path, inputs: &[PathBuf], output: &Path, delete_inputs: bool) -> bool {
+/// `ConcatenateVideos`; ffmpeg's output when it failed.
+pub fn concatenate(
+    ffmpeg: &Path,
+    inputs: &[PathBuf],
+    output: &Path,
+    delete_inputs: bool,
+) -> Result<(), String> {
     let list = PathBuf::from(format!("{}.txt", output.display()));
     let (contents, args) = super::args::concat_args(inputs, &list, output);
-    if std::fs::write(&list, contents).is_err() {
-        return false;
+    if let Err(error) = std::fs::write(&list, contents) {
+        return Err(error.to_string());
     }
-    let (ok, _) = run(ffmpeg, &args, false, Arc::new(()));
+    let (ok, text) = run(ffmpeg, &args, false, Arc::new(()));
     if ok && delete_inputs {
         for input in inputs {
             let _ = std::fs::remove_file(input);
         }
     }
     let _ = std::fs::remove_file(&list);
-    ok
+    if ok { Ok(()) } else { Err(text) }
 }
 
 #[cfg(test)]
@@ -372,11 +377,13 @@ mod tests {
         let marker = dir.path().join("finished");
         let ready = dir.path().join("ready");
         let tool = dir.path().join("ffmpeg");
+        // `wait`: a shell that runs a program in the foreground can lose a SIGINT the
+        // program did not die of, and never run its trap.
         std::fs::write(
             &tool,
             format!(
                 "#!/bin/sh\ntrap 'echo done > \"{}\"; exit 0' INT\necho ready > \"{}\"\n\
-                 echo 'Press [q] to stop' >&2\nwhile :; do sleep 0.05; done\n",
+                 echo 'Press [q] to stop' >&2\nwhile :; do sleep 0.05 & wait; done\n",
                 marker.display(),
                 ready.display()
             ),

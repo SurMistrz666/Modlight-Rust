@@ -439,13 +439,22 @@ async fn raw_action(gate: &Gate<'_>, ask: &Ask, range: Option<&str>) -> AppResul
         // Through the SAME limiter as /convert: it reads the whole file, decodes
         // it with libvips, and anybody with a public link can ask for one.
         let fit = if inside { ThumbnailFit::Inside } else { ThumbnailFit::Cover };
+        // Not upstream, which made every still again from the original.
+        let kept_as = kept_thumbnail_key(media, width, height, fit);
+        let kept = match &kept_as {
+            Some(key) => part_a::read_derived(state, key).await.filter(|b| is_whole_webp(b)),
+            None => None,
+        };
+        let hit = kept.is_some();
         let job_state = state.clone();
         let job_media = media.clone();
-        let run =
+        let run = if let Some(kept) = kept {
+            Ok(Some(kept))
+        } else {
             image_transforms()
                 .run(
                     move |signal| async move {
-                        Ok(render_thumbnail(&job_state, &job_media, width, height, fit, signal).await)
+                        Ok(render_thumbnail(&job_state, &job_media, width, height, fit, signal).await.map(Bytes::from))
                     },
                     RunOptions {
                         weight: Some(THUMBNAIL_WEIGHT),
@@ -453,7 +462,8 @@ async fn raw_action(gate: &Gate<'_>, ask: &Ask, range: Option<&str>) -> AppResul
                         signal: Some(ask.signal.clone()),
                     },
                 )
-                .await;
+                .await
+        };
         let thumb = match run {
             Ok(thumb) => thumb,
             // Backpressure, honestly: falling through to the original would answer
@@ -464,6 +474,10 @@ async fn raw_action(gate: &Gate<'_>, ask: &Ask, range: Option<&str>) -> AppResul
             },
         };
         if let Some(thumb) = thumb {
+            if !hit && let Some(key) = kept_as {
+                let (state, thumb) = (state.clone(), thumb.clone());
+                tokio::spawn(async move { part_a::write_derived(&state, &key, thumb).await });
+            }
             // A resized still is the picture, at up to 1200 px; for anything
             // smaller than that it is the whole of it (security fix 1).
             if !counted_upfront && !gate.admit_content(false).await? {
@@ -494,6 +508,33 @@ async fn raw_action(gate: &Gate<'_>, ask: &Ask, range: Option<&str>) -> AppResul
         return Ok(not_found());
     }
     Ok(stream_media(state, media, range, false).await)
+}
+
+/// Where a still thumbnail of this file is kept, or None when it must not be (a file that
+/// is not simply public) or is not worth it: only the shapes the panel, the public pages
+/// and the link cards ask for, so nobody can fill the disk with every other one.
+fn kept_thumbnail_key(media: &Upload, width: Option<u32>, height: Option<u32>, fit: ThumbnailFit) -> Option<String> {
+    let known = match (width, height) {
+        (Some(w), Some(h)) => fit == ThumbnailFit::Cover && (w == h || (w, h) == (1200, 630)),
+        (Some(_), None) => true,
+        _ => false,
+    };
+    if !known || !may_cache_derived(media.into()) {
+        return None;
+    }
+    // The stored object and its last conversion, not the checksum: a tus upload has none
+    // until something reads the whole file. An in-place conversion changes all of these.
+    let source = format!("{}|{}|{:?}", media.storage_key, media.size, media.converted_at);
+    let fit = if fit == ThumbnailFit::Inside { "inside" } else { "cover" };
+    let variant = format!("thumb-{}x{}-{fit}", width.unwrap_or(0), height.unwrap_or(0));
+    Some(derived_key(&media.id.to_string(), &content_hash(source.as_bytes()), &variant, "webp"))
+}
+
+/// A WebP says how long it is. One still being written by another request is not.
+fn is_whole_webp(bytes: &[u8]) -> bool {
+    bytes.len() > 12
+        && bytes.starts_with(b"RIFF")
+        && u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize + 8 == bytes.len()
 }
 
 /// `renderThumbnail(media, opts, signal)`: best-effort; None means "serve the

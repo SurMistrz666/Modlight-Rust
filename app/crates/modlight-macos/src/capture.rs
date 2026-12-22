@@ -301,6 +301,17 @@ fn capture_image(
     )))
 }
 
+/// A line of BGRA as RGBA, when every pixel of it is opaque; otherwise false, and
+/// `target` is to be written again.
+fn opaque_bgra_to_rgba(line: &[u8], target: &mut [u8], has_alpha: bool) -> bool {
+    let mut alpha = 255;
+    for (to, from) in target.chunks_exact_mut(4).zip(line.chunks_exact(4)) {
+        alpha &= from[3];
+        to.copy_from_slice(&[from[2], from[1], from[0], 255]);
+    }
+    alpha == 255 || !has_alpha
+}
+
 /// A CGImage's pixels as straight RGBA. ScreenCaptureKit's SDR pictures are 32-bit BGRA
 /// (premultiplied alpha first, little endian); other 32-bit layouts are read too.
 #[cfg(target_os = "macos")]
@@ -319,7 +330,8 @@ fn to_rgba(image: &CGImage) -> Result<RgbaImage, CaptureError> {
     let alpha = CGImage::alpha_info(Some(image));
     let provider = CGImage::data_provider(Some(image)).ok_or(CaptureError::Nothing)?;
     let data = CGDataProvider::data(Some(&provider)).ok_or(CaptureError::Nothing)?;
-    let bytes = data.to_vec();
+    // SAFETY: `data` is ours and nothing changes it while the pixels are read.
+    let bytes = unsafe { data.as_bytes_unchecked() };
     let little = (info.0 & CGBitmapInfo::ByteOrderInfoMask.0)
         == objc2_core_graphics::CGImageByteOrderInfo::Order32Little.0;
     let alpha_first = matches!(
@@ -339,6 +351,13 @@ fn to_rgba(image: &CGImage) -> Result<RgbaImage, CaptureError> {
     let mut out = RgbaImage::new(width as u32, height as u32);
     for y in 0..height {
         let line = &bytes[y * row..(y * row + width * 4).min(bytes.len())];
+        // What ScreenCaptureKit gives, and a screen has no see-through pixels.
+        if little && alpha_first && line.len() == width * 4 {
+            let target = &mut out.as_mut()[y * width * 4..][..width * 4];
+            if opaque_bgra_to_rgba(line, target, has_alpha) {
+                continue;
+            }
+        }
         for x in 0..width.min(line.len() / 4) {
             let p = &line[x * 4..x * 4 + 4];
             // Memory order to A, R, G, B.
@@ -503,6 +522,11 @@ impl CaptureSource for MacSource {
                 }
                 let x = ((part.x - rect.x) as f64 * scale).round() as i64;
                 let y = ((part.y - rect.y) as f64 * scale).round() as i64;
+                if (x, y) == (0, 0) && picture.dimensions() == out.dimensions() {
+                    // One display holds it all.
+                    out = picture;
+                    continue;
+                }
                 image::imageops::replace(&mut out, &picture, x, y);
             }
             Ok(out)
@@ -578,6 +602,8 @@ impl CaptureSource for MacSource {
 struct OutputIvars {
     latest: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
     size: (u32, u32),
+    /// The frame before the last one, written over once the recorder has let go of it.
+    spare: Mutex<Option<Arc<Vec<u8>>>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -605,8 +631,14 @@ define_class!(
             let Some(buffer) = (unsafe { sample.image_buffer() }) else {
                 return;
             };
-            if let Some(frame) = copy_frame(&buffer, self.ivars().size) {
-                *self.ivars().latest.lock().unwrap() = Some(Arc::new(frame));
+            let ivars = self.ivars();
+            let spare = ivars.spare.lock().unwrap().take();
+            let room = spare
+                .and_then(|frame| Arc::try_unwrap(frame).ok())
+                .unwrap_or_default();
+            if let Some(frame) = copy_frame(&buffer, ivars.size, room) {
+                let before = ivars.latest.lock().unwrap().replace(Arc::new(frame));
+                *ivars.spare.lock().unwrap() = before;
             }
         }
     }
@@ -615,15 +647,24 @@ define_class!(
 #[cfg(target_os = "macos")]
 impl StreamOutput {
     fn new(latest: Arc<Mutex<Option<Arc<Vec<u8>>>>>, size: (u32, u32)) -> Retained<StreamOutput> {
-        let this = StreamOutput::alloc().set_ivars(OutputIvars { latest, size });
+        let this = StreamOutput::alloc().set_ivars(OutputIvars {
+            latest,
+            size,
+            spare: Mutex::new(None),
+        });
         // SAFETY: NSObject's init on a freshly allocated object.
         unsafe { msg_send![super(this), init] }
     }
 }
 
-/// The pixels of a frame, tightly packed BGRA of the expected size.
+/// The pixels of a frame, tightly packed BGRA of the expected size, in `room` (tens of
+/// megabytes for a large screen, thirty times a second: not a new buffer each time).
 #[cfg(target_os = "macos")]
-fn copy_frame(buffer: &objc2_core_video::CVImageBuffer, size: (u32, u32)) -> Option<Vec<u8>> {
+fn copy_frame(
+    buffer: &objc2_core_video::CVImageBuffer,
+    size: (u32, u32),
+    room: Vec<u8>,
+) -> Option<Vec<u8>> {
     use objc2_core_video::{
         CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight,
         CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
@@ -641,7 +682,8 @@ fn copy_frame(buffer: &objc2_core_video::CVImageBuffer, size: (u32, u32)) -> Opt
         let base = CVPixelBufferGetBaseAddress(buffer) as *const u8;
         let mut out = None;
         if !base.is_null() && width >= w && height >= h {
-            let mut frame = vec![0u8; w * h * 4];
+            let mut frame = room;
+            frame.resize(w * h * 4, 0);
             for y in 0..h {
                 let source = std::slice::from_raw_parts(base.add(y * row), w * 4);
                 frame[y * w * 4..(y + 1) * w * 4].copy_from_slice(source);
@@ -668,17 +710,37 @@ pub struct MacFrames {
 // SAFETY: the stream objects are only touched by the recording thread that owns this.
 unsafe impl Send for MacFrames {}
 
+/// An area dragged off every display goes to the nearest edge of `bounds`. Nothing of it
+/// was on the screen, and an empty part stands for the whole display.
+fn onto_display(region: IRect, bounds: IRect) -> IRect {
+    if bounds.intersect(&region).has_area() {
+        return region;
+    }
+    let along = |at: i32, length: i32, from: i32, whole: i32| {
+        at.clamp(from, from + (whole - length).max(0))
+    };
+    IRect::new(
+        along(region.x, region.width, bounds.x, bounds.width),
+        along(region.y, region.height, bounds.y, bounds.height),
+        region.width,
+        region.height,
+    )
+}
+
 impl MacFrames {
     /// The display that holds most of `region` decides the scale (like upstream's
     /// `ddagrab`, which records the monitor with the largest intersection).
-    pub fn new(region: IRect, cursor: bool, fps: i64) -> MacFrames {
+    pub fn new(mut region: IRect, cursor: bool, fps: i64) -> MacFrames {
         let scale = displays()
             .into_iter()
             .max_by_key(|(_, bounds, _, _)| {
                 let part = bounds.intersect(&region);
                 part.width as i64 * part.height as i64
             })
-            .map(|(_, _, scale, _)| scale)
+            .map(|(_, bounds, scale, _)| {
+                region = onto_display(region, bounds);
+                scale
+            })
             .unwrap_or(1.0);
         let even = |v: f64| ((v.round() as u32) / 2 * 2).max(2);
         MacFrames {
@@ -697,6 +759,13 @@ impl MacFrames {
 }
 
 impl FrameSource for MacFrames {
+    /// `setScalesToFit` fits the area into whatever size is asked for.
+    fn scale_to(&mut self, size: (u32, u32)) {
+        if size.0 >= 2 && size.1 >= 2 {
+            self.size = size;
+        }
+    }
+
     fn size(&self) -> (u32, u32) {
         self.size
     }
@@ -804,5 +873,35 @@ impl FrameSource for MacFrames {
             unsafe { stream.stopCaptureWithCompletionHandler(Some(&block)) };
             let _ = wait(rx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_area_off_the_screens_comes_back_to_one() {
+        let screen = IRect::new(0, 0, 1000, 800);
+        let area = |x, y| onto_display(IRect::new(x, y, 200, 100), screen);
+        assert_eq!(area(300, 200), IRect::new(300, 200, 200, 100));
+        assert_eq!(
+            area(900, 750),
+            IRect::new(900, 750, 200, 100),
+            "partly on it"
+        );
+        assert_eq!(area(5000, -300), IRect::new(800, 0, 200, 100));
+    }
+
+    #[test]
+    fn only_a_line_without_see_through_pixels_is_taken_whole() {
+        let mut out = [0; 8];
+        let opaque = [1, 2, 3, 255, 4, 5, 6, 255];
+        assert!(opaque_bgra_to_rgba(&opaque, &mut out, true));
+        assert_eq!(out, [3, 2, 1, 255, 6, 5, 4, 255]);
+        let clear = [1, 2, 3, 255, 4, 5, 6, 254];
+        assert!(!opaque_bgra_to_rgba(&clear, &mut out, true));
+        assert!(opaque_bgra_to_rgba(&clear, &mut out, false));
+        assert_eq!(out, [3, 2, 1, 255, 6, 5, 4, 255]);
     }
 }

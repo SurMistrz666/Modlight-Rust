@@ -25,6 +25,9 @@ pub use request::{LOCALES, Locale, NAMESPACES, resolve_locale};
 #[derive(Debug, Default)]
 pub struct Messages {
     by_locale: IndexMap<String, IndexMap<String, Value>>,
+    /// The fingerprint of each locale's [`Messages::client_messages`]: they are read
+    /// once, so it is worked out once, not on every navigation.
+    client_hashes: IndexMap<String, String>,
 }
 
 impl Messages {
@@ -50,7 +53,17 @@ impl Messages {
             }
             by_locale.insert(locale.as_str().to_string(), namespaces);
         }
-        Ok(Messages { by_locale })
+        let mut messages = Messages { by_locale, client_hashes: IndexMap::new() };
+        for locale in LOCALES {
+            let hash = crate::pages::root_layout::messages_hash(&messages.client_messages(locale));
+            messages.client_hashes.insert(locale.as_str().to_string(), hash);
+        }
+        Ok(messages)
+    }
+
+    /// The fingerprint of [`Messages::client_messages`].
+    pub fn client_hash(&self, locale: Locale) -> &str {
+        self.client_hashes.get(locale.as_str()).map_or("", String::as_str)
     }
 
     /// One namespace of one locale.

@@ -172,3 +172,30 @@ async fn a_delete_that_raced_a_rewrite_leaves_no_object_behind() {
     assert_eq!(used_quota(db, "u1").await, 600);
     t.drop().await;
 }
+
+/// Rows stored before keys were unique may share an object: deleting one of them
+/// leaves the other its file, and the last one takes it away.
+#[tokio::test]
+async fn an_object_two_rows_share_goes_with_the_last_of_them() {
+    use modlight_server::storage::StorageDriver;
+    let t = db_or_skip!();
+    let db = &t.pool;
+    let dir = tempfile::tempdir().unwrap();
+    let storage = LocalDriver::new(dir.path().to_str().unwrap());
+    user_with_quota(db, "u1", 1000).await;
+    let mut rows = Vec::new();
+    for code in ["hhhhhhh", "iiiiiii", "jjjjjjj"] {
+        let mut row = trashed_upload(db, "u1", code, 100).await;
+        move_object(db, &storage, &row, "u1/shared.png").await;
+        row.storage_key = "u1/shared.png".to_string();
+        rows.push(row);
+    }
+    delete_media_hard(db, &storage, &rows[0]).await.unwrap();
+    assert!(storage.stat("u1/shared.png").await.unwrap().is_some());
+    delete_media_bulk(db, &storage, &rows[1..2]).await.unwrap();
+    assert!(storage.stat("u1/shared.png").await.unwrap().is_some());
+    delete_media_bulk(db, &storage, &rows[2..]).await.unwrap();
+    assert!(storage.stat("u1/shared.png").await.unwrap().is_none());
+    assert_eq!(used_quota(db, "u1").await, 700);
+    t.drop().await;
+}

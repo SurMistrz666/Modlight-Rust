@@ -121,19 +121,22 @@ impl TaskManager {
     /// The average progress of the tasks uploading now, for the title and the tray
     /// (`UpdateProgressUI`); `None` when nothing is uploading.
     pub fn average_progress(&self) -> Option<f64> {
-        let working: Vec<_> = self
+        // Asked several times a frame about every task of the session: read in place, not
+        // from a copy of each (its settings, its whole text).
+        let working: Vec<Option<f64>> = self
             .tasks
             .iter()
-            .map(WorkerTask::snapshot)
-            .filter(|s| s.status == TaskStatus::Working)
+            .filter_map(|task| {
+                task.with(|s| {
+                    (s.status == TaskStatus::Working)
+                        .then(|| s.info.progress.as_ref().map(|p| p.percentage()))
+                })
+            })
             .collect();
         if working.is_empty() {
             return None;
         }
-        let measured: Vec<f64> = working
-            .iter()
-            .filter_map(|s| s.info.progress.as_ref().map(|p| p.percentage()))
-            .collect();
+        let measured: Vec<f64> = working.into_iter().flatten().collect();
         if measured.is_empty() {
             Some(0.0)
         } else {

@@ -254,7 +254,8 @@ impl DataStore for FileStore {
     fn read<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<ByteStream, StoreError>> {
         Box::pin(async move {
             let file = tokio::fs::File::open(self.joined(id)).await?;
-            let stream: ByteStream = Box::pin(tokio_util::io::ReaderStream::new(file));
+            let stream: ByteStream =
+                Box::pin(tokio_util::io::ReaderStream::with_capacity(file, crate::storage::local::READ_CHUNK));
             Ok(stream)
         })
     }

@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 
-use crate::data::user_prefs::{get_user_prefs, may_create_root_short_link};
+use crate::data::user_prefs::may_create_root_short_link;
 use crate::db::models::ShortLink;
 use crate::pages::meta::PageMeta;
 use crate::pages::{PageCtx, PageData, PageResult};
@@ -34,7 +34,7 @@ struct LinksProps {
 pub async fn load(ctx: PageCtx) -> PageResult {
     let session = ctx.require_user().await?;
     let db = &ctx.state.db;
-    let (rows, prefs) = tokio::try_join!(list_short_links(db, &session.user.id), get_user_prefs(db, &session.user.id))?;
+    let (rows, prefs) = tokio::try_join!(list_short_links(db, &session.user.id), ctx.account.prefs(db, &session))?;
     let props = LinksProps {
         links: rows.iter().map(link_view).collect(),
         user_code: prefs.as_ref().and_then(|p| p.user_code.clone()),

@@ -352,8 +352,9 @@ fn transfer_rows(state: &AppState) -> Vec<TransferRow> {
         .tasks
         .tasks
         .iter()
+        // Every frame, over every task of the session: only the few busy ones are copied.
+        .filter(|task| task.with(|s| s.status.is_busy() && is_upload(s)))
         .map(|task| (task.id, task.snapshot()))
-        .filter(|(_, s)| is_upload(s) && s.status.is_busy())
         .map(|(id, s)| {
             let info = &s.info;
             let state_text = if !info.status.is_empty() {

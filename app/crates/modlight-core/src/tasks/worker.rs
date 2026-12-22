@@ -11,7 +11,7 @@ use chrono::Utc;
 use tokio_util::sync::CancellationToken;
 
 use crate::custom_uploader::CustomTarget;
-use crate::l10n::{Arg, format, s, t};
+use crate::l10n::{Arg, format, port, s, t};
 use crate::tasks::context::TaskContext;
 use crate::tasks::custom;
 use crate::tasks::gate;
@@ -20,7 +20,7 @@ use crate::tasks::info::{DataType, TaskInfo, TaskJob, TaskMetadata, TaskStatus, 
 use crate::tasks::naming;
 use crate::tasks::settings::{AfterCaptureTasks, AfterUploadTasks, TaskSettings};
 use crate::tasks::uploader;
-use crate::upload::queue::{LiveSession, TakeOver};
+use crate::upload::queue::{LiveSession, QueueAccount, TakeOver};
 
 /// The bytes a task uploads (`WorkerTask.Data`): a file it reads, or bytes in memory.
 #[derive(Clone, Debug)]
@@ -69,6 +69,11 @@ pub struct TaskState {
     /// The resumable session a large upload left on the server, for the next attempt or
     /// the offline queue to carry on from.
     pub live_session: Option<LiveSession>,
+    /// Who was signed in when the upload began: its retries, its short link and the
+    /// offline queue go to them, whoever signs in meanwhile.
+    pub account: Option<QueueAccount>,
+    /// The folder My space was showing when the task was made, not when its turn came.
+    pub shown_folder: Option<String>,
 }
 
 /// One task, as the task list holds it.
@@ -103,6 +108,8 @@ impl WorkerTask {
                 image: None,
                 last_answer: None,
                 live_session: None,
+                account: None,
+                shown_folder: crate::upload::target::current(),
             })),
             upload_cancel: CancellationToken::new(),
         }
@@ -423,7 +430,9 @@ impl WorkerTask {
         // the work writes it. The sign-in window itself comes later, in the upload.
         let signed_out = {
             let info = self.info();
-            gate::is_signed_out(&info, ctx)
+            // Only the file's own upload: one that goes to a custom uploader goes there
+            // signed in or not.
+            gate::uploads_to_modlight(&info) && ctx.credential().is_none()
         };
         if signed_out {
             self.with(|s| gate::keep_locally(&mut s.info));
@@ -540,7 +549,7 @@ impl WorkerTask {
                 .modlight_folder_id
                 .clone()
                 .or(configured)
-                .or_else(crate::upload::target::current);
+                .or_else(|| s.shown_folder.clone());
         });
     }
 
@@ -1057,8 +1066,27 @@ impl WorkerTask {
         ctx.channel.event(self.id, TaskEvent::StatusChanged);
 
         let mut cancel_upload = false;
-        let info = self.info();
-        if !gate::allow(&info, ctx, self.id).await {
+        let mut info = self.info();
+        let mut allowed = gate::allow(&info, ctx, self.id).await;
+        if !allowed && info.job != TaskJob::ShortenUrl && info.custom_uploader().is_some() {
+            // The account was wanted for the short link alone: the file goes to its
+            // custom uploader without one.
+            self.with(|s| {
+                let settings = &mut s.info.settings;
+                settings.after_upload_job = settings
+                    .after_upload_job
+                    .remove(AfterUploadTasks::UseURLShortener);
+                settings.advanced_settings.auto_shorten_url_length = 0;
+            });
+            ctx.channel.effect(TaskEffect::ShowNotificationTip {
+                text: t(port::ShortLinkNeedsSignIn).to_string(),
+                title: "Modlight".into(),
+                duration_ms: Some(5000.0),
+            });
+            info = self.info();
+            allowed = true;
+        }
+        if !allowed {
             // Nothing to upload to yet: skipped, no URL expected, no error, and the file
             // is already on disk because the work before saw this coming.
             cancel_upload = true;
@@ -1095,6 +1123,7 @@ impl WorkerTask {
             log::info!("{text}");
         }
 
+        self.with(|s| s.account = ctx.signed_in_account());
         let (mut is_error, mut may_retry) = self.do_upload(ctx, 0).await;
         let retries = app.max_upload_fail_retry.max(0);
         let mut retry = 1;
@@ -1108,6 +1137,9 @@ impl WorkerTask {
         // link could not carry is a postponement, not a failure.
         if is_error && !self.stop_requested() && self.hand_over_to_queue(ctx) {
             is_error = false;
+        }
+        if is_error && !self.stop_requested() {
+            self.keep_what_failed(ctx);
         }
         // A session nobody is going to resume (stopped, or failed for good) is let go
         // of now rather than left on the server's disk for a day.
@@ -1129,6 +1161,39 @@ impl WorkerTask {
         }
         // A hand-over to the queue cleared the error and stopped the task: not up yet.
         !is_error && self.with(|s| !s.stop_requested && !s.info.result.url.is_empty())
+    }
+
+    /// The context with the account this upload began with.
+    fn own_context(&self, ctx: &TaskContext) -> TaskContext {
+        match self.with(|s| s.account.clone()) {
+            Some(account) => ctx.for_account(account),
+            None => ctx.clone(),
+        }
+    }
+
+    /// Not upstream: an upload that failed for good and exists nowhere but in this task
+    /// (a pasted text, a picture that was not saved) is written to the screenshots
+    /// folder, so that "Retry" has something to send. It was simply lost.
+    fn keep_what_failed(&self, ctx: &TaskContext) {
+        let (info, data) = self.with(|s| (s.info.clone(), s.data.clone()));
+        let Some(TaskData::Bytes(bytes)) = data else {
+            return;
+        };
+        if bytes.is_empty() || !info.file_path().is_empty() {
+            return;
+        }
+        let name = naming::sanitize_file_name(&naming::name_for_queue(&info));
+        let path = naming::unique_file_path(
+            &ctx.screenshots_folder(&info.settings, Some(&info.metadata))
+                .join(name),
+        );
+        match write_file(&path, &bytes) {
+            Ok(()) => {
+                log::info!("The upload failed; its content is kept: {}", path.display());
+                self.with(|s| s.info.set_file_path(&path.to_string_lossy()));
+            }
+            Err(error) => log::warn!("Modlight: a failed upload could not be kept: {error}"),
+        }
     }
 
     /// Give this upload to the offline queue, if it will have it (`HandOverToQueue`).
@@ -1173,6 +1238,7 @@ impl WorkerTask {
             data: bytes,
             answer,
             session,
+            account: self.with(|s| s.account.clone()),
         };
         if !ctx.queue.try_take_over(request) {
             return false;
@@ -1203,7 +1269,7 @@ impl WorkerTask {
         else {
             return;
         };
-        if let Some(credential) = ctx.credential() {
+        if let Some(credential) = self.own_context(ctx).credential() {
             uploader::abandon_session(ctx, credential, url);
         }
     }
@@ -1235,7 +1301,7 @@ impl WorkerTask {
         };
         let mut live = self.with(|s| s.live_session.take());
         let outcome = uploader::upload(
-            ctx,
+            &self.own_context(ctx),
             self.id,
             &info,
             data,
@@ -1294,7 +1360,8 @@ impl WorkerTask {
                     return;
                 }
             } else {
-                let shortened = uploader::shorten(ctx, &settings, &result.url).await;
+                let shortened =
+                    uploader::shorten(&self.own_context(ctx), &settings, &result.url).await;
                 self.with(|s| {
                     s.info.result.shortened_url = shortened.shortened_url.clone();
                     s.info.result.errors.add_all(&shortened.errors);
@@ -1366,6 +1433,13 @@ impl WorkerTask {
             s.info.result.errors.add_all(&shortened.errors);
             if alone && stopped {
                 s.stop_requested = true;
+            }
+            // A stop pressed while an uploaded file's link is being shortened gives up
+            // the short link only: the file is up, so the task still ends as a finished
+            // one, with its address copied and in the history.
+            if !alone && s.stop_requested {
+                s.stop_requested = false;
+                s.status = TaskStatus::Working;
             }
             if alone && without {
                 s.info.result.url.clear();
@@ -1675,6 +1749,49 @@ mod tests {
             );
             assert_eq!(ctx.queue.count(), 0, "{case}: nothing was queued");
         }
+    }
+
+    /// Somebody else signs in between the first attempt and the retry: the upload, and
+    /// the queue after it, stay with the account it began with, and with the folder My
+    /// space showed when it was made. Both went to whoever was signed in at that moment.
+    #[test]
+    fn an_upload_stays_with_its_account_and_folder() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        // Nothing listens at the first account's server; the second one's would take it.
+        let gone = {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port())
+        };
+        let other = stand_in(&runtime, 200, r#"{"url":"http://127.0.0.1/u/abc"}"#);
+        let profile = tempfile::tempdir().unwrap();
+        let (ctx, receiver) = context_at(&runtime, profile.path(), Some(&gone));
+        let path = profile.path().join("a.bin");
+        std::fs::write(&path, b"mine").unwrap();
+        let task = WorkerTask::file_upload(&path, TaskSettings::default(), &ctx).unwrap();
+        task.with(|s| s.shown_folder = Some("cv".into()));
+        task.start(&ctx);
+        loop {
+            match receiver.recv_timeout(Duration::from_secs(10)).unwrap() {
+                TaskMessage::Event {
+                    event: TaskEvent::UploadStarted,
+                    ..
+                } => break,
+                _ => continue,
+            }
+        }
+        // The first attempt fails at once and the retry waits a second.
+        std::thread::sleep(Duration::from_millis(400));
+        ctx.account.write().unwrap().as_mut().unwrap().host = other;
+        wait_for_end(&receiver, task.id);
+        assert_eq!(task.info().result.url, "", "sent to the other account");
+        let items = ctx.queue.snapshot();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].host, gone);
+        assert_eq!(items[0].folder_id.as_deref(), Some("cv"));
     }
 
     /// A finished task stays on the task list for the rest of the session, so it must

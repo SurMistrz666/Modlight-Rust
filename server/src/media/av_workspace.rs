@@ -194,7 +194,8 @@ impl Stream for DisposingStream {
 /// the stream ends or is dropped).
 pub async fn read_and_dispose(path: &Path, ws: AvWorkspace) -> std::io::Result<ByteStream> {
     let file = tokio::fs::File::open(path).await?;
-    let inner: ByteStream = Box::pin(tokio_util::io::ReaderStream::new(file));
+    let inner: ByteStream =
+        Box::pin(tokio_util::io::ReaderStream::with_capacity(file, crate::storage::local::READ_CHUNK));
     Ok(Box::pin(DisposingStream { inner, _workspace: ws }))
 }
 

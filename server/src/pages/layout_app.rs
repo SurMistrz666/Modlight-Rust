@@ -21,9 +21,8 @@ use uuid::Uuid;
 use crate::avatar::avatar_url;
 use crate::background::{BackgroundStyle, background_style};
 use crate::data::duplicates::{SNOOZE_COOKIE, duplicate_reminder, is_snoozed};
-use crate::data::folders::{FolderNode, folder_tree};
-use crate::data::uploads::{kind_counts, user_stats};
-use crate::data::user_prefs::get_user_prefs;
+use crate::data::folders::{FolderNode, build_folder_tree};
+use crate::data::uploads::user_stats;
 use crate::db::types::JsDate;
 use crate::pages::{LayoutResult, PageCtx};
 use crate::rpc::tagged;
@@ -137,15 +136,16 @@ pub async fn load(ctx: PageCtx) -> LayoutResult {
     let user_id = session.user.id.as_str();
     let db = &ctx.state.db;
 
-    let (tree, counts, stats, prefs) = tokio::try_join!(
-        folder_tree(db, user_id),
-        kind_counts(db, user_id),
+    let cookies = ctx.cookies();
+    let (tree, counts, stats, prefs, duplicate_reminder) = tokio::try_join!(
+        async { Ok(build_folder_tree(ctx.account.folders(db, &session).await?)) },
+        ctx.account.kind_counts(db, &session),
         user_stats(db, user_id),
         // `defaultFolderId` is deliberately not part of the Better Auth
         // session, so the drop target reads it here rather than from session.user.
-        get_user_prefs(db, user_id),
+        ctx.account.prefs(db, &session),
+        async { Ok(duplicate_reminder_slot(&ctx, user_id, cookies.get(SNOOZE_COOKIE).map(String::as_str)).await) },
     )?;
-    let cookies = ctx.cookies();
 
     // Every file lives in exactly one folder or none, so what the root
     // folders don't account for is precisely the loose pile.
@@ -188,8 +188,7 @@ pub async fn load(ctx: PageCtx) -> LayoutResult {
         user,
         sidebar,
         default_collapsed: cookies.get(SIDEBAR_COOKIE).map(String::as_str) == Some("collapsed"),
-        duplicate_reminder: duplicate_reminder_slot(&ctx, user_id, cookies.get(SNOOZE_COOKIE).map(String::as_str))
-            .await,
+        duplicate_reminder,
     };
     Ok(tagged::to_tagged_value(&data)?)
 }

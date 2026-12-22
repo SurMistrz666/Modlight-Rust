@@ -359,11 +359,28 @@ impl EditorCore {
     }
 
     fn scale_annotations(&mut self, sx: f32, sy: f32) {
-        self.transform_annotations(&|p| Point::new(p.x * sx, p.y * sy));
+        let scale = |p: Point| Point::new(p.x * sx, p.y * sy);
         for a in &mut self.annotations {
+            // How much the text's height grows: the box's own upright direction.
+            let mut upright = sy;
+            if is_turned(a) {
+                // Its width and height do not lie along the image's: upstream scaled
+                // them as if they did, so a blur turned with the image no longer
+                // covered what it hid once the image was made narrower.
+                let (sin, cos) = a.rotation.to_radians().sin_cos();
+                upright = (sin * sx).hypot(cos * sy);
+                let (kx, ky) = if matches!(a.kind, Kind::Effect(_)) {
+                    covering_scale(a, &scale)
+                } else {
+                    ((cos * sx).hypot(sin * sy), upright)
+                };
+                reshape_turned(a, &scale, kx, ky);
+            } else {
+                transform_points(a, &scale);
+            }
             a.stroke_width *= sx.min(sy);
             if let Kind::Text(t) = &mut a.kind {
-                t.font_size *= sy;
+                t.font_size *= upright;
             }
         }
     }
@@ -529,7 +546,7 @@ impl EditorCore {
         let mut index = self.annotations.len();
         while index > 0 {
             index -= 1;
-            let bounds = self.annotations[index].bounds();
+            let bounds = drawn_bounds(&self.annotations[index]);
             let (lo, hi) = if vertical {
                 (bounds.left, bounds.right)
             } else {
@@ -556,6 +573,39 @@ impl EditorCore {
                     v
                 }
             };
+            if is_turned(a) {
+                let moved = |p: Point| with_axis(p, shift(axis(p)));
+                let middle = (shift(lo) + shift(hi)) / 2.0;
+                let centre = |p: Point| with_axis(p, middle);
+                let left = (shift(hi) - shift(lo)) / (hi - lo).max(f32::EPSILON);
+                let quarter = (a.rotation % 180.0 - 90.0).abs() < 0.01;
+                if after {
+                    let (dx, dy) = if vertical {
+                        (-cut_size, 0.0)
+                    } else {
+                        (0.0, -cut_size)
+                    };
+                    a.translate(dx, dy);
+                } else if quarter {
+                    // Its width lies along the image's height.
+                    let (kx, ky) = if vertical { (1.0, left) } else { (left, 1.0) };
+                    reshape_turned_to(a, &moved, centre, kx, ky);
+                } else if matches!(a.kind, Kind::Effect(_)) {
+                    // No turned box has the shape that is left: one that covers it.
+                    let (sin, cos) = a.rotation.to_radians().sin_cos();
+                    let b = a.bounds();
+                    let (along, across) = if vertical { (cos, sin) } else { (sin, cos) };
+                    let grown = |size: f32, part: f32| {
+                        (size + (cut_size * part).abs()) / size.max(f32::EPSILON)
+                    };
+                    let (kx, ky) = (grown(b.width(), along), grown(b.height(), across));
+                    let back = |p: Point| with_axis(p, axis(p) - cut_size / 2.0);
+                    reshape_turned_to(a, &moved, back, kx, ky);
+                } else {
+                    reshape_turned_to(a, &moved, centre, 1.0, 1.0);
+                }
+                continue;
+            }
             // The balloon's tail as it is before the body moves (a default tail follows
             // the body and would otherwise move twice).
             let balloon_tail =
@@ -619,7 +669,7 @@ impl EditorCore {
             if matches!(self.annotations[index].kind, Kind::Crop) {
                 continue;
             }
-            let b = self.annotations[index].bounds();
+            let b = drawn_bounds(&self.annotations[index]);
             if b.right < xf || b.left > xf + wf || b.bottom < yf || b.top > yf + hf {
                 self.annotations.remove(index);
                 continue;
@@ -961,6 +1011,91 @@ fn turns_about_its_centre(a: &Annotation) -> bool {
     )
 }
 
+/// Drawn at an angle, so that its `bounds` are not where it is on the image.
+fn is_turned(a: &Annotation) -> bool {
+    turns_about_its_centre(a) && a.rotation != 0.0
+}
+
+/// The corners of an annotation as drawn, turned about its centre.
+fn drawn_corners(a: &Annotation) -> [Point; 4] {
+    let b = a.bounds();
+    let angle = if turns_about_its_centre(a) {
+        a.rotation
+    } else {
+        0.0
+    };
+    [
+        Point::new(b.left, b.top),
+        Point::new(b.right, b.top),
+        Point::new(b.left, b.bottom),
+        Point::new(b.right, b.bottom),
+    ]
+    .map(|p| p.rotate_around(b.center(), angle))
+}
+
+/// The part of the image an annotation lies on. Its `bounds` leave the turn out, so
+/// after Rotate 90 they lie across what is drawn: a crop judged by them (upstream)
+/// removed a blur that was still in the picture and showed what it hid.
+fn drawn_bounds(a: &Annotation) -> Rect {
+    if !is_turned(a) {
+        return a.bounds();
+    }
+    let corners = drawn_corners(a);
+    let mut r = Rect::new(corners[0].x, corners[0].y, corners[0].x, corners[0].y);
+    for p in corners {
+        r.left = r.left.min(p.x);
+        r.top = r.top.min(p.y);
+        r.right = r.right.max(p.x);
+        r.bottom = r.bottom.max(p.y);
+    }
+    r
+}
+
+/// How much a turned box has to grow, along its own width and height, to cover its
+/// drawn corners once `f` has moved them.
+fn covering_scale(a: &Annotation, f: &dyn Fn(Point) -> Point) -> (f32, f32) {
+    let b = a.bounds();
+    let centre = f(b.center());
+    let (mut w, mut h) = (0.0f32, 0.0f32);
+    for corner in drawn_corners(a) {
+        let p = f(corner).rotate_around(centre, -a.rotation);
+        w = w.max((p.x - centre.x).abs() * 2.0);
+        h = h.max((p.y - centre.y).abs() * 2.0);
+    }
+    (
+        w / b.width().max(f32::EPSILON),
+        h / b.height().max(f32::EPSILON),
+    )
+}
+
+/// Moves a turned box as `f` moves the image, its width and height scaled by `kx` and
+/// `ky`; its angle stays.
+fn reshape_turned(a: &mut Annotation, f: &dyn Fn(Point) -> Point, kx: f32, ky: f32) {
+    reshape_turned_to(a, f, f, kx, ky);
+}
+
+/// The same, with the box's centre moved by a function of its own.
+fn reshape_turned_to(
+    a: &mut Annotation,
+    f: &dyn Fn(Point) -> Point,
+    centre: impl Fn(Point) -> Point,
+    kx: f32,
+    ky: f32,
+) {
+    let old = a.bounds().center();
+    let new = centre(old);
+    // Where the balloon's tail is drawn, turned as the body is.
+    let tail = matches!(a.kind, Kind::SpeechBalloon(_))
+        .then(|| balloon_effective_tail_point(a).rotate_around(old, a.rotation));
+    let place = |p: Point| Point::new(new.x + (p.x - old.x) * kx, new.y + (p.y - old.y) * ky);
+    a.start = place(a.start);
+    a.end = place(a.end);
+    if let Some(tail) = tail {
+        let new = a.bounds().center();
+        set_balloon_tail(a, f(tail).rotate_around(new, -a.rotation));
+    }
+}
+
 fn normalize_angle(mut angle: f32) -> f32 {
     while angle >= 360.0 {
         angle -= 360.0;
@@ -1257,5 +1392,104 @@ mod tests {
         core.active_tool = EditorTool::Crop;
         core.add_annotation(rect(0.0, 0.0, 2.0, 2.0));
         assert!(core.can_undo());
+    }
+
+    fn blur(x: f32, y: f32, w: f32, h: f32) -> Annotation {
+        let mut b = Annotation::effect(crate::model::EffectKind::Pixelate);
+        b.start = Point::new(x, y);
+        b.end = Point::new(x + w, y + h);
+        b
+    }
+
+    /// A blur over a line of text, turned with the image, stays over the text through
+    /// a crop, a cut and a resize. Judged by its box before the turn, it was removed
+    /// or shrunk and what it hid was in the picture that was sent.
+    #[test]
+    fn a_blur_turned_with_the_image_still_covers_what_it_hid() {
+        let turned = |w, h| {
+            let mut core = core_with(w, h);
+            core.add_annotation(blur(100.0, 190.0, 200.0, 20.0));
+            assert!(core.rotate_90_clockwise());
+            core
+        };
+        // Drawn over x 190..210, y 100..300 of the turned image.
+        let mut core = turned(400, 400);
+        assert!(core.crop(Rect::new(0.0, 0.0, 400.0, 150.0)));
+        assert_eq!(
+            drawn_box(&core.annotations()[0]),
+            Rect::new(190.0, 100.0, 210.0, 300.0)
+        );
+        // Outside the crop it goes, though its box before the turn is inside.
+        let mut core = turned(400, 400);
+        assert!(core.crop(Rect::new(100.0, 0.0, 180.0, 400.0)));
+        assert!(core.annotations().is_empty());
+
+        let mut core = turned(400, 400);
+        assert!(core.cut_out(180, 220, false));
+        assert_eq!(
+            drawn_box(&core.annotations()[0]),
+            Rect::new(190.0, 100.0, 210.0, 260.0)
+        );
+        let mut core = turned(400, 400);
+        assert!(core.cut_out(50, 100, true));
+        assert_eq!(
+            drawn_box(&core.annotations()[0]),
+            Rect::new(140.0, 100.0, 160.0, 300.0)
+        );
+
+        let mut core = turned(400, 400);
+        assert!(core.resize_image(200, 400));
+        assert_eq!(
+            drawn_box(&core.annotations()[0]),
+            Rect::new(95.0, 100.0, 105.0, 300.0)
+        );
+    }
+
+    /// At any other angle too: every point the blur covered is covered afterwards.
+    #[test]
+    fn a_blur_at_an_angle_covers_it_all_after_a_resize_and_a_cut() {
+        let make = || {
+            let mut core = core_with(400, 400);
+            let mut b = blur(100.0, 180.0, 200.0, 40.0);
+            b.rotation = 30.0;
+            core.add_annotation(b);
+            core
+        };
+        let points: Vec<Point> = (0..=20)
+            .flat_map(|i| (0..=4).map(move |j| (i, j)))
+            .map(|(i, j)| {
+                Point::new(100.0 + i as f32 * 10.0, 180.0 + j as f32 * 10.0)
+                    .rotate_around(Point::new(200.0, 200.0), 30.0)
+            })
+            .collect();
+        let covers = |core: &EditorCore, p: Point| {
+            let a = &core.annotations()[0];
+            let b = a.bounds();
+            let p = p.rotate_around(b.center(), -a.rotation);
+            let e = 0.01;
+            p.x >= b.left - e && p.x <= b.right + e && p.y >= b.top - e && p.y <= b.bottom + e
+        };
+        let mut core = make();
+        assert!(core.resize_image(150, 400));
+        for p in &points {
+            assert!(covers(&core, Point::new(p.x * 0.375, p.y)), "{p:?}");
+        }
+        for vertical in [true, false] {
+            let mut core = make();
+            assert!(core.cut_out(190, 230, vertical));
+            for p in &points {
+                let v = if vertical { p.x } else { p.y };
+                if v > 190.0 && v < 230.0 {
+                    continue;
+                }
+                let v = if v >= 230.0 { v - 40.0 } else { v };
+                let q = if vertical {
+                    Point::new(v, p.y)
+                } else {
+                    Point::new(p.x, v)
+                };
+                assert!(covers(&core, q), "{p:?} {vertical}");
+            }
+        }
     }
 }

@@ -156,7 +156,7 @@ async fn create_paste(ctx: ActionCtx) -> ActionResult {
     let stored: Result<_, ActionError> = async {
         let code = unique_code(&ctx.state.db).await?;
         let user_code = session.user.user_code.clone().unwrap_or_else(|| "u".to_string());
-        let key = crate::media::urls::storage_key_for(&user_code, &code, ext);
+        let key = crate::media::urls::new_storage_key(&user_code, &code, ext);
         let checksum = crate::media::derived_cache::content_hash(&buf);
         let storage = ctx.state.storage.get()?;
         // Not upstream: an account with file encryption on stores the paste

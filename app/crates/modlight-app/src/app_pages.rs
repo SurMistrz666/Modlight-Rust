@@ -2067,6 +2067,14 @@ impl crate::state::AppState {
     /// defaults rather than falling back to those backups.
     fn reload_settings_files(&mut self, reset: bool) {
         self.config = modlight_core::config::AppConfig::load_with(&self.env.profile, !reset);
+        // The tasks name files with a counter of their own: without this the next capture
+        // carried on from the old one and wrote it over the restored value.
+        let counter = modlight_core::tasks::AppUploadSettings::from_config(&self.config)
+            .name_parser_auto_increment_number;
+        self.uploads
+            .ctx
+            .auto_increment
+            .store(counter, std::sync::atomic::Ordering::SeqCst);
         // My space reads its page size only when it starts: the restored one (the default
         // after a reset) is taken before anything saves the one on screen over it.
         let page_size = self.config.page_size();
@@ -2525,6 +2533,22 @@ mod tests {
             modlight_core::config::AppConfig::load(profile).page_size(),
             120
         );
+    }
+
+    /// The name counter the backup brought is the one captures go on from. The tasks kept
+    /// theirs, and the next capture wrote it back over the restored one.
+    #[test]
+    fn an_import_brings_its_name_counter() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir
+            .path()
+            .join(modlight_core::config::APPLICATION_CONFIG_FILE);
+        std::fs::write(&file, r#"{"NameParserAutoIncrementNumber":5}"#).unwrap();
+        let mut state = profile_state(dir.path());
+        std::fs::write(&file, r#"{"NameParserAutoIncrementNumber":700}"#).unwrap();
+        state.reload_settings_files(false);
+        let counter = &state.uploads.ctx.auto_increment;
+        assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 700);
     }
 
     /// A save of the settings the app runs with, in the frame the import finishes (the

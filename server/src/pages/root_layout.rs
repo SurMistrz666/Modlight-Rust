@@ -67,8 +67,7 @@ pub async fn load(ctx: PageCtx) -> LayoutResult {
     if let Value::Object(map) = &mut config {
         map.insert("turnstileSiteKey".into(), json!(turnstile.public_site_key()));
     }
-    let messages = ctx.state.messages.client_messages(root.locale);
-    let hash = messages_hash(&messages);
+    let hash = ctx.state.messages.client_hash(root.locale);
     let client_has = ctx
         .headers
         .get("x-modlight-messages")
@@ -76,7 +75,7 @@ pub async fn load(ctx: PageCtx) -> LayoutResult {
         .is_some_and(|v| v == format!("{}:{hash}", root.locale.as_str()));
     Ok(json!({
         "locale": root.locale.as_str(),
-        "messages": if client_has { Value::Null } else { messages },
+        "messages": if client_has { Value::Null } else { ctx.state.messages.client_messages(root.locale) },
         "messagesHash": hash,
         "timeZone": server_time_zone(),
         "mode": root.mode,

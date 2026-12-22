@@ -116,11 +116,13 @@ pub struct Uploads {
     pub asks: VecDeque<PendingAsk>,
     pub windows: UploadWindows,
     next_window_key: u64,
-    /// The watched folders and the channel their files arrive on.
-    pub watchers: Vec<modlight_core::watch::WatchFolder>,
-    pub watch_events: Option<std::sync::mpsc::Receiver<(PathBuf, usize)>>,
-    /// Each watched folder, by its index in the channel, and whose settings it runs with.
-    pub watch_settings: Vec<(modlight_core::watch::WatchFolderSettings, WatchSource)>,
+    /// The watched folders, and the channel their files arrive on, each with its folder's id.
+    watched: Vec<WatchedFolder>,
+    watch_channel: (
+        std::sync::mpsc::Sender<(PathBuf, u64)>,
+        std::sync::mpsc::Receiver<(PathBuf, u64)>,
+    ),
+    next_watch_id: u64,
     /// `CustomUploaders.json`. Change it through [`AppState::change_custom_uploaders`], so
     /// that the tasks hear of it.
     pub custom_uploaders: CustomUploaderStore,
@@ -134,6 +136,15 @@ pub enum WatchSource {
     /// A hotkey's own `TaskSettings`, as stored; resolved against the defaults when a
     /// file arrives (`GetSafeTaskSettings`).
     Hotkey(serde_json::Value),
+}
+
+/// One folder being watched.
+struct WatchedFolder {
+    /// What its files arrive with.
+    id: u64,
+    folder: modlight_core::watch::WatchFolderSettings,
+    source: WatchSource,
+    _watcher: modlight_core::watch::WatchFolder,
 }
 
 fn is_custom_question(question: &TaskQuestion) -> bool {
@@ -188,9 +199,9 @@ impl Uploads {
             asks: VecDeque::new(),
             windows: UploadWindows::default(),
             next_window_key: 0,
-            watchers: Vec::new(),
-            watch_events: None,
-            watch_settings: Vec::new(),
+            watched: Vec::new(),
+            watch_channel: std::sync::mpsc::channel(),
+            next_watch_id: 0,
             custom_uploaders: CustomUploaderStore::default(),
         }
     }
@@ -244,6 +255,19 @@ impl AppState {
     pub fn publish_custom_uploaders(&mut self) {
         let snapshot = self.uploads.custom_uploaders.snapshot();
         self.uploads.ctx.set_custom_uploaders(snapshot);
+        // One waits in the before-upload window for an uploader to be chosen: it takes the
+        // choice. The window went on saying that none was.
+        let signed_in = self.account.is_signed_in();
+        let uploaders = self.uploads.ctx.custom_uploaders();
+        if let Some(window) = self.uploads.windows.before_upload.as_mut()
+            && window.misses_uploader()
+            && (uploaders.is_some() || signed_in)
+        {
+            if let Some(task) = self.uploads.tasks.find(window.task) {
+                task.with(|s| s.info.custom_uploaders = uploaders.clone());
+            }
+            window.offer(uploaders, signed_in);
+        }
     }
 
     /// Change the custom uploaders, save them and tell the tasks. A failed save is said
@@ -1704,47 +1728,84 @@ impl AppState {
     /// `WatchFolderManager.UpdateWatchFolders`: start watching (never in QA or headless
     /// runs, which must not read the person's folders).
     pub fn update_watch_folders(&mut self) {
-        self.uploads.watchers.clear();
-        self.uploads.watch_events = None;
-        self.uploads.watch_settings.clear();
         if self.env.qa || self.mode != crate::app::Mode::Normal {
             return;
         }
         let entries = self.watch_folder_entries();
-        if entries.is_empty() {
-            return;
-        }
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let waker = self.uploads.ctx.channel.clone();
-        for (index, (folder, _)) in entries.iter().enumerate() {
-            let sender = sender.clone();
-            let waker = waker.clone();
+        self.uploads.watch(entries);
+    }
+
+    #[cfg(test)]
+    fn watched_ids(&self) -> Vec<u64> {
+        self.uploads.watched.iter().map(|w| w.id).collect()
+    }
+}
+
+impl Uploads {
+    /// Watch exactly `entries`. A folder watched already goes on as it is, with the
+    /// settings it has now: upstream started every watch again, and a file that was still
+    /// being written, or had arrived and was not taken yet, was forgotten.
+    fn watch(&mut self, entries: Vec<(modlight_core::watch::WatchFolderSettings, WatchSource)>) {
+        let mut before = std::mem::take(&mut self.watched);
+        for (folder, source) in entries {
+            let same = |w: &WatchedFolder| {
+                w.folder.folder_path == folder.folder_path
+                    && w.folder.filter == folder.filter
+                    && w.folder.include_subdirectories == folder.include_subdirectories
+            };
+            // The same owner's first, when two watch one folder.
+            let known = before
+                .iter()
+                .position(|w| same(w) && w.source == source)
+                .or_else(|| before.iter().position(same));
+            if let Some(index) = known {
+                let watched = before.remove(index);
+                self.watched.push(WatchedFolder {
+                    folder,
+                    source,
+                    ..watched
+                });
+                continue;
+            }
+            self.next_watch_id += 1;
+            let id = self.next_watch_id;
+            let sender = self.watch_channel.0.clone();
+            let waker = self.ctx.channel.clone();
             let path = modlight_core::tasks::naming::expand_folder_variables(
                 folder.folder_path.as_deref().unwrap_or_default(),
             );
             match modlight_core::watch::WatchFolder::start(
                 Path::new(&path),
-                folder,
+                &folder,
                 move |path: PathBuf| {
-                    let _ = sender.send((path, index));
+                    let _ = sender.send((path, id));
                     waker.wake();
                 },
             ) {
-                Ok(watcher) => self.uploads.watchers.push(watcher),
+                Ok(watcher) => self.watched.push(WatchedFolder {
+                    id,
+                    folder,
+                    source,
+                    _watcher: watcher,
+                }),
                 Err(error) => log::warn!("Modlight: a watch folder could not be started: {error}"),
             }
         }
-        self.uploads.watch_settings = entries;
-        self.uploads.watch_events = Some(receiver);
     }
+}
 
+impl AppState {
     fn pump_watch_folders(&mut self) {
-        let Some(receiver) = self.uploads.watch_events.as_ref() else {
-            return;
-        };
-        let arrived: Vec<(PathBuf, usize)> = receiver.try_iter().collect();
-        for (path, index) in arrived {
-            let Some((folder, source)) = self.uploads.watch_settings.get(index).cloned() else {
+        let arrived: Vec<(PathBuf, u64)> = self.uploads.watch_channel.1.try_iter().collect();
+        for (path, id) in arrived {
+            // Not watched any more: nobody wants it.
+            let Some((folder, source)) = self
+                .uploads
+                .watched
+                .iter()
+                .find(|w| w.id == id)
+                .map(|w| (w.folder.clone(), w.source.clone()))
+            else {
                 continue;
             };
             let mut settings = self.watch_task_settings(&source);
@@ -2572,6 +2633,34 @@ mod tests {
         state.captures.hotkeys.hotkeys.clear();
         let settings = state.watch_task_settings(&WatchSource::Hotkey(own.task));
         assert!(settings.hotkey.is_none() && settings.targets_modlight_only());
+    }
+
+    /// A folder that stays watched keeps its watch when something else changes, and takes
+    /// the settings its hotkey has now; one that is gone is let go.
+    #[test]
+    fn a_change_elsewhere_leaves_a_watched_folder_alone() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let entry = |dir: &tempfile::TempDir, pattern: &str| {
+            let folder = modlight_core::watch::WatchFolderSettings {
+                folder_path: Some(dir.path().to_string_lossy().into_owned()),
+                ..Default::default()
+            };
+            (folder, WatchSource::Hotkey(json!({"Pattern": pattern})))
+        };
+        state.uploads.watch(vec![entry(&a, "old")]);
+        let first = state.watched_ids();
+        assert_eq!(first.len(), 1);
+        state.uploads.watch(vec![entry(&b, "b"), entry(&a, "new")]);
+        let ids = state.watched_ids();
+        assert_eq!(ids[1], first[0], "watched all over again");
+        assert_ne!(ids[0], first[0]);
+        assert_eq!(
+            state.uploads.watched[1].source,
+            WatchSource::Hotkey(json!({"Pattern": "new"}))
+        );
+        state.uploads.watch(vec![entry(&b, "b")]);
+        assert_eq!(state.watched_ids(), [ids[0]]);
     }
 
     /// Cmd+V on My space is for it, through the viewer and without; the tile and the menus

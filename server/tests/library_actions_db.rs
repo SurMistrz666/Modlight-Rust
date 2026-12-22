@@ -680,7 +680,15 @@ async fn pastes_write_bytes_count_quota_and_stamp_passwords() {
         (ok["expiresAt"].clone(), ok["maxViews"].clone(), ok["hasPassword"].clone()),
         (Value::Null, Value::Null, json!(false))
     );
-    assert_eq!(std::fs::read(h.storage.path().join(format!("me/{code}.html"))).unwrap(), b"<b>hi</b>");
+    // Stored under a name of its own (`urls::new_storage_key`), not the bare code.
+    let (key,): (String,) = sqlx::query_as(r#"select "storage_key" from "uploads" where "code" = $1"#)
+        .bind(&code)
+        .fetch_one(&h.pool)
+        .await
+        .unwrap();
+    assert!(key.starts_with(&format!("me/{code}")) && key.ends_with(".html"), "{key}");
+    assert_ne!(key, format!("me/{code}.html"));
+    assert_eq!(std::fs::read(h.storage.path().join(&key)).unwrap(), b"<b>hi</b>");
     let row: (String, String, String, i64, String) = sqlx::query_as(
         r#"select "filename", "mime_type", "language", "size", "checksum" from "uploads" where "code" = $1"#,
     )

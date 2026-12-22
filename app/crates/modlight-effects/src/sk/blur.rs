@@ -332,25 +332,39 @@ pub fn blur_premul(
     };
 
     if py.window > 1 {
-        let mut col_out = vec![[0u8; 4]; dh as usize];
-        for x in 0..iw {
-            let tx = x + ix;
-            if tx < 0 || tx >= dw {
-                continue;
+        // Several columns in one sweep down the image: read one at a time, every pixel of
+        // a tall image is a cache miss.
+        const COLUMNS: usize = 16;
+        let (sh_, dh_, iw_, dw_) = (sh as usize, dh as usize, iw as usize, dw as usize);
+        let first = (-ix).max(0) as usize;
+        let last = (dw - ix).clamp(0, iw) as usize;
+        let mut gathered = vec![[0u8; 4]; COLUMNS * sh_];
+        let mut blurred = vec![[0u8; 4]; COLUMNS * dh_];
+        for x in (first..last).step_by(COLUMNS) {
+            let n = COLUMNS.min(last - x);
+            for y in 0..sh_ {
+                for (i, pixel) in inter[y * iw_ + x..][..n].iter().enumerate() {
+                    gathered[i * sh_ + y] = *pixel;
+                }
             }
-            py.blur(
-                sy,
-                sy + sh,
-                dh,
-                &inter,
-                x as usize,
-                iw as usize,
-                &mut col_out,
-                0,
-                1,
-            );
-            for (y, v) in col_out.iter().enumerate() {
-                dst[y * dw as usize + tx as usize] = *v;
+            for i in 0..n {
+                py.blur(
+                    sy,
+                    sy + sh,
+                    dh,
+                    &gathered,
+                    i * sh_,
+                    1,
+                    &mut blurred,
+                    i * dh_,
+                    1,
+                );
+            }
+            let tx = (x as i32 + ix) as usize;
+            for y in 0..dh_ {
+                for (i, pixel) in dst[y * dw_ + tx..][..n].iter_mut().enumerate() {
+                    *pixel = blurred[i * dh_ + y];
+                }
             }
         }
     } else {

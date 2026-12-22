@@ -33,7 +33,6 @@
 use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
-use rand::RngCore;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
@@ -60,11 +59,11 @@ use crate::media::derived_cache::purge_derived_lazy;
 use crate::media::download_menu::Engine;
 use crate::media::ffmpeg::ffmpeg_available;
 use crate::media::image::image_meta_from_buffer;
-use crate::media::paths::{suffix_key, swap_filename_ext, swap_key_ext};
+use crate::media::paths::{swap_filename_ext, swap_key_ext};
 use crate::media::probe::probe_image;
 use crate::media::transform_cost::{CONVERT_TIMEOUT_MS, CONVERT_WEIGHT, MAX_TRANSFORM_BYTES};
 use crate::media::transform_queue::{AbortedError, BusyError, RunOptions, TimeoutError, image_transforms};
-use crate::media::urls::storage_key_for;
+use crate::media::urls::{fresh_key, new_storage_key};
 use crate::state::AppState;
 use crate::upload::disk::{fits_on_disk, free_bytes_for_uploads};
 use crate::upload::finalize::allocate_code_for;
@@ -616,7 +615,7 @@ async fn commit_copy(
 
     let filename = swap_filename_ext(&media.filename, &produced.ext);
     let code = allocate_code_for(&state.db, &owner, &filename).await?;
-    let key = storage_key_for(owner.user_code.as_deref().unwrap_or("u"), &code, &produced.ext);
+    let key = new_storage_key(owner.user_code.as_deref().unwrap_or("u"), &code, &produced.ext);
 
     let (stored, encryption) = match store_produced(state, produced, &key, sealer).await {
         None => return Ok(failed(&source_id, ConvertFailure::NoSpace)),
@@ -780,16 +779,6 @@ async fn store_produced(
         return Some(Err(ConvertFailure::Storage));
     }
     Some(Ok((key, None)))
-}
-
-/// `freshKey(preferred)`: a key nothing else can be using, by construction
-/// rather than by checking (two concurrent conversions of the same file to
-/// the same format would otherwise compute the same key, and the loser's
-/// cleanup would delete the winner's bytes). 48 random bits, hex.
-fn fresh_key(preferred: &str) -> String {
-    let mut bytes = [0u8; 6];
-    rand::thread_rng().fill_bytes(&mut bytes);
-    suffix_key(preferred, &hex::encode(bytes))
 }
 
 /// `hasHeadroom(bytes)`: would `bytes` more leave the storage filesystem

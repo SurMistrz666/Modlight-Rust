@@ -293,7 +293,9 @@ impl AppState {
         for request in requests {
             // The exit confirmation's "Yes" saves, then closes: not over a picture the
             // save could not write (upstream closed after its error message).
-            if request == Request::Close && self.session(key).is_some_and(|s| s.save_failed) {
+            if (request == Request::Close || request.replaces_picture())
+                && self.session(key).is_some_and(|s| s.save_failed)
+            {
                 continue;
             }
             self.editor_request(key, request);
@@ -475,6 +477,11 @@ impl AppState {
             }
             // The screen colour picker (phase 5, `tools::editor_hooks`).
             Request::PickScreenColor(target) => self.editor_pick_screen_color(key, target),
+            Request::NewImage => {
+                if let Some(s) = self.session(key) {
+                    s.editor.show_new_image_dialog();
+                }
+            }
             Request::OpenImage
             | Request::InsertImage
             | Request::ReplaceImage(_)
@@ -786,6 +793,11 @@ pub fn editor_ui(
     session.view.show(ui, &mut session.editor, colors);
 }
 
+/// An editor's native window.
+pub fn viewport_id(key: u64) -> ViewportId {
+    ViewportId::from_hash_of(("image-editor", key))
+}
+
 /// Every editor window, each its own native window. Called from the app's viewports.
 pub fn editor_viewports(state: &mut AppState, ctx: &egui::Context) {
     if state.windows.editors.sessions.is_empty() {
@@ -806,72 +818,68 @@ pub fn editor_viewports(state: &mut AppState, ctx: &egui::Context) {
         };
         let builder = builder(session);
         let title = session.editor.window_title();
-        let focused_paste = ctx.show_viewport_immediate(
-            ViewportId::from_hash_of(("image-editor", key)),
-            builder,
-            |ui, _| {
-                let ctx = ui.ctx().clone();
-                // Closing the window asks the editor first (`OnClosing` → `RequestClose`).
-                if ctx.input(|i| i.viewport().close_requested()) && !session.closed {
-                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                    session.editor.request_close(true);
+        let focused_paste = ctx.show_viewport_immediate(viewport_id(key), builder, |ui, _| {
+            let ctx = ui.ctx().clone();
+            // Closing the window asks the editor first (`OnClosing` → `RequestClose`).
+            if ctx.input(|i| i.viewport().close_requested()) && !session.closed {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                session.editor.request_close(true);
+            }
+            if session.title != title {
+                session.title = title.clone();
+                ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            }
+            // Picture files dropped from Finder (`OnDrop`): the picture when there is
+            // none yet, an inserted image otherwise.
+            let dropped: Vec<PathBuf> = ctx.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .map(|f| f.path().to_path_buf())
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .collect()
+            });
+            for path in dropped {
+                let is_image = path
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                    .is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.as_str()) || e == "ico");
+                if !is_image {
+                    continue;
                 }
-                if session.title != title {
-                    session.title = title.clone();
-                    ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
-                }
-                // Picture files dropped from Finder (`OnDrop`): the picture when there is
-                // none yet, an inserted image otherwise.
-                let dropped: Vec<PathBuf> = ctx.input(|i| {
-                    i.raw
-                        .dropped_files
-                        .iter()
-                        .map(|f| f.path().to_path_buf())
-                        .filter(|p| !p.as_os_str().is_empty())
-                        .collect()
-                });
-                for path in dropped {
-                    let is_image = path
-                        .extension()
-                        .map(|e| e.to_string_lossy().to_ascii_lowercase())
-                        .is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.as_str()) || e == "ico");
-                    if !is_image {
-                        continue;
+                if let Some(image) = load_image(&path) {
+                    let text = Some(path.to_string_lossy().into_owned());
+                    if session.editor.has_image() {
+                        session.editor.insert_external_image(image, text);
+                    } else {
+                        session.editor.modal = None;
+                        session.editor.load_bitmap(image, text);
                     }
-                    if let Some(image) = load_image(&path) {
-                        let text = Some(path.to_string_lossy().into_owned());
-                        if session.editor.has_image() {
-                            session.editor.insert_external_image(image, text);
-                        } else {
-                            session.editor.modal = None;
-                            session.editor.load_bitmap(image, text);
-                        }
-                        break;
-                    }
+                    break;
                 }
-                let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
-                if paste && focused {
-                    session.view.paste_shortcut(&mut session.editor);
+            }
+            let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
+            if paste && focused {
+                session.view.paste_shortcut(&mut session.editor);
+            }
+            // "Remember window state": the size of the normal window and whether it is
+            // maximised.
+            let (inner, maximized) = ctx.input(|i| {
+                (
+                    i.viewport().inner_rect,
+                    i.viewport().maximized.unwrap_or(false),
+                )
+            });
+            if session.editor.options.remember_window_state {
+                session.editor.options.is_window_maximized = maximized;
+                if let Some(inner) = inner.filter(|_| !maximized) {
+                    session.editor.options.window_width = inner.width() as f64;
+                    session.editor.options.window_height = inner.height() as f64;
                 }
-                // "Remember window state": the size of the normal window and whether it is
-                // maximised.
-                let (inner, maximized) = ctx.input(|i| {
-                    (
-                        i.viewport().inner_rect,
-                        i.viewport().maximized.unwrap_or(false),
-                    )
-                });
-                if session.editor.options.remember_window_state {
-                    session.editor.options.is_window_maximized = maximized;
-                    if let Some(inner) = inner.filter(|_| !maximized) {
-                        session.editor.options.window_width = inner.width() as f64;
-                        session.editor.options.window_height = inner.height() as f64;
-                    }
-                }
-                editor_ui(ui, session, &colors);
-                paste && focused
-            },
-        );
+            }
+            editor_ui(ui, session, &colors);
+            paste && focused
+        });
         if focused_paste {
             state.windows.editors.paste = false;
         }

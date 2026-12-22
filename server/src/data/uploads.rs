@@ -244,14 +244,16 @@ pub async fn list_uploads(db: &PgPool, params: &ListParams) -> sqlx::Result<Uplo
     }
 
     let count_sql = format!(r#"select count(*)::int from "uploads" where ({where_clause})"#);
-    let (total,): (i32,) = bind_all(sqlx::query_as(&count_sql), &binds).fetch_one(db).await?;
     let list_sql = format!(
         r#"select {} from "uploads" where ({where_clause}) order by {} limit {per_page} offset {}"#,
         Upload::COLUMNS,
         order_for(sort),
         (page - 1) * per_page
     );
-    let items: Vec<Upload> = bind_all(sqlx::query_as(&list_sql), &binds).fetch_all(db).await?;
+    let ((total,), items): ((i32,), Vec<Upload>) = tokio::try_join!(
+        bind_all(sqlx::query_as(&count_sql), &binds).fetch_one(db),
+        bind_all(sqlx::query_as(&list_sql), &binds).fetch_all(db),
+    )?;
     Ok(UploadPage { items, total: i64::from(total), page, per_page })
 }
 

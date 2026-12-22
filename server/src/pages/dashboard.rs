@@ -10,10 +10,9 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::config::js_number;
-use crate::data::folders::{Crumb, folder_path, list_user_folders};
+use crate::data::folders::{Crumb, folder_path};
 use crate::data::upload_query::{FILE_KINDS, SORT_KEYS};
-use crate::data::uploads::{FileItem, FolderFilter, ListParams, file_item, kind_counts, list_uploads};
-use crate::data::user_prefs::get_user_prefs;
+use crate::data::uploads::{FileItem, FolderFilter, ListParams, file_item, list_uploads};
 use crate::db::types::JsDate;
 use crate::js_date::{parse_js_date, to_local};
 use crate::media::urls::user_base_url;
@@ -147,7 +146,7 @@ pub async fn load(ctx: PageCtx) -> PageResult {
     let user = &session.user;
     let db = &ctx.state.db;
 
-    let all_folders = list_user_folders(db, &user.id).await?;
+    let all_folders = ctx.account.folders(db, &session).await?;
     if sp.0.is_empty() && !all_folders.is_empty() {
         return Err(PageError::redirect("/dashboard/folders"));
     }
@@ -195,7 +194,7 @@ pub async fn load(ctx: PageCtx) -> PageResult {
         ..Default::default()
     };
     let (counts, result, breadcrumb, prefs) = tokio::try_join!(
-        kind_counts(db, &user.id),
+        ctx.account.kind_counts(db, &session),
         list_uploads(db, &params),
         async {
             match &open_folder {
@@ -203,7 +202,7 @@ pub async fn load(ctx: PageCtx) -> PageResult {
                 None => Ok(Vec::new()),
             }
         },
-        get_user_prefs(db, &user.id),
+        ctx.account.prefs(db, &session),
     )?;
 
     let link_base = user_base_url(&ctx.state.config, prefs.as_ref().and_then(|p| p.preferred_domain.as_deref()));

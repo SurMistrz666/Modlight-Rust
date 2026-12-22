@@ -35,6 +35,15 @@ const EXIT: &str = "exit";
 /// leaves on its own.
 #[cfg(not(windows))]
 const EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// End the process a moment from now, should the window not have closed it by then.
+#[cfg(not(windows))]
+pub fn leave_soon() {
+    std::thread::spawn(|| {
+        std::thread::sleep(EXIT_GRACE);
+        std::process::exit(0);
+    });
+}
 /// Ids of entries that bring the app forward (they open a window) start with this;
 /// the rest ("q") act quietly, without showing hidden windows.
 const SHOWS: &str = "w";
@@ -463,10 +472,12 @@ impl Tray {
             // the notification area with it.
             #[cfg(not(windows))]
             if id == EXIT {
-                std::thread::spawn(|| {
-                    std::thread::sleep(EXIT_GRACE);
-                    std::process::exit(0);
-                });
+                if crate::platform::quit::busy() {
+                    // Something is unfinished: the window asks, and closes the app after.
+                    crate::platform::system::show_app_windows();
+                } else {
+                    leave_soon();
+                }
             }
             if id.starts_with(SHOWS) {
                 crate::platform::system::show_app_windows();

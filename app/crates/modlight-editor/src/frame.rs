@@ -392,6 +392,69 @@ pub fn draw(
     content: &Content,
     top_left: Option<Color>,
 ) {
+    draw_base(target, transform, state, layout, top_left);
+    draw_content(target, transform, state, layout, content);
+}
+
+/// Everything [`draw_base`] draws from: the same key, the same pixels.
+#[derive(Clone, Debug)]
+pub struct BaseKey {
+    size: (u32, u32),
+    transform: Transform,
+    layout: FrameLayout,
+    brush: BackgroundBrush,
+    shadow: (Color, f64),
+    top_left: Option<Color>,
+}
+
+impl BaseKey {
+    pub fn new(
+        target: &Pixmap,
+        transform: Transform,
+        state: &BackgroundState,
+        layout: &FrameLayout,
+        top_left: Option<Color>,
+    ) -> BaseKey {
+        BaseKey {
+            size: (target.width(), target.height()),
+            transform,
+            layout: *layout,
+            brush: state.brush.clone(),
+            shadow: (state.shadow_color, state.shadow_radius),
+            top_left,
+        }
+    }
+}
+
+impl PartialEq for BaseKey {
+    fn eq(&self, other: &BaseKey) -> bool {
+        use BackgroundBrush as B;
+        self.size == other.size
+            && self.transform == other.transform
+            && self.layout == other.layout
+            && self.shadow == other.shadow
+            && self.top_left == other.top_left
+            && match (&self.brush, &other.brush) {
+                (B::Transparent, B::Transparent) => true,
+                (B::Solid(a), B::Solid(b)) => a == b,
+                (B::Gradient(a, b), B::Gradient(c, d)) => a == c && b == d,
+                // The key holds the picture, so its address is not another one's.
+                (B::Image(a, x), B::Image(b, y)) => std::sync::Arc::ptr_eq(a, b) && x == y,
+                _ => false,
+            }
+    }
+}
+
+/// What is behind the picture: the brush, the shadow and the card. The dear part of a
+/// frame with a background (a blur as large as the target), and none of it moves with the
+/// annotations, so the view keeps it between frames.
+pub fn draw_base(
+    target: &mut Pixmap,
+    transform: Transform,
+    state: &BackgroundState,
+    layout: &FrameLayout,
+    top_left: Option<Color>,
+) {
     if state.active {
         let frame = Rect::new(0.0, 0.0, layout.width, layout.height);
         draw_brush(target, &state.brush, frame, transform);
@@ -406,6 +469,16 @@ pub fn draw(
             }
         }
     }
+}
+
+/// The picture, the spotlight layer and the annotations, over [`draw_base`]'s.
+pub fn draw_content(
+    target: &mut Pixmap,
+    transform: Transform,
+    state: &BackgroundState,
+    layout: &FrameLayout,
+    content: &Content,
+) {
     let viewport = layout.viewport_rect();
     let mut clip = SkRect::from_ltrb(viewport.left, viewport.top, viewport.right, viewport.bottom)
         .and_then(|r| {

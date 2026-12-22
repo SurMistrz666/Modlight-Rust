@@ -76,10 +76,15 @@ use axum::routing::{MethodFilter, get, on};
 use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
+use sqlx::PgPool;
+use tokio::sync::OnceCell;
 
 use crate::auth::session::{AuthSession, RefreshPolicy};
 use crate::auth_helpers::{AuthRefusal, RequestSession};
 use crate::background::BackgroundStyle;
+use crate::data::folders::{FolderRow, list_user_folders};
+use crate::data::uploads::kind_counts;
+use crate::data::user_prefs::{UserPrefs, get_user_prefs};
 use crate::http::cookies::parse_cookies_next;
 use crate::http::set_cookie::ResponseCookies;
 use crate::i18n::{Locale, Translator};
@@ -154,6 +159,31 @@ pub struct PageCtx {
     pub mode: PageMode,
     /// `getSession()` with this load's refresh policy, shared by all loaders.
     pub session: RequestSession,
+    /// What the shell and the page inside it both read of the signed-in account.
+    pub account: Arc<AccountReads>,
+}
+
+/// Reads of the signed-in account that the app layout and its pages share: made once per
+/// load (not upstream, where each asked for itself). Always the session's own user.
+#[derive(Default)]
+pub struct AccountReads {
+    folders: OnceCell<Vec<FolderRow>>,
+    counts: OnceCell<IndexMap<&'static str, i64>>,
+    prefs: OnceCell<Option<UserPrefs>>,
+}
+
+impl AccountReads {
+    pub async fn folders(&self, db: &PgPool, user: &AuthSession) -> sqlx::Result<&[FolderRow]> {
+        Ok(self.folders.get_or_try_init(|| list_user_folders(db, &user.user.id)).await?)
+    }
+
+    pub async fn kind_counts(&self, db: &PgPool, user: &AuthSession) -> sqlx::Result<IndexMap<&'static str, i64>> {
+        self.counts.get_or_try_init(|| kind_counts(db, &user.user.id)).await.cloned()
+    }
+
+    pub async fn prefs(&self, db: &PgPool, user: &AuthSession) -> sqlx::Result<Option<UserPrefs>> {
+        self.prefs.get_or_try_init(|| get_user_prefs(db, &user.user.id)).await.cloned()
+    }
 }
 
 impl PageCtx {
@@ -656,6 +686,7 @@ fn base_ctx(
         headers: req.headers,
         peer: req.peer,
         mode: req.mode,
+        account: Arc::default(),
     }
 }
 

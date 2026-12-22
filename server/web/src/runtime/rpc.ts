@@ -96,6 +96,30 @@ export function withActionHeaders<T>(headers: Record<string, string> | undefined
   }
 }
 
+let refreshing: Promise<void> | undefined;
+let nextRefresh: Promise<void> | undefined;
+
+/**
+ * The refresh after an action. Actions sent together (the bulk bar sends one
+ * per file) share it: one that settles while a refresh runs waits for a single
+ * further one, which starts after it, so what it changed is always in the data.
+ */
+function refreshAfterAction(): Promise<void> {
+  if (!refreshing) {
+    refreshing = refresh().finally(() => {
+      refreshing = undefined;
+    });
+    return refreshing;
+  }
+  nextRefresh ??= refreshing
+    .catch(() => undefined)
+    .then(() => {
+      nextRefresh = undefined;
+      return refreshAfterAction();
+    });
+  return nextRefresh;
+}
+
 export async function callAction<T>(module: string, name: string, args: ArrayLike<unknown>): Promise<T> {
   // Read before the first await: withActionHeaders only holds them while the
   // stub runs synchronously.
@@ -113,7 +137,7 @@ export async function callAction<T>(module: string, name: string, args: ArrayLik
   }
   if (envelope.revalidate) {
     try {
-      await refresh();
+      await refreshAfterAction();
     } catch {
       /* the action itself succeeded; a failed refresh shows up on the page */
     }

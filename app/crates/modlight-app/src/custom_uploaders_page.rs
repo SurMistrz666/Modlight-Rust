@@ -1984,6 +1984,46 @@ mod tests {
         assert!(!opens_in_browser("not a link"));
     }
 
+    /// The before-upload window sends the person to this page to choose an uploader: once
+    /// one is chosen the waiting upload takes it. The window kept saying none was.
+    #[test]
+    fn a_waiting_upload_takes_the_uploader_chosen_meanwhile() {
+        use crate::dialogs::before_upload::BeforeUpload;
+        use modlight_core::tasks::info::DataType;
+        use modlight_core::tasks::worker::WorkerTask;
+
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let mut config = CustomUploaders {
+            enabled: true,
+            ..CustomUploaders::default()
+        };
+        config.add(uploader(
+            "My host",
+            &[UploaderKind::Image],
+            Body::MultipartFormData,
+        ));
+        config.select(UploaderKind::Image, None);
+        config.set_used(UploaderKind::Image, true);
+        state.uploads.custom_uploaders =
+            modlight_core::custom_uploader::CustomUploaderStore::in_memory(config);
+        state.publish_custom_uploaders();
+
+        let settings = state.default_task_settings();
+        let task = WorkerTask::data_upload(DataType::Image, vec![1], "a.png", settings);
+        task.with(|s| s.info.custom_uploaders = state.uploads.ctx.custom_uploaders());
+        state.uploads.tasks.tasks.push(task.clone());
+        let window = BeforeUpload::new(task.id, task.info(), false);
+        assert!(window.misses_uploader());
+        state.uploads.windows.before_upload = Some(window);
+
+        state.change_custom_uploaders(|c| c.select(UploaderKind::Image, Some(0)));
+        let window = state.uploads.windows.before_upload.as_ref().unwrap();
+        assert!(!window.misses_uploader());
+        assert_eq!(window.destination_names(), ["My host"]);
+        let target = task.info().custom_uploader().expect("a custom uploader");
+        assert_eq!(target.name(), "My host");
+    }
+
     /// Signed out, with images on a custom uploader: nothing about them asks to sign in or
     /// says Modlight. With the master switch off everything is as before.
     #[test]

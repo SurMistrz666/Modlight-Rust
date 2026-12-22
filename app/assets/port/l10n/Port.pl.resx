@@ -592,4 +592,20 @@
   <data name="CustomUploaderPageNotReadyLinks" xml:space="preserve">
     <value>Serwis wybrany do krótkich linków nie jest gotowy: nie ma adresu żądania albo nie jest to adres strony.</value>
   </data>
+  <data name="RecordingPartsNotJoined" xml:space="preserve">
+    <value>Nie udało się połączyć części nagrania. Obie zostały zachowane:
+{0}
+{1}</value>
+  </data>
+  <data name="ReplacePictureConfirmation" xml:space="preserve">
+    <value>Istnieją niezapisane zmiany.
+
+Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
+  </data>
+  <data name="ShortLinkNeedsSignIn" xml:space="preserve">
+    <value>Nikt nie jest zalogowany do Modlight, więc link nie został skrócony.</value>
+  </data>
+  <data name="QuitFinishesRecording" xml:space="preserve">
+    <value>Trwa kończenie nagrania. Modlight zamknie się zaraz potem.</value>
+  </data>
 </root>

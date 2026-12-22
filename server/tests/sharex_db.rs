@@ -1106,3 +1106,135 @@ async fn migration_0018_changes_no_stored_token() {
     assert!(nothing.applied.is_empty());
     db.drop().await;
 }
+
+async fn stored_as(db: &PgPool, code: &str) -> String {
+    sqlx::query_scalar(r#"select "storage_key" from "uploads" where "code" = $1"#)
+        .bind(code)
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+/// A file whose link was renamed keeps its object when a new upload takes the
+/// name it gave away. The new upload was stored under the same key, so the
+/// first file's bytes were replaced, and deleting either removed both.
+#[tokio::test]
+async fn a_code_given_away_does_not_give_the_file_away() {
+    let t = db_or_skip!(true);
+    let root = tempfile::tempdir().unwrap();
+    let app = app_on(&t, root.path());
+    user(&t.pool, "u1", "user").await;
+    let key = token(&t.pool, "u1", TokenScope::Upload).await;
+    let first = sharex(&app, &key, &[("code", "raport")], "a.txt", "text/plain", b"the first").await;
+    assert_eq!(first.status, StatusCode::CREATED, "{}", first.text());
+    sqlx::query(r#"update "uploads" set "code" = 'moved' where "code" = 'raport'"#).execute(&t.pool).await.unwrap();
+    let second = sharex(&app, &key, &[("code", "raport")], "a.txt", "text/plain", b"the second").await;
+    assert_eq!(second.status, StatusCode::CREATED, "{}", second.text());
+    let read = |key: String| std::fs::read(root.path().join("storage").join(key)).unwrap();
+    assert_eq!(read(stored_as(&t.pool, "moved").await), b"the first");
+    assert_eq!(read(stored_as(&t.pool, "raport").await), b"the second");
+    t.drop().await;
+}
+
+/// Until `n` inserts of this database wait for a lock.
+async fn waiting(db: &PgPool, n: i64) {
+    for _ in 0..400 {
+        let now: i64 = sqlx::query_scalar(
+            "select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        if now >= n {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the uploads never reached their insert");
+}
+
+/// Two uploads of one name at once: a chosen code goes to one of them and the
+/// other is refused; generated ones both land. The loser's cleanup used to
+/// delete the object it shared with the winner.
+#[tokio::test]
+async fn two_uploads_of_one_name_at_once_lose_nothing() {
+    let t = db_or_skip!(true);
+    let root = tempfile::tempdir().unwrap();
+    let app = Arc::new(app_on(&t, root.path()));
+    user(&t.pool, "u1", "user").await;
+    sqlx::query(r#"update "user" set "naming_scheme" = 'filename'"#).execute(&t.pool).await.unwrap();
+    let key = token(&t.pool, "u1", TokenScope::Upload).await;
+    let send = |code: Option<&'static str>, data: &'static [u8]| {
+        let (app, key) = (app.clone(), key.clone());
+        tokio::spawn(async move {
+            let args: Vec<(&str, &str)> = code.map(|c| ("code", c)).into_iter().collect();
+            sharex(&app, &key, &args, "raport.txt", "text/plain", data).await
+        })
+    };
+    let read = |key: String| std::fs::read(root.path().join("storage").join(key));
+
+    let mut hold = t.pool.begin().await.unwrap();
+    sqlx::query(r#"lock table "uploads" in share mode"#).execute(&mut *hold).await.unwrap();
+    let sends = vec![send(Some("same"), b"one"), send(Some("same"), b"two")];
+    waiting(&t.pool, 2).await;
+    hold.rollback().await.unwrap();
+    let mut statuses = Vec::new();
+    for s in sends {
+        statuses.push(s.await.unwrap().status.as_u16());
+    }
+    statuses.sort_unstable();
+    assert_eq!(statuses, vec![201, 409]);
+    assert!(read(stored_as(&t.pool, "same").await).is_ok(), "the winner's file is there");
+
+    let mut hold = t.pool.begin().await.unwrap();
+    sqlx::query(r#"lock table "uploads" in share mode"#).execute(&mut *hold).await.unwrap();
+    let sends = vec![send(None, b"three"), send(None, b"four")];
+    waiting(&t.pool, 2).await;
+    hold.rollback().await.unwrap();
+    for s in sends {
+        let answer = s.await.unwrap();
+        assert_eq!(answer.status, StatusCode::CREATED, "{}", answer.text());
+    }
+    let keys: Vec<String> = sqlx::query_scalar(
+        r#"select "storage_key" from "uploads" where "filename" = 'raport.txt' and "code" <> 'same'"#,
+    )
+    .fetch_all(&t.pool)
+    .await
+    .unwrap();
+    let mut bytes: Vec<Vec<u8>> = keys.into_iter().map(|k| read(k).unwrap()).collect();
+    bytes.sort();
+    assert_eq!(bytes, vec![b"four".to_vec(), b"three".to_vec()]);
+    t.drop().await;
+}
+
+/// A client that hangs up once its file has arrived: the upload finishes on its
+/// own. Dropped with the request, it left its quota reserved for good and an
+/// object no row named.
+#[tokio::test]
+async fn a_client_that_hangs_up_during_the_finish_leaves_the_books_right() {
+    let t = db_or_skip!(true);
+    let root = tempfile::tempdir().unwrap();
+    let app = Arc::new(app_on(&t, root.path()));
+    user(&t.pool, "u1", "user").await;
+    let key = token(&t.pool, "u1", TokenScope::Upload).await;
+    let mut hold = t.pool.begin().await.unwrap();
+    sqlx::query(r#"lock table "uploads" in share mode"#).execute(&mut *hold).await.unwrap();
+    let request = tokio::spawn(async move { sharex(&app, &key, &[], "a.txt", "text/plain", b"12345").await });
+    waiting(&t.pool, 1).await;
+    request.abort();
+    let _ = request.await;
+    hold.rollback().await.unwrap();
+    let mut rows: Vec<String> = Vec::new();
+    for _ in 0..200 {
+        rows = sqlx::query_scalar(r#"select "storage_key" from "uploads""#).fetch_all(&t.pool).await.unwrap();
+        if !rows.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(rows.len(), 1, "the upload finished");
+    assert!(root.path().join("storage").join(&rows[0]).is_file());
+    let used: i64 = sqlx::query_scalar(r#"select "used_quota" from "user""#).fetch_one(&t.pool).await.unwrap();
+    assert_eq!(used, 5);
+    t.drop().await;
+}

@@ -172,6 +172,11 @@ impl ModlightApp {
         }
         if mode == Mode::Normal {
             crate::platform::integration::install_services_provider();
+            #[cfg(not(windows))]
+            {
+                let wake = ctx.clone();
+                crate::platform::quit::install(move || wake.request_repaint());
+            }
             // Windows: files and requests from later starts wake the window.
             #[cfg(windows)]
             {
@@ -359,7 +364,11 @@ impl ModlightApp {
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         if let Some(tray) = &mut self.tray {
             let commands = tray.commands(&self.state);
-            if tray.take_exit() {
+            let exit = tray.take_exit();
+            if exit && self.state.quit_has_to_wait() {
+                self.state.quit_requested = true;
+                show = true;
+            } else if exit {
                 self.state.save_config();
                 self.allow_close = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -394,6 +403,8 @@ impl ModlightApp {
             return;
         }
         self.state.commit_custom_draft();
+        // Kept in place of the plain close below when something is unfinished.
+        let waits = self.state.quit_has_to_wait();
         if self.tray.is_some() && self.state.config.show_tray() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -406,6 +417,11 @@ impl ModlightApp {
                     Some(8000.0),
                 );
             }
+            return;
+        }
+        if waits {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.state.quit_requested = true;
             return;
         }
         self.state.save_config();
@@ -421,12 +437,25 @@ impl ModlightApp {
         for effect in std::mem::take(&mut self.state.effects) {
             self.perform(effect);
         }
-        if self.state.quit_requested {
-            self.state.quit_requested = false;
+        #[cfg(not(windows))]
+        if self.mode == Mode::Normal && crate::platform::quit::take_asked() {
+            self.state.quit_requested = true;
+        }
+        let asked = std::mem::take(&mut self.state.quit_requested);
+        if self.state.quit_step(asked, ctx) {
             self.state.commit_custom_draft();
             self.state.save_config();
             self.allow_close = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
+            // A quit that waited kept the menu bar's Exit from ending the process.
+            #[cfg(not(windows))]
+            if self.mode == Mode::Normal && crate::platform::quit::busy() {
+                crate::tray::leave_soon();
+            }
+        }
+        #[cfg(not(windows))]
+        if self.mode == Mode::Normal {
+            crate::platform::quit::set_busy(self.state.quit_has_to_wait());
         }
     }
 

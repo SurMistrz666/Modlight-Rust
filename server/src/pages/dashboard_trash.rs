@@ -5,7 +5,6 @@
 use serde::Serialize;
 
 use crate::data::uploads::{FileItem, ListParams, file_item, list_uploads};
-use crate::data::user_prefs::get_user_prefs;
 use crate::db::types::JsDate;
 use crate::maintenance::trash::trash_days_left;
 use crate::media::urls::user_base_url;
@@ -54,7 +53,7 @@ pub async fn load(ctx: PageCtx) -> PageResult {
             .await
             .map_err(anyhow::Error::from)
         },
-        async { get_user_prefs(db, &user.id).await.map_err(anyhow::Error::from) },
+        async { ctx.account.prefs(db, &session).await.map_err(anyhow::Error::from) },
         async {
             if tag.is_empty() {
                 return Ok(None);

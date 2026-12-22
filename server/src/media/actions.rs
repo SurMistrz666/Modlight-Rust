@@ -67,6 +67,22 @@ async fn refund_quota(db: &mut sqlx::PgConnection, owner_id: &str, amount: i64) 
     Ok(())
 }
 
+/// Not upstream: the objects of `rows` that a row outside them points at too.
+/// Uploads stored before keys were unique (`urls::new_storage_key`) may share
+/// one, and deleting one of them took the other's file. One query for them all.
+async fn shared_objects(db: &PgPool, rows: &[DeletableMedia]) -> sqlx::Result<std::collections::HashSet<String>> {
+    let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+    let keys: Vec<&str> = rows.iter().map(|r| r.storage_key.as_str()).collect();
+    let shared: Vec<String> = sqlx::query_scalar(
+        r#"select distinct "storage_key" from "uploads" where "storage_key" = any($1) and not ("id" = any($2))"#,
+    )
+    .bind(&keys)
+    .bind(&ids)
+    .fetch_all(db)
+    .await?;
+    Ok(shared.into_iter().collect())
+}
+
 /// Permanently delete a batch of media: bytes first, then rows, then quota.
 ///
 /// Deleting the object before the row means a crash in between leaves a row
@@ -81,12 +97,15 @@ pub async fn delete_media_bulk(
     if rows.is_empty() {
         return Ok(BulkDeleteResult::default());
     }
+    let shared = shared_objects(db, rows).await?;
+    let shared = &shared;
     let mut removable: Vec<Uuid> = Vec::new();
     let mut bytes = 0i64;
     let mut failed = 0i64;
     for slice in rows.chunks(STORAGE_CONCURRENCY) {
         let outcomes = futures_util::future::join_all(slice.iter().map(|row| async move {
-            if let Err(err) = storage.delete(&row.storage_key).await
+            if !shared.contains(&row.storage_key)
+                && let Err(err) = storage.delete(&row.storage_key).await
                 && !is_missing_object_error(&err)
             {
                 return false;
@@ -149,7 +168,9 @@ pub async fn delete_media_bulk(
 /// Permanently delete a single media: storage object + row, and refund quota.
 pub async fn delete_media_hard(db: &PgPool, storage: &dyn StorageDriver, media: &DeletableMedia) -> anyhow::Result<()> {
     // The file may already be gone.
-    let _ = storage.delete(&media.storage_key).await;
+    if shared_objects(db, std::slice::from_ref(media)).await?.is_empty() {
+        let _ = storage.delete(&media.storage_key).await;
+    }
     if let Some(thumb) = media.thumb_key.as_deref() {
         let _ = storage.delete(thumb).await;
     }

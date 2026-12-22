@@ -163,6 +163,7 @@ impl Bench {
             data: None,
             answer,
             session: None,
+            account: None,
         })
     }
 

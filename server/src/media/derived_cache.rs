@@ -108,7 +108,8 @@ pub async fn write_derived(storage: &Storage, key: &str, body: Bytes) {
 pub async fn write_derived_file(storage: &Storage, key: &str, local_path: &Path) {
     let Ok(driver) = storage.get() else { return };
     let Ok(file) = tokio::fs::File::open(local_path).await else { return };
-    let body: ByteStream = Box::pin(tokio_util::io::ReaderStream::new(file));
+    let body: ByteStream =
+        Box::pin(tokio_util::io::ReaderStream::with_capacity(file, crate::storage::local::READ_CHUNK));
     let _ = driver.write(key, body).await;
 }
 

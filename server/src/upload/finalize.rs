@@ -25,7 +25,7 @@ use crate::media::mime::{MediaKind, media_kind};
 use crate::media::paths::{clamp_filename, stored_ext};
 use crate::media::sniff::{UploadTypeInput, resolve_upload_type};
 use crate::media::strip::{Cleaned, KeptReason, Outcome, Source, strip_upload};
-use crate::media::urls::{LinkOwner, delete_url, media_urls, storage_key_for, user_base_url};
+use crate::media::urls::{LinkOwner, delete_url, media_urls, new_storage_key, user_base_url};
 use crate::naming::{CodeBaseInput, allocate_code, is_naming_scheme, is_reserved_tag, local_now, plan_code};
 use crate::storage::StorageDriver;
 use crate::upload::disk::{fits_on_disk, free_bytes_for_uploads, same_filesystem};
@@ -340,6 +340,9 @@ pub async fn allocate_code_for(db: &PgPool, owner: &User, filename: &str) -> any
 /// The image branch reads the whole object, so it is bounded.
 const IMAGE_META_MAX: i64 = 64 * 1024 * 1024;
 
+/// How often a generated code that another upload took first is generated again.
+const CODE_ATTEMPTS: u32 = 20;
+
 /// Finalize an upload whose bytes have arrived: code, headroom, quota, ingest,
 /// type, metadata, row, links. Every step after the reservation is undone on
 /// failure; only bytes WE wrote are removed (with `existing_key` the object is
@@ -357,7 +360,8 @@ pub async fn finalize_upload(
 
     // 1) code (custom or generated): no side effects, so it comes first.
     let ext = stored_ext(filename);
-    let code = match input.custom_code.filter(|c| !c.is_empty()) {
+    let custom_code = input.custom_code.filter(|c| !c.is_empty());
+    let mut code = match custom_code {
         Some(raw) => {
             let custom = sanitize_custom_code(raw);
             if custom.is_empty() || code_is_taken(db, &custom).await? {
@@ -409,7 +413,7 @@ pub async fn finalize_upload(
         (Some(k), false) => k.to_string(),
         // The ciphertext of an object already in storage, or its cleaned copy,
         // goes beside it.
-        _ => storage_key_for(owner.user_code.as_deref().unwrap_or("u"), &code, &ext),
+        _ => new_storage_key(owner.user_code.as_deref().unwrap_or("u"), &code, &ext),
     };
     let mut wrote_bytes = false;
     let mut encryption: Option<String> = None;
@@ -520,11 +524,13 @@ pub async fn finalize_upload(
             MetadataStep::Kept(reason) => Some(reason.as_str()),
             _ => None,
         };
+        let mut attempts = 0;
+        let (tx, id, folder) = loop {
         // Not upstream: the vault is re-read under a lock with the insert, so a
         // switch on or off that raced with this upload is never missed.
         let mut tx = db.begin().await?;
         crate::vault::write::confirm_vault_for_write(&mut tx, &owner.id, encryption.is_some()).await?;
-        let (id, folder): (Uuid, Option<Uuid>) = sqlx::query_as(
+        let inserted: sqlx::Result<(Uuid, Option<Uuid>)> = sqlx::query_as(
             r#"insert into "uploads" ("owner_id", "code", "filename", "ext", "mime_type", "size", "storage_key", "checksum",
                                       "width", "height", "frames", "duration_seconds", "fps", "blurhash", "published",
                                       "delete_token", "password_hash", "password_version", "folder_id", "encryption",
@@ -555,7 +561,26 @@ pub async fn finalize_upload(
         .bind(&encryption)
         .bind(metadata_kept)
         .fetch_one(&mut *tx)
-        .await?;
+        .await;
+        match inserted {
+            Ok((id, folder)) => break (tx, id, folder),
+            // Not upstream: another upload took the code since the check above
+            // (two files of one name sent together). A code the client chose is
+            // refused as the check refuses it; a generated one is generated again.
+            Err(err) if crate::uploads::is_unique_violation(&err) => {
+                drop(tx);
+                attempts += 1;
+                if custom_code.is_some() {
+                    return Err(FinalizeError::CodeTaken);
+                }
+                if attempts >= CODE_ATTEMPTS {
+                    return Err(err.into());
+                }
+                code = allocate_code_for(db, owner, filename).await?;
+            }
+            Err(err) => return Err(err.into()),
+        }
+        };
         commit_reserved_row(tx, &owner.id, reserved).await?;
         // The object an S3 tus upload left in the bucket: its ciphertext, or
         // its cleaned copy, now lives at `storage_key`.

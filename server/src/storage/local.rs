@@ -64,10 +64,14 @@ impl LocalDriver {
     }
 }
 
+/// How much of a file is read at once. Every read is a trip to the blocking pool, and
+/// the stream's own default is 4 KiB: 25,600 trips for 100 MB.
+pub const READ_CHUNK: usize = 256 * 1024;
+
 fn stream_file(file: tokio::fs::File, limit: Option<u64>) -> ByteStream {
     match limit {
-        Some(n) => Box::pin(ReaderStream::new(file.take(n))),
-        None => Box::pin(ReaderStream::new(file)),
+        Some(n) => Box::pin(ReaderStream::with_capacity(file.take(n), READ_CHUNK)),
+        None => Box::pin(ReaderStream::with_capacity(file, READ_CHUNK)),
     }
 }
 

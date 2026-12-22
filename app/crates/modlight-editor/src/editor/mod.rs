@@ -55,6 +55,8 @@ pub enum Request {
     OpenImage,
     /// Open a file from the recent list (`OpenRecentImageCommand`).
     OpenRecent(String),
+    /// The "New image" dialog, once the unsaved changes were asked about.
+    NewImage,
     /// Pick an image to insert (`ImageInsertionRequested`).
     InsertImage,
     /// Pick an image to replace an image annotation's picture.
@@ -75,6 +77,20 @@ pub enum Request {
     PickScreenColor(ColorTarget),
     /// The window should close (`CloseRequested`).
     Close,
+}
+
+impl Request {
+    /// Puts another picture in place of the one being edited.
+    pub fn replaces_picture(&self) -> bool {
+        matches!(
+            self,
+            Request::OpenImage
+                | Request::OpenRecent(_)
+                | Request::NewImage
+                | Request::LoadFromClipboard
+                | Request::LoadFromUrl(_)
+        )
+    }
 }
 
 /// Which colour a screen pick goes to.
@@ -213,6 +229,9 @@ pub struct Editor {
     spotlight_cache: Option<(u64, f32, Arc<RgbaImage>)>,
     clipboard_annotation: Option<Annotation>,
     requests: Vec<Request>,
+    /// What waits for the answer about the unsaved changes, and the dialog it came
+    /// from; nothing when the window is closing.
+    confirming: Option<(Request, Option<Modal>)>,
     pub modal: Option<Modal>,
     pub notification: Option<Notification>,
     pub image_file_path: Option<String>,
@@ -261,6 +280,7 @@ impl Editor {
             spotlight_cache: None,
             clipboard_annotation: None,
             requests: Vec::new(),
+            confirming: None,
             modal: None,
             notification: None,
             image_file_path: None,
@@ -350,8 +370,30 @@ impl Editor {
         std::mem::take(&mut self.requests)
     }
 
+    /// Another picture in place of an edited one asks first, as closing does; upstream
+    /// opened it and the edits (and their undo steps) were gone.
     pub fn request(&mut self, request: Request) {
+        if request.replaces_picture() && self.asks_about_changes() {
+            self.confirming = Some((request, self.modal.take()));
+            self.modal = Some(Modal::Confirmation);
+            return;
+        }
         self.requests.push(request);
+    }
+
+    /// The open confirmation is about another picture, not about closing.
+    pub fn confirms_another_picture(&self) -> bool {
+        self.confirming.is_some()
+    }
+
+    /// The exit confirmation is on screen.
+    pub fn confirms_closing(&self) -> bool {
+        matches!(self.modal, Some(Modal::Confirmation)) && self.confirming.is_none()
+    }
+
+    /// Whether losing the picture as it is has to be confirmed.
+    pub fn asks_about_changes(&self) -> bool {
+        self.options.show_exit_confirmation && self.is_dirty
     }
 
     pub fn has_annotations(&self) -> bool {
@@ -442,7 +484,11 @@ impl Editor {
             return;
         }
         if events.image_changed || events.annotations_restored {
-            self.effects.clear();
+            // The processed copies of a picture that is still the same stay good: an undo
+            // of an arrow blurred the whole picture again for every blur on it.
+            if events.image_changed {
+                self.effects.clear();
+            }
             self.refresh_all_effects();
             self.background.invalidate_smart_padding();
             if let Some(source) = self.core.source().cloned() {
@@ -1112,16 +1158,28 @@ impl Editor {
             self.modal = None;
         }
         self.task_result = TaskResult::Cancel;
-        if self.options.show_exit_confirmation && self.is_dirty {
+        self.confirming = None;
+        if self.asks_about_changes() {
             self.modal = Some(Modal::Confirmation);
         } else {
             self.requests.push(Request::Close);
         }
     }
 
-    /// The confirmation's answers: Yes saves then closes, No closes, Cancel stays.
+    /// The confirmation's answers: Yes saves then closes, No closes, Cancel stays. The
+    /// same for another picture, which then opens instead.
     pub fn confirmation_answer(&mut self, answer: Option<bool>) {
         self.modal = None;
+        if let Some((request, from)) = self.confirming.take() {
+            self.modal = from;
+            if answer == Some(true) {
+                self.requests.push(Request::Save);
+            }
+            if answer.is_some() {
+                self.requests.push(request);
+            }
+            return;
+        }
         match answer {
             Some(true) => {
                 self.requests.push(Request::Save);

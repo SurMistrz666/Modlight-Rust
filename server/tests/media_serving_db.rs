@@ -361,6 +361,48 @@ async fn raw_ranges_thumbnails_and_cache_policy() {
     w.drop().await;
 }
 
+/// Every thumbnail of a public picture was made again from the original.
+#[tokio::test]
+async fn a_public_thumbnail_is_kept_and_a_private_one_never() {
+    let Some(w) = World::new().await else { return eprintln!("skipped") };
+    w.user("tk", "user").await;
+    let png = std::fs::read(Paths::crate_dir().public.join("apple-icon.png")).unwrap();
+    let id = w.file("tk", "pic", "p.png", "image/png", &png).await;
+    let kept = async || {
+        // Written behind the answer.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let dir = w.storage.join(format!("derived/{id}"));
+        std::fs::read_dir(dir).map(|d| d.map(|e| e.unwrap().path()).collect::<Vec<_>>()).unwrap_or_default()
+    };
+    let url = "/tk/pic/raw?w=64&h=64";
+    w.set(id, r#""published" = false"#).await;
+    w.get(url, &[]).await;
+    assert!(kept().await.is_empty(), "a private file leaves nothing behind");
+
+    w.set(id, r#""published" = true"#).await;
+    let first = w.get(url, &[]).await;
+    assert_eq!(first.header("content-type").as_deref(), Some("image/webp"));
+    // A shape nothing asks for is made, not kept.
+    assert_eq!(w.get("/tk/pic/raw?w=64&h=800", &[]).await.status, StatusCode::OK);
+    let files = kept().await;
+    assert_eq!(files.len(), 1, "{files:?}");
+    // The next one comes from there: the kept file is told apart by its last byte.
+    let mut marked = std::fs::read(&files[0]).unwrap();
+    assert_eq!(marked, first.body);
+    *marked.last_mut().unwrap() ^= 1;
+    std::fs::write(&files[0], &marked).unwrap();
+    let again = w.get(url, &[]).await;
+    assert_eq!(again.body, marked);
+    assert_eq!(again.header("cache-control"), first.header("cache-control"));
+    // Half a file (another request is still writing it) is not an answer.
+    std::fs::write(&files[0], &marked[..marked.len() / 2]).unwrap();
+    assert_eq!(w.get(url, &[]).await.body, first.body);
+    // Hidden again, the kept one opens to nobody.
+    w.set(id, r#""published" = false"#).await;
+    assert!(!w.get(url, &[]).await.status.is_success());
+    w.drop().await;
+}
+
 // ── Security fix 1 ──────────────────────────────────────────────────────────
 
 #[tokio::test]
