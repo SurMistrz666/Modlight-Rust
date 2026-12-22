@@ -98,11 +98,13 @@ pub async fn sealer_for(db: &sqlx::PgPool, auth_secret: &str, user_id: &str) -> 
 }
 
 /// The writer's check inside its own transaction, just before the row goes in
-/// (docs/ENCRYPTION.md section 7): `encrypted` says what the writer stored.
+/// (docs/ENCRYPTION.md section 7): `sealed_by` is what the writer encrypted the
+/// object with, None for a plaintext one.
 ///
-/// - an encrypted object needs a vault that still exists (switching off may
-///   have finished in the meantime: then the write is refused, and retried by
-///   the client);
+/// - an encrypted object needs the vault it was sealed for. Switching off may
+///   have finished in the meantime, and encryption may even be on again since:
+///   with a new key pair, whose password does not open this object. The write
+///   is refused then, and retried by the client;
 /// - a plaintext object written into a vault that is already `on` sends the
 ///   vault back to `encrypting`, so the pass picks the row up.
 ///
@@ -114,16 +116,19 @@ pub async fn sealer_for(db: &sqlx::PgPool, auth_secret: &str, user_id: &str) -> 
 pub async fn confirm_vault_for_write(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     owner_id: &str,
-    encrypted: bool,
+    sealed_by: Option<&Sealer>,
 ) -> anyhow::Result<()> {
-    let vault = if encrypted {
+    let vault = if sealed_by.is_some() {
         store::load_shared(&mut **tx, owner_id).await?
     } else {
         store::load_for_update(&mut **tx, owner_id).await?
     };
-    match (vault, encrypted) {
-        (None, true) => anyhow::bail!("file encryption was switched off during the upload; try again"),
-        (Some(v), false) if store::state_of(&v) == Some(VaultState::On) => {
+    match (vault, sealed_by) {
+        (None, Some(_)) => anyhow::bail!("file encryption was switched off during the upload; try again"),
+        (Some(v), Some(sealer)) if v.public_key != sealer.public_key => {
+            anyhow::bail!("file encryption was switched off and on again during the upload; try again")
+        }
+        (Some(v), None) if store::state_of(&v) == Some(VaultState::On) => {
             sqlx::query(
                 r#"update "file_vaults" set "state" = 'encrypting', "updated_at" = now() where "user_id" = $1 and "state" = 'on'"#,
             )

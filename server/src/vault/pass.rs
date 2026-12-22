@@ -33,6 +33,7 @@ use super::store;
 use super::view::object_cipher;
 use super::write::Sealer;
 use crate::db::models::{Columns, FileVault, Upload};
+use crate::media::derived_cache::derived_prefix_for;
 use crate::media::paths::suffix_key;
 use crate::state::AppState;
 use crate::storage::StorageDriver;
@@ -404,13 +405,19 @@ async fn switch_row(
     }
     store::remove_cleanup(&mut *tx, new_key).await?;
     store::add_cleanup(&mut *tx, &row.storage_key, user_id).await?;
+    // Its cached conversions as well: a server stopped right here left them, plain, beside
+    // an encrypted file, with nothing that would ever look for them.
+    store::add_cleanup(&mut *tx, &derived_prefix_for(&row.id.to_string()), user_id).await?;
     tx.commit().await?;
     Ok(true)
 }
 
 /// Step 4: the old object and everything derived from it.
 async fn retire(state: &AppState, storage: &dyn StorageDriver, row: &Upload) -> anyhow::Result<()> {
-    crate::media::derived_cache::purge_derived(storage, &row.id.to_string()).await;
+    let derived = derived_prefix_for(&row.id.to_string());
+    if storage.delete_prefix(&derived).await.is_ok() {
+        store::remove_cleanup(&state.db, &derived).await?;
+    }
     if let Some(thumb) = row.thumb_key.as_deref().filter(|t| !t.is_empty()) {
         let _ = storage.delete(thumb).await;
         let _ = sqlx::query(r#"update "uploads" set "thumb_key" = null where "id" = $1"#)
@@ -422,9 +429,12 @@ async fn retire(state: &AppState, storage: &dyn StorageDriver, row: &Upload) -> 
 }
 
 /// Delete a key from storage and from `vault_cleanup`, unless a row points at
-/// it again (never delete live bytes).
+/// it again (never delete live bytes). A key ending in `/` is a file's cached
+/// conversions, all of them.
 async fn delete_unreferenced(state: &AppState, storage: &dyn StorageDriver, key: &str) -> anyhow::Result<()> {
-    if !store::is_referenced(&state.db, key).await? {
+    if key.ends_with('/') {
+        storage.delete_prefix(key).await?;
+    } else if !store::is_referenced(&state.db, key).await? {
         storage.delete(key).await?;
     }
     store::remove_cleanup(&state.db, key).await?;

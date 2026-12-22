@@ -1,5 +1,14 @@
 "use client";
 
+// Port of upstream components/transfers/TransfersProvider.tsx. Everything is
+// upstream's, line for line, except three fixes marked "Not upstream": files picked
+// in Uppy's own Dashboard go to the folder the page names, two questions about
+// duplicates are asked one after the other, and an engine that did not arrive is
+// reported and asked for again. And the folders are there for the upload
+// page's own choice (src/library/UploadFolder.tsx), and Uppy speaks the panel's
+// language (src/library/uppy-words.ts).
+// @upstream components/transfers/TransfersProvider.tsx
+
 import {
   createContext,
   useCallback,
@@ -24,6 +33,7 @@ import {
 } from "@/components/upload/DuplicateDialog";
 import { RateMeter } from "@/lib/transfer-rate";
 import type { ModlightMeta, ModlightUppy } from "@/components/upload/uppy-client";
+import { useUppyWords } from "../../../library/uppy-words";
 
 /** Uppy's own event signatures, narrowed to the two generics we use. */
 type Events = UppyEventMap<ModlightMeta, TusBody>;
@@ -86,6 +96,8 @@ export interface UploadTarget {
 export interface TransferFolder {
   id: string;
   name: string;
+  /** Not upstream: how deep it lies, 0 at the top. */
+  depth?: number;
 }
 
 interface TransfersContextValue {
@@ -96,6 +108,8 @@ interface TransfersContextValue {
   /** Add files and start uploading them into the currently open folder. */
   startFiles: (files: File[]) => Promise<void>;
   target: UploadTarget;
+  /** Not upstream: every folder of the account, parents before children. */
+  folders: TransferFolder[];
   items: TransferItem[];
   stats: TransferStats;
   minimized: boolean;
@@ -276,11 +290,13 @@ export function TransfersProvider({
   children: React.ReactNode;
 }) {
   const t = useTranslations("upload");
+  const words = useTranslations("library");
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
 
   const [uppy, setUppy] = useState<ModlightUppy | null>(null);
+  useUppyWords(uppy);
   const [items, setItems] = useState<TransferItem[]>([]);
   const [running, setRunning] = useState(false);
   const [rate, setRate] = useState<{ speed: number; average: number; eta: number | null }>({
@@ -313,9 +329,21 @@ export function TransfersProvider({
         setUppy(created);
         return created;
       });
+      // Not upstream: a tab left open over an update of the server asks for a file that
+      // is gone, and a dropped connection fails as well. The failed answer was kept, so
+      // files dropped anywhere in the panel went nowhere, without a word, until a reload.
+      loading.current.catch((error: unknown) => {
+        console.error(error);
+        loading.current = null;
+        toast.error(words("uploaderMissing"), {
+          id: "uploader-missing",
+          duration: 30_000,
+          action: { label: words("reload"), onClick: () => window.location.reload() },
+        });
+      });
     }
     return loading.current;
-  }, [chunkSize]);
+  }, [chunkSize, words]);
 
   /* ---- state mirroring -------------------------------------------------- */
 
@@ -424,6 +452,9 @@ export function TransfersProvider({
   const checkedIds = useRef(new Set<string>());
   /** Resolver for the question on screen, so nothing can be left waiting. */
   const awaitingAnswer = useRef<((choice: DuplicateChoice) => void) | null>(null);
+  /** Not upstream: the question asked last. The next one waits for its answer. */
+  const lastQuestion = useRef<Promise<unknown>>(Promise.resolve());
+  const gone = useRef(false);
 
   const answer = useCallback((choice: DuplicateChoice) => {
     const resolve = awaitingAnswer.current;
@@ -436,7 +467,9 @@ export function TransfersProvider({
     // An unanswerable question must never leave an upload waiting on a promise
     // that can no longer be resolved. Unmounting means the panel is gone, and
     // the user did ask for an upload, so that is what the batch becomes.
+    gone.current = false;
     return () => {
+      gone.current = true;
       const resolve = awaitingAnswer.current;
       awaitingAnswer.current = null;
       resolve?.("all");
@@ -503,15 +536,26 @@ export function TransfersProvider({
 
       if (outcome.hits.length === 0) return;
 
-      const choice = await new Promise<DuplicateChoice>((resolve) => {
-        awaitingAnswer.current = resolve;
-        setPrompt({
-          hits: outcome.hits,
-          total: fresh.length,
-          uncompared: outcome.unchecked,
-          resolve: answer,
-        });
-      });
+      // Not upstream, which put a second batch's question in place of the first one's:
+      // the first batch then waited for an answer nobody could give any more.
+      const question = lastQuestion.current.then(
+        () =>
+          new Promise<DuplicateChoice>((resolve) => {
+            if (gone.current) {
+              resolve("all");
+              return;
+            }
+            awaitingAnswer.current = resolve;
+            setPrompt({
+              hits: outcome.hits,
+              total: fresh.length,
+              uncompared: outcome.unchecked,
+              resolve: answer,
+            });
+          }),
+      );
+      lastQuestion.current = question;
+      const choice = await question;
       if (choice !== "skip") return;
 
       for (const hit of outcome.hits) {
@@ -608,12 +652,45 @@ export function TransfersProvider({
     return { folderId: raw, folderName: folderNames.get(raw) ?? null, isDefault: false };
   }, [pathname, params, defaultFolderId, folderNames]);
 
+  // Not upstream, where only a drop (`startFiles`) said which folder: what is picked in
+  // Uppy's own Dashboard goes where the line above it says it will, too.
+  const aimed = useRef(target);
+  useEffect(() => {
+    aimed.current = target;
+  }, [target]);
+  useEffect(() => {
+    if (!uppy) return;
+    const aim: Events["file-added"] = (file) => {
+      if (aimed.current.isDefault || file.meta[FOLDER_META_KEY]) return;
+      uppy.setFileMeta(file.id, { [FOLDER_META_KEY]: aimed.current.folderId ?? ROOT_FOLDER_META });
+    };
+    uppy.on("file-added", aim);
+    return () => {
+      uppy.off("file-added", aim);
+    };
+  }, [uppy]);
+  // And so does what was picked before the folder was changed there, as long as it waits.
+  const choosing = pathname.startsWith("/dashboard/upload");
+  useEffect(() => {
+    if (!uppy || !choosing) return;
+    const batches = Object.values(uppy.getState().currentUploads);
+    const sent = new Set(batches.flatMap((batch) => batch.fileIDs));
+    // Empty is the account's default to the server, like nothing at all.
+    const folder = target.isDefault ? "" : (target.folderId ?? ROOT_FOLDER_META);
+    for (const file of uppy.getFiles()) {
+      if (sent.has(file.id) || file.progress.uploadStarted) continue;
+      if ((file.meta[FOLDER_META_KEY] ?? "") === folder) continue;
+      uppy.setFileMeta(file.id, { [FOLDER_META_KEY]: folder });
+    }
+  }, [uppy, target, choosing]);
+
   /* ---- actions ---------------------------------------------------------- */
 
   const startFiles = useCallback(
     async (files: File[]) => {
       if (files.length === 0) return;
-      const engine = await ensure();
+      const engine = await ensure().catch(() => null);
+      if (!engine) return;
 
       // Absent metadata means "use the account default", which is exactly what
       // the server does for ShareX. Only an explicit choice is transmitted.
@@ -696,6 +773,7 @@ export function TransfersProvider({
       ensure,
       startFiles,
       target,
+      folders,
       items,
       stats,
       minimized,
@@ -716,6 +794,7 @@ export function TransfersProvider({
       ensure,
       startFiles,
       target,
+      folders,
       items,
       stats,
       minimized,

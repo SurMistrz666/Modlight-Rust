@@ -170,6 +170,7 @@ pub const SCREENS: &[&str] = &[
     "video-converter",
     "video-converter-encoding",
     "video-converter-empty",
+    "video-trim",
     "metadata",
     "metadata-strip",
     "metadata-empty",

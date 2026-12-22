@@ -74,6 +74,11 @@ macro_rules! db_or_skip {
 
 /// The application on the temp database, its files under `root`.
 fn app_on(db: &TempDb, root: &std::path::Path) -> App {
+    app_with(db, root, &[])
+}
+
+/// [`app_on`] with more of the environment set.
+fn app_with(db: &TempDb, root: &std::path::Path, extra: &[(&str, &str)]) -> App {
     let storage = root.join("storage");
     let tmp = root.join("tmp");
     let tus = root.join("tus");
@@ -90,6 +95,7 @@ fn app_on(db: &TempDb, root: &std::path::Path) -> App {
         ("TUS_TMP_PATH", tus.to_string_lossy().into_owned()),
     ]
     .into_iter()
+    .chain(extra.iter().map(|(k, v)| (*k, v.to_string())))
     .map(|(k, v)| (k.to_string(), v))
     .collect();
     let mut state = AppState::new(Config::from_env_map(&vars).unwrap(), Paths::crate_dir(), db.pool.clone()).unwrap();
@@ -363,6 +369,129 @@ async fn fix2_an_unauthenticated_body_of_fields_is_capped_too() {
     .await;
     assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", res.text());
     assert!(pulled.load(Ordering::SeqCst) < 16 * 1024 * 1024, "pulled {}", pulled.load(Ordering::SeqCst));
+    db.drop().await;
+}
+
+/// `user.image` is what the caller of Better Auth's `update-user` says it is, and
+/// `avatars/../<key>` passed for a picture: `/avatar/<tag>` answered with any file of
+/// anybody (private, behind a password, over its view limit), and removing the picture
+/// deleted it. Upstream has the same.
+#[tokio::test]
+async fn a_profile_picture_opens_and_deletes_nobody_elses_file() {
+    let db = db_or_skip!(false);
+    let root = tempfile::tempdir().unwrap();
+    let app = app_on(&db, root.path());
+    user(&db.pool, "own", 0).await;
+    let storage = root.path().join("storage");
+    for folder in ["vic", "avatars"] {
+        std::fs::create_dir_all(storage.join(folder)).unwrap();
+    }
+    std::fs::write(storage.join("vic/secret.webp"), b"somebody's secret").unwrap();
+    sqlx::query(
+        r#"insert into "session" ("id", "token", "user_id", "created_at", "updated_at", "expires_at")
+           values ('tok-own', 'tok-own', 'own', now(), now(), now() + interval '7 days')"#,
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let cookie =
+        format!("better-auth.session_token={}", modlight_server::auth::cookies::sign_cookie_value("tok-own", SECRET));
+    let request = |method: &str, uri: &str, body: String| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", "127.0.0.1:8421")
+            .header("origin", "http://127.0.0.1:8421")
+            .header("content-type", "application/json")
+            .header("cookie", &cookie)
+            .body(Body::from(body))
+            .unwrap()
+    };
+    for image in ["avatars/../vic/secret.webp", "avatars/own-/../../vic/secret.webp"] {
+        let set = call(&app, request("POST", "/api/auth/update-user", json!({ "image": image }).to_string())).await;
+        assert_eq!(set.status, StatusCode::OK, "{}", set.text());
+        let shown = call(&app, request("GET", "/avatar/own", String::new())).await;
+        assert_eq!(shown.status, StatusCode::NOT_FOUND, "{image}: {}", shown.text());
+        let removed = call(&app, request("DELETE", "/api/avatar", String::new())).await;
+        assert!(removed.status.is_success(), "{}", removed.text());
+        assert!(storage.join("vic/secret.webp").exists(), "{image} deleted somebody's file");
+    }
+    // The picture this app wrote is served, and goes with its account's say.
+    let key = modlight_server::avatar::avatar_key("own", "deadbeef");
+    std::fs::write(storage.join(&key), b"a picture").unwrap();
+    sqlx::query(r#"update "user" set "image" = $1 where "id" = 'own'"#).bind(&key).execute(&db.pool).await.unwrap();
+    let shown = call(&app, request("GET", "/avatar/own", String::new())).await;
+    assert_eq!((shown.status, shown.text().as_str()), (StatusCode::OK, "a picture"));
+    call(&app, request("DELETE", "/api/avatar", String::new())).await;
+    assert!(!storage.join(&key).exists());
+    db.drop().await;
+}
+
+/// The codes of a second factor were counted per address alone, so whoever had an
+/// account's password could guess on from every address they had. Ten an account in
+/// fifteen minutes, whoever asks, and a sign-in that succeeds starts them over.
+#[tokio::test]
+async fn second_factor_codes_are_counted_per_account() {
+    use modlight_server::auth::{adapter, cookies, crypto, two_factor};
+    use modlight_server::db::types::JsDate;
+
+    let db = db_or_skip!(false);
+    let root = tempfile::tempdir().unwrap();
+    let app = app_with(&db, root.path(), &[("TRUST_PROXY", "true")]);
+    let secret = "a-totp-secret-of-32-characters-x";
+    let later = || JsDate::from_millis(JsDate::now().millis() + 600_000).unwrap();
+    for id in ["guessed", "other"] {
+        user(&db.pool, id, 0).await;
+        let sealed = crypto::symmetric_encrypt(SECRET, secret);
+        let backup = two_factor::encode_backup_codes(SECRET, &["aaaaa-bbbbb".to_string()]);
+        adapter::create_two_factor(&db.pool, id, &sealed, &backup, true).await.unwrap();
+        sqlx::query(r#"update "user" set "two_factor_enabled" = true where "id" = $1"#)
+            .bind(id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        // The password was right; the code is what the sign-in waits for.
+        adapter::create_verification_value(&db.pool, &format!("2fa-{id}"), id, later()).await.unwrap();
+    }
+    let attempt = |id: &'static str, endpoint: &'static str, code: String, n: u8| {
+        let app = app.clone();
+        let waiting = cookies::sign_cookie_value(&format!("2fa-{id}"), SECRET);
+        async move {
+            let request = Request::post(format!("/api/auth/two-factor/{endpoint}"))
+                .header("host", "127.0.0.1:8421")
+                .header("origin", "http://127.0.0.1:8421")
+                .header("content-type", "application/json")
+                .header("cookie", format!("better-auth.two_factor={waiting}"))
+                // An address of its own every time.
+                .header("x-real-ip", format!("198.51.100.{n}"))
+                .body(Body::from(json!({ "code": code }).to_string()))
+                .unwrap();
+            call(&app, request).await
+        }
+    };
+    let right = || crypto::totp(secret, JsDate::now().millis());
+    for n in 0..5 {
+        let a = attempt("guessed", "verify-totp", "wrong!".into(), n).await;
+        assert_eq!((a.status, a.json()["code"].as_str()), (StatusCode::UNAUTHORIZED, Some("INVALID_CODE")), "{n}");
+        let a = attempt("guessed", "verify-backup-code", "wrong".into(), 100 + n).await;
+        assert_eq!(a.status, StatusCode::UNAUTHORIZED, "{n}: {}", a.text());
+    }
+    for endpoint in ["verify-totp", "verify-backup-code"] {
+        let a = attempt("guessed", endpoint, right(), 50).await;
+        assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS, "{}", a.text());
+        assert_eq!(a.json()["code"], "TOO_MANY_ATTEMPTS");
+    }
+    // Somebody else's sign-in is its own count, and a right code clears it.
+    for n in 0..9 {
+        assert_eq!(attempt("other", "verify-totp", "wrong!".into(), n + 10).await.status, StatusCode::UNAUTHORIZED);
+    }
+    let a = attempt("other", "verify-totp", right(), 60).await;
+    assert_eq!(a.status, StatusCode::OK, "{}", a.text());
+    adapter::create_verification_value(&db.pool, "2fa-other", "other", later()).await.unwrap();
+    for n in 0..9 {
+        assert_eq!(attempt("other", "verify-totp", "wrong!".into(), n + 20).await.status, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(attempt("other", "verify-totp", right(), 61).await.status, StatusCode::OK);
     db.drop().await;
 }
 

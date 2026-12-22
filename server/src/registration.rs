@@ -212,7 +212,7 @@ pub async fn evaluate_sign_up_gate(
     let key_state = registration_key_state(db, auth_secret).await?;
     let expected_key = read_registration_key(db, auth_secret).await?.filter(|k| !k.is_empty());
 
-    let throttle_key = format!("{client_ip}|signup-key");
+    let throttle_key = format!("{}|signup-key", crate::password::throttle_ip(client_ip));
     let rate_limited =
         !bootstrap && expected_key.is_some() && !check_rate_limit(&throttle_key, KEY_ATTEMPTS, KEY_WINDOW_MS).allowed;
 

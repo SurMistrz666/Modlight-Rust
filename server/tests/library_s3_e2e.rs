@@ -133,6 +133,13 @@ async fn uploads_land_in_s3_and_leave_it_again() {
     let half = 5 * 1024 * 1024 + 7;
     let first = patch(&app, &path, 0, &data[..half]).await;
     assert_eq!(first.status, StatusCode::NO_CONTENT, "{}", first.text());
+    // The upload's record in the bucket, for a server that stops too early.
+    let info = format!("{}.info", path.rsplit('/').next().unwrap());
+    let copy = |from: &str, to: &str| {
+        let from = format!("{}/{from}", cfg.bucket);
+        bucket.client.copy_object().bucket(&cfg.bucket).copy_source(from).key(to).send()
+    };
+    copy(&info, "kept.info").await.unwrap();
     let last = patch(&app, &path, half, &data[half..]).await;
     assert!(last.status.is_success(), "{} {}", last.status, last.text());
     assert!(last.header("x-media-url").is_some_and(|u| u.contains("/s3tag/tus-e2e")));
@@ -151,10 +158,23 @@ async fn uploads_land_in_s3_and_leave_it_again() {
     // media row now owns) neither serves the bytes nor deletes the object ──
     let get = common::call(&app, Request::get(path.as_str()).body(Body::empty()).unwrap()).await;
     assert_eq!(get.status, StatusCode::NOT_FOUND, "{}", get.text());
-    let head =
-        common::call(&app, Request::head(path.as_str()).header("tus-resumable", "1.0.0").body(Body::empty()).unwrap())
-            .await;
-    assert_eq!(head.status, StatusCode::NOT_FOUND);
+    // A client that never got the last answer is told that the file is stored,
+    // and where, instead of sending it again (SKELETON.md 9.49).
+    let ask = || {
+        let head = Request::head(path.as_str()).header("tus-resumable", "1.0.0").header("x-api-key", &token);
+        common::call(&app, head.body(Body::empty()).unwrap())
+    };
+    let head = ask().await;
+    assert_eq!(head.status, StatusCode::OK);
+    assert_eq!(head.header("upload-offset"), Some(data.len().to_string()));
+    assert_eq!(head.header("x-media-url"), last.header("x-media-url"));
+    let again = Request::patch(path.as_str())
+        .header("tus-resumable", "1.0.0")
+        .header("upload-offset", data.len().to_string())
+        .header("content-type", "application/offset+octet-stream")
+        .header("x-api-key", &token);
+    let again = common::call(&app, again.body(Body::empty()).unwrap()).await;
+    assert_eq!((again.status, again.header("x-media-url")), (StatusCode::OK, last.header("x-media-url")));
     let terminate = common::call(
         &app,
         Request::delete(path.as_str()).header("tus-resumable", "1.0.0").body(Body::empty()).unwrap(),
@@ -163,6 +183,33 @@ async fn uploads_land_in_s3_and_leave_it_again() {
     assert_eq!(terminate.status, StatusCode::NOT_FOUND, "{}", terminate.text());
     assert_eq!(storage.read_buffer(&key).await.unwrap().as_ref(), data.as_slice());
     assert_eq!(storage.stat(&format!("{key}.info")).await.unwrap(), None);
+
+    // ── The server stopped after the row and before the record was dropped: the
+    // client asks a new process for the end of the upload again. That stored the
+    // same object as a second file (deleting one took the bytes of both), or, with
+    // no quota left for it, deleted the object of the first. ──
+    let used = r#"select "used_quota" from "user" where "id" = 's3owner'"#;
+    let before: i64 = sqlx::query_scalar(used).fetch_one(&db.pool).await.unwrap();
+    sqlx::query(r#"update "user" set "max_quota" = "used_quota" where "id" = 's3owner'"#)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    copy("kept.info", &info).await.unwrap();
+    let restarted = modlight_server::upload::tus::create_tus_server(&state);
+    let end = Request::patch(path.as_str())
+        .header("tus-resumable", "1.0.0")
+        .header("upload-offset", data.len().to_string())
+        .header("content-type", "application/offset+octet-stream")
+        .header("x-api-key", &token);
+    let ended = restarted.handle(end.body(Body::empty()).unwrap()).await;
+    assert_eq!(ended.status(), StatusCode::OK);
+    assert_eq!(ended.headers()["x-media-url"].to_str().unwrap(), last.header("x-media-url").unwrap());
+    let rows: i64 = sqlx::query_scalar(r#"select count(*) from "uploads""#).fetch_one(&db.pool).await.unwrap();
+    assert_eq!(rows, 1);
+    assert_eq!(sqlx::query_scalar::<_, i64>(used).fetch_one(&db.pool).await.unwrap(), before);
+    assert_eq!(storage.read_buffer(&key).await.unwrap().as_ref(), data.as_slice());
+    assert_eq!(storage.stat(&format!("{key}.info")).await.unwrap(), None);
+    sqlx::query(r#"update "user" set "max_quota" = null where "id" = 's3owner'"#).execute(&db.pool).await.unwrap();
 
     // ── Hunt round 2 (SRVF-N4): an upload whose finish fails leaves nothing in
     // the bucket (the expiry sweep lists only unfinished multipart uploads) ──

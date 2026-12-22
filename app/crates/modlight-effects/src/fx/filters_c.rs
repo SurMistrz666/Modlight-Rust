@@ -338,7 +338,7 @@ fn chromatic(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let icy = if cy > 0.0 { 1.0 / cy } else { 0.0 };
     let lum = |c: C| (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) / 255.0;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let dyn_ = (y as f32 - cy) * icy;
         for x in 0..w {
             let o = src.get(x, y);
@@ -381,7 +381,7 @@ fn chromatic(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 clamp_to_byte(alpha),
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -421,7 +421,7 @@ fn chrome(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     };
     let (sw, sh) = (src.w, src.h);
     let mut px = vec![C::ZERO; (nw * nh) as usize];
-    for y in 0..nh {
+    crate::helpers::change_rows(&mut px, nw, |y, px| {
         let top = y < border;
         let bottom = y >= border + sh;
         for x in 0..nw {
@@ -452,14 +452,14 @@ fn chrome(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             };
             v = (v + side * 0.12).clamp(0.0, 1.0);
             let br = v * 255.0;
-            px[(y * nw + x) as usize] = C::new(
+            px[x as usize] = C::new(
                 clamp_to_byte(br * tr),
                 clamp_to_byte(br * tg),
                 clamp_to_byte(br * tb),
                 255,
             );
         }
-    }
+    });
     let base = Bitmap::from_pixels(nw, nh, px);
     let mut canvas = Canvas::from_bitmap(&base);
     let b = border as f32;
@@ -612,7 +612,7 @@ fn claymation(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let qs = 255.0 / (levels - 1) as f32;
     let q = |v: f32| round(v / qs) * qs;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let yu = (y - br).max(0);
         let yd = (y + br).min(bottom);
         for x in 0..w {
@@ -674,7 +674,7 @@ fn claymation(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 c.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -756,7 +756,7 @@ fn clouds(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let iw = if w > 1 { 1.0 / (w as f32 - 1.0) } else { 0.0 };
     let ih = if h > 1 { 1.0 / (h as f32 - 1.0) } else { 0.0 };
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let v = y as f32 * ih;
         let band = 0.20 + hb * 0.55;
         let vm = 1.0 - smooth_step(band, 1.0, v);
@@ -820,7 +820,7 @@ fn clouds(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -832,11 +832,9 @@ fn color_depth(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let colors = 2f64.powi(bits);
     let interval = 255.0 / (colors - 1.0);
     let remap = |c: u8| roundd(roundd(c as f64 / interval) * interval) as u8;
-    let px = src
-        .px
-        .iter()
-        .map(|c| C::new(remap(c.r), remap(c.g), remap(c.b), c.a))
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |_, c| {
+        C::new(remap(c.r), remap(c.g), remap(c.b), c.a)
+    });
     Ok(Bitmap::from_pixels(src.w, src.h, px))
 }
 
@@ -885,22 +883,18 @@ fn color_halftone(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
 fn color_splash(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let target = p.i("hue") as f32;
     let tol = p.i("tolerance") as f32;
-    let px = src
-        .px
-        .iter()
-        .map(|c| {
-            let (hue, sat, _) = c.to_hsl();
-            let mut diff = (hue - target).abs();
-            if diff > 180.0 {
-                diff = 360.0 - diff;
-            }
-            if diff <= tol && sat > 5.0 {
-                *c
-            } else {
-                let g = (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) as u8;
-                C::new(g, g, g, c.a)
-            }
-        })
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |_, c| {
+        let (hue, sat, _) = c.to_hsl();
+        let mut diff = (hue - target).abs();
+        if diff > 180.0 {
+            diff = 360.0 - diff;
+        }
+        if diff <= tol && sat > 5.0 {
+            *c
+        } else {
+            let g = (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) as u8;
+            C::new(g, g, g, c.a)
+        }
+    });
     Ok(Bitmap::from_pixels(src.w, src.h, px))
 }

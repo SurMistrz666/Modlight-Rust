@@ -469,8 +469,13 @@ impl AppState {
                 index += 1;
             }
         }
-        if !self.captures.scheduled.is_empty() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        // Back when the next one comes due. Not looking twenty times a second until then:
+        // with a delay of ten seconds that was two hundred frames for nothing.
+        let next = self.captures.scheduled.iter().map(|item| item.at - now);
+        if let Some(wait) = next.reduce(f64::min) {
+            // One that is due already waits for the capture under way.
+            let wait = if wait > 0.0 { wait.min(3600.0) } else { 0.05 };
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
         }
         for mut item in due {
             if item.auto_hide && !item.hidden && !self.captures.main_hidden {
@@ -739,6 +744,12 @@ impl AppState {
     pub fn after_capture(&mut self, captured: Captured, settings: TaskSettings) {
         if captured.metadata.image.is_none() {
             return;
+        }
+        if captured.kind.is_region() {
+            // Not upstream: "Last region" repeats this area after a restart too.
+            let last = capture::last_region().to_value();
+            self.config.set(capture::LastRegion::MEMBER, last);
+            self.config_dirty = true;
         }
         self.play_task_sound(NotificationSound::Capture, &settings);
         let settings = capture::after_capture_settings(&captured, &settings);

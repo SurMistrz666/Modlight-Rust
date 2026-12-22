@@ -16,7 +16,9 @@ use image::RgbaImage;
 use rustybuzz::ttf_parser;
 use serde::Deserialize;
 
+use crate::geom::Rect;
 use crate::raster::{self, Filter};
+use crate::text::FaceRef;
 
 const CATALOG_JSON: &str = include_str!("../../../assets/upstream/editor/emoji-catalog.json");
 /// The emoji font: upstream's on Windows, the system's own on a Mac.
@@ -259,6 +261,46 @@ pub fn raw_glyph_image(text: &str, ppem: f32) -> Option<RgbaImage> {
             image::imageops::overlay(&mut canvas, &img, x.round() as i64, 0);
         }
         Some(canvas)
+    })
+    .flatten()
+}
+
+type Pictures = HashMap<(u16, u16), (Arc<RgbaImage>, Rect)>;
+
+/// One glyph of a font of pictures (`sbix`), as the font has it for the size nearest to
+/// `ppem`, and the box it fills, in ems from the glyph's place on the baseline (y down).
+/// The pictures read are kept: a text is drawn again in every frame of a drag.
+pub fn glyph_picture(face: &FaceRef, glyph: u16, ppem: f32) -> Option<(Arc<RgbaImage>, Rect)> {
+    /// At most 160 pixels a side, so no more than 25 MB.
+    const KEPT: usize = 256;
+    static PICTURES: OnceLock<Mutex<Pictures>> = OnceLock::new();
+    let cache = PICTURES.get_or_init(Mutex::default);
+    face.with_face(|f| {
+        let wanted = ppem.ceil().clamp(1.0, u16::MAX as f32) as u16;
+        let raster = f.glyph_raster_image(ttf_parser::GlyphId(glyph), wanted)?;
+        let key = (glyph, raster.pixels_per_em);
+        if let Some(found) = cache.lock().unwrap().get(&key) {
+            return Some(found.clone());
+        }
+        if raster.format != ttf_parser::RasterImageFormat::PNG || raster.pixels_per_em == 0 {
+            return None;
+        }
+        let image = image::load_from_memory(raster.data).ok()?.to_rgba8();
+        let em = |v: f32| v / raster.pixels_per_em as f32;
+        let (width, height) = (image.width() as f32, image.height() as f32);
+        let place = Rect::from_xywh(
+            em(raster.x as f32),
+            em(-(raster.y as f32) - height),
+            em(width),
+            em(height),
+        );
+        let found = (Arc::new(image), place);
+        let mut cache = cache.lock().unwrap();
+        if cache.len() >= KEPT {
+            cache.clear();
+        }
+        cache.insert(key, found.clone());
+        Some(found)
     })
     .flatten()
 }

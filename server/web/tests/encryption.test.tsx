@@ -13,6 +13,7 @@ import { installRouter } from "../src/runtime/navigation";
 import { httpTransport, setActionTransport } from "../src/runtime/rpc";
 import { expandFixture, fixtureMessages, FIXTURES } from "../src/fixtures/source";
 import type { PagePayload } from "../src/runtime/payload";
+import { settled } from "./settled";
 
 type Call = { module: string; name: string; args: unknown[] };
 
@@ -24,9 +25,7 @@ async function mount(name: string, edit?: (payload: PagePayload) => void) {
   const router = createMemoryRouter(routes, { initialEntries: [FIXTURES[name].url] });
   installRouter(router, routes);
   const view = render(<RouterProvider router={router} />);
-  for (let i = 0; i < 200 && (!router.state.initialized || router.state.navigation.state !== "idle"); i++) {
-    await act(() => new Promise((r) => setTimeout(r, 10)));
-  }
+  await settled(router);
   await act(() => new Promise((r) => setTimeout(r, 30)));
   return view;
 }
@@ -225,6 +224,37 @@ describe("the Settings card", () => {
       expect(row).not.toContain(wrong);
     });
   }
+});
+
+/** A poll asked before "Lock on this browser" and answered after it is old news: it
+ *  showed "Unlocked" again until the next one. */
+it("the Settings card shows the answer to its latest question", async () => {
+  const answers: ((unlocked: boolean) => void)[] = [];
+  let status: Record<string, unknown> = {};
+  const view = await mount("dashboard-profile-encrypted", (p) => {
+    status = (p as unknown as { props: { encryption: Record<string, unknown> } }).props.encryption;
+  });
+  setActionTransport((_, name) =>
+    name === "loadEncryptionStatus"
+      ? new Promise((done) => answers.push((unlocked) => done({ ok: { ...status, unlocked } })))
+      : Promise.resolve({ ok: { ok: true } }),
+  );
+  const press = async (label: string) => {
+    const button = [...view.container.querySelectorAll("button")].find((b) => b.textContent === label)!;
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    await settle();
+  };
+  await press("Revoke");
+  await press("Lock on this browser");
+  expect(answers).toHaveLength(2);
+  answers[1](false);
+  await settle();
+  expect(view.container.textContent).not.toContain("Unlocked on this browser");
+  answers[0](true);
+  await settle();
+  expect(view.container.textContent).not.toContain("Unlocked on this browser");
 });
 
 describe("the library", () => {

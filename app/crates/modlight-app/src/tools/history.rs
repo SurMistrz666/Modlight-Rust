@@ -9,6 +9,7 @@
 //! action cannot be undone). Dragging rows out to other apps is not available: egui has no
 //! drag source for other apps.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -166,6 +167,21 @@ impl HistoryData {
         self.items.iter_mut().find(|i| i.id == id)
     }
 
+    /// The rows with these ids, in the ids' order. The list is gone through once: looking
+    /// for each of a few thousand selected rows from its start took seconds.
+    pub fn find_all(&self, ids: &[i64]) -> Vec<&HistoryItem> {
+        if let [id] = ids {
+            return self.find(*id).into_iter().collect();
+        }
+        let mut places = HashMap::with_capacity(self.items.len());
+        for item in &self.items {
+            places.entry(item.id).or_insert(item);
+        }
+        ids.iter()
+            .filter_map(|id| places.get(id).copied())
+            .collect()
+    }
+
     /// `_historyManager.Edit(item)`, the Upload tab told.
     pub fn save_item(&mut self, state: &mut AppState, id: i64) {
         let (Some(store), Some(item)) = (self.store.clone(), self.find(id).cloned()) else {
@@ -241,10 +257,7 @@ fn exists(path: &str) -> bool {
 pub fn run<W: HistoryHost>(window: &mut W, state: &mut AppState, act: Act) {
     let ids = window.selected_ids();
     let image_history = window.data().image_history;
-    let items: Vec<HistoryItem> = ids
-        .iter()
-        .filter_map(|id| window.data().find(*id).cloned())
-        .collect();
+    let items: Vec<HistoryItem> = window.data().find_all(&ids).into_iter().cloned().collect();
     let Some(primary) = items.first().cloned() else {
         return;
     };
@@ -433,13 +446,9 @@ fn show_image<W: HistoryHost>(window: &mut W, state: &mut AppState, item: &Histo
     if !exists(&item.file_path) || !file_helpers::is_image_file(&item.file_path) {
         return;
     }
-    let listed: Vec<HistoryItem> = window
-        .listed_ids()
-        .iter()
-        .filter_map(|id| window.data().find(*id).cloned())
-        .collect();
-    let refs: Vec<&HistoryItem> = listed.iter().collect();
-    let current = listed.iter().position(|i| i.id == item.id).unwrap_or(0);
+    let listed = window.listed_ids();
+    let refs = window.data().find_all(&listed);
+    let current = refs.iter().position(|i| i.id == item.id).unwrap_or(0);
     let (files, selected) = logic::viewer_files(&refs, current);
     let files: Vec<PathBuf> = files.into_iter().map(PathBuf::from).collect();
     if files.is_empty() {
@@ -498,10 +507,8 @@ fn confirm<W: HistoryHost>(window: &mut W, state: &mut AppState, prompt: Prompt)
             window.edited(state, false);
         }
         PromptAction::Delete { ids, files } => {
-            let items: Vec<HistoryItem> = ids
-                .iter()
-                .filter_map(|id| window.data().find(*id).cloned())
-                .collect();
+            let items: Vec<HistoryItem> =
+                window.data().find_all(&ids).into_iter().cloned().collect();
             if files {
                 for item in &items {
                     if exists(&item.file_path)
@@ -516,7 +523,8 @@ fn confirm<W: HistoryHost>(window: &mut W, state: &mut AppState, prompt: Prompt)
             {
                 log::warn!("The history items could not be deleted: {error}");
             }
-            window.data().items.retain(|i| !ids.contains(&i.id));
+            let gone: HashSet<i64> = ids.into_iter().collect();
+            window.data().items.retain(|i| !gone.contains(&i.id));
             state.refresh_upload_history();
             window.refilter(state);
         }

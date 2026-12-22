@@ -395,7 +395,7 @@ fn crosshatch(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         m.min(spacing - m) <= thick * 0.5
     };
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let s = src.get(x, y);
             let mut lum = (0.2126 * s.r as f32 + 0.7152 * s.g as f32 + 0.0722 * s.b as f32) / 255.0;
@@ -427,7 +427,7 @@ fn crosshatch(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             let b = clamp_to_byte(v * 255.0);
             px.push(C::new(b, b, b, s.a));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -444,7 +444,7 @@ fn crystal_prism(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let blend = 0.58 + 0.25 * (refraction / 30.0);
     let fs = facet as f32;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let (cx, cy) = (x / facet, y / facet);
             let h0 = hash01(cx, cy, seed);
@@ -489,7 +489,7 @@ fn crystal_prism(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 o.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -502,7 +502,7 @@ fn crystalize(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let (w, h) = (src.w, src.h);
     let seed = 4242;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let fx = x as f32 * inv;
             let fy = y as f32 * inv;
@@ -562,7 +562,7 @@ fn crystalize(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 clamp_to_byte(a),
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -581,7 +581,7 @@ fn cyanotype(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let deep = C::rgb(11, 45, 92);
     let seed = 1842;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let s = src.get(x, y);
             let lum = apply_contrast(luminance01(s), contrast);
@@ -608,7 +608,7 @@ fn cyanotype(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -732,7 +732,7 @@ fn disposable(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let contrast = 1.08 + flash * 0.16 + warmth * 0.08;
     let seed = 1996;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let i = (y * w + x) as usize;
             let s = src.px[i];
@@ -772,7 +772,7 @@ fn disposable(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -870,19 +870,15 @@ fn dithering(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             }
         }
     }
-    let px = src
-        .px
-        .iter()
-        .zip(&out)
-        .map(|(s, d)| {
-            C::new(
-                clamp_to_byte(lerp(s.r as f32, d.r as f32, strength)),
-                clamp_to_byte(lerp(s.g as f32, d.g as f32, strength)),
-                clamp_to_byte(lerp(s.b as f32, d.b as f32, strength)),
-                s.a,
-            )
-        })
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |i, s| {
+        let d = &out[i];
+        C::new(
+            clamp_to_byte(lerp(s.r as f32, d.r as f32, strength)),
+            clamp_to_byte(lerp(s.g as f32, d.g as f32, strength)),
+            clamp_to_byte(lerp(s.b as f32, d.b as f32, strength)),
+            s.a,
+        )
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 

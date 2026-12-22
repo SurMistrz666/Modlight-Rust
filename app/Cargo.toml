@@ -44,6 +44,8 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "ico", "bmp", "tiff"] }
 eframe = { version = "=0.36.2", default-features = false, features = ["default_fonts", "wgpu", "accesskit"] }
 egui = "=0.36.2"
+# eframe's own version of it, for the event loop the app runs on (`main_loop.rs`).
+winit = { version = "=0.30.13", default-features = false }
 egui_extras = { version = "=0.36.2" }
 egui_kittest = { version = "=0.36.2", features = ["wgpu", "snapshot"] }
 arboard = "3.6"

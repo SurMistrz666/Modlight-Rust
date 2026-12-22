@@ -12,6 +12,7 @@ import { installRouter } from "../src/runtime/navigation";
 import { httpTransport, setActionTransport } from "../src/runtime/rpc";
 import { expandFixture, fixtureMessages, FIXTURES } from "../src/fixtures/source";
 import type { PagePayload } from "../src/runtime/payload";
+import { settled } from "./settled";
 
 type Call = { module: string; name: string; args: unknown[] };
 
@@ -23,9 +24,7 @@ async function mount(name: string, edit?: (payload: PagePayload) => void) {
   const router = createMemoryRouter(routes, { initialEntries: [FIXTURES[name].url] });
   installRouter(router, routes);
   const view = render(<RouterProvider router={router} />);
-  for (let i = 0; i < 200 && (!router.state.initialized || router.state.navigation.state !== "idle"); i++) {
-    await act(() => new Promise((r) => setTimeout(r, 10)));
-  }
+  await settled(router);
   await act(() => new Promise((r) => setTimeout(r, 30)));
   return view;
 }

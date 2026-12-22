@@ -107,6 +107,14 @@ pub trait CaptureSource: Send + Sync {
         None
     }
 
+    /// Whether the app's windows can show the live desktop through themselves, as the
+    /// transparent region capture's overlay does. Where they cannot, that overlay shows
+    /// the desktop as it was when it opened (as the light one), and the area is still
+    /// taken live.
+    fn see_through_overlay(&self) -> bool {
+        true
+    }
+
     /// `GetScreenBounds`: every display together.
     fn screen_bounds(&self) -> IRect {
         let screens = self.screens();

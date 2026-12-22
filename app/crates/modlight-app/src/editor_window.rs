@@ -59,17 +59,57 @@ pub struct EditorWindows {
     pub paste: bool,
 }
 
+/// Pictures the editor opens but cannot write.
+const READ_ONLY_FORMATS: [&str; 10] = [
+    "heic", "heif", "avif", "jxl", "jp2", "ico", "icns", "svg", "psd", "tga",
+];
+
+fn extension(path: &Path) -> String {
+    path.extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+/// Whether Save can put the picture back where it was opened from. Upstream wrote a PNG
+/// over a photo of any other kind, under the photo's own name; here Save then asks where,
+/// as Save As does.
+fn can_save_to(path: &Path) -> bool {
+    !READ_ONLY_FORMATS.contains(&extension(path).as_str())
+}
+
+/// Writes the picture over the one it was opened from. What was there is put back when the
+/// new one does not fit on the disk: by then the old one has been cut to nothing.
+fn overwrite(
+    path: &Path,
+    bytes: &[u8],
+    write: impl Fn(&Path, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let before = std::fs::read(path).ok();
+    write(path, bytes).inspect_err(|_| {
+        if let Some(before) = before
+            && std::fs::read(path).is_ok_and(|now| now != before)
+            && let Err(error) = std::fs::write(path, before)
+        {
+            log::warn!(
+                "Modlight: {} could not be put back: {error}",
+                path.display()
+            );
+        }
+    })
+}
+
 /// `ImageHelpers.SaveImage` by the file's extension (`GetImageFormat`: png, jpg, jpeg,
-/// jpe, jfif, gif, bmp, tif, tiff; PNG for anything else).
+/// jpe, jfif, gif, bmp, tif, tiff; PNG for anything else). Not upstream: `.webp` is a WebP
+/// (lossless), not a PNG with that name.
 pub fn encode_for_path(
     image: &RgbaImage,
     path: &Path,
     settings: &modlight_core::tasks::TaskSettings,
 ) -> Vec<u8> {
-    let ext = path
-        .extension()
-        .map(|e| e.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
+    let ext = extension(path);
+    if ext == "webp" {
+        return modlight_core::tasks::image::webp(image);
+    }
     let format = match ext.as_str() {
         "jpg" | "jpeg" | "jpe" | "jfif" => ImageFormat::JPEG,
         "gif" => ImageFormat::GIF,
@@ -338,15 +378,20 @@ impl AppState {
                 }
             }
             Request::Save | Request::SaveAs => {
-                let save_as = matches!(request, Request::SaveAs);
-                let Some((image, current)) = self
-                    .session(key)
-                    .and_then(|s| Some((s.editor.snapshot()?, s.editor.image_file_path.clone())))
-                else {
+                let mut save_as = matches!(request, Request::SaveAs);
+                let Some((image, current)) = self.session(key).and_then(|s| {
+                    // What is still in an open text box belongs to the picture.
+                    modlight_editor::editor::input::commit_text_edit(&mut s.editor);
+                    Some((s.editor.snapshot()?, s.editor.image_file_path.clone()))
+                }) else {
                     return;
                 };
                 let default_path = match current.filter(|p| !p.is_empty()) {
-                    Some(p) => PathBuf::from(p),
+                    Some(p) if can_save_to(Path::new(&p)) => PathBuf::from(p),
+                    Some(p) => {
+                        save_as = true;
+                        Path::new(&p).with_extension("png")
+                    }
                     None => {
                         let metadata = TaskMetadata {
                             image: Some(Arc::new(image.clone())),
@@ -385,14 +430,19 @@ impl AppState {
                         .add_filter("JPEG", &["jpg", "jpeg"])
                         .add_filter("GIF", &["gif"])
                         .add_filter("BMP", &["bmp"])
-                        .add_filter("TIFF", &["tif", "tiff"]);
+                        .add_filter("TIFF", &["tif", "tiff"])
+                        .add_filter("WebP", &["webp"]);
                     if let Some(parent) = default_path.parent() {
                         dialog = dialog.set_directory(parent);
                     }
-                    match dialog.save_file() {
-                        Some(p) => p,
-                        None => return,
-                    }
+                    let Some(p) = dialog.save_file() else {
+                        // Nothing was saved: the exit confirmation's "Yes" may have asked.
+                        if let Some(s) = self.session(key) {
+                            s.save_failed = true;
+                        }
+                        return;
+                    };
+                    p
                 } else {
                     default_path
                 };
@@ -403,7 +453,7 @@ impl AppState {
                 let written = if bytes.is_empty() {
                     Err("the picture could not be encoded".to_string())
                 } else {
-                    std::fs::write(&path, bytes).map_err(|e| e.to_string())
+                    overwrite(&path, &bytes, |p, b| std::fs::write(p, b)).map_err(|e| e.to_string())
                 };
                 if let Err(error) = written {
                     log::warn!("Modlight: the edited image could not be saved: {error}");
@@ -426,7 +476,7 @@ impl AppState {
                 let text = path.to_string_lossy().into_owned();
                 if let Some(s) = self.session(key) {
                     s.editor.image_file_path = Some(text.clone());
-                    s.editor.is_dirty = false;
+                    s.editor.saved();
                     s.editor.options.add_recent_image_file(&text);
                     s.editor.saved_notification(&text, save_as);
                     s.editor.close_after_task_action();
@@ -1030,6 +1080,82 @@ mod tests {
         assert!(session.editor.take_requests().is_empty());
     }
 
+    /// A picture saved while an effect is only previewed has the effect in its file. Its
+    /// Cancel then leaves the two different, and closing asks: it did not, and the file kept
+    /// the effect that had been cancelled.
+    #[test]
+    fn an_effect_cancelled_after_a_save_is_a_change() {
+        let image = RgbaImage::from_pixel(8, 8, image::Rgba([200, 100, 50, 255]));
+        let (mut state, key) = editor_state(Some(image), false);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.png");
+        let red = || image::open(&path).unwrap().to_rgba8().get_pixel(0, 0).0[0];
+        let editor = &mut state.session(key).unwrap().editor;
+        editor.image_file_path = Some(path.to_string_lossy().into_owned());
+        editor.run_effect("brightness");
+        editor.set_effect_value("amount", ParamValue::Number(20.0));
+        editor.request(Request::Save);
+        state.editor_requests(key);
+        assert_eq!(red(), 251, "saved as it is shown");
+        let editor = &mut state.session(key).unwrap().editor;
+        assert!(!editor.asks_about_changes(), "just saved");
+        editor.close_effects_panel();
+        assert!(editor.asks_about_changes(), "the file has the effect");
+        // Saved again, and an effect cancelled that no save has seen: nothing to ask.
+        editor.request(Request::Save);
+        state.editor_requests(key);
+        assert_eq!(red(), 200);
+        let editor = &mut state.session(key).unwrap().editor;
+        editor.run_effect("brightness");
+        editor.set_effect_value("amount", ParamValue::Number(20.0));
+        editor.close_effects_panel();
+        assert!(!editor.asks_about_changes());
+    }
+
+    /// Text still in its box when the app quits, its window closes or the picture is saved
+    /// is part of the picture. None of them takes the focus from the box, so the text was
+    /// gone without a question, and was not in the file.
+    #[test]
+    fn text_still_in_its_box_is_asked_about_and_saved() {
+        use modlight_editor::editor::{Button, Modifiers, input};
+        use modlight_editor::geom::Point;
+        let white = image::Rgba([255, 255, 255, 255]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.png");
+        let written = || {
+            let saved = image::open(&path).unwrap().to_rgba8();
+            saved.pixels().any(|p| *p != white)
+        };
+        let typing = || {
+            let image = RgbaImage::from_pixel(200, 100, white);
+            let (mut state, key) = editor_state(Some(image), false);
+            let editor = &mut state.session(key).unwrap().editor;
+            editor.image_file_path = Some(path.to_string_lossy().into_owned());
+            editor.select_tool(modlight_editor::model::EditorTool::Text);
+            let at = Point::new(20.0, 20.0);
+            input::pointer_pressed(editor, at, Button::Left, Modifiers::NONE, 1);
+            editor.text_editing.as_mut().expect("a text box").text = "Hello".into();
+            (state, key)
+        };
+        let ctx = egui::Context::default();
+        let (mut state, key) = typing();
+        assert!(state.quit_has_to_wait());
+        assert!(!state.quit_step(true, &ctx), "closed over the text");
+        let editor = &mut state.session(key).unwrap().editor;
+        assert!(editor.confirms_closing());
+        editor.confirmation_answer(Some(true));
+        state.editor_requests(key);
+        assert!(written(), "Yes saved the picture without the text");
+        assert!(state.quit_step(false, &ctx));
+
+        std::fs::remove_file(&path).unwrap();
+        let (mut state, key) = typing();
+        state.session(key).unwrap().editor.request(Request::Save);
+        state.editor_requests(key);
+        assert!(written(), "saved without the text");
+        assert!(!state.session(key).unwrap().editor.asks_about_changes());
+    }
+
     /// `OnLoadRecentFileRequested`: a recent file that is no longer there leaves the
     /// list (the options' and the start screen's) and the start screen says so.
     #[test]
@@ -1157,8 +1283,61 @@ mod tests {
             let bytes = encode_for_path(&image, Path::new(name), &settings);
             assert_eq!(bytes.get(..3), Some(&[0xFF, 0xD8, 0xFF][..]), "{name}");
         }
-        let png = encode_for_path(&image, Path::new("photo.webp"), &settings);
+        let png = encode_for_path(&image, Path::new("photo.xyz"), &settings);
         assert_eq!(png.get(1..4), Some(&b"PNG"[..]));
+    }
+
+    /// Saving a picture opened from `photo.webp` wrote a PNG under that name.
+    #[test]
+    fn a_webp_is_saved_as_a_webp() {
+        let settings = modlight_core::tasks::TaskSettings::default();
+        let image = RgbaImage::from_fn(9, 7, |x, y| {
+            image::Rgba([x as u8 * 20, y as u8 * 30, 3, 255 - x as u8 * 25])
+        });
+        let bytes = encode_for_path(&image, Path::new("photo.WebP"), &settings);
+        assert_eq!(bytes.get(8..12), Some(&b"WEBP"[..]));
+        let read = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        assert_eq!(read, image);
+        // One side longer than the format allows is an error, not a cut picture.
+        let long = RgbaImage::new(16_385, 1);
+        assert!(encode_for_path(&long, Path::new("long.webp"), &settings).is_empty());
+    }
+
+    /// A photo the editor reads through the system but cannot write (`.heic`) stays as it
+    /// is: Save goes to a `.png` beside it. Upstream wrote a PNG over it.
+    #[test]
+    fn save_leaves_a_photo_it_cannot_write_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let photo = folder.path().join("photo.HEIC");
+        std::fs::write(&photo, b"the original").unwrap();
+        let image = RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]));
+        let (mut state, key) = editor_state(Some(image), false);
+        let s = state.session(key).unwrap();
+        s.editor.image_file_path = Some(photo.to_string_lossy().into_owned());
+        s.editor.request(Request::Save);
+        state.editor_requests(key);
+        assert_eq!(std::fs::read(&photo).unwrap(), b"the original");
+        let png = folder.path().join("photo.png");
+        assert_eq!(std::fs::read(&png).unwrap().get(1..4), Some(&b"PNG"[..]));
+        // The next Save goes on with the new file.
+        let path = &state.session(key).unwrap().editor.image_file_path;
+        assert_eq!(path.as_deref(), png.to_str());
+    }
+
+    /// A save that runs out of disk leaves the picture that was there.
+    #[test]
+    fn a_failed_save_keeps_the_picture_it_was_to_replace() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("photo.png");
+        let full = |p: &Path, bytes: &[u8]| {
+            std::fs::write(p, &bytes[..bytes.len() / 2])?;
+            Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+        };
+        std::fs::write(&path, b"the original").unwrap();
+        assert!(overwrite(&path, b"the edited one", full).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"the original");
+        overwrite(&path, b"the edited one", |p, b| std::fs::write(p, b)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"the edited one");
     }
 
     /// S3: an address that answers with a small file claiming an enormous picture gets

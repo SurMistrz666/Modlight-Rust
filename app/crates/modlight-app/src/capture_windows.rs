@@ -465,21 +465,24 @@ impl ModlightApp {
                 t(c::BaseRegionForm_InitializeComponent_Region_capture),
                 screen.id
             );
-            let builder = ViewportBuilder::default()
+            let see_through = overlay.see_through();
+            let mut builder = ViewportBuilder::default()
                 .with_title(title.clone())
                 .with_decorations(false)
                 .with_resizable(false)
                 .with_always_on_top()
                 .with_taskbar(false)
-                .with_transparent(
-                    overlay.session.request.kind
-                        == modlight_core::capture::region::RegionKind::Transparent,
-                )
+                .with_transparent(see_through)
                 .with_position(pos2(screen.bounds.x as f32, screen.bounds.y as f32))
                 .with_inner_size(vec2(
                     screen.bounds.width as f32,
                     screen.bounds.height as f32,
                 ));
+            if see_through {
+                // Nearly nothing is drawn in it, and still the pointer is all its own; no
+                // shadow follows the rectangle being drawn.
+                builder = builder.with_mouse_passthrough(false).with_has_shadow(false);
+            }
             let id = ViewportId::from_hash_of(("region-overlay", screen.id));
             // Per overlay: each capture opens new windows, raised and shown anew.
             let run = overlay.opened_at.to_bits();

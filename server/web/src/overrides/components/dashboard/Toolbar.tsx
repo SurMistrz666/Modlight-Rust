@@ -1,5 +1,10 @@
 "use client";
 
+// Port of upstream components/dashboard/Toolbar.tsx. Everything is upstream's,
+// line for line, except one fix marked "Not upstream": an answer to what was
+// typed a moment ago no longer replaces what is being typed now.
+// @upstream components/dashboard/Toolbar.tsx
+
 import { useRouter, useSearchParams, usePathname } from "next/navigation";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
@@ -106,7 +111,15 @@ export function Toolbar({
   const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Keep local input in sync when navigated externally (e.g. clearing).
-  useEffect(() => setTerm(search), [search]);
+  // Not upstream: only then. This box's own search comes back here as well, and it
+  // took away the letters typed while the page was loading.
+  const asked = useRef(search);
+  useEffect(() => {
+    if (search === asked.current) return;
+    asked.current = search;
+    if (debounce.current) clearTimeout(debounce.current);
+    setTerm(search);
+  }, [search]);
   useEffect(() => () => {
     if (debounce.current) clearTimeout(debounce.current);
   }, []);
@@ -128,6 +141,7 @@ export function Toolbar({
       setTerm(value);
       if (debounce.current) clearTimeout(debounce.current);
       debounce.current = setTimeout(() => {
+        asked.current = value.trim();
         push((p) => {
           if (value.trim()) p.set("search", value.trim());
           else p.delete("search");

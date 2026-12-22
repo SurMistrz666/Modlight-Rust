@@ -6,12 +6,14 @@
 import "@/app/globals.css";
 // The Graphite skin (the default): after globals.css so its rules win ties.
 import "./styles/graphite.css";
+import "./styles/touch.css";
 // next/font output for geist/font/{sans,mono}; the classes are on <html> in the
 // document template (src/shims/geist/font.ts names them for any importer).
 import "./fonts/geist.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { createBrowserRouter, RouterProvider } from "react-router";
+import { createBrowserRouter } from "react-router";
+import { AppRouter } from "./runtime/AppRouter";
 import { routes } from "./routes/tree";
 import { setLoaderRoutes, settle } from "./routes/loader";
 import { installRouter, isSpaPath } from "./runtime/navigation";
@@ -56,7 +58,7 @@ async function boot(): Promise<void> {
   createRoot(document.getElementById("root")!).render(
     // upstream next.config.ts: reactStrictMode: true
     <StrictMode>
-      <RouterProvider router={router} />
+      <AppRouter router={router} />
     </StrictMode>,
   );
 }

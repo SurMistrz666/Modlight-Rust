@@ -17,8 +17,9 @@
 //! The hashes live in `account.password` (provider_id `credential`). Per-file
 //! and default upload passwords are a different scheme ([`crate::password`]).
 //!
-//! scrypt with these parameters costs ~16 MB and tens of milliseconds, so it
-//! runs on the blocking pool, like Node's libuv thread pool.
+//! scrypt with these parameters costs 32 MiB and tens of milliseconds, so it
+//! runs on the blocking pool, like Node's libuv thread pool, and like there
+//! at most four at once ([`crate::password::scrypt_slot`]).
 
 use rand::RngCore;
 use rand::rngs::OsRng;
@@ -83,6 +84,7 @@ pub fn verify_user_password_blocking(hash: &str, password: &str) -> Result<bool,
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> anyhow::Result<T> {
+    let _slot = crate::password::scrypt_slot().await;
     Ok(tokio::task::spawn_blocking(f).await?)
 }
 

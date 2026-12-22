@@ -59,6 +59,12 @@ impl ScreenSource {
 }
 
 impl CaptureSource for ScreenSource {
+    /// Not here: a window's DX12 swapchain has no alpha (wgpu offers `Opaque` alone for
+    /// one made from its handle), so a see-through overlay came out black.
+    fn see_through_overlay(&self) -> bool {
+        false
+    }
+
     /// `Screen.AllScreens`, the primary monitor first; ids are the display numbers.
     fn screens(&self) -> Vec<ScreenInfo> {
         let scale = primary_scale();

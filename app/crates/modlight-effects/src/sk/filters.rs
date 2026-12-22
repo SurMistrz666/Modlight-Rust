@@ -195,7 +195,7 @@ pub fn matrix_convolution(
         src[(y * w + x) as usize]
     };
     let mut out = Vec::with_capacity(source.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut out, h, |y, out| {
         for x in 0..w {
             let (mut sa, mut sr, mut sg, mut sb) = (0f32, 0f32, 0f32, 0f32);
             for cy in 0..kh {
@@ -227,7 +227,7 @@ pub fn matrix_convolution(
             };
             out.push(c);
         }
-    }
+    });
     Bitmap { w, h, px: out }
 }
 
@@ -261,7 +261,7 @@ pub fn morphology_premul(src: &[C], w: i32, h: i32, rx: i32, ry: i32, dilate: bo
             return input.to_vec();
         }
         let mut out = vec![C::ZERO; input.len()];
-        for y in 0..h {
+        crate::helpers::change_rows(&mut out, w, |y, out| {
             for x in 0..w {
                 let mut acc = [init; 4];
                 for k in -r..=r {
@@ -278,9 +278,9 @@ pub fn morphology_premul(src: &[C], w: i32, h: i32, rx: i32, ry: i32, dilate: bo
                         pick(acc[3], p.a),
                     ];
                 }
-                out[(y * w + x) as usize] = C::new(acc[0], acc[1], acc[2], acc[3]);
+                out[x as usize] = C::new(acc[0], acc[1], acc[2], acc[3]);
             }
-        }
+        });
         out
     };
     let a = pass(src, true, rx);

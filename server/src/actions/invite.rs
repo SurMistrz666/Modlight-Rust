@@ -96,7 +96,7 @@ fn js_length(v: Js<'_>) -> Result<Option<f64>, ActionError> {
 /// invitation is: possession of the token proved control of the mailbox, and
 /// the password was just chosen by whoever is holding the session.
 async fn accept_invitation(ctx: ActionCtx) -> ActionResult {
-    let gate = check_rate_limit(&format!("invite:{}", ctx.client_ip()), 10, 15 * 60_000);
+    let gate = check_rate_limit(&format!("invite:{}", ctx.throttle_ip()), 10, 15 * 60_000);
     if !gate.allowed {
         return refused("rate-limited");
     }
@@ -170,9 +170,10 @@ async fn resend_verification(ctx: ActionCtx) -> ActionResult {
 
     // Keyed on the address as well as the caller, so one mailbox cannot be
     // flooded from a rotating set of addresses.
-    let by_ip = check_rate_limit(&format!("verify-resend-ip:{}", ctx.client_ip()), 5, 15 * 60_000);
-    let by_address = check_rate_limit(&format!("verify-resend:{address}"), 3, 15 * 60_000);
-    if !by_ip.allowed || !by_address.allowed {
+    // Not upstream: the caller first. A refused one used to leave a bucket for
+    // every address it named, and use up the attempts of the ones it chose.
+    let by_ip = check_rate_limit(&format!("verify-resend-ip:{}", ctx.throttle_ip()), 5, 15 * 60_000);
+    if !by_ip.allowed || !check_rate_limit(&format!("verify-resend:{address}"), 3, 15 * 60_000).allowed {
         return refused("rate-limited");
     }
 

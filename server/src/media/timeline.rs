@@ -32,7 +32,7 @@ use crate::media::av_action::source_tag;
 use crate::media::av_cost::{AV_MAX_INPUT_BYTES, AV_PROBE_TIMEOUT_MS};
 use crate::media::av_probe::probe_av;
 use crate::media::av_workspace::AvWorkspace;
-use crate::media::derived_cache::{derived_key, may_cache_derived, read_derived, write_derived};
+use crate::media::derived_cache::{derived_key, keep_derived, may_cache_derived, read_derived};
 use crate::media::ffmpeg::{AvTool, RunAvOptions, input_args, run_av_tool, thread_args};
 use crate::media::poster::{VideoSourceError, open_video_source};
 use crate::media::timeline_preview::{
@@ -86,7 +86,7 @@ pub async fn timeline_track(state: &AppState, media: &Upload, signal: AbortSigna
     };
     let vtt = timeline_vtt(&plan, TIMELINE_SHEET_ACTION);
     if cacheable {
-        write_derived(&state.storage, &key, Bytes::from(vtt.clone())).await;
+        keep_derived(state, media.id, &key, Bytes::from(vtt.clone())).await;
     }
     source.dispose().await;
     Ok(Ok(vtt))
@@ -123,7 +123,7 @@ pub async fn timeline_sheet(state: &AppState, media: &Upload, signal: AbortSigna
     };
     let sheet = Bytes::from(sheet);
     if cacheable {
-        write_derived(&state.storage, &key, sheet.clone()).await;
+        keep_derived(state, media.id, &key, sheet.clone()).await;
     }
     Ok(Ok(sheet))
 }

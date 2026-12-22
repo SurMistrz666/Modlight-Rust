@@ -43,9 +43,9 @@ export function encodeTagged(value: unknown): Json {
   if (value instanceof Date) return { $date: value.toISOString() };
   if (Array.isArray(value)) return value.map((v) => encodeTagged(v));
   if (isPlainObject(value)) {
-    const out: Record<string, Json> = {};
-    for (const [k, v] of Object.entries(value)) out[k] = encodeTagged(v);
-    return out;
+    // fromEntries, here and in decode: `out["__proto__"] = v` would set the object's
+    // prototype and lose the key.
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, encodeTagged(v)]));
   }
   throw new TypeError(`Cannot send ${Object.prototype.toString.call(value)} to the server`);
 }
@@ -67,7 +67,5 @@ function decode(value: unknown): unknown {
     if (key === "$bigint" && typeof v === "string") return BigInt(v);
     if (key === "$num" && typeof v === "string") return Number(v);
   }
-  const out: Record<string, unknown> = {};
-  for (const k of keys) out[k] = decode(obj[k]);
-  return out;
+  return Object.fromEntries(keys.map((k) => [k, decode(obj[k])]));
 }

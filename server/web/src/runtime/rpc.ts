@@ -96,23 +96,62 @@ export function withActionHeaders<T>(headers: Record<string, string> | undefined
   }
 }
 
-let refreshing: Promise<void> | undefined;
-let nextRefresh: Promise<void> | undefined;
+let refreshing: Promise<boolean> | undefined;
+let nextRefresh: Promise<boolean> | undefined;
+
+/** A refresh that takes longer than this no longer holds up the actions waiting for it. */
+const REFRESH_PATIENCE_MS = 10_000;
+
+/** Has an action failed since the last refresh began? */
+let failedSince = false;
+
+/**
+ * `refresh()`, at most that long: false when it was not waited for to the end. One that
+ * never ends blocked every later action.
+ */
+function boundedRefresh(): Promise<boolean> {
+  failedSince = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const patience = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), REFRESH_PATIENCE_MS);
+  });
+  return Promise.race([refresh().then(() => true), patience]).finally(() => clearTimeout(timer));
+}
+
+let fresh = false;
+
+/**
+ * True for the code that goes on right after an action: the page's data was fetched after it,
+ * a moment ago. The components all end with `router.refresh()` as well, which loaded and drew
+ * the whole page a second time for nothing.
+ */
+export function pageIsFresh(): boolean {
+  return fresh;
+}
+
+function markFresh(): void {
+  if (failedSince) return; // what was hidden for the failed one has to come back
+  fresh = true;
+  // The rest of this task is the code that awaited the action; anything else asks for itself.
+  setTimeout(() => {
+    fresh = false;
+  }, 0);
+}
 
 /**
  * The refresh after an action. Actions sent together (the bulk bar sends one
  * per file) share it: one that settles while a refresh runs waits for a single
  * further one, which starts after it, so what it changed is always in the data.
  */
-function refreshAfterAction(): Promise<void> {
+function refreshAfterAction(): Promise<boolean> {
   if (!refreshing) {
-    refreshing = refresh().finally(() => {
+    refreshing = boundedRefresh().finally(() => {
       refreshing = undefined;
     });
     return refreshing;
   }
   nextRefresh ??= refreshing
-    .catch(() => undefined)
+    .catch(() => false)
     .then(() => {
       nextRefresh = undefined;
       return refreshAfterAction();
@@ -120,13 +159,40 @@ function refreshAfterAction(): Promise<void> {
   return nextRefresh;
 }
 
+/** The arguments of the actions whose answer, or the refresh after it, is still to come. */
+const running = new Set<unknown[]>();
+
+/**
+ * Is an action about this file under way? A list that arrives meanwhile (another action's
+ * refresh) may have been read before it, and still shows what is being thrown away.
+ */
+export function isBeingChanged(id: string): boolean {
+  for (const args of running) {
+    if (args.some((arg) => arg === id || (Array.isArray(arg) && arg.includes(id)))) return true;
+  }
+  return false;
+}
+
 export async function callAction<T>(module: string, name: string, args: ArrayLike<unknown>): Promise<T> {
+  const call = Array.from(args);
+  running.add(call);
+  try {
+    return await runAction<T>(module, name, call);
+  } catch (error) {
+    failedSince = true;
+    throw error;
+  } finally {
+    running.delete(call);
+  }
+}
+
+async function runAction<T>(module: string, name: string, args: unknown[]): Promise<T> {
   // Read before the first await: withActionHeaders only holds them while the
   // stub runs synchronously.
   const headers = scopedHeaders;
   const envelope = headers
-    ? await transport(module, name, Array.from(args), headers)
-    : await transport(module, name, Array.from(args));
+    ? await transport(module, name, args, headers)
+    : await transport(module, name, args);
 
   if (typeof envelope.redirect === "string") {
     const type = envelope.redirectType === "replace" ? "replace" : "push";
@@ -137,7 +203,7 @@ export async function callAction<T>(module: string, name: string, args: ArrayLik
   }
   if (envelope.revalidate) {
     try {
-      await refreshAfterAction();
+      if (await refreshAfterAction()) markFresh();
     } catch {
       /* the action itself succeeded; a failed refresh shows up on the page */
     }

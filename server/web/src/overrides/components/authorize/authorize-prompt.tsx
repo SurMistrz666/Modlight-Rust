@@ -127,12 +127,20 @@ export function AuthorizePrompt({ appName, account, request }: AuthorizePromptPr
   function approve() {
     startTransition(async () => {
       setPhase({ name: "working" });
-      const result = await approveDesktopClient({
-        port: request.port,
-        state: request.state,
-        name: request.clientName,
-        ...(request.challenge ? { challenge: request.challenge } : {}),
-      });
+      let result: Awaited<ReturnType<typeof approveDesktopClient>>;
+      try {
+        result = await approveDesktopClient({
+          port: request.port,
+          state: request.state,
+          name: request.clientName,
+          ...(request.challenge ? { challenge: request.challenge } : {}),
+        });
+      } catch {
+        // Not upstream: no answer from the server left the prompt working for ever.
+        toast.error(tc("error"));
+        setPhase({ name: "idle" });
+        return;
+      }
 
       if (!result.ok) {
         setPhase({ name: "refused", reason: result.reason });

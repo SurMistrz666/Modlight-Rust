@@ -5,6 +5,8 @@
 //! `UPDATE_SNAPSHOTS=1 cargo test -p modlight-app --test snapshots` writes the pictures
 //! that differ (and keeps the previous one as `.old.png`); `UPDATE_SNAPSHOTS=force`
 //! rewrites them all. Nothing here opens a window or talks to a server.
+//! `QA_SCREEN=<screen>` takes one screen, `QA_PART=2/4` the second quarter of them (four
+//! runs at once take a third of the time).
 //!
 //! On Windows a screen is first compared, read only, with the shared picture; when it
 //! matches, it passes. When it does not (the title band's caption buttons, Windows paths
@@ -104,10 +106,18 @@ fn updating() -> bool {
 #[test]
 fn every_screen_in_every_look() {
     let only = std::env::var("QA_SCREEN").ok();
+    let (part, parts) = std::env::var("QA_PART")
+        .ok()
+        .and_then(|value| {
+            let (part, parts) = value.split_once('/')?;
+            Some((part.parse::<usize>().ok()?, parts.parse::<usize>().ok()?))
+        })
+        .filter(|(part, parts)| (1..=*parts).contains(part))
+        .unwrap_or((1, 1));
     let mut failures = Vec::new();
     let mut rendered = 0;
-    for screen in qa::SCREENS {
-        if only.as_deref().is_some_and(|only| only != *screen) {
+    for (index, screen) in qa::SCREENS.iter().enumerate() {
+        if only.as_deref().is_some_and(|only| only != *screen) || index % parts != part - 1 {
             continue;
         }
         for (name, look) in looks() {

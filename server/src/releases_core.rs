@@ -39,6 +39,11 @@ pub struct StoredRelease {
     pub version: String,
     /// `uploads.code` of the binary. The row is the source of truth for size/hash.
     pub code: String,
+    /// Not upstream, which finds the binary by its code: `uploads.id` of it. A code is
+    /// free again once its file is renamed or deleted for good, and any account can ask for
+    /// it: the channel then offered that file, digest and all, to every installed app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<Uuid>,
     /// `JSON.stringify` drops an `undefined` key.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
@@ -211,6 +216,7 @@ fn parse(raw: Option<&str>) -> Option<StoredRelease> {
     Some(StoredRelease {
         version: version.to_string(),
         code: code.to_string(),
+        id: object.get("id").and_then(Value::as_str).and_then(|id| id.parse().ok()),
         notes: object.get("notes").and_then(Value::as_str).map(str::to_string),
         published_at: object.get("publishedAt").and_then(Value::as_str).unwrap_or("").to_string(),
     })
@@ -299,9 +305,10 @@ pub trait ReleaseDb {
     /// AND deleted_at IS NULL LIMIT 1`
     fn publish_row(&self, code: &str) -> impl Future<Output = anyhow::Result<Option<PublishRow>>> + Send;
     /// `SELECT code, ext, filename, size, checksum, published, owner_id,
-    /// expires_at, password_hash FROM uploads WHERE code = $1 AND deleted_at IS
-    /// NULL LIMIT 1`
-    fn manifest_row(&self, code: &str) -> impl Future<Output = anyhow::Result<Option<ManifestRow>>> + Send;
+    /// expires_at, password_hash FROM uploads WHERE id = $1 AND deleted_at IS
+    /// NULL LIMIT 1`; for a pointer from before it carried the id, `WHERE code =
+    /// $1` (upstream's), and only a file of an administrator.
+    fn manifest_row(&self, stored: &StoredRelease) -> impl Future<Output = anyhow::Result<Option<ManifestRow>>> + Send;
     /// `SELECT user_code, preferred_domain, skip_tag_in_url FROM "user" WHERE id = $1 LIMIT 1`
     fn owner(&self, id: &str) -> impl Future<Output = anyhow::Result<Option<OwnerRow>>> + Send;
     /// `SELECT checksum FROM uploads WHERE code = $1 AND deleted_at IS NULL
@@ -331,11 +338,12 @@ impl ReleaseDb for PgReleaseDb<'_> {
         .await?)
     }
 
-    async fn manifest_row(&self, code: &str) -> anyhow::Result<Option<ManifestRow>> {
+    async fn manifest_row(&self, stored: &StoredRelease) -> anyhow::Result<Option<ManifestRow>> {
         Ok(sqlx::query_as::<_, ManifestRow>(
-            "SELECT \"code\", \"ext\", \"filename\", \"size\", \"checksum\", \"published\", \"owner_id\", \"expires_at\", \"password_hash\", \"max_views\", \"encryption\", (SELECT \"state\" FROM \"file_vaults\" WHERE \"file_vaults\".\"user_id\" = \"uploads\".\"owner_id\" LIMIT 1) AS \"vault_state\" FROM \"uploads\" WHERE (\"uploads\".\"code\" = $1 AND \"uploads\".\"deleted_at\" IS NULL) LIMIT 1",
+            "SELECT \"code\", \"ext\", \"filename\", \"size\", \"checksum\", \"published\", \"owner_id\", \"expires_at\", \"password_hash\", \"max_views\", \"encryption\", (SELECT \"state\" FROM \"file_vaults\" WHERE \"file_vaults\".\"user_id\" = \"uploads\".\"owner_id\" LIMIT 1) AS \"vault_state\" FROM \"uploads\" WHERE (\"uploads\".\"deleted_at\" IS NULL AND CASE WHEN $1::uuid IS NOT NULL THEN \"uploads\".\"id\" = $1 ELSE \"uploads\".\"code\" = $2 AND EXISTS (SELECT 1 FROM \"user\" WHERE \"user\".\"id\" = \"uploads\".\"owner_id\" AND \"user\".\"role\" = 'admin') END) LIMIT 1",
         )
-        .bind(code)
+        .bind(stored.id)
+        .bind(&stored.code)
         .fetch_optional(self.0)
         .await?)
     }
@@ -372,7 +380,7 @@ pub async fn current_release_with<D: ReleaseDb>(db: &D, config: &Config) -> anyh
     let Some(stored) = parse(db.get_setting(RELEASE_APP).await?.as_deref()) else {
         return Ok(None);
     };
-    let Some(row) = db.manifest_row(&stored.code).await? else {
+    let Some(row) = db.manifest_row(&stored).await? else {
         return Ok(None);
     };
     let Some(owner_id) = row.owner_id.as_deref().filter(|id| !id.is_empty()) else {
@@ -552,7 +560,13 @@ pub async fn publish_release_with<D: ReleaseDb>(
         ReleaseNotes::Text(text) => Some(js_trim(text)).filter(|t| !t.is_empty()).map(str::to_string),
         ReleaseNotes::NotAString => anyhow::bail!("input.notes?.trim is not a function"),
     };
-    let stored = StoredRelease { version, code: code.to_string(), notes, published_at: JsDate::now().to_iso_string() };
+    let stored = StoredRelease {
+        version,
+        code: code.to_string(),
+        id: Some(row.id),
+        notes,
+        published_at: JsDate::now().to_iso_string(),
+    };
     db.set_setting(RELEASE_APP, Some(&serde_json::to_string(&stored)?)).await?;
 
     // currentRelease re-reads and re-validates; if it says no, the write was
@@ -698,7 +712,7 @@ pub(crate) mod test_support {
             self.counted();
             Ok(self.publish_rows.lock().unwrap().pop_front())
         }
-        async fn manifest_row(&self, _code: &str) -> anyhow::Result<Option<ManifestRow>> {
+        async fn manifest_row(&self, _stored: &StoredRelease) -> anyhow::Result<Option<ManifestRow>> {
             self.counted();
             Ok(self.manifest_rows.lock().unwrap().pop_front())
         }
@@ -878,8 +892,9 @@ mod tests {
         let stored = db.setting(RELEASE_APP).flatten().unwrap();
         let value: Value = serde_json::from_str(&stored).unwrap();
         let keys: Vec<&String> = value.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["version", "code", "notes", "publishedAt"]);
+        assert_eq!(keys, ["version", "code", "id", "notes", "publishedAt"]);
         assert_eq!(value["code"], "saluy6");
+        assert_eq!(value["id"], Uuid::nil().to_string());
         assert_eq!(value["notes"], "Faster.");
         assert_eq!(manifest.url, "https://host.example.com/tag/saluy6/raw.exe");
         assert_eq!(manifest.notes.as_deref(), Some("Faster."));

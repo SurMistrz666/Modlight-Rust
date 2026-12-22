@@ -61,7 +61,9 @@ fn answer(status: StatusCode, body: &Value) -> Response {
 
 /// The route without axum's extractors: what the tests drive.
 pub async fn handle(store: &PickupStore, ip: &str, headers: &HeaderMap, body: Body, now: i64) -> Response {
-    let gate = crate::password::check_rate_limit(&format!("authorize-pickup:{ip}"), POLLS_PER_WINDOW, POLL_WINDOW_MS);
+    let caller = crate::password::throttle_ip(ip);
+    let gate =
+        crate::password::check_rate_limit(&format!("authorize-pickup:{caller}"), POLLS_PER_WINDOW, POLL_WINDOW_MS);
     if !gate.allowed {
         let mut response = answer(StatusCode::TOO_MANY_REQUESTS, &json!({ "error": "rate_limited" }));
         let seconds = (gate.retry_after_ms.max(0) + 999) / 1000;

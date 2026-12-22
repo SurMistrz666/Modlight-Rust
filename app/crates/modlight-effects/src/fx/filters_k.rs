@@ -345,7 +345,7 @@ fn rgb_split(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let (gx, gy) = (p.i("offset_green_x"), p.i("offset_green_y"));
     let (bx, by) = (p.i("offset_blue_x"), p.i("offset_blue_y"));
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let cr = src.get((x - rx).clamp(0, w - 1), (y - ry).clamp(0, h - 1));
             let cg = src.get((x - gx).clamp(0, w - 1), (y - gy).clamp(0, h - 1));
@@ -357,7 +357,7 @@ fn rgb_split(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 ((cr.a as i32 + cg.a as i32 + cb.a as i32) / 3) as u8,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -370,7 +370,7 @@ fn radial_rainbow(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
     let rots = 1.max(p.i("rotations")) as f32;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let angle = (y as f32 - cy).atan2(x as f32 - cx);
             let shift = ((angle + PI) / (2.0 * PI)) * 360.0 * rots;
@@ -382,7 +382,7 @@ fn radial_rainbow(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             }
             px.push(C::from_hsl(nh, sat, lum, c.a));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -399,7 +399,7 @@ fn rainbow_border(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let mut px = vec![C::ZERO; (nw * nh) as usize];
     let (il, it) = (border as f32, border as f32);
     let (ir, ib) = ((border + src.w) as f32, (border + src.h) as f32);
-    for y in 0..nh {
+    crate::helpers::change_rows(&mut px, nw, |y, px| {
         let top = y < border;
         let bottom = y >= border + src.h;
         for x in 0..nw {
@@ -434,9 +434,9 @@ fn rainbow_border(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             } else {
                 1.0
             };
-            px[(y * nw + x) as usize] = C::from_hsv(hue, sat, brightness * scale, 255);
+            px[x as usize] = C::from_hsv(hue, sat, brightness * scale, 255);
         }
-    }
+    });
     let mut canvas = Canvas::from_bitmap(&Bitmap::from_pixels(nw, nh, px));
     let b = border as f32;
     canvas.draw_bitmap(src, b, b, &Paint::default());
@@ -466,7 +466,7 @@ fn rainy_window(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let cell = 8f32.max(30.0 - drops * 22.0);
     let two_pi = PI * 2.0;
     let mut px = Vec::with_capacity(sp.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let y_wave = y as f32 * 0.09;
         for x in 0..w {
             let (xf, yf) = (x as f32, y as f32);
@@ -523,7 +523,7 @@ fn rainy_window(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 mc.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -655,7 +655,7 @@ fn riso_print(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let (ar, ag, ab) = f(ia);
     let (br, bg, bb) = f(ib);
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let s = src.get(x, y);
             let lum = (0.2126 * s.r as f32 + 0.7152 * s.g as f32 + 0.0722 * s.b as f32) / 255.0;
@@ -685,7 +685,7 @@ fn riso_print(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -704,7 +704,7 @@ fn rope_border(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let seed = 8271;
     let radius = border as f32 * 0.42;
     let mut px = vec![C::ZERO; (nw * nh) as usize];
-    for y in 0..nh {
+    crate::helpers::change_rows(&mut px, nw, |y, px| {
         let top = y < border;
         let bottom = y >= border + src.h;
         for x in 0..nw {
@@ -738,7 +738,7 @@ fn rope_border(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                     best_shade = 1.0 - n * n;
                 }
             }
-            px[(y * nw + x) as usize] = if best < radius * 0.38 {
+            px[x as usize] = if best < radius * 0.38 {
                 let fnoise = if fiber > 0.0 {
                     (hash01((along * 1.5) as i32, (across * 3.0) as i32, bseed) * 2.0 - 1.0)
                         * fiber
@@ -758,7 +758,7 @@ fn rope_border(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 bg
             };
         }
-    }
+    });
     let mut canvas = Canvas::from_bitmap(&Bitmap::from_pixels(nw, nh, px));
     canvas.draw_bitmap(src, border as f32, border as f32, &Paint::default());
     Ok(canvas.into_bitmap())

@@ -485,7 +485,8 @@ async fn commit_replace(
     let tx_result: anyhow::Result<i64> = async {
         let mut tx = state.db.begin().await?;
         if let Some(owner) = media.owner_id.as_deref().filter(|o| !o.is_empty()) {
-            crate::vault::write::confirm_vault_for_write(&mut tx, owner, encryption.is_some()).await?;
+            let sealed_by = sealer.filter(|_| encryption.is_some());
+            crate::vault::write::confirm_vault_for_write(&mut tx, owner, sealed_by).await?;
         }
         let locked: Option<(String, i64, Option<String>)> = sqlx::query_as(
             r#"select "storage_key", "size", "owner_id" from "uploads" where "uploads"."id" = $1 limit 1 for update"#,
@@ -532,10 +533,17 @@ async fn commit_replace(
     // the conversion any less complete, and none of it may throw.
     purge_derived_lazy(&state.storage, &id).await;
     if let Ok(driver) = state.storage.get() {
-        if stored != media.storage_key
-            && let Err(err) = driver.delete(&media.storage_key).await
-        {
-            tracing::error!("[convert] old object left behind: {} {err}", media.storage_key);
+        if stored != media.storage_key {
+            // Uploads stored before keys were unique may share one.
+            match crate::vault::store::is_referenced(&state.db, &media.storage_key).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    if let Err(err) = driver.delete(&media.storage_key).await {
+                        tracing::error!("[convert] old object left behind: {} {err}", media.storage_key);
+                    }
+                }
+                Err(err) => tracing::error!("[convert] old object left behind: {} {err}", media.storage_key),
+            }
         }
         if let Some(thumb) = media.thumb_key.as_deref().filter(|t| !t.is_empty()) {
             let _ = driver.delete(thumb).await;
@@ -626,7 +634,8 @@ async fn commit_copy(
 
     let created: anyhow::Result<String> = async {
         let mut tx = state.db.begin().await?;
-        crate::vault::write::confirm_vault_for_write(&mut tx, &owner_id, encryption.is_some()).await?;
+        let sealed_by = sealer.filter(|_| encryption.is_some());
+        crate::vault::write::confirm_vault_for_write(&mut tx, &owner_id, sealed_by).await?;
         // A copy is a whole new file, so it is charged in full - the same
         // conditional UPDATE the upload path uses.
         charge_quota(&mut tx, &owner_id, produced.size as i64).await?;

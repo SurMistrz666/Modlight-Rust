@@ -752,9 +752,11 @@ fn draw_content(target: &mut Pixmap, a: &Annotation, transform: Transform) {
         } => {
             let bounds = a.bounds();
             let size = bounds.width().max(bounds.height()).ceil().max(1.0) as u32;
+            // The picture a drag keeps is near this size, not exactly it.
+            let near = crate::emoji::interactive_sticker_size(size);
             let image = bitmap
                 .clone()
-                .filter(|b| b.width() == size)
+                .filter(|b| b.width() == size || b.width() == near)
                 .or_else(|| crate::emoji::sticker(unicode, size));
             if let Some(image) = image {
                 draw_image_uniform(target, &image, bounds, a.rotation, transform);
@@ -905,9 +907,7 @@ fn draw_outlined_text(
     );
     let mut origin_y = pad.max((bounds.height() - laid.height) / 2.0);
     origin_y = origin_y.min(pad.max(bounds.height() - laid.height - pad));
-    let Some(path) = text::build_geometry(&laid, bounds.left + pad, bounds.top + origin_y) else {
-        return;
-    };
+    let (x, y) = (bounds.left + pad, bounds.top + origin_y);
     let clip =
         SkRect::from_ltrb(bounds.left, bounds.top, bounds.right, bounds.bottom).and_then(|r| {
             let mut mask = Mask::new(target.width(), target.height())?;
@@ -916,12 +916,47 @@ fn draw_outlined_text(
         });
     let embolden = laid.embolden_width();
     let text_color = parse(&data.text_color);
-    if a.stroke_width > 0.0 {
-        let mut pen = Pen::new(parse(&a.stroke_color), a.stroke_width + embolden);
-        pen.join = LineJoin::Round;
-        stroke_path(target, &path, &pen, t, clip.as_ref());
+    if let Some(path) = text::build_geometry(&laid, x, y) {
+        if a.stroke_width > 0.0 {
+            let mut pen = Pen::new(parse(&a.stroke_color), a.stroke_width + embolden);
+            pen.join = LineJoin::Round;
+            stroke_path(target, &path, &pen, t, clip.as_ref());
+        }
+        fill_text(target, &path, text_color, embolden, t, clip.as_ref());
     }
-    fill_text(target, &path, text_color, embolden, t, clip.as_ref());
+    draw_text_pictures(target, &laid, (x, y), text_color, t, clip.as_ref());
+}
+
+/// A text's emoji (see [`text::pictures`]): no outline, and nothing of the text's colour
+/// but how see-through it is.
+fn draw_text_pictures(
+    target: &mut Pixmap,
+    laid: &text::TextLayout,
+    origin: (f32, f32),
+    color: Color,
+    transform: Transform,
+    clip: Option<&Mask>,
+) {
+    if color.a == 0 {
+        return;
+    }
+    let scale = transform_scale(&transform);
+    for (picture, place) in text::pictures(laid, origin.0, origin.1, scale) {
+        let mut picture = picture;
+        if color.a < 255 {
+            for p in Arc::make_mut(&mut picture).pixels_mut() {
+                p.0[3] = (p.0[3] as u16 * color.a as u16 / 255) as u8;
+            }
+        }
+        draw_bitmap_fill(
+            target,
+            &picture,
+            place,
+            transform,
+            FilterQuality::Bilinear,
+            clip,
+        );
+    }
 }
 
 /// Fills glyph outlines, emboldened like Skia's fake bold when the face was simulated.
@@ -1107,16 +1142,11 @@ fn draw_speech_balloon(
     let x = body.left + PADDING;
     let mut y = body.top + PADDING.max((height - laid.height) / 2.0);
     y = y.min(body.top + height - laid.height - PADDING);
+    let color = parse(&text_data.text_color);
     if let Some(glyphs) = text::build_geometry(&laid, x, y) {
-        fill_text(
-            target,
-            &glyphs,
-            parse(&text_data.text_color),
-            laid.embolden_width(),
-            t,
-            None,
-        );
+        fill_text(target, &glyphs, color, laid.embolden_width(), t, None);
     }
+    draw_text_pictures(target, &laid, (x, y), color, t, None);
 }
 
 fn rounded_rect_polygon(r: Rect, radius: f32, arc_segments: usize) -> Vec<[f64; 2]> {

@@ -63,7 +63,7 @@ pub enum InstallState {
     Idle,
     /// Being unpacked and checked.
     Preparing,
-    /// The helper runs; the app is quitting to let it work.
+    /// The app is quitting; its last act is to start the helper.
     Restarting,
     /// Not installed, for this reason; the download page is offered instead.
     Refused(InstallProblem),
@@ -127,6 +127,8 @@ pub struct Updates {
     /// "Check now" was asked for while another check ran: that one's answer puts the
     /// question up.
     wants_offer: bool,
+    /// The helper of an update that waits for the app to quit ([`start_helper`]).
+    helper: Option<install::Prepared>,
 }
 
 impl Default for Updates {
@@ -146,11 +148,28 @@ impl Default for Updates {
             preflight: None,
             cleaned: false,
             wants_offer: false,
+            helper: None,
         }
     }
 }
 
 impl Updates {
+    /// The quit an update asked for did not happen (Cancel in an editor's question, a
+    /// recording that ended with an error to read): the update waits for its button
+    /// again. The new version stays unpacked until the next start clears it away.
+    pub fn keep_this_version(&mut self) {
+        if self.helper.take().is_none() {
+            return;
+        }
+        log::info!("Update: put off, Modlight goes on running");
+        if let Some(downloader) = &mut self.downloader {
+            downloader.install = InstallState::Idle;
+            downloader.status_text =
+                t(helpers::DownloaderForm_fileDownloader_DownloadCompleted_Download_completed_)
+                    .to_string();
+        }
+    }
+
     /// Whether this copy installs updates itself, as far as is known (unknown counts as
     /// yes: it is asked again before anything is installed).
     pub fn installs(&self) -> bool {
@@ -599,8 +618,8 @@ fn download_done(state: &mut AppState, result: update::DownloadResult) {
     }
 }
 
-/// `InstallAsync`: unpack and check the verified download in the background, then start
-/// the helper and quit. Only the real app installs anything.
+/// `InstallAsync`: unpack and check the verified download in the background, then quit
+/// and start the helper. Only the real app installs anything.
 fn begin_install(state: &mut AppState) {
     let real = state.mode == crate::app::Mode::Normal && !state.env.qa;
     let Some(downloader) = state.updates.downloader.as_mut() else {
@@ -628,35 +647,64 @@ fn begin_install(state: &mut AppState) {
     });
 }
 
-fn prepared_done(state: &mut AppState, prepared: Result<install::Prepared, InstallProblem>) {
+pub(crate) fn prepared_done(
+    state: &mut AppState,
+    prepared: Result<install::Prepared, InstallProblem>,
+) {
     let Some(downloader) = state.updates.downloader.as_mut() else {
         // The window was closed meanwhile: nothing starts; the next start clears it away.
         return;
     };
-    let started = prepared.and_then(|prepared| install::start(&prepared));
-    match started {
-        Ok(()) => {
+    match prepared {
+        Ok(prepared) => {
             downloader.install = InstallState::Restarting;
             downloader.status_text = t(port::UpdateRestarting).to_string();
+            state.updates.helper = Some(prepared);
             // Making way for the helper: a running copy cannot be replaced.
             state.quit_requested = true;
         }
+        Err(problem) => refused(state, problem),
+    }
+}
+
+/// Start the helper of an update that waits for the app to quit, as the last thing before
+/// it does. Whether the app may close now: not over an update that did not start. The
+/// helper gives up after two minutes ([`QUIT_TIMEOUT_SECONDS`]), and before the app closes
+/// it may ask about a picture or finish a long recording: started at the button, it was
+/// gone by then, and the app closed without a new version to open.
+///
+/// [`QUIT_TIMEOUT_SECONDS`]: modlight_core::update::helper::QUIT_TIMEOUT_SECONDS
+pub fn start_helper(state: &mut AppState) -> bool {
+    let Some(prepared) = state.updates.helper.take() else {
+        return true;
+    };
+    match install::start(&prepared) {
+        Ok(()) => true,
         Err(problem) => {
-            log::warn!("Update: not installed: {problem:?}");
-            if matches!(
-                problem,
-                InstallProblem::SignerDiffers | InstallProblem::NotAnUpdate(_)
-            ) && let Some(file) = downloader.file.take()
-            {
-                // Not to be offered again from the cache.
-                modlight_core::components::verify::try_delete(&file);
-            }
-            downloader.status_text = problem.text();
-            downloader.install = InstallState::Refused(problem.clone());
-            if !matches!(problem, InstallProblem::StartFailed(_)) {
-                state.updates.preflight = Some(Err(problem));
-            }
+            refused(state, problem);
+            false
         }
+    }
+}
+
+/// Not installed: the window says why and offers the download page.
+fn refused(state: &mut AppState, problem: InstallProblem) {
+    log::warn!("Update: not installed: {problem:?}");
+    let Some(downloader) = state.updates.downloader.as_mut() else {
+        return;
+    };
+    if matches!(
+        problem,
+        InstallProblem::SignerDiffers | InstallProblem::NotAnUpdate(_)
+    ) && let Some(file) = downloader.file.take()
+    {
+        // Not to be offered again from the cache.
+        modlight_core::components::verify::try_delete(&file);
+    }
+    downloader.status_text = problem.text();
+    downloader.install = InstallState::Refused(problem.clone());
+    if !matches!(problem, InstallProblem::StartFailed(_)) {
+        state.updates.preflight = Some(Err(problem));
     }
 }
 
@@ -941,13 +989,13 @@ fn button_here(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
     use crate::qa::{Look, state};
 
-    fn release(server: &str) -> ReleaseManifest {
+    pub(crate) fn release(server: &str) -> ReleaseManifest {
         let build = modlight_api::parse_build(
             r#"{"id":"m2","platform":"macos","arch":"arm64","version":"0.7.9","build":"9f8e7d6c","built":"2026-10-27T14:03:05Z","size":41200000,"sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824","filename":"Modlight-0.7.9-9f8e7d6c-macos-arm64.zip","note":"Faster uploads","url":"/downloads/m2/Modlight-0.7.9-9f8e7d6c-macos-arm64.zip"}"#,
         )

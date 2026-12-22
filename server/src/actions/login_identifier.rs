@@ -101,7 +101,7 @@ async fn sign_in_with_identifier(ctx: ActionCtx) -> ActionResult {
 
     // Better Auth's own limiter only covers /api/auth/*; a Server Action is a
     // different door into the same lock, so it needs its own bolt.
-    let ip = ctx.client_ip();
+    let ip = ctx.throttle_ip();
     if !check_rate_limit(&format!("{ip}|signin"), 10, 15 * 60 * 1000).allowed {
         return status("rate-limited");
     }

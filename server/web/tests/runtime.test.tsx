@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render } from "@testing-library/react";
 import { createMemoryRouter, matchRoutes, RouterProvider } from "react-router";
 import { decodeTagged, encodeTagged } from "../src/runtime/tagged-json";
-import { callAction, httpTransport, setActionTransport } from "../src/runtime/rpc";
+import { callAction, httpTransport, isBeingChanged, setActionTransport } from "../src/runtime/rpc";
+import { useRouter } from "next/navigation";
 import { fetchPagePayload, isFailure, pageDataUrl, type PageOk } from "../src/runtime/payload";
 import { resetMessages } from "../src/runtime/messages";
 import { isRedirectError, MASKED_SERVER_ERROR } from "../src/runtime/errors";
@@ -16,6 +17,7 @@ import { resetLoader, setLoaderRoutes, setPageSource, settle } from "../src/rout
 import { expandFixture, FIXTURES } from "../src/fixtures/source";
 import * as uploads from "../src/rpc/actions/uploads";
 import * as account from "../src/rpc/actions/account";
+import { settled } from "./settled";
 
 describe("tagged JSON", () => {
   it("round-trips the four tags and keeps undefined object keys", () => {
@@ -42,6 +44,15 @@ describe("tagged JSON", () => {
     expect(back.big).toBe(123n);
     expect(Number.isNaN(back.nan)).toBe(true);
     expect(back.list).toEqual([1, "a", null, undefined]);
+  });
+
+  /** A key named `__proto__` is a key: assigned, it became the object's prototype. */
+  it("keeps a key named __proto__", () => {
+    const text = '{"__proto__":{"admin":true},"a":1}';
+    const back = decodeTagged<Record<string, unknown>>(JSON.parse(text));
+    expect(back.admin).toBeUndefined();
+    expect(Object.keys(back)).toEqual(["__proto__", "a"]);
+    expect(JSON.stringify(encodeTagged(back))).toBe(text);
   });
 });
 
@@ -127,6 +138,67 @@ describe("the refresh after an action", () => {
     expect(seen.at(-1)).toBe(15);
     await callAction("uploads", "trashUpload", [0]);
     expect(seen.at(-1)).toBe(16);
+  });
+
+  it("is the one the caller's own router.refresh() asks for", async () => {
+    let loads = 0;
+    const router = {
+      revalidate: async () => {
+        loads += 1;
+        await new Promise((r) => setTimeout(r, 5));
+      },
+    };
+    installRouter(router as unknown as Parameters<typeof installRouter>[0], routes);
+    setActionTransport(async (_m, _n, args) =>
+      args[0] === "refused" ? { error: { message: "no", digest: "1" } } : { ok: null, revalidate: args[0] !== "quiet" },
+    );
+    const { refresh } = useRouter();
+    // What every component does: the action, a word about it, the refresh.
+    await Promise.allSettled(["a", "b", "c"].map((id) => callAction("uploads", "trashUpload", [id])));
+    refresh();
+    // The first one's, and one for the two that were done while it ran. It was three.
+    expect(loads).toBeLessThanOrEqual(2);
+
+    // Anybody else's is not skipped, nor one after an action that brought no page or failed.
+    await new Promise((r) => setTimeout(r, 5));
+    loads = 0;
+    refresh();
+    expect(loads).toBe(1);
+    await callAction("uploads", "trashUpload", ["quiet"]);
+    refresh();
+    expect(loads).toBe(2);
+    await callAction("uploads", "trashUpload", ["refused"]).catch(() => {});
+    refresh();
+    expect(loads).toBe(3);
+  });
+
+  it("does not hold an action up for ever", async () => {
+    vi.useFakeTimers();
+    try {
+      let asked = 0;
+      const router = {
+        revalidate: () => {
+          asked += 1;
+          return new Promise<void>(() => {});
+        },
+      };
+      installRouter(router as unknown as Parameters<typeof installRouter>[0], routes);
+      setActionTransport(async () => ({ ok: "done", revalidate: true }));
+      const first = callAction("uploads", "trashUpload", ["a"]);
+      await vi.advanceTimersByTimeAsync(5_000);
+      const second = callAction("uploads", "trashUpload", ["b"]);
+      expect(isBeingChanged("a")).toBe(true);
+      await vi.advanceTimersByTimeAsync(5_000);
+      // Its answer has been here all along.
+      await expect(first).resolves.toBe("done");
+      expect(isBeingChanged("a")).toBe(false);
+      expect(isBeingChanged("b")).toBe(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(second).resolves.toBe("done");
+      expect(asked).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -255,9 +327,7 @@ describe("navigation", () => {
     const router = createMemoryRouter(routes, { initialEntries: ["/dashboard?all=1"] });
     installRouter(router, routes);
     const view = render(<RouterProvider router={router} />);
-    for (let i = 0; i < 200 && (!router.state.initialized || router.state.navigation.state !== "idle"); i++) {
-      await act(() => new Promise((r) => setTimeout(r, 10)));
-    }
+    await settled(router);
     await act(() => new Promise((r) => setTimeout(r, 30)));
     // The "Folders" entry of the panel's sidebar.
     const link = view.container.querySelector('a[href="/dashboard/folders"]');
@@ -282,9 +352,7 @@ describe("501 from an unported loader", () => {
     const router = createMemoryRouter(routes, { initialEntries: ["/login"] });
     installRouter(router, routes);
     const view = render(<RouterProvider router={router} />);
-    for (let i = 0; i < 200 && (!router.state.initialized || router.state.navigation.state !== "idle"); i++) {
-      await act(() => new Promise((r) => setTimeout(r, 10)));
-    }
+    await settled(router);
     await act(() => new Promise((r) => setTimeout(r, 30)));
     const box = view.container.querySelector("[data-ml-not-implemented]");
     expect(box?.textContent).toContain("app/(auth)/layout.tsx");

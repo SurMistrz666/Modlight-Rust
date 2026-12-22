@@ -31,10 +31,14 @@ pub struct ScreenRecordingOptions {
     pub capture_area: IRect,
     /// The size of the frames ScreenCaptureKit delivers for that area, in pixels.
     pub frame_size: (u32, u32),
+    /// How those frames hold their pixels.
+    pub frame_format: FrameFormat,
     /// Seconds; zero records until stopped.
     pub duration: f64,
     pub draw_cursor: bool,
     pub ffmpeg: FFmpegOptions,
+    /// This ffmpeg takes what older ones refuse ([`super::ffmpeg::is_recent`]).
+    pub recent_ffmpeg: bool,
 }
 
 impl Default for ScreenRecordingOptions {
@@ -47,11 +51,98 @@ impl Default for ScreenRecordingOptions {
             fps: 30,
             capture_area: IRect::default(),
             frame_size: (0, 0),
+            frame_format: FrameFormat::Bgra,
             duration: 0.0,
             draw_cursor: true,
             ffmpeg: FFmpegOptions::default(),
+            recent_ffmpeg: false,
         }
     }
+}
+
+/// How a frame for the pipe holds its pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FrameFormat {
+    /// Blue, green, red and a byte to spare: what a screen is made of.
+    #[default]
+    Bgra,
+    /// What most videos are made of: the brightness of every pixel, then the colour of
+    /// every two by two of them (BT.709, video range). The graphics card turns the screen
+    /// into it for next to nothing, and it is three eighths of the bytes: ffmpeg took
+    /// 3024 x 1964 pixels 80 times a second as BGRA and 205 times as this.
+    Nv12,
+}
+
+impl FrameFormat {
+    /// ffmpeg's name of it.
+    fn name(self) -> &'static str {
+        match self {
+            FrameFormat::Bgra => "bgra",
+            FrameFormat::Nv12 => "nv12",
+        }
+    }
+
+    /// The size of a frame, in bytes. (Both sides of an [`FrameFormat::Nv12`] are even.)
+    pub fn bytes(self, (width, height): (u32, u32)) -> usize {
+        let pixels = width as usize * height as usize;
+        match self {
+            FrameFormat::Bgra => pixels * 4,
+            FrameFormat::Nv12 => pixels * 3 / 2,
+        }
+    }
+}
+
+/// The screen's RGB as the YUV of an HD video, and a word in the file that says so. Left
+/// to itself ffmpeg counts by the rule for SD (BT.601) and does not say it, and a player
+/// takes a video of 720 lines and more for HD: red (255, 0, 0) played as (255, 24, 0) and
+/// green (0, 255, 0) as (0, 216, 0), upstream's recordings too.
+const TRUE_COLOURS: &str = "scale=out_color_matrix=bt709:out_range=tv,\
+     setparams=color_primaries=bt709:color_trc=iec61966-2-1";
+
+/// An MP4 that plays although nobody finished it. Its index, without which nothing opens
+/// it, stays in ffmpeg's memory until the recording ends: after a power cut, or with ffmpeg
+/// killed, hours of recording were a file that could not be played. This writes the index
+/// of every second along with it, at once to the disk, and turns the file into a plain MP4
+/// at the end, the same packet for packet. (Not upstream.)
+const RECOVERABLE: [&str; 6] = [
+    "-movflags",
+    "+hybrid_fragmented+delay_moov",
+    "-frag_duration",
+    "1000000",
+    "-flush_packets",
+    "1",
+];
+
+/// The seconds between two frames after which the later ones are counted, not timed: the
+/// computer slept, or its clock was set. ffmpeg filled the hours of a closed lid with one
+/// still picture, frame by frame. (Not upstream.)
+const LONGEST_GAP: &str = "60";
+
+/// The longest side of a picture a Mac's hardware H.264 encoder takes. (Its HEVC takes a
+/// 6K display.)
+const HARDWARE_H264_SIDE: u32 = 4096;
+
+/// Whether arguments name an input by its number (`-map 1:a`, `[0:v]`): whoever wrote them
+/// counted the screen as the first.
+fn number_inputs(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        arg.starts_with("-map")
+            || arg
+                .split('[')
+                .skip(1)
+                .any(|label| label.starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+/// Whether arguments have a filter graph. What it does not say where it takes it from, it
+/// takes from the inputs in their order: `-i logo.png -filter_complex overlay` lays the logo
+/// over the screen only while the screen is the first.
+fn has_filter_graph(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        // (`-/filter_complex` reads it from a file.)
+        let option = arg.strip_prefix("-/").or(arg.strip_prefix('-'));
+        option.is_some_and(|name| name == "lavfi" || name.starts_with("filter_complex"))
+    })
 }
 
 /// Where ffmpeg's frames come from while recording.
@@ -134,6 +225,9 @@ fn push(args: &mut Vec<String>, items: &[&str]) {
     args.extend(items.iter().map(|s| s.to_string()));
 }
 
+/// The memory the frames may take that ffmpeg has read and not encoded yet.
+const FRAMES_WAITING: u64 = 512 * 1024 * 1024;
+
 impl ScreenRecordingOptions {
     /// Which input this recording reads.
     pub fn input(&self) -> RecordingInput {
@@ -148,15 +242,161 @@ impl ScreenRecordingOptions {
         }
     }
 
-    /// The input arguments for the screen pipe.
-    fn pipe_input(&self, args: &mut Vec<String>, framerate: &str) {
+    /// Whether a microphone is recorded beside the screen. ffmpeg then has two inputs, of
+    /// which only the screen's ends: `q` cannot be typed where frames come in, and the end
+    /// of the frames stopped nothing. Stop never came back, and with the app closed ffmpeg
+    /// went on recording the microphone. The recording ends with its shortest stream now
+    /// (`-shortest`).
+    pub fn has_microphone_beside_the_screen(&self) -> bool {
+        self.input() == RecordingInput::Pipe && self.ffmpeg.is_audio_source_selected()
+    }
+
+    /// The codec the screen is encoded with: the chosen one, but for a picture larger than
+    /// a Mac's hardware H.264 takes. A whole 5K or 6K display was not recorded at all
+    /// ("Cannot create compression session"). x264 writes the same kind of file. (Not
+    /// upstream, which records on Windows only.)
+    fn codec(&self) -> FFmpegVideoCodec {
+        let (width, height) = self.frame_size;
+        let hardware_h264 = matches!(
+            self.ffmpeg.VideoCodec,
+            FFmpegVideoCodec::h264_nvenc | FFmpegVideoCodec::h264_amf | FFmpegVideoCodec::h264_qsv
+        );
+        if cfg!(not(windows))
+            && hardware_h264
+            && self.input() == RecordingInput::Pipe
+            && width.max(height) > HARDWARE_H264_SIDE
+        {
+            FFmpegVideoCodec::libx264
+        } else {
+            self.ffmpeg.VideoCodec
+        }
+    }
+
+    /// The extension of the file ffmpeg writes: a first pass is an MP4 whatever comes of it.
+    fn written_extension(&self) -> &'static str {
+        if self.is_lossless {
+            "mp4"
+        } else {
+            self.ffmpeg.extension()
+        }
+    }
+
+    /// Whether the recording is written as a [`RECOVERABLE`] file, unless its own arguments
+    /// say how it is to be written.
+    fn is_recoverable(&self) -> bool {
+        let own = split_command_line(&self.ffmpeg.UserArgs);
+        self.recent_ffmpeg
+            && self.is_recording
+            && matches!(self.written_extension(), "mp4" | "m4a")
+            && !own
+                .iter()
+                .any(|arg| matches!(arg.as_str(), "-f" | "-movflags" | "-frag_duration"))
+    }
+
+    /// Whether ffmpeg may be told by arguments of one's own to end before it is asked to.
+    pub fn ends_by_itself(&self) -> bool {
+        let own = split_command_line(&self.ffmpeg.UserArgs);
+        self.ffmpeg.UseCustomCommands
+            || own.iter().any(|arg| {
+                matches!(
+                    arg.as_str(),
+                    "-t" | "-to" | "-fs" | "-shortest" | "-vframes"
+                ) || arg.starts_with("-frames")
+            })
+    }
+
+    /// Whether ffmpeg has nothing left to do after the last frame but to encode what waits
+    /// and close the file. Not when the index still has to move to the front of a long one,
+    /// nor with commands or filters of one's own, which may only begin there.
+    pub fn ends_with_the_last_frame(&self) -> bool {
+        let own = split_command_line(&self.ffmpeg.UserArgs);
+        !self.ffmpeg.UseCustomCommands
+            && (self.is_recoverable() || !matches!(self.written_extension(), "mp4" | "m4a"))
+            && !own.iter().any(|arg| {
+                matches!(arg.as_str(), "-vf" | "-af" | "-lavfi") || arg.starts_with("-filter")
+            })
+    }
+
+    /// The input arguments for the screen pipe. A frame counts from the moment it arrives,
+    /// as gdigrab's do upstream: counted by their number, the frames a busy computer had
+    /// not the time for were missing from the video's length, which played too fast and
+    /// ran ahead of its sound. And as many frames wait for the encoder as fit in
+    /// [`FRAMES_WAITING`]: upstream's 1024 are 8 GB of a 1080p screen.
+    fn pipe_input(&self, framerate: &str) -> Vec<String> {
+        let mut input = Vec::new();
+        let args = &mut input;
         let (w, h) = self.frame_size;
-        push(args, &["-f", "rawvideo", "-pix_fmt", "bgra"]);
+        let frame = (self.frame_format.bytes(self.frame_size) as u64).max(1);
+        let waiting = (FRAMES_WAITING / frame).clamp(8, 1024);
+        push(
+            args,
+            &["-f", "rawvideo", "-pix_fmt", self.frame_format.name()],
+        );
+        if self.frame_format == FrameFormat::Nv12 {
+            // Raw frames do not say what their numbers mean; the video is to say it.
+            push(
+                args,
+                &[
+                    "-color_range",
+                    "tv",
+                    "-colorspace",
+                    "bt709",
+                    "-color_primaries",
+                    "bt709",
+                    "-color_trc",
+                    "iec61966-2-1",
+                ],
+            );
+        }
         args.push("-video_size".into());
         args.push(format!("{w}x{h}"));
         args.push("-framerate".into());
         args.push(framerate.into());
-        push(args, &["-thread_queue_size", "1024", "-i", "pipe:0"]);
+        push(args, &["-use_wallclock_as_timestamps", "1"]);
+        push(args, &["-dts_error_threshold", LONGEST_GAP]);
+        args.push("-thread_queue_size".into());
+        args.push(waiting.to_string());
+        push(args, &["-i", "pipe:0"]);
+        input
+    }
+
+    /// The place of the screen among a custom command's arguments: behind its other inputs
+    /// (see `build_args`), and first of all where they are numbered or their order counts.
+    fn place_of_the_screen(args: &[String]) -> usize {
+        if number_inputs(args) || has_filter_graph(args) {
+            return 0;
+        }
+        args.iter()
+            .rposition(|arg| arg == "-i")
+            .map_or(0, |i| (i + 2).min(args.len()))
+    }
+
+    /// Whether the video is made of the screen's colours in RGB ([`TRUE_COLOURS`]): not one
+    /// of an RGB format, nor one whose own arguments say what to do with the picture.
+    fn takes_rgb_screen(&self) -> bool {
+        let rgb = matches!(
+            self.ffmpeg.VideoCodec,
+            FFmpegVideoCodec::gif | FFmpegVideoCodec::libwebp | FFmpegVideoCodec::apng
+        );
+        let own = split_command_line(&self.ffmpeg.UserArgs);
+        let own = own.iter().any(|arg| {
+            matches!(arg.as_str(), "-vf" | "-lavfi" | "-pix_fmt") || arg.starts_with("-filter")
+        });
+        (self.is_lossless || !rgb) && !own && capture_device::is_screen(&self.ffmpeg.VideoSource)
+    }
+
+    /// Whether the video keeps no more colour than an [`FrameFormat::Nv12`] frame has: then
+    /// the screen may come as that. Not a first pass (a GIF has the colour of every
+    /// pixel), nor a recording whose own arguments ask for a pixel format or, with custom
+    /// commands, may do anything.
+    pub fn ends_in_yuv420(&self) -> bool {
+        let rgb = matches!(
+            self.ffmpeg.VideoCodec,
+            FFmpegVideoCodec::gif | FFmpegVideoCodec::libwebp | FFmpegVideoCodec::apng
+        );
+        !rgb && !self.is_lossless
+            && !self.ffmpeg.UseCustomCommands
+            && !self.ffmpeg.UserArgs.contains("pix_fmt")
     }
 
     /// `AppendInputDevice(args, "dshow", audio)`: the queue, a 256 MB real-time buffer
@@ -234,22 +474,28 @@ impl ScreenRecordingOptions {
             let text =
                 replace_ignore_case(&text, "$cursor$", if self.draw_cursor { "1" } else { "0" });
             let text = replace_ignore_case(&text, "$duration$", &duration_text(self.duration));
+            let mut args = split_command_line(&text);
+            if self.input() == RecordingInput::Pipe {
+                // Commands from before `-shortest` was in the template, or from ShareX,
+                // would never end beside a microphone. (A file ends by itself, and a tune
+                // shorter than the recording is not to end that.)
+                if args
+                    .iter()
+                    .any(|arg| matches!(arg.as_str(), "avfoundation" | "dshow"))
+                    && !args.iter().any(|arg| arg == "-shortest")
+                    && let Some(at) = args
+                        .iter()
+                        .position(|arg| arg.to_ascii_lowercase().contains("$output$"))
+                {
+                    args.insert(at, "-shortest".into());
+                }
+                let at = Self::place_of_the_screen(&args);
+                args.splice(at..at, self.pipe_input(&self.fps.to_string()));
+            }
             // The output is one argument whatever it contains, so it is put in place
             // after the split rather than spliced into the text.
-            let mut args = Vec::new();
-            if self.input() == RecordingInput::Pipe {
-                self.pipe_input(&mut args, &self.fps.to_string());
-            }
-            for arg in split_command_line(&text) {
-                if arg.eq_ignore_ascii_case("$output$") {
-                    args.push(output.to_string_lossy().into_owned());
-                } else {
-                    args.push(replace_ignore_case(
-                        &arg,
-                        "$output$",
-                        &output.to_string_lossy(),
-                    ));
-                }
+            for arg in &mut args {
+                *arg = replace_ignore_case(arg, "$output$", &output.to_string_lossy());
             }
             return Some(args);
         }
@@ -264,7 +510,7 @@ impl ScreenRecordingOptions {
     /// `GetFFmpegArgs()` as the text the options window shows, and `GetFFmpegArgs(true)`,
     /// the template "Use custom commands" starts from: `$fps$`, `$duration$` and
     /// `$output$` in place of the values. The screen's pipe input is not part of a
-    /// template (a custom command always gets it first), so the template starts after it.
+    /// template: a custom command gets it by itself (`place_of_the_screen`).
     pub fn ffmpeg_args_text(&self, custom: bool) -> Option<String> {
         self.build_args(custom).map(|args| join_command_line(&args))
     }
@@ -287,13 +533,20 @@ impl ScreenRecordingOptions {
         if self.is_recording {
             if ffmpeg.is_video_source_selected() {
                 if capture_device::is_screen(&ffmpeg.VideoSource) {
-                    if !custom {
-                        self.pipe_input(&mut args, &framerate);
-                    }
                     if ffmpeg.is_audio_source_selected() {
                         Self::device_input(&mut args, true);
                         args.push("-i".into());
                         args.push(Self::audio_device(&ffmpeg.AudioSource));
+                    }
+                    if !custom {
+                        // Not upstream: the microphone comes first. ffmpeg opens its inputs
+                        // one after the other and counts each from its own beginning, and
+                        // a microphone takes its time: the picture began when it had not
+                        // been opened yet, and the sound ran ahead by as much (0.7 s for one
+                        // that takes 0.8 s). The screen waits at the pipe, and begins with it.
+                        let own = split_command_line(&ffmpeg.UserArgs);
+                        let at = if number_inputs(&own) { 0 } else { args.len() };
+                        args.splice(at..at, self.pipe_input(&framerate));
                     }
                 } else {
                     // A camera: one device input carrying video and audio.
@@ -326,7 +579,11 @@ impl ScreenRecordingOptions {
         }
 
         if ffmpeg.is_video_source_selected() {
-            let codec = ffmpeg.VideoCodec;
+            let rgb = custom || self.frame_format == FrameFormat::Bgra;
+            if self.is_recording && rgb && self.takes_rgb_screen() {
+                push(&mut args, &["-vf", TRUE_COLOURS]);
+            }
+            let codec = self.codec();
             if self.is_lossless || codec != FFmpegVideoCodec::apng {
                 let encoder = if self.is_lossless {
                     FFmpegVideoCodec::libx264.encoder()
@@ -364,10 +621,10 @@ impl ScreenRecordingOptions {
                             args.push("-crf".into());
                             args.push(ffmpeg.x264_CRF.to_string());
                         }
-                        push(
-                            &mut args,
-                            &["-pix_fmt", "yuv420p", "-movflags", "+faststart"],
-                        );
+                        push(&mut args, &["-pix_fmt", "yuv420p"]);
+                        if !self.is_recoverable() {
+                            push(&mut args, &["-movflags", "+faststart"]);
+                        }
                     }
                     FFmpegVideoCodec::libvpx | FFmpegVideoCodec::libvpx_vp9 => {
                         if self.is_recording {
@@ -390,7 +647,9 @@ impl ScreenRecordingOptions {
                         }
                         args.push("-b:v".into());
                         args.push(format!("{}k", ffmpeg.NVENC_Bitrate));
-                        push(&mut args, &["-movflags", "+faststart"]);
+                        if !self.is_recoverable() {
+                            push(&mut args, &["-movflags", "+faststart"]);
+                        }
                     }
                     FFmpegVideoCodec::h264_amf | FFmpegVideoCodec::hevc_amf => {
                         if cfg!(windows) {
@@ -452,6 +711,18 @@ impl ScreenRecordingOptions {
             }
         }
 
+        if self.has_microphone_beside_the_screen() {
+            args.push("-shortest".into());
+            if self.recent_ffmpeg {
+                // With a microphone gone silent ffmpeg keeps the frames of this many
+                // seconds, not of ten: those are 3.7 GB of a 4K screen.
+                push(&mut args, &["-shortest_buf_duration", "1"]);
+            }
+        }
+        if self.is_recoverable() {
+            push(&mut args, &RECOVERABLE);
+        }
+
         if self.duration > 0.0 {
             args.push("-t".into());
             args.push(if custom {
@@ -462,15 +733,10 @@ impl ScreenRecordingOptions {
         }
 
         args.push("-y".into());
-        let extension = if self.is_lossless {
-            "mp4"
-        } else {
-            ffmpeg.extension()
-        };
         args.push(if custom {
             "$output$".into()
         } else {
-            change_extension(&self.output_path, extension)
+            change_extension(&self.output_path, self.written_extension())
                 .to_string_lossy()
                 .into_owned()
         });
@@ -550,6 +816,9 @@ pub fn concat_args(inputs: &[PathBuf], list_file: &Path, output: &Path) -> (Stri
         list_file.to_string_lossy().into_owned(),
         "-c".into(),
         "copy".into(),
+        // Not upstream: asked whether to write over a file, and with nobody to answer,
+        // ffmpeg does nothing and calls it a success.
+        "-y".into(),
         output.to_string_lossy().into_owned(),
     ];
     (contents, args)
@@ -718,10 +987,16 @@ mod tests {
                 "1280x720",
                 "-framerate",
                 "30",
+                "-use_wallclock_as_timestamps",
+                "1",
+                "-dts_error_threshold",
+                "60",
                 "-thread_queue_size",
-                "1024",
+                "145",
                 "-i",
                 "pipe:0",
+                "-vf",
+                TRUE_COLOURS,
                 "-c:v",
                 "libx264",
                 "-r",
@@ -743,6 +1018,79 @@ mod tests {
         assert_eq!(recording().input(), RecordingInput::Pipe);
     }
 
+    /// A Mac's hardware H.264 refuses a side of more than 4096 pixels, and the recording of
+    /// a whole 5K display failed as it began.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_display_too_large_for_hardware_h264_is_still_recorded() {
+        let encoder = |codec, frame_size| {
+            let mut options = recording();
+            options.ffmpeg.VideoCodec = codec;
+            options.frame_size = frame_size;
+            let args = options.ffmpeg_commands().unwrap();
+            let at = args.iter().position(|arg| arg == "-c:v").unwrap();
+            args[at + 1..].join(" ")
+        };
+        use FFmpegVideoCodec::{h264_nvenc, h264_qsv, hevc_nvenc};
+        let fits = encoder(h264_nvenc, (4096, 2304));
+        assert!(fits.starts_with("h264_videotoolbox "), "{fits}");
+        for (codec, size) in [(h264_nvenc, (5120, 2880)), (h264_qsv, (2880, 5120))] {
+            let large = encoder(codec, size);
+            assert!(large.starts_with("libx264 "), "{large}");
+            assert!(large.contains("-crf 28 -pix_fmt yuv420p"), "{large}");
+            assert!(large.ends_with("clip.mp4"), "{large}");
+        }
+        let hevc = encoder(hevc_nvenc, (6016, 3384));
+        assert!(hevc.starts_with("hevc_videotoolbox "), "{hevc}");
+    }
+
+    /// Frames that are YUV already say which one, and nothing converts them again.
+    #[test]
+    fn yuv_frames_say_what_their_numbers_mean() {
+        let mut options = recording();
+        assert!(options.ends_in_yuv420());
+        options.frame_format = FrameFormat::Nv12;
+        let text = options.ffmpeg_commands().unwrap().join(" ");
+        assert!(text.starts_with(
+            "-f rawvideo -pix_fmt nv12 -color_range tv -colorspace bt709 \
+             -color_primaries bt709 -color_trc iec61966-2-1 -video_size 1280x720"
+        ));
+        assert!(!text.contains("-vf"), "{text}");
+        assert_eq!(FrameFormat::Nv12.bytes((1280, 720)), 1_382_400);
+        assert_eq!(FrameFormat::Bgra.bytes((1280, 720)), 3_686_400);
+        // More frames of the smaller kind wait for the encoder in the same room.
+        assert!(text.contains("-thread_queue_size 388 "), "{text}");
+    }
+
+    /// A GIF keeps the colour of every pixel, and arguments of one's own come first.
+    #[test]
+    fn the_screen_stays_rgb_for_whoever_needs_it() {
+        let mut gif = recording();
+        gif.ffmpeg.VideoCodec = FFmpegVideoCodec::gif;
+        assert!(!gif.ends_in_yuv420());
+        let mut first_pass = recording();
+        first_pass.is_lossless = true;
+        assert!(!first_pass.ends_in_yuv420());
+        let text = first_pass.ffmpeg_args().unwrap().join(" ");
+        assert!(text.contains(TRUE_COLOURS), "{text}");
+
+        let mut custom = recording();
+        custom.ffmpeg.UseCustomCommands = true;
+        assert!(!custom.ends_in_yuv420());
+        for (arguments, yuv) in [("-pix_fmt yuv444p", false), ("-vf scale=640:-2", true)] {
+            let mut own = recording();
+            own.ffmpeg.UserArgs = arguments.into();
+            assert_eq!(own.ends_in_yuv420(), yuv, "{arguments}");
+            let text = own.ffmpeg_args().unwrap().join(" ");
+            assert!(!text.contains(TRUE_COLOURS), "{text}");
+        }
+        // A camera says itself what it sends.
+        let mut camera = recording();
+        camera.ffmpeg.VideoSource = "FaceTime HD Camera".into();
+        let text = camera.ffmpeg_args().unwrap().join(" ");
+        assert!(!text.contains(TRUE_COLOURS), "{text}");
+    }
+
     #[test]
     fn the_custom_template_has_placeholders_and_no_pipe() {
         let mut options = recording();
@@ -750,7 +1098,9 @@ mod tests {
         let template = options.ffmpeg_args_text(true).unwrap();
         assert_eq!(
             template,
-            "-c:v libx264 -r $fps$ -preset ultrafast -tune zerolatency -crf 28 -pix_fmt yuv420p -movflags +faststart -t $duration$ -y $output$"
+            format!(
+                "-vf {TRUE_COLOURS} -c:v libx264 -r $fps$ -preset ultrafast -tune zerolatency -crf 28 -pix_fmt yuv420p -movflags +faststart -t $duration$ -y $output$"
+            )
         );
         // Used as custom commands, the template records the same as the defaults.
         options.ffmpeg.UseCustomCommands = true;
@@ -789,17 +1139,127 @@ mod tests {
         options.duration = 3.0;
         let args = options.ffmpeg_args().unwrap();
         let text = args.join(" ");
-        assert!(text.contains(
-            "-i pipe:0 -f avfoundation -thread_queue_size 1024 -i :MacBook Pro Microphone"
+        // The microphone is opened before the picture begins.
+        assert!(text.starts_with(
+            "-f avfoundation -thread_queue_size 1024 -i :MacBook Pro Microphone -f rawvideo"
         ));
         assert!(text.contains("-c:v libx265"));
         assert!(text.contains("-b:v 5000k"));
         assert!(!text.contains("-crf"));
         assert!(text.contains("-tag:v hvc1"));
         assert!(text.contains("-c:a aac -ac 2 -b:a 128k"));
-        assert!(text.ends_with("-t 3.0 -y /Users/q/Screenshots/2026-10/clip.mp4"));
+        assert!(text.ends_with("-shortest -t 3.0 -y /Users/q/Screenshots/2026-10/clip.mp4"));
         // The device name is ONE argument, spaces and all.
         assert!(args.iter().any(|a| a == ":MacBook Pro Microphone"));
+    }
+
+    /// A microphone beside the screen never ends by itself: the recording ends with the
+    /// picture. Whoever counts the inputs finds the screen where it was, and custom
+    /// commands from before end as well.
+    #[test]
+    fn a_recording_with_a_microphone_ends_with_the_picture() {
+        let mut options = recording();
+        assert!(!options.has_microphone_beside_the_screen());
+        assert!(!options.ffmpeg_args().unwrap().contains(&"-shortest".into()));
+        options.ffmpeg.AudioSource = "Microphone".into();
+        assert!(options.has_microphone_beside_the_screen());
+        let place = |args: &[String], what: &str| args.iter().position(|a| a == what);
+        let microphone = if cfg!(windows) {
+            "audio=Microphone"
+        } else {
+            ":Microphone"
+        };
+        let args = options.ffmpeg_commands().unwrap();
+        assert!(place(&args, microphone) < place(&args, "pipe:0"));
+        assert!(args.contains(&"-shortest".into()));
+        assert!(!args.contains(&"-shortest_buf_duration".into()));
+        options.recent_ffmpeg = true;
+        let args = options.ffmpeg_commands().unwrap();
+        assert!(args.contains(&"-shortest_buf_duration".into()));
+        options.recent_ffmpeg = false;
+
+        for own in ["-map 0:v -map 1:a", "-filter_complex [0:v]hflip"] {
+            options.ffmpeg.UserArgs = own.into();
+            let args = options.ffmpeg_commands().unwrap();
+            assert!(
+                place(&args, "pipe:0") < place(&args, microphone),
+                "{args:?}"
+            );
+        }
+        options.ffmpeg.UserArgs.clear();
+
+        // The template records the same as the defaults here too.
+        let template = options.ffmpeg_args_text(true).unwrap();
+        let defaults = options.ffmpeg_args().unwrap();
+        options.ffmpeg.UseCustomCommands = true;
+        options.ffmpeg.CustomCommands = template;
+        assert_eq!(options.ffmpeg_commands().unwrap(), defaults);
+        options.ffmpeg.CustomCommands =
+            "-f dshow -i audio=x -map 0 -map 1 -c:v libx264 -y $output$".into();
+        let args = options.ffmpeg_commands().unwrap();
+        assert_eq!(place(&args, "pipe:0"), Some(15), "{args:?}");
+        assert_eq!(args[args.len() - 2], "-shortest");
+        // A tune ends by itself, and is not to end the recording.
+        options.ffmpeg.CustomCommands = "-i tune.mp3 -c:v libx264 -y $output$".into();
+        let args = options.ffmpeg_commands().unwrap();
+        assert!(!args.contains(&"-shortest".into()));
+        assert!(place(&args, "tune.mp3") < place(&args, "pipe:0"));
+        // A second picture is laid over the screen, not the screen over it: the video had
+        // the size of the logo, and the recording lay on top.
+        for graph in [
+            "-filter_complex overlay=10:10",
+            "-lavfi overlay",
+            "-/filter_complex marks.txt",
+        ] {
+            options.ffmpeg.CustomCommands = format!("-i logo.png {graph} -c:v libx264 -y $output$");
+            let args = options.ffmpeg_commands().unwrap();
+            assert!(
+                place(&args, "pipe:0") < place(&args, "logo.png"),
+                "{args:?}"
+            );
+        }
+        // A GIF has no sound, and a camera with its microphone is stopped by `q`.
+        options.ffmpeg.UseCustomCommands = false;
+        options.ffmpeg.VideoSource = "Camera".into();
+        assert!(!options.has_microphone_beside_the_screen());
+        assert!(!options.ffmpeg_args().unwrap().contains(&"-shortest".into()));
+    }
+
+    /// With an ffmpeg that can, an MP4 is written so that it plays though nobody finished
+    /// it, a first pass and a microphone alone as well. Not where one's own arguments say
+    /// how it is written, nor as text for the window.
+    #[test]
+    fn an_mp4_is_written_to_be_recovered() {
+        let recoverable = |options: &ScreenRecordingOptions| {
+            let text = options.ffmpeg_commands().unwrap().join(" ");
+            let both = text.contains("+hybrid_fragmented") && text.contains("+faststart");
+            assert!(!both, "ffmpeg refuses the two together: {text}");
+            text.contains("+hybrid_fragmented")
+        };
+        let mut options = recording();
+        assert!(!recoverable(&options));
+        assert!(!options.ends_with_the_last_frame(), "the index has to move");
+        options.recent_ffmpeg = true;
+        assert!(recoverable(&options));
+        assert!(options.ends_with_the_last_frame());
+        for (own, still) in [("-g 60", true), ("-movflags +frag_keyframe", false)] {
+            options.ffmpeg.UserArgs = own.into();
+            assert_eq!(recoverable(&options), still, "{own}");
+        }
+        options.ffmpeg.UserArgs = "-vf hflip".into();
+        assert!(recoverable(&options) && !options.ends_with_the_last_frame());
+        options.ffmpeg.UserArgs.clear();
+        options.ffmpeg.VideoCodec = FFmpegVideoCodec::libvpx_vp9;
+        assert!(!recoverable(&options), "a WebM is one as it is");
+        options.is_lossless = true;
+        assert!(recoverable(&options));
+        options.is_lossless = false;
+        options.ffmpeg.VideoSource = String::new();
+        options.ffmpeg.AudioSource = "Microphone".into();
+        assert!(recoverable(&options), "an M4A");
+        options.is_recording = false;
+        options.ffmpeg = FFmpegOptions::default();
+        assert!(!recoverable(&options), "an encode of a file");
     }
 
     #[test]
@@ -900,7 +1360,7 @@ mod tests {
             "-c:v libx264 -r $FPS$ -t $duration$ -vf crop=$area_width$:$area_height$ -y $output$; rm -rf /".into();
         options.duration = 2.5;
         let args = options.ffmpeg_commands().unwrap();
-        assert_eq!(&args[..12][10..], ["-i", "pipe:0"]);
+        assert_eq!(&args[..16][14..], ["-i", "pipe:0"]);
         let text = args.join(" ");
         assert!(
             text.contains(
@@ -946,6 +1406,7 @@ mod tests {
             args[..6],
             ["-f", "concat", "-safe", "0", "-i", "/a/x-temp.mp4.txt"]
         );
+        assert_eq!(args[6..], ["-c", "copy", "-y", "/a/x-temp.mp4"]);
         let output = "[AVFoundation indev @ 0x1] AVFoundation video devices:\n\
             [AVFoundation indev @ 0x1] [0] FaceTime HD Camera\n\
             [AVFoundation indev @ 0x1] [1] Capture screen 0\n\
@@ -969,7 +1430,7 @@ mod tests {
         let args = options.ffmpeg_args().unwrap();
         let text = args.join(" ");
         assert!(text.contains(
-            "-i pipe:0 -f dshow -thread_queue_size 1024 -rtbufsize 256M -audio_buffer_size 80 -i audio=Microphone (Realtek(R) Audio)"
+            "-f dshow -thread_queue_size 1024 -rtbufsize 256M -audio_buffer_size 80 -i audio=Microphone (Realtek(R) Audio) -f rawvideo"
         ));
         assert!(text.contains("-c:v libx265"));
         assert!(text.contains("-b:v 5000k"));

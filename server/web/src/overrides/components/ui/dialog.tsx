@@ -1,6 +1,11 @@
 "use client"
 
+// Port of upstream components/ui/dialog.tsx. Everything is upstream's, line for
+// line, except that both "Close" buttons speak the reader's language.
+// @upstream components/ui/dialog.tsx
+
 import * as React from "react"
+import { useTranslations } from "next-intl"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
 import { cn } from "@/lib/utils"
@@ -76,13 +81,19 @@ function DialogContent({
             >
               <XIcon
               />
-              <span className="sr-only">Close</span>
+              <CloseLabel hidden />
             </Button>
           </DialogPrimitive.Close>
         )}
       </DialogPrimitive.Content>
     </DialogPortal>
   )
+}
+
+/** Not upstream, where it was the English word in every language. */
+function CloseLabel({ hidden = false }: { hidden?: boolean }) {
+  const label = useTranslations("common")("close")
+  return hidden ? <span className="sr-only">{label}</span> : <>{label}</>
 }
 
 function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
@@ -115,7 +126,9 @@ function DialogFooter({
       {children}
       {showCloseButton && (
         <DialogPrimitive.Close asChild>
-          <Button variant="outline">Close</Button>
+          <Button variant="outline">
+            <CloseLabel />
+          </Button>
         </DialogPrimitive.Close>
       )}
     </div>

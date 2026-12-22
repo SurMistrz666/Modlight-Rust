@@ -114,18 +114,32 @@ pub struct ListParams {
     pub after: Option<JsDate>,
     /// `mime_type like 'image/%'` only (the avatar picker's own filter).
     pub images_only: bool,
+    /// Not upstream: a page past the end answers with the last one. For the panel's
+    /// pages (moving the only file of page 7 away showed "No files yet" over a full
+    /// library); an API client counts on the empty page to know it is done.
+    pub within_last_page: bool,
 }
 
+/// Every order ends in the row's id (not upstream): files with as many views, or of the
+/// same size, came in any order at all, another one for each page, so walking through the
+/// pages showed some of them twice and others never. The null placement of `created_at`,
+/// which is never null, is the one of `uploads_owner_created_idx`: without it Postgres could
+/// not use that index, and read past everybody else's files to find this owner's newest.
 fn order_for(sort: &str) -> &'static str {
     match sort {
-        "oldest" => r#""uploads"."created_at" asc"#,
-        "largest" => r#""uploads"."size" desc"#,
-        "smallest" => r#""uploads"."size" asc"#,
-        "name" => r#""uploads"."filename" asc"#,
-        "views" => r#""uploads"."views" desc"#,
-        _ => r#""uploads"."created_at" desc"#,
+        "oldest" => r#""uploads"."created_at" asc nulls first, "uploads"."id""#,
+        "largest" => r#""uploads"."size" desc, "uploads"."created_at" desc, "uploads"."id""#,
+        "smallest" => r#""uploads"."size" asc, "uploads"."created_at" desc, "uploads"."id""#,
+        "name" => r#""uploads"."filename" asc, "uploads"."created_at" desc, "uploads"."id""#,
+        "views" => r#""uploads"."views" desc, "uploads"."created_at" desc, "uploads"."id""#,
+        // The trash's own; no query string asks for it (`SORT_KEYS`).
+        SORT_DELETED => r#""uploads"."deleted_at" desc, "uploads"."created_at" desc, "uploads"."id""#,
+        _ => r#""uploads"."created_at" desc nulls last, "uploads"."id""#,
     }
 }
+
+/// Last thrown away first.
+pub const SORT_DELETED: &str = "deleted";
 
 /// The page number `OFFSET` is computed from, bounded at both ends (NaN and
 /// infinities are page 1).
@@ -254,6 +268,11 @@ pub async fn list_uploads(db: &PgPool, params: &ListParams) -> sqlx::Result<Uplo
         bind_all(sqlx::query_as(&count_sql), &binds).fetch_one(db),
         bind_all(sqlx::query_as(&list_sql), &binds).fetch_all(db),
     )?;
+    let last = (i64::from(total) + per_page - 1) / per_page;
+    if params.within_last_page && items.is_empty() && (1..page).contains(&last) {
+        let params = ListParams { page: Some(last as f64), within_last_page: false, ..params.clone() };
+        return Box::pin(list_uploads(db, &params)).await;
+    }
     Ok(UploadPage { items, total: i64::from(total), page, per_page })
 }
 

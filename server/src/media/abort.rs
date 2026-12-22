@@ -100,6 +100,11 @@ impl AbortController {
     }
 }
 
+/// `req.signal`, in the extensions of a request that goes on when its client
+/// hangs up (`http::serve`): aborted then.
+#[derive(Clone)]
+pub struct ClientGone(pub AbortSignal);
+
 /// See [`AbortController::abort_on_drop`].
 pub struct AbortOnDrop {
     controller: Option<AbortController>,

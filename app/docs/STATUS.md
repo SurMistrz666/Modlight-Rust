@@ -96,7 +96,7 @@ checks and the permissions they need are in `docs/handoff/app-5-tools.md`.
 | Input box, output box, error window | done | The output box shows a failed recording's ffmpeg output; the error window catches panics off the UI thread. Snapshots `input-box`, `output-box`, `error-window`. |
 | Print (`PrintWindow`, `PrintHelper`) | done | `NSPrintOperation`; preview as a PDF in Preview. Snapshots `print`, `print-settings`. |
 | Image combiner | done | Snapshots `image-combiner*`. |
-| Video converter | done | ffmpeg from Components; tested with Homebrew's ffmpeg (`tests/tools_video.rs`). Snapshots `video-converter*`. |
+| Video converter | done | ffmpeg from Components; tested with Homebrew's ffmpeg (`tests/tools_video.rs`). Snapshots `video-converter*`. Not upstream: a part of the video chosen in a window of its own (`tools/trim.rs`, snapshot `video-trim`). |
 | Metadata viewer, strip metadata | done | ExifTool (Perl) from Components; tested with a stand-in script. Snapshots `metadata*`. |
 | Directory indexer (HTML, text, XML, JSON) and the clipboard upload's folder indexing | done | Output tests per format. |
 | QR code (generate, decode a picture, scan the screen or a region) | done | rxing (ZXing); round-trip tests. Snapshots `qr-code*`. |
@@ -115,7 +115,7 @@ Pixel code is in `modlight-effects` (no GUI); what differs from Windows is in `M
 
 | Upstream | State | Notes |
 |---|---|---|
-| Editor effects (`ShareX.ImageEditor/Core/ImageEffects`): Adjustments 32, Manipulations 33, Filters 149, Drawings 16 | done | Ids, names, categories, icons, parameters, ranges and defaults as upstream; pixels against SkiaSharp goldens (677 cases, `tests/golden.rs`, every effect required). Remove background is upstream's classic algorithm (the model is the Background remover's). |
+| Editor effects (`ShareX.ImageEditor/Core/ImageEffects`): Adjustments 32, Manipulations 33, Filters 149, Drawings 16 | done | Ids, names, categories, icons, parameters, ranges and defaults as upstream; pixels against SkiaSharp goldens (677 cases, `tests/golden.rs`, every effect required). The rows of a picture are shared out to every core (`helpers::rows`, `change_rows`), with the same pixels as on one. Remove background is upstream's classic algorithm (the model is the Background remover's). |
 | Classic effects (`ShareX.ImageEffectsLib`, 51 classes) and `ImageEffectPreset` | done | Presets read and written in upstream's Newtonsoft JSON (`$type`, TypeConverter strings), stored in `ImageSettings.ImageEffectPresets`. No goldens (GDI+ is Windows-only); unit tests and the contact sheet. |
 | `ImageEffectPackager` (`.sxie`) | done | Export of `Config.json` and the assets folder's pictures; import refuses entries that leave the folder, links and non-pictures, 100 MB ceiling. |
 | `ImageEffectsWindow` (presets, tool and editor modes), options panel, gradient flyout, packager and confirmation windows | done | Snapshots `image-effects*`. |
@@ -156,6 +156,8 @@ The map of the crate and the effect registry contract are in `EDITOR.md`. Snapsh
 | History store (`History.db`) | done (same table and value shapes as the Windows app) |
 | Watch folders | done (FSEvents; see `MACOS.md`) |
 | Captures (fullscreen, monitor, window, region, last/custom region and window, auto, scrolling), recording (video and GIF through ffmpeg, two-pass, pause), hotkeys, components with pinned SHA-256, yt-dlp | done; captures tested from the fake desktop through upload to the reference server and back (`modlight-app/tests/capture_upload.rs`), recording against Homebrew's ffmpeg (`modlight-core/tests/recording.rs`) |
+| Not upstream: recordings that survive a crash, a full disk or a microphone that goes away | done, with the real ffmpeg behind a stand-in for the microphone (`modlight-core/tests/recording.rs`); see "A recording survives a crash" in `MACOS.md`. Not run yet with a real microphone, nor on Windows |
+| Not upstream: pictures sent to custom uploaders without their metadata | done (`modlight-core/src/strip`, `modlight-core/tests/custom_uploader_flow.rs`); snapshots `settings-custom-uploaders*` |
 
 ## Packaging
 

@@ -113,6 +113,61 @@ pub async fn write_derived_file(storage: &Storage, key: &str, local_path: &Path)
     let _ = driver.write(key, body).await;
 }
 
+/// Whether the row says NOW that a derivative of this upload may be kept. False for a file
+/// that is gone or in the trash, and when the database does not say.
+async fn may_cache_now(db: &sqlx::PgPool, upload_id: uuid::Uuid) -> bool {
+    type Row = (bool, Option<String>, Option<crate::db::types::JsDate>, Option<i32>, Option<String>, Option<String>);
+    let row: Option<Row> = sqlx::query_as(
+        r#"select "published", "password_hash", "expires_at", "max_views", "encryption",
+                  (select "state" from "file_vaults" where "file_vaults"."user_id" = "uploads"."owner_id")
+           from "uploads" where "uploads"."id" = $1 and "uploads"."deleted_at" is null"#,
+    )
+    .bind(upload_id)
+    .fetch_optional(db)
+    .await
+    .unwrap_or_default();
+    row.is_some_and(|(published, password_hash, expires_at, max_views, encryption, vault)| {
+        let gated = vault.as_deref().and_then(crate::vault::VaultState::parse).is_some_and(|s| s.is_gated());
+        may_cache_derived(CacheableMedia {
+            published,
+            password_hash: password_hash.as_deref(),
+            expires_at,
+            max_views,
+            vaulted: gated || encryption.is_some_and(|e| !e.is_empty()),
+        })
+    })
+}
+
+/// Keep a derivative of an upload, if and for as long as it may have one.
+///
+/// Not upstream, which asked whether it may before the work and wrote after it. The work on
+/// a video takes minutes; a file encrypted, deleted or given a password meanwhile got a
+/// plain copy written after its cache had been cleared, and nothing cleared it again. The
+/// row is read once more before the write and once more after it: whatever changes the file
+/// later than that clears the cache itself.
+pub async fn keep_derived(state: &crate::state::AppState, upload_id: uuid::Uuid, key: &str, body: Bytes) {
+    if may_cache_now(&state.db, upload_id).await {
+        write_derived(&state.storage, key, body).await;
+        forget_if_gated(state, upload_id, key).await;
+    }
+}
+
+/// [`keep_derived`] for a file on local disk ([`write_derived_file`]).
+pub async fn keep_derived_file(state: &crate::state::AppState, upload_id: uuid::Uuid, key: &str, local_path: &Path) {
+    if may_cache_now(&state.db, upload_id).await {
+        write_derived_file(&state.storage, key, local_path).await;
+        forget_if_gated(state, upload_id, key).await;
+    }
+}
+
+async fn forget_if_gated(state: &crate::state::AppState, upload_id: uuid::Uuid, key: &str) {
+    if !may_cache_now(&state.db, upload_id).await
+        && let Ok(driver) = state.storage.get()
+    {
+        let _ = driver.delete(key).await;
+    }
+}
+
 /// `readDerivedStream(key)`: a cached object as a stream plus its size, or
 /// `None` on a miss. Size comes first and separately because the response
 /// needs a Content-Length.

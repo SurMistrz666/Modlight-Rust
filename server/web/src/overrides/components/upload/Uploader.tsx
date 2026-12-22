@@ -1,17 +1,26 @@
 "use client";
 
+// Port of upstream components/upload/Uploader.tsx. Everything is upstream's, line for
+// line, except that the line with the destination has the folder's choice beside it and is
+// a component of its own (src/library/UploadFolder.tsx: the encrypted uploader has it too),
+// an engine that did not load is no unhandled error, and Uppy's window is `isolate`d: its
+// bars have a z-index of 1000 and more, and lay across the panel's own dialogs ("This file
+// is already here").
+// @upstream components/upload/Uploader.tsx
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import nextDynamic from "next/dynamic";
 import { useTheme } from "next-themes";
 import { useTranslations } from "next-intl";
 import Dashboard from "@uppy/react/dashboard";
-import { ArrowRight, AlertTriangle, Check, Copy, FolderOpen, UploadCloud } from "lucide-react";
+import { ArrowRight, AlertTriangle, Check, Copy, UploadCloud } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { copyText } from "@/components/transfers/clipboard";
 import { useTransfers } from "@/components/transfers/TransfersProvider";
+import { UploadDestination } from "../../../library/UploadFolder";
 
 import "@uppy/core/css/style.min.css";
 import "@uppy/dashboard/css/style.min.css";
@@ -29,10 +38,10 @@ import "@uppy/dashboard/css/style.min.css";
 function UppyPanel() {
   const t = useTranslations("upload");
   const { resolvedTheme } = useTheme();
-  const { uppy, ensure, setDockHidden, items, stats, target } = useTransfers();
+  const { uppy, ensure, setDockHidden, items, stats } = useTransfers();
 
   useEffect(() => {
-    void ensure();
+    ensure().catch(() => {}); // It has said so itself.
   }, [ensure]);
 
   useEffect(() => {
@@ -76,24 +85,13 @@ function UppyPanel() {
   const dashboardTheme =
     resolvedTheme === "light" ? "light" : resolvedTheme === "dark" ? "dark" : "auto";
 
-  const destination = target.isDefault
-    ? target.folderName
-      ? t("target.folder", { folder: target.folderName })
-      : t("target.library")
-    : target.folderId
-      ? t("target.folder", { folder: target.folderName ?? t("target.thisFolder") })
-      : t("target.unsorted");
-
   return (
     <div className="space-y-5">
-      <p className="text-muted-foreground flex items-center gap-1.5 text-sm">
-        <FolderOpen className="size-4 shrink-0" />
-        <span className="min-w-0 truncate">{destination}</span>
-      </p>
+      <UploadDestination />
 
       <div
         className={cn(
-          "uppy-dashboard-shell ring-foreground/10 overflow-hidden rounded-xl ring-1",
+          "uppy-dashboard-shell ring-foreground/10 isolate overflow-hidden rounded-xl ring-1",
           "bg-card shadow-sm",
         )}
       >

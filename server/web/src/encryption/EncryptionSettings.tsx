@@ -78,9 +78,14 @@ export function EncryptionSettings({ initial }: { initial?: VaultStatus }) {
   const [dialog, setDialog] = React.useState<Dialogs>(null);
   const running = status.state === "encrypting" || status.state === "decrypting";
 
+  // Only the latest question's answer counts: a poll sent just before "Lock on this
+  // browser" and answered after it showed "Unlocked" again.
+  const asked = React.useRef(0);
   const refresh = React.useCallback(async () => {
+    const mine = ++asked.current;
     try {
-      setStatus(await loadEncryptionStatus());
+      const answer = await loadEncryptionStatus();
+      if (mine === asked.current) setStatus(answer);
     } catch {
       /* the next poll or action tries again */
     }

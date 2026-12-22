@@ -92,7 +92,7 @@ pub async fn approve_with<D: AuthorizeDeps>(
 
     // Keyed by caller AND account: one compromised session cannot be milked
     // for tokens in a loop, and one noisy IP cannot lock out everybody behind it.
-    let key = format!("{client_ip}|authorize:{user_id}");
+    let key = format!("{}|authorize:{user_id}", crate::password::throttle_ip(client_ip));
     if !check_rate_limit(&key, MAX_APPROVALS, APPROVAL_WINDOW_MS).allowed {
         return (refusal("rate-limited"), false);
     }
@@ -152,7 +152,7 @@ pub fn deny_with<D: AuthorizeDeps>(deps: &D, user_id: &str, client_ip: &str, inp
     let Some(request) = parse_input(input) else {
         return refusal("invalid-request");
     };
-    let key = format!("{client_ip}|authorize-deny:{user_id}");
+    let key = format!("{}|authorize-deny:{user_id}", crate::password::throttle_ip(client_ip));
     if !check_rate_limit(&key, MAX_DENIALS, APPROVAL_WINDOW_MS).allowed {
         return refusal("rate-limited");
     }

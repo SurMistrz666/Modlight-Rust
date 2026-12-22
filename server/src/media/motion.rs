@@ -37,7 +37,7 @@ use crate::media::av_action::source_tag;
 use crate::media::av_cost::{AV_MAX_INPUT_BYTES, AV_PROBE_TIMEOUT_MS};
 use crate::media::av_probe::probe_av;
 use crate::media::av_workspace::{OpenedWorkspace, open_av_workspace};
-use crate::media::derived_cache::{derived_key, may_cache_derived, read_derived, write_derived};
+use crate::media::derived_cache::{derived_key, keep_derived, may_cache_derived, read_derived};
 use crate::media::ffmpeg::{AvTool, RunAvOptions, ffmpeg_available, input_args, run_av_tool, thread_args};
 use crate::media::mime::{MediaKind, media_kind};
 use crate::media::motion_preview::{
@@ -149,7 +149,7 @@ pub async fn motion_preview(
     if let Ok((buffer, _)) = &built
         && cacheable
     {
-        write_derived(&state.storage, &key, buffer.clone()).await;
+        keep_derived(state, media.id, &key, buffer.clone()).await;
     }
     Ok(built)
 }

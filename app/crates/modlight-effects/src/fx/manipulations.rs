@@ -639,7 +639,7 @@ fn cylinder_wrap(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let hr = 1f32.max((hh - 1) as f32);
     let vertical = p.e("orientation") == "Vertical";
     let mut px = vec![C::ZERO; src.px.len()];
-    for y in 0..hh {
+    crate::helpers::change_rows(&mut px, w, |y, px| {
         for x in 0..w {
             let (sx, sy, shade);
             if vertical {
@@ -658,9 +658,9 @@ fn cylinder_wrap(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 shade = 1.0 - s01 * (1.0 - angle.cos()) * 0.65;
             }
             let s = bilinear_sample(&src.px, w, hh, sx, sy);
-            px[(y * w + x) as usize] = multiply_rgb(s, shade);
+            px[x as usize] = multiply_rgb(s, shade);
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, hh, px))
 }
 
@@ -685,16 +685,16 @@ fn displacement_map(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         (round(s) as i32).clamp(0, tl - 1)
     };
     let mut px = vec![C::ZERO; src.px.len()];
-    for y in 0..hh {
+    crate::helpers::change_rows(&mut px, w, |y, px| {
         for x in 0..w {
             let m = map_px[(scale(y, hh, mh) * mw + scale(x, w, mw)) as usize];
             let dx = ((m.r as f32 / 255.0) - 0.5) * 2.0 * ax;
             let dy = ((m.g as f32 / 255.0) - 0.5) * 2.0 * ay;
             let sx = (round(x as f32 + dx) as i32).clamp(0, right);
             let sy = (round(y as f32 + dy) as i32).clamp(0, bottom);
-            px[(y * w + x) as usize] = src.px[(sy * w + sx) as usize];
+            px[x as usize] = src.px[(sy * w + sx) as usize];
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, hh, px))
 }
 
@@ -751,22 +751,22 @@ fn fisheye(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let cy = percentage_to_y(hh, p.f("center_y_percentage"));
     let exponent = 1.0 + s01 * 2.4;
     let mut px = vec![C::ZERO; src.px.len()];
-    for y in 0..hh {
+    crate::helpers::change_rows(&mut px, w, |y, px| {
         for x in 0..w {
             let i = (y * w + x) as usize;
             let dx = x as f32 - cx;
             let dy = y as f32 - cy;
             let d = (dx * dx + dy * dy).sqrt();
             if d <= 0.0001 || d >= radius {
-                px[i] = src.px[i];
+                px[x as usize] = src.px[i];
                 continue;
             }
             let n = d / radius;
             let sd = n.powf(exponent) * radius;
             let sc = sd / d;
-            px[i] = bilinear_sample(&src.px, w, hh, cx + dx * sc, cy + dy * sc);
+            px[x as usize] = bilinear_sample(&src.px, w, hh, cx + dx * sc, cy + dy * sc);
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, hh, px))
 }
 
@@ -806,7 +806,7 @@ fn fold_crease(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     } / fold_count as f32;
     let disp = span * (0.06 + d01 * 0.22);
     let mut px = vec![C::ZERO; src.px.len()];
-    for y in 0..hh {
+    crate::helpers::change_rows(&mut px, w, |y, px| {
         for x in 0..w {
             let primary = if vertical { x as f32 } else { y as f32 };
             let phase = (primary / 1f32.max(span)) * PI;
@@ -820,9 +820,9 @@ fn fold_crease(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             let curvature = phase.sin().abs();
             let slope = phase.cos();
             let shade = 1.0 - sh01 * curvature * 0.22 + sh01 * slope * 0.08;
-            px[(y * w + x) as usize] = multiply_rgb(s, shade);
+            px[x as usize] = multiply_rgb(s, shade);
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, hh, px))
 }
 
@@ -865,7 +865,7 @@ fn kaleidoscope(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let seg_angle = (PI * 2.0) / segs as f32;
     let (w, hh) = (src.w, src.h);
     let mut px = vec![C::ZERO; src.px.len()];
-    for y in 0..hh {
+    crate::helpers::change_rows(&mut px, w, |y, px| {
         for x in 0..w {
             let dx = (x as f32 - cx) / zoom;
             let dy = (y as f32 - cy) / zoom;
@@ -877,10 +877,9 @@ fn kaleidoscope(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 local = seg_angle - local;
             }
             let sa = local + rot;
-            px[(y * w + x) as usize] =
-                bilinear_sample(&src.px, w, hh, cx + sa.cos() * d, cy + sa.sin() * d);
+            px[x as usize] = bilinear_sample(&src.px, w, hh, cx + sa.cos() * d, cy + sa.sin() * d);
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, hh, px))
 }
 
@@ -898,14 +897,14 @@ fn liquify(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let cx = percentage_to_x(w, p.f("center_x_percentage"));
     let cy = percentage_to_y(hh, p.f("center_y_percentage"));
     let mut px = vec![C::ZERO; src.px.len()];
-    for y in 0..hh {
+    crate::helpers::change_rows(&mut px, w, |y, px| {
         for x in 0..w {
             let i = (y * w + x) as usize;
             let dx = x as f32 - cx;
             let dy = y as f32 - cy;
             let pd = (dx * dx + dy * dy).sqrt();
             if pd >= radius {
-                px[i] = src.px[i];
+                px[x as usize] = src.px[i];
                 continue;
             }
             let n = pd / radius;
@@ -913,7 +912,7 @@ fn liquify(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             infl *= infl;
             let push = distance * infl;
             if samples <= 1 {
-                px[i] = bilinear_sample(
+                px[x as usize] = bilinear_sample(
                     &src.px,
                     w,
                     hh,
@@ -943,14 +942,14 @@ fn liquify(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 sa += s.a as f32;
             }
             let inv = 1.0 / samples as f32;
-            px[i] = C::new(
+            px[x as usize] = C::new(
                 clamp_to_byte(sr * inv),
                 clamp_to_byte(sg * inv),
                 clamp_to_byte(sb * inv),
                 clamp_to_byte(sa * inv),
             );
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, hh, px))
 }
 
@@ -964,7 +963,7 @@ fn mirror_tiles(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     }
     let (w, hh) = (src.w, src.h);
     let mut px = vec![C::ZERO; src.px.len()];
-    for y in 0..hh {
+    crate::helpers::change_rows(&mut px, w, |y, px| {
         let ty = ((y as f32 + 0.5) / hh as f32) * rows as f32;
         let tile_y = (rows - 1).min(0.max(ty.floor() as i32));
         let mut ly = ty - tile_y as f32;
@@ -986,9 +985,9 @@ fn mirror_tiles(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 lx = 1.0 - lx;
             }
             let sx = lx * 0.max(w - 1) as f32;
-            px[(y * w + x) as usize] = bilinear_sample(&src.px, w, hh, sx, sy);
+            px[x as usize] = bilinear_sample(&src.px, w, hh, sx, sy);
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, hh, px))
 }
 
@@ -1010,13 +1009,13 @@ fn page_curl(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         }
     };
     let mut px = vec![C::ZERO; src.px.len()];
-    for y in 0..hh {
+    crate::helpers::change_rows(&mut px, w, |y, px| {
         for x in 0..w {
             let i = (y * w + x) as usize;
             let original = src.px[i];
             let (lx, ly) = to_local(x as f32, y as f32);
             if lx > curl_size + shadow_w || ly > curl_size + shadow_w {
-                px[i] = original;
+                px[x as usize] = original;
                 continue;
             }
             let diag = lx + ly;
@@ -1029,16 +1028,16 @@ fn page_curl(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 let mix = 0.28 + depth * 0.28 + (1.0 - diag / fold) * 0.18;
                 let curled = h::blend(reflected, back, mix);
                 let highlight = (0.05 + depth * 0.09) * smooth_step(fold * 0.55, 0.0, diag);
-                px[i] = h::blend(curled, C::new(255, 255, 255, curled.a), highlight);
+                px[x as usize] = h::blend(curled, C::new(255, 255, 255, curled.a), highlight);
             } else if diag < fold + shadow_w {
                 let fade = 1.0 - (diag - fold) / shadow_w;
                 let shade = 1.0 - shadow * fade * 0.42;
-                px[i] = multiply_rgb(original, shade);
+                px[x as usize] = multiply_rgb(original, shade);
             } else {
-                px[i] = original;
+                px[x as usize] = original;
             }
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, hh, px))
 }
 
@@ -1071,26 +1070,25 @@ fn perspective_warp(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         return Ok(src.clone());
     };
     let mut px = vec![C::ZERO; src.px.len()];
-    for y in 0..hh {
+    crate::helpers::change_rows(&mut px, w, |y, px| {
         for x in 0..w {
             let (xd, yd) = (x as f64, y as f64);
             let wv = inv[6] * xd + inv[7] * yd + inv[8];
-            let i = (y * w + x) as usize;
             if wv.abs() < 1e-8 {
-                px[i] = C::TRANSPARENT;
+                px[x as usize] = C::TRANSPARENT;
                 continue;
             }
             let sx = ((inv[0] * xd + inv[1] * yd + inv[2]) / wv) as f32;
             let sy = ((inv[3] * xd + inv[4] * yd + inv[5]) / wv) as f32;
             if sx < 0.0 || sy < 0.0 || sx > rf || sy > bf {
-                px[i] = C::TRANSPARENT;
+                px[x as usize] = C::TRANSPARENT;
                 continue;
             }
             let ix = (roundd(sx as f64) as i32).clamp(0, right);
             let iy = (roundd(sy as f64) as i32).clamp(0, bottom);
-            px[i] = src.px[(iy * w + ix) as usize];
+            px[x as usize] = src.px[(iy * w + ix) as usize];
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, hh, px))
 }
 
@@ -1156,14 +1154,14 @@ fn pinch_bulge(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         return Ok(src.clone());
     }
     let mut px = vec![C::ZERO; src.px.len()];
-    for y in 0..hh {
+    crate::helpers::change_rows(&mut px, w, |y, px| {
         for x in 0..w {
             let i = (y * w + x) as usize;
             let dx = x as f32 - cx;
             let dy = y as f32 - cy;
             let d = (dx * dx + dy * dy).sqrt();
             if d >= radius || d <= 0.0001 {
-                px[i] = src.px[i];
+                px[x as usize] = src.px[i];
                 continue;
             }
             let n = d / radius;
@@ -1175,9 +1173,9 @@ fn pinch_bulge(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             let sc = sd / d;
             let sx = (round(cx + dx * sc) as i32).clamp(0, right);
             let sy = (round(cy + dy * sc) as i32).clamp(0, bottom);
-            px[i] = src.px[(sy * w + sx) as usize];
+            px[x as usize] = src.px[(sy * w + sx) as usize];
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, hh, px))
 }
 
@@ -1195,28 +1193,28 @@ fn polar_warp(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let hr = 1f32.max((hh - 1) as f32);
     let to_polar = p.e("mode") == "CartesianToPolar";
     let mut px = vec![C::ZERO; src.px.len()];
-    for y in 0..hh {
+    crate::helpers::change_rows(&mut px, w, |y, px| {
         for x in 0..w {
-            let i = (y * w + x) as usize;
             if to_polar {
                 let a = (x as f32 / wr) * PI * 2.0 + rot;
                 let r = (y as f32 / hr) * max_r;
-                px[i] = sample_transparent(&src.px, w, hh, cx + a.cos() * r, cy + a.sin() * r);
+                px[x as usize] =
+                    sample_transparent(&src.px, w, hh, cx + a.cos() * r, cy + a.sin() * r);
                 continue;
             }
             let dx = x as f32 - cx;
             let dy = y as f32 - cy;
             let d = (dx * dx + dy * dy).sqrt();
             if d > max_r {
-                px[i] = C::TRANSPARENT;
+                px[x as usize] = C::TRANSPARENT;
                 continue;
             }
             let a = wrap_angle(dy.atan2(dx) - rot);
             let sx = (a / (PI * 2.0)) * wr;
             let sy = (d / max_r) * hr;
-            px[i] = bilinear_sample(&src.px, w, hh, sx, sy);
+            px[x as usize] = bilinear_sample(&src.px, w, hh, sx, sy);
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, hh, px))
 }
 
@@ -1309,14 +1307,14 @@ fn ripple_refraction(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let wave_scale = (PI * 2.0) / wavelength;
     let (w, hh) = (src.w, src.h);
     let mut px = vec![C::ZERO; src.px.len()];
-    for y in 0..hh {
+    crate::helpers::change_rows(&mut px, w, |y, px| {
         for x in 0..w {
             let i = (y * w + x) as usize;
             let dx = x as f32 - cx;
             let dy = y as f32 - cy;
             let d = (dx * dx + dy * dy).sqrt();
             if d <= 0.0001 {
-                px[i] = src.px[i];
+                px[x as usize] = src.px[i];
                 continue;
             }
             let wp = d * wave_scale + phase;
@@ -1324,9 +1322,9 @@ fn ripple_refraction(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             let refracted = wp.cos() * amplitude * refr * 0.35;
             let sd = d + radial + refracted;
             let sc = sd / d;
-            px[i] = bilinear_sample(&src.px, w, hh, cx + dx * sc, cy + dy * sc);
+            px[x as usize] = bilinear_sample(&src.px, w, hh, cx + dx * sc, cy + dy * sc);
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, hh, px))
 }
 
@@ -1584,14 +1582,14 @@ fn twirl(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         return Ok(src.clone());
     }
     let mut px = vec![C::ZERO; src.px.len()];
-    for y in 0..hh {
+    crate::helpers::change_rows(&mut px, w, |y, px| {
         for x in 0..w {
             let i = (y * w + x) as usize;
             let dx = x as f32 - cx;
             let dy = y as f32 - cy;
             let d = (dx * dx + dy * dy).sqrt();
             if d >= radius || d <= 0.0001 {
-                px[i] = src.px[i];
+                px[x as usize] = src.px[i];
                 continue;
             }
             let n = d / radius;
@@ -1599,9 +1597,9 @@ fn twirl(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             let theta = dy.atan2(dx) - tw;
             let sx = (round(cx + d * theta.cos()) as i32).clamp(0, right);
             let sy = (round(cy + d * theta.sin()) as i32).clamp(0, bottom);
-            px[i] = src.px[(sy * w + sx) as usize];
+            px[x as usize] = src.px[(sy * w + sx) as usize];
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, hh, px))
 }
 
@@ -1616,7 +1614,7 @@ fn wave_distortion(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let hz = dir == "Horizontal" || dir == "Both";
     let vt = dir == "Vertical" || dir == "Both";
     let mut px = vec![C::ZERO; src.px.len()];
-    for y in 0..hh {
+    crate::helpers::change_rows(&mut px, w, |y, px| {
         for x in 0..w {
             let mut sx = x;
             let mut sy = y;
@@ -1626,13 +1624,13 @@ fn wave_distortion(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             if vt {
                 sy = y + (amp as f32 * (x as f32 * freq).sin()) as i32;
             }
-            px[(y * w + x) as usize] = if sx >= 0 && sx < w && sy >= 0 && sy < hh {
+            px[x as usize] = if sx >= 0 && sx < w && sy >= 0 && sy < hh {
                 src.px[(sy * w + sx) as usize]
             } else {
                 C::TRANSPARENT
             };
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, hh, px))
 }
 

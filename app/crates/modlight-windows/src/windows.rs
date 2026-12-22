@@ -29,8 +29,7 @@ fn app_windows() -> Vec<HWND> {
 
 /// Show every window of this app the tray hid (and restore the minimised ones), then
 /// bring the front one forward. Must run on the main thread (menu actions of the tray
-/// do): a hidden window is never repainted, so the app could not act on the command
-/// that follows while all its windows are hidden.
+/// do).
 ///
 /// The windows are shown behind winit's back: winit still believes a window it hid is
 /// hidden until the app shows it again (`ViewportCommand::Visible(true)`), and ignores
@@ -126,6 +125,10 @@ pub fn veil_overlay(_title: &str) -> bool {
 pub fn reveal_overlay(_title: &str) -> bool {
     false
 }
+
+/// A Mac's windows are told that they draw in sRGB; Windows takes that of every window
+/// that does not say otherwise.
+pub fn show_srgb() {}
 
 /// Raise a window of this app, found by its title, above the taskbar (upstream's overlay
 /// is a top-most form covering it): top-most, shown and brought to the front, which is

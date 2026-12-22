@@ -19,15 +19,17 @@ use modlight_core::capture::geometry::IRect;
 use modlight_core::capture::region::{RegionKind, RegionSession};
 use modlight_core::capture::source::{CaptureError, even_size};
 use modlight_core::icons;
-use modlight_core::l10n::{capture as c, s, t};
+use modlight_core::l10n::{Arg, capture as c, format, port, s, t};
+use modlight_core::recording::ffmpeg::is_recent;
+use modlight_core::recording::recovery;
 use modlight_core::recording::session::{
     ControlState, FrameSource, FrameSourceFactory, RecorderControl, RecordingStatus,
-    SessionOutcome, SessionParams, run_session,
+    SessionOutcome, SessionParams, free_path, run_session,
 };
 use modlight_core::recording::{FFmpegVideoCodec, ScreenRecordOutput};
 use modlight_core::tasks::host::{MessageIcon, NotificationSound};
 use modlight_core::tasks::info::TaskMetadata;
-use modlight_core::tasks::settings::TaskSettings;
+use modlight_core::tasks::settings::{AfterCaptureTasks, TaskSettings};
 
 use crate::capture_flow::{PendingImage, RecordStartMethod};
 use crate::dialogs::message::MessageBox;
@@ -60,6 +62,8 @@ pub struct Recording {
     drag_from: Option<(egui::Pos2, IRect)>,
     /// The session's ended passes the "action completed" sound was played for.
     sounds: u32,
+    /// The user was told that the microphone is gone.
+    told_of_the_microphone: bool,
 }
 
 /// A toolbar button.
@@ -91,6 +95,7 @@ impl Recording {
             activate: false,
             drag_from: None,
             sounds: 0,
+            told_of_the_microphone: false,
         }
     }
 
@@ -359,6 +364,10 @@ fn accent(state: &ControlState) -> Color32 {
     }
 }
 
+/// When recordings that could not be brought in yet are looked at again.
+const NOTES_AGAIN: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(test) { 1 } else { 600 });
+
 /// Where ffmpeg is: the override, the installed component, or (QA only) a test binary.
 pub fn ffmpeg_path(
     settings: &TaskSettings,
@@ -456,6 +465,17 @@ impl AppState {
             self.windows.notification = None;
         }
         let source = self.captures.source.clone();
+        // Not upstream, where nothing happens: without an area to repeat, or with one on a
+        // display that has gone, the area is chosen, as "Last region" of a capture does.
+        let last = self.screen_record_region();
+        let method = match method {
+            RecordStartMethod::LastRegion
+                if !last.intersect(&source.screen_bounds()).has_area() =>
+            {
+                RecordStartMethod::Region
+            }
+            method => method,
+        };
         match method {
             RecordStartMethod::Region => {
                 let kind = if settings.capture_settings.screen_record_transparent_region {
@@ -526,10 +546,9 @@ impl AppState {
                 );
             }
             RecordStartMethod::LastRegion => {
-                let rect = self.screen_record_region();
                 self.begin_recording(
                     output,
-                    rect,
+                    last,
                     TaskMetadata::default(),
                     settings,
                     false,
@@ -591,13 +610,13 @@ impl AppState {
             .uploads
             .ctx
             .file_name(&settings, Some(extension), Some(&metadata));
-        let path = unique(folder.join(&name));
+        let path = free_path(&folder.join(&name));
         let output_name = self.uploads.ctx.file_name(
             &settings,
             Some(capture.ffmpeg_options.extension()),
             Some(&metadata),
         );
-        let two_pass_output = unique(folder.join(output_name));
+        let two_pass_output = free_path(&folder.join(output_name));
         let Some(ffmpeg_path) = ffmpeg_path(&settings, &self.env.profile, self.env.qa) else {
             return;
         };
@@ -628,6 +647,7 @@ impl AppState {
         };
         let params = SessionParams {
             ffmpeg_path,
+            recent_ffmpeg: false,
             ffmpeg: capture.ffmpeg_options.clone(),
             fps,
             duration,
@@ -638,6 +658,7 @@ impl AppState {
             path,
             two_pass_output,
             frames,
+            notes: (!self.env.qa).then(|| self.env.profile.join(recovery::FOLDER)),
         };
         self.captures.recording = Some(Recording {
             control: control.clone(),
@@ -650,6 +671,7 @@ impl AppState {
             activate,
             drag_from: None,
             sounds: 0,
+            told_of_the_microphone: false,
         });
         log::info!(
             "Starting screen recording. Video encoder: \"{}\", Audio encoder: \"{}\", FPS: {fps}",
@@ -657,6 +679,8 @@ impl AppState {
             capture.ffmpeg_options.AudioCodec.description()
         );
         self.rt.spawn_blocking(move || {
+            let mut params = params;
+            params.recent_ffmpeg = is_recent(&params.ffmpeg_path);
             let outcome = run_session(params, control);
             move |state: &mut AppState, _ctx: &egui::Context| state.recording_finished(outcome)
         });
@@ -693,9 +717,13 @@ impl AppState {
             return;
         };
         if self.quitting.is_some() {
-            // The app closes now: the file stays where it was recorded.
+            // The app closes now: the file stays where it was recorded, and its note brings
+            // it into the history at the next start.
             log::info!("Recorded before closing: {}", path.display());
             return;
+        }
+        if let Some(note) = outcome.note {
+            recovery::forget(&note);
         }
         self.run_image_task(PendingImage {
             metadata: recording.metadata,
@@ -792,6 +820,73 @@ impl AppState {
         if let Some(settings) = due {
             self.play_task_sound(NotificationSound::ActionCompleted, &settings);
         }
+        let gone = self.captures.recording.as_mut().is_some_and(|recording| {
+            let gone = recording.control.snapshot().microphone_gone;
+            gone && !std::mem::replace(&mut recording.told_of_the_microphone, gone)
+        });
+        if gone {
+            self.show_notification_tip(
+                t(port::RecordingMicrophoneGone),
+                t(port::RecordingMicrophoneGoneTitle),
+                Some(10_000.0),
+            );
+        }
+    }
+
+    /// Recordings that were running when the app or the computer went down, or when the app
+    /// was closed over them, go into the history as they are. They are not uploaded, nor
+    /// is anything else done with them: that was to happen then, not now.
+    pub fn bring_in_recordings(&mut self) {
+        if self.env.qa {
+            return;
+        }
+        let notes = recovery::left_behind(&self.env.profile.join(recovery::FOLDER));
+        if !notes.is_empty() {
+            self.follow_recording_notes(notes);
+        }
+    }
+
+    fn follow_recording_notes(&mut self, notes: Vec<PathBuf>) {
+        let mut settings = self.default_task_settings();
+        settings.after_capture_job = AfterCaptureTasks::None;
+        settings
+            .general_settings
+            .show_toast_notification_after_task_completed = false;
+        let ffmpeg = ffmpeg_path(&settings, &self.env.profile, false);
+        self.rt.spawn_blocking(move || {
+            let found = recovery::recover(ffmpeg.as_deref(), &notes);
+            // For a drive that is not there yet, or an ffmpeg still at its file. Only these: a
+            // recording that began since has a note of its own.
+            let waiting: Vec<PathBuf> = notes.into_iter().filter(|note| note.exists()).collect();
+            move |state: &mut AppState, _ctx: &egui::Context| {
+                if !waiting.is_empty() {
+                    state.rt.spawn(async move {
+                        tokio::time::sleep(NOTES_AGAIN).await;
+                        move |state: &mut AppState, _ctx: &egui::Context| {
+                            state.follow_recording_notes(waiting)
+                        }
+                    });
+                }
+                let names: Vec<String> = found
+                    .iter()
+                    .filter_map(|path| path.file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .collect();
+                for path in found {
+                    log::info!("Recovered: {}", path.display());
+                    state.run_image_task(PendingImage {
+                        metadata: TaskMetadata::default(),
+                        settings: settings.clone(),
+                        file: Some(path),
+                        skip_quick_menu: true,
+                    });
+                }
+                if !names.is_empty() {
+                    let text = format(t(port::RecordingRecovered), &[Arg::from(names.join("\n"))]);
+                    state.show_notification_tip(&text, "Modlight", Some(10_000.0));
+                }
+            }
+        });
     }
 }
 
@@ -831,18 +926,6 @@ pub(crate) fn rename_recording(path: &std::path::Path, name: &str) -> Result<Pat
     }
     std::fs::rename(path, &target).map_err(|error| failed(error.to_string()))?;
     Ok(target)
-}
-
-/// `HandleExistsFile` with a unique name.
-fn unique(path: PathBuf) -> PathBuf {
-    if !path.exists() {
-        return path;
-    }
-    PathBuf::from(
-        modlight_core::tasks::naming::unique_file_path(&path)
-            .to_string_lossy()
-            .into_owned(),
-    )
 }
 
 #[cfg(test)]
@@ -1038,6 +1121,106 @@ mod tests {
         };
         assert_eq!(region(true), IRect::new(98, 102, 400, 240));
         assert_eq!(region(false), IRect::new(90, 70, 420, 300));
+    }
+
+    /// A recording the last run left behind is in the history after the next start, like
+    /// any other, and nothing else is done with it: whatever the settings say happens to a
+    /// capture, it is not sent anywhere now.
+    #[test]
+    fn a_recording_left_behind_lands_in_the_history_and_nowhere_else() {
+        let profile = tempfile::tempdir().unwrap();
+        let clip = profile.path().join("left behind.webm");
+        std::fs::write(&clip, vec![7; 5000]).unwrap();
+        let folder = profile.path().join(recovery::FOLDER);
+        recovery::note(&folder, &clip, None).unwrap();
+        let mut state = started_in(profile.path());
+        state.follow_recording_notes(recovery::left_behind(&folder));
+        let items = history_once_it_has_one(&mut state);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].file_path, clip.to_string_lossy());
+        assert_eq!(items[0].file_name, "left behind.webm");
+        assert_eq!(items[0].url, "", "it was sent somewhere");
+        assert!(clip.is_file());
+        assert_eq!(recovery::left_behind(&folder), Vec::<PathBuf>::new());
+        assert!(state.uploads.queue.snapshot().is_empty());
+    }
+
+    /// The recordings lie on a drive that is plugged in after the app was started: what was
+    /// left behind there is brought in then, not at some later start of the app.
+    #[test]
+    fn a_recording_on_a_drive_that_comes_later_is_brought_in_then() {
+        let profile = tempfile::tempdir().unwrap();
+        let drive = profile.path().join("drive");
+        let clip = drive.join("left behind.webm");
+        let folder = profile.path().join(recovery::FOLDER);
+        recovery::note(&folder, &clip, None).unwrap();
+        let notes = recovery::left_behind(&folder);
+        let mut state = started_in(profile.path());
+        state.follow_recording_notes(notes.clone());
+        let ctx = egui::Context::default();
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_millis(500) {
+            for done in state.rt.drain() {
+                done(&mut state, &ctx);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(recovery::left_behind(&folder), notes);
+        std::fs::create_dir(&drive).unwrap();
+        std::fs::write(&clip, vec![7; 5000]).unwrap();
+        let items = history_once_it_has_one(&mut state);
+        assert_eq!(items[0].file_path, clip.to_string_lossy());
+        assert_eq!(recovery::left_behind(&folder), Vec::<PathBuf>::new());
+    }
+
+    /// The app as it starts with a profile, its uploads going nowhere.
+    fn started_in(profile: &std::path::Path) -> AppState {
+        let env = crate::state::Env {
+            profile: profile.to_path_buf(),
+            qa: true,
+            frozen_now: None,
+            machine: "QA Mac".into(),
+            system_language: "en".into(),
+            system_locale: "en_US".into(),
+            reduce_motion: true,
+            system_dark: Some(true),
+        };
+        let account = modlight_core::account::AccountStore::in_memory(
+            modlight_core::account::StoredAccount::default(),
+            "",
+        );
+        let mut config = modlight_core::config::AppConfig::in_memory();
+        config.set(
+            "DefaultTaskSettings",
+            serde_json::json!({
+                "AfterCaptureJob": "SaveImageToFile, UploadImageToHost, DeleteFile",
+                "GeneralSettings": { "PlaySoundAfterUpload": false }
+            }),
+        );
+        let mut state = AppState::new(env, config, account);
+        state.start_uploads();
+        state
+    }
+
+    fn history_once_it_has_one(state: &mut AppState) -> Vec<modlight_core::history::HistoryItem> {
+        let ctx = egui::Context::default();
+        let history = state.uploads.tasks.history.clone().unwrap();
+        let started = std::time::Instant::now();
+        loop {
+            for done in state.rt.drain() {
+                done(state, &ctx);
+            }
+            state.pump_uploads(&ctx);
+            let items = history.load().unwrap();
+            if !items.is_empty() {
+                return items;
+            }
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(20),
+                "the recording never reached the history"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// While recording the button says upstream's `Strings.Pause` (`UpdateUI`), which

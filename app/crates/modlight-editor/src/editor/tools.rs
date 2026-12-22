@@ -308,7 +308,7 @@ impl Editor {
             }
         }
         let hex = hex.to_string();
-        self.with_selected(|a| a.stroke_color = hex);
+        self.with_selected("color", |a| a.stroke_color = hex);
     }
 
     /// `StrokeWidth` (`OnStrokeWidthChanged` + `ApplySelectedStrokeWidth`).
@@ -329,7 +329,7 @@ impl Editor {
             }
             _ => self.options.thickness = width,
         }
-        self.with_selected(|a| a.stroke_width = width as f32);
+        self.with_selected("stroke width", |a| a.stroke_width = width as f32);
     }
 
     /// `CornerRadius` (`OnCornerRadiusChanged` + `ApplySelectedCornerRadius`).
@@ -348,7 +348,7 @@ impl Editor {
         if applies {
             self.options.corner_radius = clamped;
         }
-        self.with_selected(|a| match &mut a.kind {
+        self.with_selected("corner radius", |a| match &mut a.kind {
             Kind::Rectangle { corner_radius, .. } => *corner_radius = clamped,
             Kind::SpeechBalloon(b) => b.corner_radius = clamped,
             _ => {}
@@ -367,7 +367,7 @@ impl Editor {
         }
         let hex = hex.to_string();
         let mut refresh = false;
-        self.with_selected(|a| {
+        self.with_selected("fill color", |a| {
             a.fill_color = hex;
             refresh = a.effect_kind() == Some(EffectKind::Highlight);
         });
@@ -393,7 +393,7 @@ impl Editor {
             _ => {}
         }
         let hex = hex.to_string();
-        self.with_selected(|a| match &mut a.kind {
+        self.with_selected("text color", |a| match &mut a.kind {
             Kind::Text(t) => t.text_color = hex,
             Kind::SpeechBalloon(b) => b.text.text_color = hex,
             Kind::Number(n) => n.text_color = hex,
@@ -421,7 +421,7 @@ impl Editor {
             self.options.text_font_size = size;
         }
         if apply {
-            self.with_selected(|a| match &mut a.kind {
+            self.with_selected("font size", |a| match &mut a.kind {
                 Kind::Text(t) => t.font_size = size,
                 Kind::Number(n) => n.font_size = size,
                 Kind::SpeechBalloon(b) => b.text.font_size = size,
@@ -443,18 +443,32 @@ impl Editor {
     pub fn set_step_type(&mut self, step_type: StepType) {
         self.tools.step_type = step_type;
         self.options.step_type = step_type;
-        let mut any = false;
-        let mut changed = false;
+        let differs =
+            |a: &Annotation| matches!(&a.kind, Kind::Number(n) if n.step_type != step_type);
+        let Some(first) = self.core.annotations().iter().find(|a| differs(a)) else {
+            return;
+        };
+        self.record_edit(first.id, "step type");
         for a in self.core.annotations_mut() {
             if let Kind::Number(n) = &mut a.kind {
-                changed |= n.step_type != step_type;
                 n.step_type = step_type;
-                any = true;
             }
         }
-        if any {
-            self.is_dirty |= changed;
-            self.invalidate();
+        self.invalidate();
+    }
+
+    /// All the steps have one type, the tool's. An undone change of it (not upstream, see
+    /// [`crate::history`]) left the tool with the other one: the next step got that, and
+    /// all of them did once the tool was picked again.
+    pub(crate) fn follow_step_type(&mut self) {
+        let mut annotations = self.core.annotations().iter();
+        let of_steps = annotations.find_map(|a| match &a.kind {
+            Kind::Number(n) => Some(n.step_type),
+            _ => None,
+        });
+        if let Some(step_type) = of_steps {
+            self.tools.step_type = step_type;
+            self.options.step_type = step_type;
         }
     }
 
@@ -467,7 +481,7 @@ impl Editor {
         } else if is_balloon {
             self.options.speech_balloon_text_horizontal_alignment = align;
         }
-        self.with_selected(|a| match &mut a.kind {
+        self.with_selected("text align", |a| match &mut a.kind {
             Kind::Text(t) => t.align = align,
             Kind::SpeechBalloon(b) => b.text.align = align,
             _ => {}
@@ -501,7 +515,7 @@ impl Editor {
             self.options.speech_balloon_font_family = family.clone();
         }
         if apply {
-            self.with_selected(|a| match &mut a.kind {
+            self.with_selected("font family", |a| match &mut a.kind {
                 Kind::Text(t) => t.font_family = family,
                 Kind::SpeechBalloon(b) => b.text.font_family = family,
                 _ => {}
@@ -531,7 +545,7 @@ impl Editor {
             self.options.border_style = style;
         }
         if apply {
-            self.with_selected(|a| {
+            self.with_selected("border style", |a| {
                 if !a.is_smart_eraser() {
                     a.set_border_style(style)
                 }
@@ -552,7 +566,7 @@ impl Editor {
             self.options.arrow_style = style;
         }
         if apply {
-            self.with_selected(|a| {
+            self.with_selected("arrow style", |a| {
                 if matches!(a.kind, Kind::Arrow { .. }) {
                     crate::model::set_arrow_style(a, style);
                 }
@@ -574,7 +588,7 @@ impl Editor {
         }
         if apply {
             let bitmap = crate::cursor::annotation_bitmap(cursor);
-            self.with_selected(|a| {
+            self.with_selected("cursor type", |a| {
                 if let Kind::Cursor {
                     cursor_type,
                     bitmap: b,
@@ -611,7 +625,7 @@ impl Editor {
         }
         if apply {
             let mut refresh = false;
-            self.with_selected(|a| match &mut a.kind {
+            self.with_selected("effect strength", |a| match &mut a.kind {
                 Kind::Effect(e) => {
                     e.amount = clamped;
                     refresh = true;
@@ -644,7 +658,7 @@ impl Editor {
             }
         }
         if apply {
-            self.with_selected(|a| {
+            self.with_selected("spotlight blur", |a| {
                 if let Kind::Spotlight(s) = &mut a.kind {
                     s.blur_amount = clamped;
                 }
@@ -670,7 +684,7 @@ impl Editor {
         }
         if apply {
             let mut refresh = false;
-            self.with_selected(|a| match &mut a.kind {
+            self.with_selected("effect ellipse", |a| match &mut a.kind {
                 Kind::Effect(e) if e.effect == Some(EffectKind::Magnify) => {
                     e.is_ellipse = value;
                     refresh = true;
@@ -689,7 +703,7 @@ impl Editor {
         self.tools.shadow_enabled = value;
         self.options.shadow = value;
         if apply {
-            self.with_selected(|a| a.shadow.enabled = value);
+            self.with_selected("shadow enabled", |a| a.shadow.enabled = value);
         }
     }
 
@@ -718,7 +732,7 @@ impl Editor {
         self.options.shadow_offset_y = offset_y;
         if apply {
             let o = self.options.clone();
-            self.with_selected(|a| {
+            self.with_selected("shadow settings", |a| {
                 a.shadow.color = o.shadow_color_hex.clone();
                 a.shadow.blur_radius = o.shadow_blur_radius;
                 a.shadow.opacity = o.shadow_opacity;
@@ -744,7 +758,7 @@ impl Editor {
             self.options.step_tail = value;
         }
         if apply {
-            self.with_selected(|a| match &mut a.kind {
+            self.with_selected("speech balloon tail", |a| match &mut a.kind {
                 Kind::SpeechBalloon(b) => b.tail_enabled = value,
                 Kind::Number(n) => n.tail_enabled = value,
                 _ => {}
@@ -775,7 +789,7 @@ impl Editor {
             self.options.step_text_bold = value;
         }
         if apply {
-            self.with_selected(|a| match &mut a.kind {
+            self.with_selected("text bold", |a| match &mut a.kind {
                 Kind::Text(t) => t.bold = value,
                 Kind::SpeechBalloon(b) => b.text.bold = value,
                 Kind::Number(n) => n.bold = value,
@@ -794,7 +808,7 @@ impl Editor {
             self.options.speech_balloon_text_italic = value;
         }
         if apply {
-            self.with_selected(|a| match &mut a.kind {
+            self.with_selected("text italic", |a| match &mut a.kind {
                 Kind::Text(t) => t.italic = value,
                 Kind::SpeechBalloon(b) => b.text.italic = value,
                 _ => {}
@@ -869,7 +883,8 @@ impl Editor {
                 self.set_shadow_enabled(o.shadow, false);
                 self.set_speech_balloon_tail(o.step_tail, false);
                 self.set_font_size(o.step_font_size, false);
-                self.set_step_type(o.step_type);
+                // Not to the steps that are there: picking the tool is no change of them.
+                self.tools.step_type = o.step_type;
                 self.set_text_bold(o.step_text_bold, false);
                 self.set_text_italic(o.text_italic, false);
             }
@@ -906,10 +921,12 @@ impl Editor {
         let Some(a) = self.vm_selected_annotation().cloned() else {
             return;
         };
-        // The setters below hand the annotation its own values: not an edit.
-        let dirty = self.is_dirty;
+        // The setters below take the annotation's own values: nothing to give back to it.
+        // Upstream did, which cut the width a resized image had given an outline (2.4)
+        // down to whole pixels as soon as the annotation was clicked.
+        self.reading_selection = true;
         self.sync_options_from(&a);
-        self.is_dirty = dirty;
+        self.reading_selection = false;
     }
 
     fn sync_options_from(&mut self, a: &Annotation) {

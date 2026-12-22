@@ -28,6 +28,7 @@ pub const SCREENS: &[&str] = &[
     "video-converter",
     "video-converter-encoding",
     "video-converter-empty",
+    "video-trim",
     "metadata",
     "metadata-strip",
     "metadata-empty",
@@ -313,6 +314,23 @@ pub fn prepare(screen: &str, state: &mut AppState, ctx: &egui::Context) -> Optio
                 .to_string();
             }
             Some(vec2(850.0, 475.0))
+        }
+        "video-trim" => {
+            let part = modlight_tools::video::Trim::new(4.2, 17.5, 24.0);
+            let key = state.tools.open_keyed(|key| {
+                let input = "/Users/alex/Movies/screen-recording.mov".into();
+                Box::new(super::trim::TrimWindow::new(
+                    key,
+                    0,
+                    "ffmpeg".into(),
+                    input,
+                    part,
+                ))
+            });
+            if let Some(window) = state.tools.window_mut::<super::trim::TrimWindow>(key) {
+                window.show_fixture(ctx, &sunset(1280, 720));
+            }
+            Some(vec2(860.0, 600.0))
         }
         "metadata" | "metadata-strip" | "metadata-empty" => {
             let file = (screen != "metadata-empty")

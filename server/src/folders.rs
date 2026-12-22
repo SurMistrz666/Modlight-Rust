@@ -207,6 +207,12 @@ fn depth_in(rows: &[TreeRow], folder: Option<Uuid>) -> usize {
     depth
 }
 
+/// How many levels `id` and the folders beneath it take.
+fn height_in(rows: &[TreeRow], id: Uuid) -> usize {
+    let above = depth_in(rows, Some(id));
+    subtree_of(rows, id).into_iter().map(|f| depth_in(rows, Some(f)) + 1 - above).max().unwrap_or(1)
+}
+
 /// A caller's folder id among the locked rows; "not found" otherwise (gone
 /// meanwhile, someone else's, or not a uuid at all: one answer).
 fn locked_folder(rows: &[TreeRow], id: &str) -> Result<Uuid, FolderOpError> {
@@ -397,7 +403,12 @@ pub async fn move_folder_for(
         }
         .into());
     }
-    if depth_in(&rows, parent) >= MAX_FOLDER_DEPTH {
+    // Not upstream: the folders inside count too. It looked at the new parent alone, so
+    // a move took a whole branch past the ceiling, and the next one further still. A
+    // tree that is past it already may go up, or sideways.
+    let (above, before) = (depth_in(&rows, parent), depth_in(&rows, Some(moving)) - 1);
+    let too_high = above + height_in(&rows, moving) > MAX_FOLDER_DEPTH && above > before;
+    if above >= MAX_FOLDER_DEPTH || too_high {
         return Err(too_deep().into());
     }
     let slug = free_slug(&mut tx, user_id, new_parent_id, &f.name).await?;

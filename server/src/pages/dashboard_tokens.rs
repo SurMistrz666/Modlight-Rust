@@ -114,7 +114,8 @@ pub async fn load(ctx: PageCtx) -> PageResult {
         },
         release,
     };
-    PageData::new(&props, PageMeta::titled("Integrations"))
+    // Not upstream: in the reader's language, as every other page's title.
+    PageData::new(&props, PageMeta::titled(ctx.t("nav").t("sharexApi")))
 }
 
 #[cfg(test)]

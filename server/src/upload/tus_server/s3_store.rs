@@ -374,6 +374,13 @@ impl Splitter<'_> {
     }
 }
 
+/// Whether listing an upload's parts failed because its multipart upload is no
+/// longer there: completed, or aborted. AWS answers NoSuchUpload, others (such
+/// as DigitalOcean Spaces) NoSuchKey.
+fn is_completed(err: &anyhow::Error) -> bool {
+    s3_error(err).is_some_and(|e| e.has_code("NoSuchUpload") || e.has_code("NoSuchKey"))
+}
+
 /// A body error as `@tus/server` reports it: a tus refusal raised by the
 /// server's own stream wrapper (the size limiter) keeps its status.
 fn stream_error(err: std::io::Error) -> StoreError {
@@ -857,7 +864,15 @@ impl DataStore for S3Store {
         Box::pin(async move {
             // Metadata request needs to happen first
             let metadata = self.get_metadata(id).await?;
-            let parts = self.retrieve_parts(id).await?;
+            let parts = match self.retrieve_parts(id).await {
+                Ok(parts) => parts,
+                // Not upstream: completed already (see `get_upload`), by a server
+                // that stopped before it finished the upload. The empty PATCH a
+                // client sends then was answered 500 every time, so the file was
+                // in the bucket whole and never in the library.
+                Err(err) if metadata.file.size == Some(offset) && is_completed(&err) => return Ok(offset),
+                Err(err) => return Err(err.into()),
+            };
             let part_number = parts.last().and_then(|p| p.part_number()).unwrap_or(0);
             let next_part_number = part_number + 1;
 
@@ -917,9 +932,7 @@ impl DataStore for S3Store {
                     // when the multipart upload has already been completed or aborted. Since
                     // we already found the info object, we know that the upload has been
                     // completed and therefore can ensure the the offset is the size.
-                    // AWS S3 returns NoSuchUpload, but other implementations, such as DigitalOcean
-                    // Spaces, can also return NoSuchKey.
-                    if s3_error(&err).is_some_and(|e| e.has_code("NoSuchUpload") || e.has_code("NoSuchKey")) {
+                    if is_completed(&err) {
                         let mut upload = metadata.file.clone();
                         upload.offset = metadata.file.size.unwrap_or(0);
                         return Ok(upload);
@@ -1019,6 +1032,10 @@ impl DataStore for S3Store {
                     futures_util::future::join_all(aborts),
                 )
                 .await;
+                // Not upstream: what is known about them went only with a restart.
+                for upload in &expired {
+                    self.clear_cache(upload.key().unwrap_or_default());
+                }
                 deleted += objects_deleted.iter().flatten().sum::<u64>();
                 if let Some(err) = objects_deleted.into_iter().filter_map(Result::err).next() {
                     return Err(err.into());

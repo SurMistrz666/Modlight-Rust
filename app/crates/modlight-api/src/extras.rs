@@ -334,10 +334,16 @@ async fn theme_of(response: reqwest::Response) -> ApiResult<Option<String>> {
 /// Whether an upload that failed this way is worth keeping and sending later
 /// (`ModlightUploadQueue.IsWorthQueuing`): no answer at all, or 408/429/502/503/504.
 /// Everything else, 507 above all, is reported now rather than retried.
+///
+/// Not upstream: Cloudflare's own codes for the same thing. Behind its proxy a server
+/// that is down or being updated is never "no answer" but 521, 522 or 523 (530 behind a
+/// tunnel), one that breaks off 520, and one that needs longer than 100 seconds for a
+/// large file 524, so the queue took over nothing there and the upload was lost.
 pub fn is_worth_queuing(status: Option<u16>) -> bool {
     match status {
         None => true,
         Some(408 | 429 | 502 | 503 | 504) => true,
+        Some(520..=526 | 530) => true,
         Some(_) => false,
     }
 }
@@ -367,7 +373,11 @@ mod tests {
         for status in [408, 429, 502, 503, 504] {
             assert!(is_worth_queuing(Some(status)));
         }
-        for status in [400, 401, 404, 409, 413, 500, 507] {
+        // Cloudflare's answers for a server it could not reach.
+        for status in [520, 521, 522, 523, 524, 525, 526, 530] {
+            assert!(is_worth_queuing(Some(status)));
+        }
+        for status in [400, 401, 404, 409, 413, 500, 501, 505, 507, 511] {
             assert!(!is_worth_queuing(Some(status)));
         }
     }

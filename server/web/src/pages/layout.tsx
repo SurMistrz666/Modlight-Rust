@@ -23,7 +23,11 @@ export default function RootLayout({
   messages,
   children,
 }: Readonly<{ data: RootLayoutData; messages: Messages; children: React.ReactNode }>) {
-  const { locale, mode, timeZone } = data;
+  const { locale, mode } = data;
+  // Not upstream, which prints every time in the server's zone: it renders the page there
+  // too, and the browser has to agree with it. Here only the browser renders, and the
+  // server's zone is UTC in the container: a file sent at 20:15 said 18:15.
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || data.timeZone;
   return (
     // NextIntlClientProvider rendered from a Server Component inherits timeZone
     // (and formats/now, unset upstream) from the request config: passed explicitly.

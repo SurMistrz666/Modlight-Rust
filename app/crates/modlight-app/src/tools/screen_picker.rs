@@ -403,13 +403,15 @@ impl AppState {
     }
 
     /// The desktop is taken off the UI thread; then the picker opens.
-    pub(super) fn tick_screen_pick(&mut self) {
-        let due = self
-            .tools
-            .pending_pick
-            .as_ref()
-            .is_some_and(|p| self.time >= p.at);
-        if !due {
+    pub(super) fn tick_screen_pick(&mut self, ctx: &egui::Context) {
+        let Some(pending) = &self.tools.pending_pick else {
+            return;
+        };
+        let wait = pending.at - self.time;
+        if wait > 0.0 {
+            // The window that asked is stepping aside, and nothing else may ask for the
+            // frame the pick starts in: it waited until the pointer crossed a window.
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
             return;
         }
         let Some(pending) = self.tools.pending_pick.take() else {

@@ -3,6 +3,7 @@
 //! the worker reads like upstream's code and the helpers stay in `names`.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::names::file_helpers;
 use crate::names::name_parser::{NameParser, NameParserType};
@@ -126,6 +127,112 @@ pub fn sanitize_file_name(name: &str) -> String {
 /// `FileHelpers.GetUniqueFilePath`.
 pub fn unique_file_path(path: &Path) -> PathBuf {
     PathBuf::from(file_helpers::get_unique_file_path(&path.to_string_lossy()))
+}
+
+/// Takes a name no file has, `path` or the next free one, by making an empty file there.
+/// Between asking for a free name and writing under it, somebody else can take it.
+pub fn claim_file_path(path: &Path) -> std::io::Result<PathBuf> {
+    loop {
+        let free = unique_file_path(path);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&free)
+        {
+            Ok(_) => return Ok(free),
+            // Taken just now, or something that is not a file has the name.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AlreadyExists
+                    && unique_file_path(path) != free => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// How the name of a file ends that is on its way to another volume ([`move_to_free_path`]).
+const COPYING: &str = ".modlight-copy";
+
+/// Nobody is at a copy any more that has not changed for this long.
+const GIVEN_UP: Duration = Duration::from_secs(600);
+
+/// Whether a file is a copy that is being made, or was cut off: nobody's file yet.
+pub fn is_unfinished_copy(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().ends_with(COPYING))
+}
+
+/// Deletes the copies in a folder that nobody is making any more: the app was closed, or the
+/// computer went down, in the middle of one. (The file they were to be is where it was.) The
+/// folder may be one that several computers move their files to.
+pub fn delete_unfinished_copies(folder: &Path) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if !is_unfinished_copy(&path) {
+            continue;
+        }
+        let changed = entry.metadata().and_then(|metadata| metadata.modified());
+        let is_old = changed.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > GIVEN_UP));
+        if is_old && !crate::watch::is_written(&path) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Gives a file a name nobody has, on its own volume. Where it is now.
+fn rename_to_free_path(from: &Path, to: &Path) -> std::io::Result<PathBuf> {
+    let target = claim_file_path(to)?;
+    std::fs::rename(from, &target)
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&target);
+        })
+        .map(|()| target)
+}
+
+/// `File.Move(from, to)` for a destination that must not cost anybody a file: under the
+/// name, or the next free one. Also between volumes, by copying and deleting, which takes
+/// as long as the file is large. Where the file is now.
+pub fn move_to_free_path(from: &Path, to: &Path) -> std::io::Result<PathBuf> {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+        // It is there already.
+        if to.file_name() == from.file_name()
+            && let Some(own) = from.parent()
+            && let (Ok(a), Ok(b)) = (own.canonicalize(), parent.canonicalize())
+            && a == b
+        {
+            return Ok(from.to_path_buf());
+        }
+    }
+    rename_to_free_path(from, to)
+        .or_else(|_| copy_to_free_path(from, to, |from, copy| std::fs::copy(from, copy)))
+}
+
+/// The move to another volume. The copy has a name of its own until it is whole: cut off, half
+/// a file had the name of the whole one.
+fn copy_to_free_path(
+    from: &Path,
+    to: &Path,
+    copy: impl FnOnce(&Path, &Path) -> std::io::Result<u64>,
+) -> std::io::Result<PathBuf> {
+    // Not with the file's name in it, which may be as long as a name can be.
+    let half = to.with_file_name(format!(".{:016x}{COPYING}", rand::random::<u64>()));
+    if let Some(folder) = to.parent() {
+        delete_unfinished_copies(folder);
+    }
+    let moved = copy(from, &half)
+        .and_then(|_| rename_to_free_path(&half, to))
+        .and_then(|target| match std::fs::remove_file(from) {
+            Ok(()) => Ok(target),
+            Err(error) => {
+                // It is still where it was, so that is where it is.
+                let _ = std::fs::remove_file(&target);
+                Err(error)
+            }
+        });
+    if moved.is_err() {
+        let _ = std::fs::remove_file(&half);
+    }
+    moved
 }
 
 /// The file name `CreateDownloadTask` makes from an address: decoded (ten passes), the
@@ -257,6 +364,108 @@ pub fn url_encode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two programs that save `shot.png` at the same moment both found the name free, and
+    /// the second replaced the picture of the first.
+    #[test]
+    fn a_name_is_taken_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("shot.png");
+        let names: std::collections::HashSet<PathBuf> = std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..16)
+                .map(|_| scope.spawn(|| claim_file_path(&path).unwrap()))
+                .collect();
+            runs.into_iter().map(|run| run.join().unwrap()).collect()
+        });
+        assert_eq!(names.len(), 16);
+        assert!(names.contains(&path));
+        // A folder has the name: said, not tried for ever.
+        std::fs::create_dir(folder.path().join("folder")).unwrap();
+        assert!(claim_file_path(&folder.path().join("folder")).is_err());
+    }
+
+    #[test]
+    fn a_moved_file_replaces_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let (from, to) = (folder.path().join("in"), folder.path().join("out"));
+        std::fs::create_dir(&from).unwrap();
+        std::fs::write(from.join("a.txt"), "1").unwrap();
+        assert_eq!(
+            move_to_free_path(&from.join("a.txt"), &to.join("a.txt")).unwrap(),
+            to.join("a.txt")
+        );
+        std::fs::write(from.join("a.txt"), "2").unwrap();
+        let second = move_to_free_path(&from.join("a.txt"), &to.join("a.txt")).unwrap();
+        assert_eq!(std::fs::read_to_string(to.join("a.txt")).unwrap(), "1");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "2");
+        // From the folder itself: it stays what it is.
+        assert_eq!(
+            move_to_free_path(&second, &to.join(second.file_name().unwrap())).unwrap(),
+            second
+        );
+        // Nothing to move leaves nothing behind.
+        assert!(move_to_free_path(&from.join("none"), &to.join("none")).is_err());
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 2);
+    }
+
+    /// The app ends in the middle of a move to another drive: what is there by then has not
+    /// the name of the file, no watched folder takes it for one, and the next move there
+    /// deletes it. Half a film lay there under its own name, for good.
+    #[test]
+    fn a_move_that_is_cut_off_leaves_no_half_a_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let (from, to) = (folder.path().join("in"), folder.path().join("out"));
+        std::fs::create_dir(&from).unwrap();
+        std::fs::create_dir(&to).unwrap();
+        let film = from.join("film.mov");
+        std::fs::write(&film, "whole").unwrap();
+        let names = || -> Vec<PathBuf> {
+            let entries = std::fs::read_dir(&to).unwrap().flatten();
+            entries.map(|entry| entry.path()).collect()
+        };
+        let cut_off = std::panic::catch_unwind(|| {
+            copy_to_free_path(&film, &to.join("film.mov"), |_, copy| {
+                std::fs::write(copy, "who").unwrap();
+                panic!("the app ends here");
+            })
+        });
+        assert!(cut_off.is_err());
+        let left = names();
+        assert_eq!(left.len(), 1);
+        assert!(is_unfinished_copy(&left[0]), "{left:?}");
+        assert!(film.exists());
+        // Another computer may be at it, until nothing has happened to it for long enough.
+        delete_unfinished_copies(&to);
+        assert_eq!(names(), left);
+        let age = |path: &Path| {
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(std::time::SystemTime::now() - GIVEN_UP * 2)
+                .unwrap();
+        };
+        age(&left[0]);
+
+        let copied = copy_to_free_path(&film, &to.join("film.mov"), |from, copy| {
+            assert!(!to.join("film.mov").exists(), "taken before it is there");
+            std::fs::copy(from, copy)
+        });
+        assert_eq!(copied.unwrap(), to.join("film.mov"));
+        assert_eq!(names(), [to.join("film.mov")]);
+        assert_eq!(std::fs::read(to.join("film.mov")).unwrap(), b"whole");
+        assert!(!film.exists());
+
+        // Nor is one deleted that somebody here has open: its data may be slow to arrive.
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let theirs = to.join(format!(".1{COPYING}"));
+            let open = std::fs::File::create(&theirs).unwrap();
+            age(&theirs);
+            delete_unfinished_copies(&to);
+            assert!(theirs.exists());
+            drop(open);
+            delete_unfinished_copies(&to);
+            assert_eq!(names(), [to.join("film.mov")]);
+        }
+    }
     use chrono::Timelike;
 
     /// "URL regex replace" takes .NET's replacement syntax: `$1` is group 1 even with a

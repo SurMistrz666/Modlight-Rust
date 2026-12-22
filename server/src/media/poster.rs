@@ -23,7 +23,7 @@ use crate::media::av_convert::frame_offset;
 use crate::media::av_cost::{AV_MAX_INPUT_BYTES, AV_PROBE_TIMEOUT_MS};
 use crate::media::av_probe::probe_av;
 use crate::media::av_workspace::{AvWorkspace, OpenedWorkspace, open_av_workspace};
-use crate::media::derived_cache::{derived_key, may_cache_derived, read_derived, write_derived};
+use crate::media::derived_cache::{derived_key, keep_derived, may_cache_derived, read_derived};
 use crate::media::ffmpeg::{AvTool, RunAvOptions, ffmpeg_available, input_args, run_av_tool};
 use crate::state::AppState;
 
@@ -100,7 +100,7 @@ pub async fn video_poster(state: &AppState, media: &Upload, signal: AbortSignal)
 
     let frame = result?;
     if cacheable {
-        write_derived(&state.storage, &key, frame.clone()).await;
+        keep_derived(state, media.id, &key, frame.clone()).await;
     }
     Some(frame)
 }

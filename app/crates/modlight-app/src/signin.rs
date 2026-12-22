@@ -67,6 +67,13 @@ pub struct SignInWindow {
     pub initialized: bool,
 }
 
+/// A number for each thing the window asks for, whichever window it is: counted by window,
+/// an answer to one that was closed was taken for the first question of the next.
+fn next_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl SignInWindow {
     pub fn new(host: &str) -> SignInWindow {
         SignInWindow {
@@ -236,7 +243,7 @@ impl AppState {
         window.show_stored(self);
         window.busy = true;
         window.set_status(t(s::SignInWindow_Checking), Tone::Neutral);
-        window.generation += 1;
+        window.generation = next_generation();
         let generation = window.generation;
         // Cancel (and closing the window) stops this wait too, as every operation of
         // the window (`RunAsync`).
@@ -310,7 +317,7 @@ impl AppState {
         let cancel = CancellationToken::new();
         window.cancel = Some(cancel.clone());
         window.busy = true;
-        window.generation += 1;
+        window.generation = next_generation();
         let generation = window.generation;
         let host = window.host.clone();
         let token = window.manual_token.clone();
@@ -364,13 +371,15 @@ impl AppState {
         result: Result<SignedIn, SignInFailure>,
         ctx: &egui::Context,
     ) {
-        if let Some(window) = self.windows.sign_in.as_mut() {
-            if window.generation != generation {
-                return;
+        // Closing the window is taking it back, also in the moment the token arrives: with
+        // the window gone, the account was signed in all the same.
+        match self.windows.sign_in.as_mut() {
+            Some(window) if window.generation == generation => {
+                window.busy = false;
+                window.cancel = None;
+                window.confirm_code.clear();
             }
-            window.busy = false;
-            window.cancel = None;
-            window.confirm_code.clear();
+            _ => return,
         }
         match result {
             Ok(signed) => {
@@ -982,6 +991,44 @@ mod tests {
             role: Some("admin".into()),
             ..Default::default()
         }
+    }
+
+    /// The window is closed in the moment the token arrives, or another one is open by
+    /// then: neither signs in. With no window at all the check was skipped, and a new
+    /// window counted its questions from one, as the closed one had.
+    #[test]
+    fn a_sign_in_ends_with_its_window() {
+        let ctx = egui::Context::default();
+        let mut state = state(&Look::default(), false);
+        let signed = || {
+            Ok(SignedIn {
+                origin: "https://files.example.com".into(),
+                token: "stand-in-token".into(),
+                account: admin_info("T"),
+            })
+        };
+        let open = |state: &mut AppState| {
+            let mut window = SignInWindow::new("https://files.example.com");
+            window.generation = next_generation();
+            window.busy = true;
+            state.windows.sign_in = Some(window);
+            state.windows.sign_in.as_ref().unwrap().generation
+        };
+        let first = open(&mut state);
+        state.windows.sign_in = None;
+        state.finish_sign_in(first, signed(), &ctx);
+        assert!(
+            state.account.credential().is_none(),
+            "the window was closed"
+        );
+        let second = open(&mut state);
+        assert_ne!(first, second);
+        state.finish_sign_in(first, signed(), &ctx);
+        assert!(
+            state.account.credential().is_none(),
+            "another window's answer"
+        );
+        assert!(state.windows.sign_in.as_ref().unwrap().busy);
     }
 
     /// The account card's quota is the server's: an absurd `used` must not overflow the

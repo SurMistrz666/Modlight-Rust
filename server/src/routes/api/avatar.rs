@@ -21,7 +21,7 @@ use crate::avatar::{AVATAR_MAX_BYTES, is_accepted_avatar_type};
 use crate::avatar_store::{AvatarSaveError, clear_avatar, save_avatar};
 use crate::config::js_number;
 use crate::error::{AppError, AppResult};
-use crate::media::abort::AbortController;
+use crate::media::abort::ClientGone;
 use crate::state::AppState;
 
 pub fn routes() -> Router<AppState> {
@@ -89,11 +89,10 @@ async fn set(State(state): State<AppState>, MaybeUser(session): MaybeUser, req: 
         Err(res) => return Ok(*res),
     };
 
-    // `req.signal`: dropping this handler (the client went away) aborts.
-    let controller = AbortController::default();
-    let _guard = controller.abort_on_drop();
+    // `req.signal`: the client went away.
+    let signal = parts.extensions.get::<ClientGone>().map(|gone| gone.0.clone());
     let storage = state.storage.get().map_err(AppError::Internal)?;
-    let result = save_avatar(&state.db, storage.as_ref(), &session.user.id, input, Some(controller.signal())).await?;
+    let result = save_avatar(&state.db, storage.as_ref(), &session.user.id, input, signal).await?;
     match result {
         Ok(saved) => Ok(json(
             StatusCode::OK,

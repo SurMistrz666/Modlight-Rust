@@ -283,7 +283,7 @@ fn mosaic_tile_border(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let (nw, nh) = (src.w + border * 2, src.h + border * 2);
     let mut px = vec![C::ZERO; (nw * nh) as usize];
     let gh = gw * 0.5;
-    for y in 0..nh {
+    crate::helpers::change_rows(&mut px, nw, |y, px| {
         let top = y < border;
         let bottom = y >= border + src.h;
         for x in 0..nw {
@@ -303,9 +303,8 @@ fn mosaic_tile_border(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             if wy < 0.0 {
                 wy += ts;
             }
-            let i = (y * nw + x) as usize;
             if wx < gh || wx > ts - gh || wy < gh || wy > ts - gh {
-                px[i] = grout;
+                px[x as usize] = grout;
                 continue;
             }
             let hue = hash01(tc, tr, seed) * 360.0 * variety;
@@ -314,14 +313,14 @@ fn mosaic_tile_border(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             let d = (wx - gh).min(ts - gh - wx).min((wy - gh).min(ts - gh - wy));
             let bevel = smooth_step(ts * 0.15, 0.0, d) * 0.2;
             let noise = (hash01(x, y, seed ^ 0x99) - 0.5) * 0.06;
-            px[i] = C::new(
+            px[x as usize] = C::new(
                 clamp_to_byte((tile.r as f32 / 255.0 - bevel + noise) * 255.0),
                 clamp_to_byte((tile.g as f32 / 255.0 - bevel + noise) * 255.0),
                 clamp_to_byte((tile.b as f32 / 255.0 - bevel + noise) * 255.0),
                 255,
             );
         }
-    }
+    });
     let mut canvas = Canvas::from_bitmap(&Bitmap::from_pixels(nw, nh, px));
     let b = border as f32;
     canvas.draw_bitmap(src, b, b, &Paint::default());
@@ -346,7 +345,7 @@ fn motion_blur(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let start = -((distance - 1) / 2);
     let end = distance / 2;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let (mut r, mut g, mut b, mut a, mut n) = (0i32, 0i32, 0i32, 0i32, 0i32);
             for i in start..=end {
@@ -366,7 +365,7 @@ fn motion_blur(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 (a / n) as u8,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -401,7 +400,7 @@ fn nebula(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let freq = 0.25 + scale * 2.25;
     let phase = (seed % 1000) as f32 * 0.013;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let s = src.get(x, y);
             let (xf, yf) = (x as f32, y as f32);
@@ -463,7 +462,7 @@ fn nebula(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -482,7 +481,7 @@ fn neon_edge_glow(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         .map(|c| ((c.r as i32 * 77 + c.g as i32 * 150 + c.b as i32 * 29) >> 8) & 0xFF)
         .collect();
     let mut core = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut core, h, |y, core| {
         let r0 = (y - 1).clamp(0, h - 1) * w;
         let r1 = y * w;
         let r2 = (y + 1).clamp(0, h - 1) * w;
@@ -511,7 +510,7 @@ fn neon_edge_glow(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 clamp_to_byte(s.a as f32 * mask),
             ));
         }
-    }
+    });
     // The glow blurs the stored (premultiplied) core; the composite reads the raw array.
     let glow = blurred_clamp(&Bitmap::from_pixels(w, h, core.clone()), radius);
     let base = 1.0 - dim;
@@ -592,7 +591,7 @@ fn night_vision(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let cy = (h - 1) as f32 * 0.5;
     let max_dist = (cx * cx + cy * cy).sqrt().max(1.0);
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let s = src.get(x, y);
             let lum = lum255(s) / 255.0;
@@ -620,7 +619,7 @@ fn night_vision(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -628,10 +627,10 @@ fn oil_paint(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let radius = p.i("radius").clamp(1, 6);
     let levels = p.i("levels").clamp(8, 64) as usize;
     let (w, h) = (src.w, src.h);
-    let mut count = [0i32; 64];
-    let mut sums = [[0i32; 4]; 64];
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
+        let mut count = [0i32; 64];
+        let mut sums = [[0i32; 4]; 64];
         for x in 0..w {
             count[..levels].fill(0);
             sums[..levels].fill([0; 4]);
@@ -665,7 +664,7 @@ fn oil_paint(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 (s[3] / n) as u8,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -682,7 +681,7 @@ fn oil_slick(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let (w, h) = (src.w, src.h);
     let l01 = |c: C| lum255(c) / 255.0;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let s = src.get(x, y);
             let (sr, sg, sb) = (s.r as f32 / 255.0, s.g as f32 / 255.0, s.b as f32 / 255.0);
@@ -717,6 +716,6 @@ fn oil_slick(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }

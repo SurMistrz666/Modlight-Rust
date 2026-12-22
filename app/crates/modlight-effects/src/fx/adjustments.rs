@@ -562,18 +562,14 @@ fn auto_contrast(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         }
         round((v32 - min) as f32 * 255.0 / (max - min) as f32) as u8
     };
-    let px = src
-        .px
-        .iter()
-        .map(|c| {
-            C::new(
-                stretch(c.r, min_r, max_r),
-                stretch(c.g, min_g, max_g),
-                stretch(c.b, min_b, max_b),
-                c.a,
-            )
-        })
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |_, c| {
+        C::new(
+            stretch(c.r, min_r, max_r),
+            stretch(c.g, min_g, max_g),
+            stretch(c.b, min_b, max_b),
+            c.a,
+        )
+    });
     Ok(Bitmap::from_pixels(src.w, src.h, px))
 }
 
@@ -612,21 +608,17 @@ fn clarity(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     }
     let radius = (src.w.max(src.h) as f32 * 0.02).max(3.0);
     let blurred = h::blur_bitmap(src, radius, radius);
-    let px = src
-        .px
-        .iter()
-        .zip(&blurred.px)
-        .map(|(s, b)| {
-            let (sr, sg, sb) = (s.r as f32 / 255.0, s.g as f32 / 255.0, s.b as f32 / 255.0);
-            let (br, bg, bb) = (b.r as f32 / 255.0, b.g as f32 / 255.0, b.b as f32 / 255.0);
-            let lum = 0.299 * sr + 0.587 * sg + 0.114 * sb;
-            let diff = lum - 0.5;
-            let mask = (-8.0 * diff * diff).exp();
-            let strength = amount * mask * 1.5;
-            let o = |s: f32, b: f32| round((s + (s - b) * strength).clamp(0.0, 1.0) * 255.0) as u8;
-            C::new(o(sr, br), o(sg, bg), o(sb, bb), s.a)
-        })
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |i, s| {
+        let b = &blurred.px[i];
+        let (sr, sg, sb) = (s.r as f32 / 255.0, s.g as f32 / 255.0, s.b as f32 / 255.0);
+        let (br, bg, bb) = (b.r as f32 / 255.0, b.g as f32 / 255.0, b.b as f32 / 255.0);
+        let lum = 0.299 * sr + 0.587 * sg + 0.114 * sb;
+        let diff = lum - 0.5;
+        let mask = (-8.0 * diff * diff).exp();
+        let strength = amount * mask * 1.5;
+        let o = |s: f32, b: f32| round((s + (s - b) * strength).clamp(0.0, 1.0) * 255.0) as u8;
+        C::new(o(sr, br), o(sg, bg), o(sb, bb), s.a)
+    });
     Ok(Bitmap::from_pixels(src.w, src.h, px))
 }
 
@@ -770,26 +762,22 @@ fn dehaze(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     } else {
         (200.0, 200.0, 200.0)
     };
-    let px = src
-        .px
-        .iter()
-        .map(|c| {
-            let (mut r, mut g, mut b) = (c.r as f32, c.g as f32, c.b as f32);
-            if amount > 0.0 {
-                let dark = (r / ar).min((g / ag).min(b / ab));
-                let t = (1.0 - amount * dark).max(0.1);
-                r = (r - ar * (1.0 - t)) / t;
-                g = (g - ag * (1.0 - t)) / t;
-                b = (b - ab * (1.0 - t)) / t;
-            } else {
-                let hz = -amount;
-                r += (ar - r) * hz;
-                g += (ag - g) * hz;
-                b += (ab - b) * hz;
-            }
-            C::new(clamp_to_byte(r), clamp_to_byte(g), clamp_to_byte(b), c.a)
-        })
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |_, c| {
+        let (mut r, mut g, mut b) = (c.r as f32, c.g as f32, c.b as f32);
+        if amount > 0.0 {
+            let dark = (r / ar).min((g / ag).min(b / ab));
+            let t = (1.0 - amount * dark).max(0.1);
+            r = (r - ar * (1.0 - t)) / t;
+            g = (g - ag * (1.0 - t)) / t;
+            b = (b - ab * (1.0 - t)) / t;
+        } else {
+            let hz = -amount;
+            r += (ar - r) * hz;
+            g += (ag - g) * hz;
+            b += (ab - b) * hz;
+        }
+        C::new(clamp_to_byte(r), clamp_to_byte(g), clamp_to_byte(b), c.a)
+    });
     Ok(Bitmap::from_pixels(src.w, src.h, px))
 }
 
@@ -814,27 +802,23 @@ fn duotone(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         p.c("midtone_color"),
         p.c("highlight_color"),
     );
-    let px = src
-        .px
-        .iter()
-        .map(|s| {
-            let mut lum = (0.2126 * s.r as f32 + 0.7152 * s.g as f32 + 0.0722 * s.b as f32) / 255.0;
-            lum = ((lum - 0.5) * contrast + 0.5).clamp(0.0, 1.0);
-            lum = lum.powf(1.0 / gamma);
-            let t = lum.clamp(0.0, 1.0);
-            let m = if t <= 0.5 {
-                lerp_c(sh, mi, t * 2.0)
-            } else {
-                lerp_c(mi, hi, (t - 0.5) * 2.0)
-            };
-            C::new(
-                clamp_to_byte(lerp(s.r as f32, m.r as f32, blend)),
-                clamp_to_byte(lerp(s.g as f32, m.g as f32, blend)),
-                clamp_to_byte(lerp(s.b as f32, m.b as f32, blend)),
-                s.a,
-            )
-        })
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |_, s| {
+        let mut lum = (0.2126 * s.r as f32 + 0.7152 * s.g as f32 + 0.0722 * s.b as f32) / 255.0;
+        lum = ((lum - 0.5) * contrast + 0.5).clamp(0.0, 1.0);
+        lum = lum.powf(1.0 / gamma);
+        let t = lum.clamp(0.0, 1.0);
+        let m = if t <= 0.5 {
+            lerp_c(sh, mi, t * 2.0)
+        } else {
+            lerp_c(mi, hi, (t - 0.5) * 2.0)
+        };
+        C::new(
+            clamp_to_byte(lerp(s.r as f32, m.r as f32, blend)),
+            clamp_to_byte(lerp(s.g as f32, m.g as f32, blend)),
+            clamp_to_byte(lerp(s.b as f32, m.b as f32, blend)),
+            s.a,
+        )
+    });
     Ok(Bitmap::from_pixels(src.w, src.h, px))
 }
 
@@ -866,7 +850,7 @@ fn film_emulation(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let seed = 1977;
     let c01 = clamp01;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..src.h {
+    crate::helpers::rows(&mut px, src.h, |y, px| {
         for x in 0..src.w {
             let s = src.get(x, y);
             let mut r = s.r as f32 / 255.0;
@@ -926,7 +910,7 @@ fn film_emulation(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(src.w, src.h, px))
 }
 

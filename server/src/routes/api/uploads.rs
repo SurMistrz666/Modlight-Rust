@@ -521,7 +521,11 @@ async fn delete(State(state): State<AppState>, Sessions(session): Sessions, req:
                 let storage = state.storage.get().map_err(AppError::Internal)?;
                 delete_media_hard(&state.db, storage.as_ref(), &DeletableMedia::from(row)).await?
             }
-            DeleteMode::Restore => restore_media(&state.db, row.id).await?,
+            DeleteMode::Restore => {
+                if !restore_media(&state.db, row.id).await? {
+                    continue;
+                }
+            }
             DeleteMode::Trash => {
                 let storage = state.storage.get().map_err(AppError::Internal)?;
                 soft_delete_media(&state.db, storage.as_ref(), row.id).await?

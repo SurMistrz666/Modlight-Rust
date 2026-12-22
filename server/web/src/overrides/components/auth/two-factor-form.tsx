@@ -3,7 +3,9 @@
 // Port of upstream components/auth/two-factor-form.tsx. Everything is
 // upstream's, line for line, except one fix marked "No answer": a check whose
 // request fails outright no longer leaves the form disabled (bug hunt
-// 2026-11-11, WEB-07; the four other sign-in forms got it as WEB-03).
+// 2026-11-11, WEB-07; the four other sign-in forms got it as WEB-03); and
+// "Too many attempts", which this server also counts per account, is said in the
+// panel's language.
 // @upstream components/auth/two-factor-form.tsx
 
 import { useState } from "react";
@@ -52,7 +54,10 @@ export function TwoFactorForm({ next }: { next: string }) {
     }
 
     if (err) {
-      const msg = authErrorMessage(err, t("twoFactor.codeMismatch"));
+      const msg =
+        (err as { status?: number }).status === 429
+          ? t("login.tooManyAttempts")
+          : authErrorMessage(err, t("twoFactor.codeMismatch"));
       setError(msg);
       toast.error(msg);
       setPending(false);

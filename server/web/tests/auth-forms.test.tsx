@@ -13,6 +13,7 @@ import { setLoaderRoutes, setPageSource } from "../src/routes/loader";
 import { installRouter } from "../src/runtime/navigation";
 import { httpTransport, setActionTransport } from "../src/runtime/rpc";
 import { expandFixture, FIXTURES } from "../src/fixtures/source";
+import { settled } from "./settled";
 
 const GENERIC = "Something went wrong. Please try again.";
 
@@ -53,9 +54,7 @@ async function mount(fixture: string) {
   const router = createMemoryRouter(routes, { initialEntries: [file.url] });
   installRouter(router, routes);
   const view = render(<RouterProvider router={router} />);
-  for (let i = 0; i < 200 && (!router.state.initialized || router.state.navigation.state !== "idle"); i++) {
-    await act(() => new Promise((r) => setTimeout(r, 10)));
-  }
+  await settled(router);
   return view;
 }
 
@@ -133,6 +132,23 @@ describe("a request that gets no answer", () => {
     await submit(view);
     expect(calls.some((c) => c.includes("/reset-password"))).toBe(true);
     expectReadyAgain(view);
+    view.unmount();
+  });
+});
+
+describe("a two-factor code the limit refused", () => {
+  // The server's own sentence is English, whatever the panel speaks.
+  it("is answered in the panel's words", async () => {
+    fetchAnswer = async () =>
+      new Response(JSON.stringify({ code: "TOO_MANY_ATTEMPTS", message: "Too many attempts. Try again later." }), {
+        status: 429,
+        headers: { "content-type": "application/json" },
+      });
+    const view = await mount("auth-2fa");
+    fill(view, { code: "123456" });
+    await submit(view);
+    expect(view.container.textContent).toContain("Too many attempts. Try again in a few minutes.");
+    expect(view.container.querySelector<HTMLButtonElement>("button[type=submit]")?.disabled).toBe(false);
     view.unmount();
   });
 });

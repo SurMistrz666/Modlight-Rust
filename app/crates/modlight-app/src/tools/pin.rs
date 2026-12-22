@@ -428,6 +428,8 @@ pub fn viewports(ctx: &egui::Context, state: &mut AppState) {
             .with_title(t(tl::PinToScreenWindow_Pinned_image))
             .with_decorations(false)
             .with_transparent(true)
+            // The picture draws its own when it is to have one.
+            .with_has_shadow(false)
             .with_resizable(false)
             .with_taskbar(false)
             .with_position(position)

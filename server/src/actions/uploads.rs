@@ -16,7 +16,7 @@ use crate::auth::session::AuthSession;
 use crate::media::actions::{DeletableMedia, delete_media_hard, restore_media, soft_delete_media_lazy};
 use crate::rpc::{ActionCtx, ActionError, ActionResult, RpcRegistry};
 use crate::uploads::{
-    UploadActor, UploadError, audit_foreign_upload, empty_trash_for, get_actionable_upload, set_expiry_for,
+    UploadActor, UploadError, audit_foreign_upload, empty_trash_for, get_actionable_upload, not_found, set_expiry_for,
     set_max_views_for, set_password_for, set_published_for, set_vanity_for, trash_totals_for,
 };
 
@@ -101,7 +101,9 @@ async fn trash_upload(ctx: ActionCtx) -> ActionResult {
 async fn restore_upload(ctx: ActionCtx) -> ActionResult {
     let a = actor(&ctx).await?;
     let media = get_actionable_upload(&ctx.state.db, &a, ctx.args.raw(0)).await?;
-    restore_media(&ctx.state.db, media.id).await?;
+    if !restore_media(&ctx.state.db, media.id).await? {
+        return Err(UploadError::from(not_found()).into());
+    }
     audit_foreign_upload(&ctx.state.db, &a, &media, "admin.upload.restored", Map::new()).await;
     ctx.revalidate_path("/dashboard");
     ctx.revalidate_path("/dashboard/trash");

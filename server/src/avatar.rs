@@ -29,8 +29,16 @@ pub fn avatar_key(user_id: &str, token: &str) -> String {
 }
 
 /// True for a value this app wrote, as opposed to anything else in `user.image`.
+///
+/// Not upstream, which asked for the prefix alone. `user.image` is also whatever the
+/// caller of Better Auth's `update-user` or `sign-up` says it is, and `avatars/../<key>`
+/// named any object in local storage: `/avatar/<own tag>` then answered with somebody's
+/// password-protected file, and removing the picture deleted it. What this app writes is
+/// one name under the prefix ([`avatar_key`]).
 pub fn is_avatar_key(value: Option<&str>) -> bool {
-    value.is_some_and(|v| v.starts_with(&format!("{AVATAR_PREFIX}/")))
+    value
+        .and_then(|v| v.strip_prefix(AVATAR_PREFIX)?.strip_prefix('/')?.strip_suffix(".webp"))
+        .is_some_and(|name| !name.is_empty() && !name.contains(['/', '\\']))
 }
 
 /// The cache-busting fragment of a key: `<prefix>/<id>-<token>.webp` -> token,

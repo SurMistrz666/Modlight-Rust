@@ -123,9 +123,16 @@ pub fn select_language(options: &[LanguageOption], saved: &str) -> Option<usize>
         .or(Some(0))
 }
 
+/// The largest side a picture is scaled up to. What reads the text makes it smaller again
+/// long before this.
+const SCALED_SIDE_MAX: f64 = 16_384.0;
+
 /// `OCRHelper.OCR`'s scaling: `ImageHelpers.ScaleImageFast` by a factor of at least 1.
+/// Not upstream: of at most 4, as the window has it. In silent mode the factor comes from
+/// the settings file as it is, and a large one asked for more memory than there is.
 pub fn scale(image: &RgbaImage, factor: f64) -> RgbaImage {
-    let factor = factor.max(1.0);
+    let side = image.width().max(image.height()).max(1) as f64;
+    let factor = factor.min(4.0).min(SCALED_SIDE_MAX / side).max(1.0);
     if (factor - 1.0).abs() < f64::EPSILON {
         return image.clone();
     }
@@ -157,6 +164,19 @@ pub fn text_file_for(path: &std::path::Path) -> std::path::PathBuf {
     path.with_extension("txt")
 }
 
+/// Writes the recognised text beside its picture. Not upstream, which wrote over whatever
+/// was there: reading `notes.png` cost the person their own `notes.txt`. A file with
+/// another text stays, and the next free name is taken.
+pub fn save_text(picture: &std::path::Path, text: &str) -> std::io::Result<std::path::PathBuf> {
+    let path = text_file_for(picture);
+    if std::fs::read(&path).is_ok_and(|there| there == text.as_bytes()) {
+        return Ok(path);
+    }
+    let path = modlight_core::tasks::naming::claim_file_path(&path)?;
+    std::fs::write(&path, text)?;
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,6 +187,26 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect()
+    }
+
+    /// Reading `notes.png` replaced the person's own `notes.txt`.
+    #[test]
+    fn the_text_of_a_picture_replaces_nobodys_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let picture = folder.path().join("notes.png");
+        let text = |name: &str| std::fs::read_to_string(folder.path().join(name)).unwrap();
+        std::fs::write(folder.path().join("notes.txt"), "my notes").unwrap();
+        let saved = save_text(&picture, "read").unwrap();
+        assert_eq!(text("notes.txt"), "my notes");
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), "read");
+        assert_ne!(saved, folder.path().join("notes.txt"));
+
+        // The same text again is there already.
+        let other = folder.path().join("sign.png");
+        let first = save_text(&other, "exit").unwrap();
+        assert_eq!(first, folder.path().join("sign.txt"));
+        assert_eq!(save_text(&other, "exit").unwrap(), first);
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 3);
     }
 
     #[test]
@@ -219,6 +259,13 @@ mod tests {
         let image = RgbaImage::new(10, 4);
         assert_eq!(scale(&image, 2.5).dimensions(), (25, 10));
         assert_eq!(scale(&image, 0.5).dimensions(), (10, 4));
+        // The window's own limits, whatever the settings file says.
+        assert_eq!(scale(&image, 50.0).dimensions(), (40, 16));
+        assert_eq!(scale(&image, f64::NAN).dimensions(), (40, 16));
+        let tall = RgbaImage::new(2, 10_000);
+        assert_eq!(scale(&tall, 4.0).height(), 16_384);
+        let taller = RgbaImage::new(1, 20_000);
+        assert_eq!(scale(&taller, 4.0).dimensions(), (1, 20_000));
         assert_eq!(
             text_file_for(std::path::Path::new("/a/b.png")),
             std::path::PathBuf::from("/a/b.txt")

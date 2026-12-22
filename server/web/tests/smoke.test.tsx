@@ -15,6 +15,7 @@ import { FIXTURES, expandFixture } from "../src/fixtures/source";
 import { ROUTES } from "../src/contract/routes";
 import { isOk } from "../src/runtime/payload";
 import actions from "../fixtures/actions.json";
+import { settled } from "./settled";
 
 const errors: unknown[][] = [];
 
@@ -46,9 +47,7 @@ async function mount(name: string) {
   installRouter(router, routes);
   const view = render(<RouterProvider router={router} />);
   // The loader resolves the payload, loads translations and the page chunk.
-  for (let i = 0; i < 200 && (!router.state.initialized || router.state.navigation.state !== "idle"); i++) {
-    await act(() => new Promise((r) => setTimeout(r, 10)));
-  }
+  await settled(router);
   await act(() => new Promise((r) => setTimeout(r, 30)));
   return { router, view, file };
 }

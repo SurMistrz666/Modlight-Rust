@@ -2484,21 +2484,34 @@ fn advanced(ui: &mut egui::Ui, ctx: &mut TaskPagesCtx, b: &mut Binder) {
 pub enum TaskTarget {
     /// `DefaultTaskSettings`.
     Defaults,
-    /// The task settings of the hotkey at this position.
-    Hotkey(usize),
+    /// The task settings of the hotkey with this serial (`HotkeySettings::serial`), as
+    /// upstream holds the object itself. By its place in the list, a window that was open
+    /// while a hotkey above went away, or while settings came in from sync or a backup,
+    /// wrote into the settings of whichever hotkey had that place then. What is changed
+    /// for a hotkey that is gone goes nowhere.
+    Hotkey(u64),
 }
 
 impl crate::state::AppState {
+    /// The hotkey with this serial, for a change to its settings.
+    pub fn hotkey_mut(
+        &mut self,
+        serial: u64,
+    ) -> Option<&mut modlight_core::hotkeys::HotkeySettings> {
+        let mut hotkeys = self.captures.hotkeys.hotkeys.iter_mut();
+        hotkeys.find(|hotkey| hotkey.serial == serial)
+    }
+
+    fn hotkey(&self, serial: u64) -> Option<&modlight_core::hotkeys::HotkeySettings> {
+        let mut hotkeys = self.captures.hotkeys.hotkeys.iter();
+        hotkeys.find(|hotkey| hotkey.serial == serial)
+    }
+
     /// The settings object `target` names, as stored (a hotkey's keeps `null` groups).
     pub fn task_object(&self, target: TaskTarget) -> serde_json::Map<String, Value> {
         let value = match target {
             TaskTarget::Defaults => self.config.get("DefaultTaskSettings").cloned(),
-            TaskTarget::Hotkey(index) => self
-                .captures
-                .hotkeys
-                .hotkeys
-                .get(index)
-                .map(|h| h.task.clone()),
+            TaskTarget::Hotkey(serial) => self.hotkey(serial).map(|h| h.task.clone()),
         };
         match value {
             Some(Value::Object(map)) => map,
@@ -2510,7 +2523,7 @@ impl crate::state::AppState {
     pub fn task_settings_of(&self, target: TaskTarget) -> modlight_core::tasks::TaskSettings {
         match target {
             TaskTarget::Defaults => self.default_task_settings(),
-            TaskTarget::Hotkey(index) => match self.captures.hotkeys.hotkeys.get(index) {
+            TaskTarget::Hotkey(serial) => match self.hotkey(serial) {
                 Some(hotkey) => {
                     let defaults = self
                         .config
@@ -2538,8 +2551,8 @@ impl crate::state::AppState {
                     .set("DefaultTaskSettings", Value::Object(object));
                 self.save_config();
             }
-            TaskTarget::Hotkey(index) => {
-                if let Some(hotkey) = self.captures.hotkeys.hotkeys.get_mut(index) {
+            TaskTarget::Hotkey(serial) => {
+                if let Some(hotkey) = self.hotkey_mut(serial) {
                     hotkey.task = Value::Object(object);
                     self.save_hotkeys();
                 }

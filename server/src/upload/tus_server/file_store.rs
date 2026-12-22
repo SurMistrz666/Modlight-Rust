@@ -224,10 +224,12 @@ impl DataStore for FileStore {
                     continue;
                 };
                 if now > created + self.expiration_ms as i64 {
+                    // Not upstream: one that cannot be removed (finished in this
+                    // moment, or a file of another owner) ended the sweep, every
+                    // hour at the same place, and the ones after it stayed.
                     match self.remove(&id).await {
                         Ok(()) => removed += 1,
-                        Err(StoreError::Tus(e)) if e == errors::FILE_NO_LONGER_EXISTS => {}
-                        Err(e) => return Err(e),
+                        Err(e) => tracing::warn!("[tus] could not remove the expired upload {id}: {e}"),
                     }
                 }
             }
@@ -292,6 +294,17 @@ mod tests {
         old.creation_date = Some("2020-01-01T00:00:00.000Z".into());
         store.create(old).await.unwrap();
         assert_eq!(store.delete_expired().await.unwrap(), 1);
+        // One that cannot be removed (a folder in its place) does not keep the
+        // others: the sweep ended there.
+        for id in ["old1", "old2"] {
+            let mut old = Upload::new(id.into(), Some(5), 0, None);
+            old.creation_date = Some("2020-01-01T00:00:00.000Z".into());
+            store.create(old).await.unwrap();
+        }
+        std::fs::remove_file(dir.path().join("old1")).unwrap();
+        std::fs::create_dir(dir.path().join("old1")).unwrap();
+        assert_eq!(store.delete_expired().await.unwrap(), 1);
+        assert!(!dir.path().join("old2").exists());
         store.remove("abc").await.unwrap();
         assert!(matches!(store.remove("abc").await, Err(StoreError::Tus(e)) if e == errors::FILE_NOT_FOUND));
         assert!(matches!(store.get_upload("abc").await, Err(StoreError::Tus(e)) if e == errors::FILE_NOT_FOUND));

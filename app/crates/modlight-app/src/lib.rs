@@ -25,6 +25,7 @@ pub mod first_run;
 pub mod frame_strips;
 pub mod hotkey_page;
 pub mod information;
+pub mod main_loop;
 pub mod media;
 pub mod menus;
 pub mod myspace;

@@ -262,7 +262,7 @@ fn liquid_glass(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let fx = 0.072 / flow;
     let fy = 0.061 / flow;
     let mut px = Vec::with_capacity(sp.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let row = y * w;
         let yt = if y > 0 { y - 1 } else { 0 };
         let yb = if y < h - 1 { y + 1 } else { h - 1 };
@@ -336,7 +336,7 @@ fn liquid_glass(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -362,7 +362,7 @@ fn liquid_mercury(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let sp = &src.px;
     let lum = |c: C| 0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32;
     let mut px = Vec::with_capacity(sp.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let row = y * w;
         let v = y as f32 * ih;
         for x in 0..w {
@@ -411,7 +411,7 @@ fn liquid_mercury(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -436,32 +436,28 @@ fn contour_lines(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     if src.w <= 0 || src.h <= 0 {
         return Ok(src.clone());
     }
-    let px = src
-        .px
-        .iter()
-        .map(|s| {
-            let lum = clamp01(lum01(*s) + bias);
-            let scaled = lum * levels as f32;
-            let qi = scaled.floor();
-            let frac = scaled - qi;
-            let ql = clamp01((qi + 0.5) / levels as f32);
-            let d = frac.min(1.0 - frac);
-            let t = smooth_step(0.0, feather, d);
-            let mut mask = 1.0 - t;
-            mask *= mask;
-            if invert {
-                mask = 1.0 - mask;
-            }
-            let bl = clamp01(lerp(lum, ql, bg));
-            let mix = mask * ls * la;
-            C::new(
-                clamp_to_byte(lerp(bl, lr, mix) * 255.0),
-                clamp_to_byte(lerp(bl, lg, mix) * 255.0),
-                clamp_to_byte(lerp(bl, lb, mix) * 255.0),
-                s.a,
-            )
-        })
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |_, s| {
+        let lum = clamp01(lum01(*s) + bias);
+        let scaled = lum * levels as f32;
+        let qi = scaled.floor();
+        let frac = scaled - qi;
+        let ql = clamp01((qi + 0.5) / levels as f32);
+        let d = frac.min(1.0 - frac);
+        let t = smooth_step(0.0, feather, d);
+        let mut mask = 1.0 - t;
+        mask *= mask;
+        if invert {
+            mask = 1.0 - mask;
+        }
+        let bl = clamp01(lerp(lum, ql, bg));
+        let mix = mask * ls * la;
+        C::new(
+            clamp_to_byte(lerp(bl, lr, mix) * 255.0),
+            clamp_to_byte(lerp(bl, lg, mix) * 255.0),
+            clamp_to_byte(lerp(bl, lb, mix) * 255.0),
+            s.a,
+        )
+    });
     Ok(Bitmap::from_pixels(src.w, src.h, px))
 }
 
@@ -564,7 +560,7 @@ fn marble_border(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let zone = border as f32 * 0.4;
     let (il, it) = (border as f32, border as f32);
     let (ir, ib) = ((border + src.w) as f32, (border + src.h) as f32);
-    for y in 0..nh {
+    crate::helpers::change_rows(&mut px, nw, |y, px| {
         let top = y < border;
         let bottom = y >= border + src.h;
         for x in 0..nw {
@@ -605,9 +601,9 @@ fn marble_border(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                     c = shade(c, -depth * 0.25);
                 }
             }
-            px[(y * nw + x) as usize] = c;
+            px[x as usize] = c;
         }
-    }
+    });
     let mut canvas = Canvas::from_bitmap(&Bitmap::from_pixels(nw, nh, px));
     let b = border as f32;
     canvas.draw_bitmap(src, b, b, &Paint::default());
@@ -748,14 +744,14 @@ fn median(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let radius = p.i("radius").clamp(1, 5);
     let (w, h) = (src.w, src.h);
     let n = ((radius * 2 + 1) * (radius * 2 + 1)) as usize;
-    let (mut rv, mut gv, mut bv, mut av) = (
-        Vec::with_capacity(n),
-        Vec::with_capacity(n),
-        Vec::with_capacity(n),
-        Vec::with_capacity(n),
-    );
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
+        let (mut rv, mut gv, mut bv, mut av) = (
+            Vec::with_capacity(n),
+            Vec::with_capacity(n),
+            Vec::with_capacity(n),
+            Vec::with_capacity(n),
+        );
         for x in 0..w {
             rv.clear();
             gv.clear();
@@ -778,7 +774,7 @@ fn median(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             let mid = rv.len() >> 1;
             px.push(C::new(rv[mid], gv[mid], bv[mid], av[mid]));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -863,7 +859,7 @@ fn miniature(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let (top, bottom) = (focus - half, focus + half);
     let boost = 1.0 + p.f("saturation") / 100.0;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let yf = y as f32;
         let t = if yf < top {
             1.0 - ((top - yf) / (top + 1.0)).clamp(0.0, 1.0)
@@ -881,6 +877,6 @@ fn miniature(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             let (hue, sat, lum) = m.to_hsl();
             px.push(C::from_hsl(hue, (sat * boost).clamp(0.0, 100.0), lum, s.a));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }

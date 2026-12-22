@@ -74,6 +74,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { signOut } from "@/lib/auth-client";
+import { forgetEncryptedUploads } from "../../encrypted-uploads/store";
 import { emptyTrash } from "@/app/actions/uploads";
 import {
   FolderTree,
@@ -475,9 +476,15 @@ function TrashNavRow({
     startTransition(async () => {
       try {
         const res = await emptyTrash();
-        toast.success(
-          res.deleted > 0 ? tTrash("emptied", { count: res.deleted }) : tTrash("alreadyEmpty"),
-        );
+        if (res.deleted > 0) toast.success(tTrash("emptied", { count: res.deleted }));
+        else if (res.failed === 0) toast.success(tTrash("alreadyEmpty"));
+        // Not upstream here, only on the trash page: a trash whose files could not be
+        // removed was announced as "already empty".
+        if (res.failed > 0) {
+          toast.warning(tTrash("emptyPartialTitle"), {
+            description: tTrash("emptyPartialDesc", { count: res.failed }),
+          });
+        }
         router.refresh();
       } catch {
         toast.error(tTrash("couldntEmpty"));
@@ -836,6 +843,7 @@ export function AppShell({
   children: React.ReactNode;
 }) {
   const t = useTranslations("nav");
+  const tCommon = useTranslations("common");
   const router = useRouter();
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -861,7 +869,17 @@ export function AppShell({
   }, []);
 
   async function handleSignOut() {
-    await signOut();
+    // Not upstream: without an answer nobody was signed out, and nothing said so.
+    const left = await signOut().then(
+      (answer) => !answer.error,
+      () => false,
+    );
+    if (!left) {
+      toast.error(tCommon("error"));
+      return;
+    }
+    // The links of encrypted uploads carry their keys: not for whoever signs in next.
+    forgetEncryptedUploads();
     router.push("/login");
     router.refresh();
   }

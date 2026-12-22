@@ -6,15 +6,17 @@
 //! reads it, exactly as upstream's form and its `RecordResetEvent` do.
 
 use std::path::{Path, PathBuf};
+use std::process::ChildStdin;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use super::args::{RecordingInput, ScreenRecordingOptions, gif_encode_args};
-use super::ffmpeg::{FFmpegListener, FFmpegRun, concatenate, run};
+use super::args::{FrameFormat, RecordingInput, ScreenRecordingOptions, gif_encode_args};
+use super::ffmpeg::{FFmpegListener, FFmpegRun, concatenate, put_in_order, run};
 use super::options::{FFmpegOptions, FFmpegVideoCodec};
 use crate::capture::geometry::IRect;
 use crate::l10n::{Arg, format, port, t};
+use crate::tasks::naming::unique_file_path;
 
 /// `ScreenRecordingStatus`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +97,12 @@ pub struct ControlState {
     /// How many passes of the recording loop have ended (a pause, the stop, an abort):
     /// upstream plays "action completed" at each, and the window does.
     pub parts_ended: u32,
+    /// The part that is starting or running follows a pause.
+    pub resumed: bool,
+    /// Stop was pressed while such a part was starting: it ends as soon as it has begun.
+    pub stop_on_start: bool,
+    /// The microphone stopped delivering sound, and the recording goes on without it.
+    pub microphone_gone: bool,
 }
 
 /// The switches between the recording window and the session thread.
@@ -145,6 +153,9 @@ impl RecorderControl {
                 finished: false,
                 aborted: false,
                 parts_ended: 0,
+                resumed: false,
+                stop_on_start: false,
+                microphone_gone: false,
             }),
             reset: Mutex::new(false),
             signal: Condvar::new(),
@@ -227,12 +238,23 @@ impl RecorderControl {
         }
         state.state = RecordState::AfterStart;
         state.status = RecordingStatus::Working;
+        state.resumed = from == RecordingStatus::Paused;
+        state.stop_on_start = false;
         self.stop.store(0, Ordering::SeqCst);
         Some(from)
     }
 
-    /// `StartStopRecording`.
+    /// `StartStopRecording`. Not upstream: pressed right after Resume, before the next
+    /// part has begun, it was an abort like at the very start, and everything recorded
+    /// before the pause was deleted. It ends the recording there instead.
     pub fn start_stop(&self) {
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.status == RecordingStatus::Working && state.resumed {
+                state.stop_on_start = true;
+                return;
+            }
+        }
         match self.status() {
             RecordingStatus::Working => self.abort(),
             RecordingStatus::Recording => {
@@ -247,6 +269,25 @@ impl RecorderControl {
         }
     }
 
+    /// End the recording now and keep it, waiting no longer than `limit` for its file: for
+    /// an app that is being closed from outside. Whether nothing is left to wait for.
+    pub fn finish_within(&self, limit: Duration) -> bool {
+        if matches!(
+            self.status(),
+            RecordingStatus::Recording | RecordingStatus::Paused | RecordingStatus::Working
+        ) {
+            self.start_stop();
+        }
+        let from = Instant::now();
+        while !self.snapshot().finished {
+            if from.elapsed() >= limit {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+
     /// `PauseResumeRecording`.
     pub fn pause_resume(&self) {
         if self.status() == RecordingStatus::Recording {
@@ -256,6 +297,28 @@ impl RecorderControl {
         } else {
             self.set_event();
         }
+    }
+
+    /// The recording goes on in a new part, as after a pause nobody made, unless a button
+    /// was pressed meanwhile. `duration`: what is left of a fixed length.
+    fn go_on(&self, microphone_gone: bool, duration: f64) {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.microphone_gone |= microphone_gone;
+            state.duration = duration;
+            match state.status {
+                // Stop was pressed while the part had not begun: nothing more is to come.
+                RecordingStatus::Working if state.stop_on_start => {
+                    state.status = RecordingStatus::Stopped;
+                    return;
+                }
+                RecordingStatus::Recording | RecordingStatus::Working => {
+                    state.status = RecordingStatus::Paused;
+                }
+                _ => return,
+            }
+        }
+        self.set_event();
     }
 
     /// `AbortRecording`.
@@ -292,8 +355,21 @@ impl RecorderControl {
         self.set_event();
     }
 
-    fn consume_restart(&self) -> bool {
-        std::mem::take(&mut self.state.lock().unwrap().restart_requested)
+    /// Whether Restart was pressed: then everything is as at the beginning, a fixed length
+    /// (`duration`) too.
+    fn consume_restart(&self, duration: f64) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let restart = std::mem::take(&mut state.restart_requested);
+        if restart {
+            state.duration = duration;
+            state.microphone_gone = false;
+        }
+        restart
+    }
+
+    /// Whether Stop waits for the part to begin.
+    fn stops_on_start(&self) -> bool {
+        self.state.lock().unwrap().stop_on_start
     }
 
     fn restart_requested(&self) -> bool {
@@ -337,6 +413,10 @@ impl RecorderControl {
                     state.countdown = seconds(state.duration);
                 }
                 state.timer.start();
+                if std::mem::take(&mut state.stop_on_start) {
+                    state.status = RecordingStatus::Stopped;
+                    self.request_stop();
+                }
             }
             RecordState::RecordingEnd => state.timer.stop(),
             _ => {}
@@ -383,9 +463,15 @@ pub trait FrameSource: Send {
     fn size(&self) -> (u32, u32);
     /// Start delivering frames.
     fn start(&mut self) -> Result<(), String>;
-    /// The newest frame, BGRA, `width * height * 4` bytes; `None` until the first one.
+    /// The newest frame, [`FrameFormat::bytes`] of them; `None` until the first one.
     fn latest(&mut self) -> Option<Arc<Vec<u8>>>;
     fn stop(&mut self);
+    /// Deliver the frames as `format`, when the source can (before `start`).
+    fn prefer(&mut self, _format: FrameFormat) {}
+    /// How the frames hold their pixels.
+    fn format(&self) -> FrameFormat {
+        FrameFormat::Bgra
+    }
     /// Deliver frames of this size instead, scaled, when the source can (before
     /// `start`): the parts of one recording are joined without encoding them again, so
     /// they must be equally large even when the area moved to a screen of another scale.
@@ -400,6 +486,8 @@ pub type FrameSourceFactory =
 #[derive(Clone)]
 pub struct SessionParams {
     pub ffmpeg_path: PathBuf,
+    /// Whether it is of version 7.1 or later ([`super::ffmpeg::is_recent`]).
+    pub recent_ffmpeg: bool,
     pub ffmpeg: FFmpegOptions,
     pub fps: i64,
     pub duration: f64,
@@ -412,6 +500,8 @@ pub struct SessionParams {
     /// Where the second pass writes (`ProcessTwoPassEncoding`'s output).
     pub two_pass_output: PathBuf,
     pub frames: FrameSourceFactory,
+    /// Where a note lies while this is on its way ([`super::recovery`]); none, no note.
+    pub notes: Option<PathBuf>,
 }
 
 /// How a session ended.
@@ -423,6 +513,10 @@ pub struct SessionOutcome {
     pub aborted: bool,
     /// ffmpeg's output when it failed (shown in the output box upstream).
     pub error: Option<String>,
+    /// The note of the finished file, for whoever takes that to take back
+    /// ([`super::recovery::forget`]): left where it is, the next start of the app brings the
+    /// recording into the history.
+    pub note: Option<PathBuf>,
 }
 
 struct Listener {
@@ -452,12 +546,81 @@ pub fn append_to_file_name(path: &Path, text: &str) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// One ffmpeg run of a recording, feeding frames when the input is the pipe.
+/// How a part of a recording ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PartEnd {
+    /// When it was asked to, or at its fixed length.
+    Done,
+    /// The microphone delivers nothing any more (headphones that went back into their
+    /// case), and ffmpeg waits for it with the picture as well. `begun`: something was
+    /// recorded before.
+    MicrophoneGone { begun: bool },
+}
+
+/// How long nothing may move in ffmpeg before it counts as stuck. Only while it is given
+/// frames it does not take, or should have ended.
+const STUCK_AFTER: Duration = Duration::from_secs(5);
+
+/// The file of the parts before the last pause.
+pub(super) fn concat_path(path: &Path) -> PathBuf {
+    append_to_file_name(path, "-concat")
+}
+
+/// The file things are done in that are to take the recording's place.
+pub(super) fn temp_path(path: &Path) -> PathBuf {
+    append_to_file_name(path, "-temp")
+}
+
+/// A name for a new recording: `path`, or the next one that is free. Its parts and scratch
+/// files have to be free too, as the start of a recording clears them away: those of one that
+/// was cut off may still lie there under the same name, and are all there is of it.
+pub fn free_path(path: &Path) -> PathBuf {
+    let mut free = unique_file_path(path);
+    let mut number = 1;
+    while concat_path(&free).exists() || temp_path(&free).exists() {
+        number += 1;
+        free = unique_file_path(&append_to_file_name(path, &format!(" ({number})")));
+    }
+    free
+}
+
+/// Joins the part before a pause and the one after it, which takes the place of the second
+/// one. `scratch` is the name of the new file until it is whole. Nothing is deleted before it
+/// has its place: when that failed, both parts were gone and the new file was deleted too.
+pub(super) fn join_parts(
+    ffmpeg: &Path,
+    first: &Path,
+    second: &Path,
+    scratch: &Path,
+) -> Result<(), String> {
+    let parts = [first.to_path_buf(), second.to_path_buf()];
+    concatenate(ffmpeg, &parts, scratch, false)?;
+    std::fs::rename(scratch, second).map_err(|error| error.to_string())?;
+    let _ = std::fs::remove_file(first);
+    Ok(())
+}
+
+/// Gives a file that is to be kept a name of its own, `to` or the next free one. Where it is
+/// now: under its old name when it cannot be renamed.
+pub(super) fn set_aside(file: &Path, to: &Path) -> PathBuf {
+    let free = unique_file_path(to);
+    match std::fs::rename(file, &free) {
+        Ok(()) => free,
+        Err(error) => {
+            log::warn!("{} keeps its name: {error}", file.display());
+            file.to_path_buf()
+        }
+    }
+}
+
+/// One ffmpeg run of a recording, feeding frames when the input is the pipe. `again`: the
+/// microphone was gone, and is given one more chance.
 fn record_once(
     params: &SessionParams,
     options: &ScreenRecordingOptions,
     control: &Arc<RecorderControl>,
-) -> Result<(), String> {
+    again: bool,
+) -> Result<PartEnd, String> {
     let args = options
         .ffmpeg_commands()
         .ok_or_else(|| "no video or audio source".to_string())?;
@@ -468,7 +631,14 @@ fn record_once(
     let mut source = if pipe {
         let mut source = (params.frames)(options.capture_area, options.draw_cursor)?;
         source.scale_to(options.frame_size);
+        source.prefer(options.frame_format);
         source.start()?;
+        // The first frame is there before ffmpeg is: a microphone is opened first of all,
+        // and the picture is to begin with the sound, not to be waited for.
+        if let Err(error) = wait_for_the_first_frame(source.as_mut(), control) {
+            source.stop();
+            return Err(error);
+        }
         Some(source)
     } else {
         None
@@ -484,90 +654,255 @@ fn record_once(
             return Err(error.to_string());
         }
     };
-
-    let mut written = 0u64;
-    if let Some(source) = source.as_mut() {
-        let interval = Duration::from_secs_f64(1.0 / options.fps.max(1) as f64);
-        let frame_limit = if options.duration > 0.0 {
-            (options.fps as f64 * options.duration).round() as u64
-        } else {
-            0
-        };
-        let expected = (source.size().0 as usize) * (source.size().1 as usize) * 4;
-        let waited_from = Instant::now();
-        let mut next = Instant::now();
-        let mut stdin = ffmpeg.take_stdin();
-        while !control.stop_requested() && (frame_limit == 0 || written < frame_limit) {
-            let Some(frame) = source.latest() else {
-                if waited_from.elapsed() > FIRST_FRAME_TIMEOUT {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-                continue;
-            };
-            if frame.len() != expected {
-                break;
-            }
-            let Some(pipe) = stdin.as_mut() else { break };
-            if std::io::Write::write_all(pipe, &frame).is_err() {
-                break;
-            }
-            written += 1;
-            if written == 1 && control.status() == RecordingStatus::Working {
-                // ffmpeg reading frames from its standard input does not print "Press [q]
-                // to stop": the first frame it accepted is when the recording started.
-                control.change_state(RecordState::AfterRecordingStart);
-            }
-            next += interval;
-            let now = Instant::now();
-            if next > now {
-                std::thread::sleep(next - now);
-            } else {
-                // Behind: carry on without sleeping, as upstream does with FPS drops.
-                next = now;
-            }
-        }
-        drop(stdin);
-        source.stop();
-    } else {
+    let has_devices = !pipe || options.has_microphone_beside_the_screen();
+    if has_devices || options.ffmpeg.UseCustomCommands {
         // ffmpeg's own camera and microphone input: it stops when `q` is typed, and only
         // then (the end of its standard input does not stop it). If the app exits first,
         // it is asked to finish then.
         ffmpeg.stop_at_exit();
-        // One `Close` per request to stop, as upstream's: `q`, `q` again, then a kill.
-        // Not more: after the `q` ffmpeg still writes the end of the file, which for an
-        // MP4 moves its index to the front and takes a while for a long recording.
+    }
+
+    // The frames have a thread of their own: an ffmpeg that does not take them holds up
+    // whoever writes them, and Stop has to work all the same.
+    let writing = Mutex::new(None);
+    let microphone = options.has_microphone_beside_the_screen();
+    let mut stuck = false;
+    let fed = std::thread::scope(|scope| {
+        let feeder = source.as_mut().map(|source| {
+            let (stdin, writing) = (ffmpeg.take_stdin(), &writing);
+            scope.spawn(move || feed(source.as_mut(), stdin, options, control, writing))
+        });
+        // One `Close` per request to stop, as upstream's: `q` (or the end of the frames),
+        // `q` again, then a kill. Not more: after the `q` ffmpeg still writes the end of the
+        // file, which for an MP4 moves its index to the front and takes a while for a long
+        // recording.
         let mut closed = 0;
+        let mut ending: Option<Instant> = None;
         while ffmpeg.is_running() {
             let requests = control.stop_requests();
             while closed < requests {
                 ffmpeg.close();
                 closed += 1;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            if requests > 0 && (control.is_aborted() || control.restart_requested()) {
+                // Not upstream: nothing of it is kept, so there is nothing to wait for.
+                ffmpeg.kill();
+            }
+            let hurried = microphone && control.stops_on_start();
+            if requests > 0 || hurried || feeder.as_ref().is_some_and(|f| f.is_finished()) {
+                ending.get_or_insert_with(Instant::now);
+            }
+            // Only a microphone keeps ffmpeg from taking frames for good: a disk that has
+            // to wake up is waited for. One that is being opened may have to wait for the
+            // user, whom the system asks first; not the second time.
+            let since = *writing.lock().unwrap_or_else(|e| e.into_inner());
+            let waiting = ending.or(since.filter(|_| microphone));
+            let idle = ffmpeg
+                .idle()
+                .or((again || hurried).then_some(Duration::MAX));
+            if let (Some(waiting), Some(idle)) = (waiting, idle)
+                && waiting.elapsed().min(idle) >= STUCK_AFTER
+                && options.ends_with_the_last_frame()
+            {
+                stuck = true;
+                ffmpeg.give_up();
+            }
+            std::thread::sleep(Duration::from_millis(if ending.is_some() {
+                10
+            } else {
+                50
+            }));
         }
+        feeder.map(|feeder| feeder.join().unwrap_or_default())
+    });
+    if let Some(source) = source.as_mut() {
+        source.stop();
     }
     let (ok, output) = ffmpeg.wait();
+    if stuck {
+        log::warn!("ffmpeg stood still and was ended");
+        let is_mp4 = options.recent_ffmpeg && has_index_of_its_own(&options.output_path);
+        let kept = match is_mp4 {
+            true => save_what_plays(&options.output_path),
+            false => options.output_path.exists(),
+        };
+        if !kept {
+            let _ = std::fs::remove_file(&options.output_path);
+        }
+        let begun = fed.is_some_and(|fed| fed.frames > 0);
+        return if microphone && !control.stop_requested() {
+            Ok(PartEnd::MicrophoneGone { begun })
+        } else if kept {
+            Ok(PartEnd::Done)
+        } else {
+            Err(output)
+        };
+    }
     if !ok {
         return Err(output);
     }
-    if pipe && written == 0 && !control.stop_requested() {
+    match fed {
         // Not one frame arrived: an empty video is a failure, not a recording.
-        return Err(output);
+        Some(Fed { frames: 0, .. }) if !control.stop_requested() => Err(output),
+        // ffmpeg was told that the microphone is gone, and ended with it.
+        Some(Fed {
+            refused_after: Some(after),
+            ..
+        }) if microphone
+            && !control.stop_requested()
+            && !options.ends_by_itself()
+            && (options.duration <= 0.0 || after.as_secs_f64() + 1.0 < options.duration) =>
+        {
+            Ok(PartEnd::MicrophoneGone { begun: true })
+        }
+        _ => Ok(PartEnd::Done),
+    }
+}
+
+/// Whether a file is of a kind that needs an index to be played.
+pub(super) fn has_index_of_its_own(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("mp4") || e.eq_ignore_ascii_case("m4a"))
+}
+
+/// Makes an MP4 whose writing was broken off one that plays, as far as it goes. Whether
+/// there is anything in it.
+pub(super) fn save_what_plays(path: &Path) -> bool {
+    if let Err(error) = super::mp4::cut_off_the_rest(path) {
+        log::warn!("{}: {error}", path.display());
+    }
+    super::mp4::layout(path).is_ok_and(|layout| layout.has_index)
+}
+
+/// Whether there is anything to play in a file nobody finished, less what was being written
+/// at the end. What needs no index plays as far as it goes, once there is more than a head.
+pub(super) fn plays(path: &Path) -> bool {
+    if has_index_of_its_own(path) {
+        save_what_plays(path)
+    } else {
+        std::fs::metadata(path).is_ok_and(|file| file.len() > 1024)
+    }
+}
+
+/// What [`feed`] did.
+#[derive(Clone, Copy, Debug, Default)]
+struct Fed {
+    /// The frames ffmpeg took.
+    frames: u64,
+    /// How long after the first one it took no more, if that is what ended it.
+    refused_after: Option<Duration>,
+}
+
+/// Waits until the screen has delivered a frame, and says so when it does not.
+fn wait_for_the_first_frame(
+    source: &mut dyn FrameSource,
+    control: &RecorderControl,
+) -> Result<(), String> {
+    let from = Instant::now();
+    while source.latest().is_none() {
+        if control.stop_requested() {
+            return Err(String::new());
+        }
+        if from.elapsed() > FIRST_FRAME_TIMEOUT {
+            return Err(t(port::RecordingNoPicture).to_string());
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
     Ok(())
+}
+
+/// Gives ffmpeg the frames of the screen until the part is over. `writing` says since when it has not taken the one it is being given.
+fn feed(
+    source: &mut dyn FrameSource,
+    mut stdin: Option<ChildStdin>,
+    options: &ScreenRecordingOptions,
+    control: &RecorderControl,
+    writing: &Mutex<Option<Instant>>,
+) -> Fed {
+    let interval = Duration::from_secs_f64(1.0 / options.fps.max(1) as f64);
+    let frame_limit = if options.duration > 0.0 {
+        (options.fps as f64 * options.duration).round() as u64
+    } else {
+        0
+    };
+    // The same in time, for a computer that cannot take that many frames in it.
+    let time_limit = (options.duration > 0.0)
+        .then(|| Duration::try_from_secs_f64(options.duration).ok())
+        .flatten();
+    let expected = options.frame_format.bytes(source.size());
+    let mut fed = Fed::default();
+    let mut begun: Option<Instant> = None;
+    let mut next = Instant::now();
+    while !control.stop_requested()
+        && (frame_limit == 0 || fed.frames < frame_limit)
+        && !begun.is_some_and(|b| time_limit.is_some_and(|limit| b.elapsed() >= limit))
+    {
+        let Some(frame) = source.latest() else {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        };
+        if frame.len() != expected {
+            break;
+        }
+        let Some(pipe) = stdin.as_mut() else { break };
+        *writing.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        let taken = std::io::Write::write_all(pipe, &frame);
+        *writing.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if taken.is_err() {
+            fed.refused_after = Some(begun.map_or(Duration::ZERO, |begun| begun.elapsed()));
+            break;
+        }
+        fed.frames += 1;
+        begun.get_or_insert_with(Instant::now);
+        if fed.frames == 1 && control.status() == RecordingStatus::Working {
+            // ffmpeg reading frames from its standard input does not print "Press [q]
+            // to stop": the first frame it accepted is when the recording started.
+            control.change_state(RecordState::AfterRecordingStart);
+        }
+        next += interval;
+        let now = Instant::now();
+        if next > now {
+            std::thread::sleep(next - now);
+        } else {
+            // Behind: carry on without sleeping, as upstream does with FPS drops. The
+            // frame carries its time (`pipe_input`), so the video keeps its length.
+            next = now;
+        }
+    }
+    fed
 }
 
 /// How long the screen is given to deliver the recording's first frame.
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The recording under way.
+static ACTIVE: Mutex<Weak<RecorderControl>> = Mutex::new(Weak::new());
+
+/// [`RecorderControl::finish_within`] for the recording under way, if there is one.
+pub fn finish_active(limit: Duration) {
+    let active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
+    if let Some(control) = active
+        && !control.finish_within(limit)
+    {
+        log::warn!("Modlight: the recording was not finished in time");
+    }
+}
+
 /// `ScreenRecordManager.StartRecording`'s task. Blocks until the recording is done.
-pub fn run_session(params: SessionParams, control: Arc<RecorderControl>) -> SessionOutcome {
+pub fn run_session(mut params: SessionParams, control: Arc<RecorderControl>) -> SessionOutcome {
+    *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&control);
     let path = params.path.clone();
-    let concat_path = append_to_file_name(&path, "-concat");
-    let temp_path = append_to_file_name(&path, "-temp");
+    let concat_path = concat_path(&path);
+    let temp_path = temp_path(&path);
     let _ = std::fs::remove_file(&concat_path);
     let _ = std::fs::remove_file(&temp_path);
+    let second_pass = params.two_pass.then_some(params.two_pass_output.as_path());
+    let mut note = params
+        .notes
+        .as_deref()
+        .and_then(|folder| super::recovery::note(folder, &path, second_pass));
+    // Until the end of this: a second Modlight leaves the recording alone.
+    let _held = note.as_deref().map(super::recovery::hold);
     let mut abort_requested = false;
     let mut recorded = false;
     let mut error = None;
@@ -575,6 +910,18 @@ pub fn run_session(params: SessionParams, control: Arc<RecorderControl>) -> Sess
     let mut frame_size = None;
     // What was recorded before a pause outlives a failure after it.
     let mut kept = false;
+    // The part that failed can be played as far as it got.
+    let mut broken_off = false;
+    // What was recorded before a pause is in `concat_path`, and nowhere else yet.
+    let mut apart = false;
+    // What is left of a recording that failed: files the person is told of.
+    let mut keep: Vec<PathBuf> = Vec::new();
+    // One of them: the part ffmpeg did not finish, which does not play.
+    let mut unfinished = None;
+    let microphone = params.ffmpeg.AudioSource.clone();
+    let length = params.duration;
+    // The last part ended because the microphone did, and the next one tries it again.
+    let mut microphone_again = false;
 
     while !abort_requested
         && matches!(
@@ -597,17 +944,29 @@ pub fn run_session(params: SessionParams, control: Arc<RecorderControl>) -> Sess
             abort_requested = true;
         }
 
-        if control.consume_restart() {
+        if control.consume_restart(length) {
             recorded = false;
             frame_size = None;
+            params.ffmpeg.AudioSource.clone_from(&microphone);
+            params.duration = length;
+            microphone_again = false;
+            apart = false;
             let _ = std::fs::remove_file(&path);
             let _ = std::fs::remove_file(&concat_path);
             let _ = std::fs::remove_file(&temp_path);
         }
 
+        let mut go_on = false;
         if let Some(from) = control.begin_part() {
             if from == RecordingStatus::Paused && path.exists() {
-                let _ = std::fs::rename(&path, &concat_path);
+                if let Err(reason) = std::fs::rename(&path, &concat_path) {
+                    // The next part would be written over the one before: it ends here.
+                    error = Some(format!("{}: {reason}", path.display()));
+                    recorded = true;
+                    kept = true;
+                    break;
+                }
+                apart = true;
             }
             let region = control.snapshot().region;
             let options = ScreenRecordingOptions {
@@ -618,9 +977,11 @@ pub fn run_session(params: SessionParams, control: Arc<RecorderControl>) -> Sess
                 fps: params.fps,
                 capture_area: region,
                 frame_size: (0, 0),
+                frame_format: FrameFormat::Bgra,
                 duration: params.duration,
                 draw_cursor: params.draw_cursor,
                 ffmpeg: params.ffmpeg.clone(),
+                recent_ffmpeg: params.recent_ffmpeg,
             };
             // The frame size is the source's; ask it once before building the arguments.
             let options = match (params.frames)(region, params.draw_cursor) {
@@ -628,9 +989,13 @@ pub fn run_session(params: SessionParams, control: Arc<RecorderControl>) -> Sess
                     if let Some(size) = frame_size {
                         probe.scale_to(size);
                     }
+                    if options.ends_in_yuv420() {
+                        probe.prefer(FrameFormat::Nv12);
+                    }
                     frame_size = Some(probe.size());
                     ScreenRecordingOptions {
                         frame_size: probe.size(),
+                        frame_format: probe.format(),
                         ..options
                     }
                 }
@@ -641,13 +1006,50 @@ pub fn run_session(params: SessionParams, control: Arc<RecorderControl>) -> Sess
                 }
                 Err(_) => options,
             };
-            match record_once(&params, &options, &control) {
-                Ok(()) => recorded = true,
+            let again = std::mem::take(&mut microphone_again);
+            let part = match record_once(&params, &options, &control, again) {
+                // The microphone is not there any more: ffmpeg does not even start.
+                Err(output) if again && !control.stop_requested() => {
+                    log::warn!("The microphone cannot be opened again:\n{output}");
+                    let _ = std::fs::remove_file(&path);
+                    Ok(PartEnd::MicrophoneGone { begun: false })
+                }
+                part => part,
+            };
+            match part {
+                Ok(PartEnd::Done) => recorded = true,
+                Ok(PartEnd::MicrophoneGone { begun }) => {
+                    recorded |= path.exists();
+                    go_on = true;
+                    if begun {
+                        // Headphones often come back, and it may have been the computer.
+                        microphone_again = true;
+                        let state = control.snapshot();
+                        if params.duration > 0.0 {
+                            let left = params.duration - state.timer.elapsed().as_secs_f64();
+                            params.duration = left.max(0.1);
+                        }
+                    } else {
+                        params.ffmpeg.AudioSource.clear();
+                    }
+                }
                 Err(output) => {
+                    let ended = control.is_aborted() || control.restart_requested();
                     if !control.stop_requested() {
                         error = Some(output);
-                    } else {
+                        // Not upstream, which deleted it: ffmpeg failed half way (the disk is
+                        // full), and what it had written until then plays.
+                        broken_off = plays(&path);
+                        recorded |= broken_off;
+                    } else if ended || !path.exists() || plays(&path) {
                         recorded = path.exists();
+                    } else {
+                        // Not upstream, which handed it on as the recording: ffmpeg failed over
+                        // the end of the file (the disk is full, or it was ended by force), and
+                        // it does not play. It stays, for whoever can make something of it.
+                        error = Some(output);
+                        recorded = false;
+                        unfinished = Some(path.clone());
                     }
                 }
             }
@@ -658,28 +1060,25 @@ pub fn run_session(params: SessionParams, control: Arc<RecorderControl>) -> Sess
             if control.restart_requested() {
                 continue;
             }
-            if error.is_some() {
+            if error.is_some() && !broken_off {
                 abort_requested = true;
                 break;
             }
         }
 
         // `PlayNotificationSoundAsync(ActionCompleted)`: each pass, before the parts are
-        // joined.
-        control.part_ended();
+        // joined. (Nothing is completed where the recording goes on by itself.)
+        if !go_on {
+            control.part_ended();
+        }
 
         if concat_path.exists() && path.exists() {
-            let parts = [concat_path.clone(), path.clone()];
-            match concatenate(&params.ffmpeg_path, &parts, &temp_path, true) {
-                Ok(()) => {
-                    let _ = std::fs::rename(&temp_path, &path);
-                }
+            match join_parts(&params.ffmpeg_path, &concat_path, &path, &temp_path) {
+                Ok(()) => apart = false,
                 // Upstream went on with the last part alone and deleted the others.
                 Err(output) if !control.is_aborted() => {
-                    let first = append_to_file_name(&path, "-part1");
-                    let second = append_to_file_name(&path, "-part2");
-                    let _ = std::fs::rename(&concat_path, &first);
-                    let _ = std::fs::rename(&path, &second);
+                    let first = set_aside(&concat_path, &append_to_file_name(&path, "-part1"));
+                    let second = set_aside(&path, &append_to_file_name(&path, "-part2"));
                     error = Some(format!(
                         "{}\n\n{output}",
                         format(
@@ -690,22 +1089,53 @@ pub fn run_session(params: SessionParams, control: Arc<RecorderControl>) -> Sess
                             ],
                         )
                     ));
+                    keep.extend([first, second]);
+                    apart = false;
                     recorded = false;
                     break;
                 }
                 Err(_) => {}
             }
         }
+        if go_on {
+            control.go_on(!microphone_again, params.duration);
+        }
     }
 
     // A part that failed after a pause takes only itself away: what was recorded before
     // it is delivered, with the error. Upstream deleted both.
-    if error.is_some() && !control.is_aborted() && concat_path.exists() {
-        let _ = std::fs::remove_file(&path);
-        if std::fs::rename(&concat_path, &path).is_ok() {
+    if error.is_some() && !control.is_aborted() && apart {
+        if unfinished.is_some() {
+            unfinished = Some(set_aside(&path, &append_to_file_name(&path, "-part2")));
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+        if !path.exists() && std::fs::rename(&concat_path, &path).is_ok() {
+            apart = false;
             abort_requested = false;
             recorded = true;
             kept = true;
+        }
+    }
+    if let Some(file) = unfinished {
+        error = Some(format!(
+            "{}\n\n{}",
+            format(
+                t(port::RecordingNotFinished),
+                &[Arg::from(file.display().to_string())],
+            ),
+            error.unwrap_or_default()
+        ));
+        keep.push(file);
+    }
+    kept |= broken_off && recorded;
+    // The last part has nothing in it: the ones before are the recording.
+    if !control.is_aborted() && !path.exists() && apart {
+        match std::fs::rename(&concat_path, &path) {
+            Ok(()) => (apart, recorded) = (false, true),
+            Err(reason) => {
+                error.get_or_insert(format!("{}: {reason}", concat_path.display()));
+            }
         }
     }
 
@@ -714,13 +1144,42 @@ pub fn run_session(params: SessionParams, control: Arc<RecorderControl>) -> Sess
     if control.is_aborted() {
         abort_requested = true;
     }
+    // The index of a video goes to its front, as `+faststart` did while there was only that:
+    // it plays on a page before it is all there. Should that fail it is a whole file still.
+    let is_mp4 = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
+    if is_mp4
+        && !params.two_pass
+        && !abort_requested
+        && recorded
+        && !params.ffmpeg.UseCustomCommands
+        && super::mp4::layout(&path).is_ok_and(|layout| layout.has_index && !layout.is_in_order())
+        && let Err(reason) = put_in_order(&params.ffmpeg_path, &path, &temp_path)
+    {
+        log::warn!("The recording keeps its index at the end: {reason}");
+    }
+    if control.is_aborted() {
+        abort_requested = true;
+    }
     let mut final_path = path.clone();
     if params.two_pass && !abort_requested && recorded && path.exists() {
         control.change_state(RecordState::Encoding);
         let (output, failure) = two_pass_encode(&params, &path, &control);
         final_path = output;
-        if failure.is_some() {
-            error = failure;
+        if let Some((reason, first_pass)) = failure {
+            // Upstream deleted the first pass as well, and with it the recording.
+            error = Some(match control.is_aborted() {
+                false => format!(
+                    "{}\n\n{reason}",
+                    format(
+                        t(port::RecordingFirstPassKept),
+                        &[Arg::from(first_pass.display().to_string())],
+                    )
+                ),
+                true => reason,
+            });
+            keep.push(first_pass);
             kept = false;
         }
         // The abort hotkey works while the window is hidden for the second pass.
@@ -729,31 +1188,53 @@ pub fn run_session(params: SessionParams, control: Arc<RecorderControl>) -> Sess
         }
     }
 
-    if abort_requested {
-        let _ = std::fs::remove_file(&final_path);
-        let _ = std::fs::remove_file(&path);
+    // Only what this session wrote: by their names alone some of it could be the kept first
+    // pass of a recording before this one.
+    let mut scraps = vec![&temp_path];
+    if !apart || control.is_aborted() {
+        scraps.push(&concat_path);
     }
-    let _ = std::fs::remove_file(&concat_path);
-    let _ = std::fs::remove_file(&temp_path);
-    control.finish();
-
+    if abort_requested {
+        scraps.extend([&final_path, &path]);
+    }
+    if control.is_aborted() {
+        scraps.extend(&keep);
+    } else {
+        scraps.retain(|file| !keep.contains(file));
+    }
+    for file in scraps {
+        let _ = std::fs::remove_file(file);
+    }
     let exists = final_path.exists();
+    let path = (!abort_requested && (error.is_none() || kept) && exists).then_some(final_path);
+    // The parts before a pause that did not get their name back are for the next start.
+    if path.is_none()
+        && (!apart || control.is_aborted())
+        && let Some(note) = note.take()
+    {
+        super::recovery::forget(&note);
+    }
+    control.finish();
     SessionOutcome {
-        path: (!abort_requested && (error.is_none() || kept) && exists).then_some(final_path),
+        path,
         aborted: abort_requested && error.is_none(),
         error,
+        note,
     }
 }
+
+/// What a first pass is called when the second one failed.
+const FIRST_PASS: &str = "-original";
 
 /// `ProcessTwoPassEncoding`: GIF through the palette filters, anything else re-encoded
 /// with the chosen codec; the lossless first pass is deleted. Returns the finished file
 /// and, when the pass failed, ffmpeg's output for the output box (upstream's
-/// `ShowError`).
+/// `ShowError`) with the place of the first pass, which is the recording then.
 fn two_pass_encode(
     params: &SessionParams,
     input: &Path,
     control: &Arc<RecorderControl>,
-) -> (PathBuf, Option<String>) {
+) -> (PathBuf, Option<(String, PathBuf)>) {
     let output = params.two_pass_output.clone();
     // The first pass and the finished file share a name when the codec's container is
     // MP4 and the name pattern gives the same name twice (both are named when the
@@ -761,7 +1242,7 @@ fn two_pass_encode(
     // the file it reads, so the first pass moves aside to the session's scratch name.
     let mut input = input.to_path_buf();
     if input == output {
-        let aside = append_to_file_name(&input, "-temp");
+        let aside = temp_path(&input);
         let _ = std::fs::remove_file(&aside);
         if std::fs::rename(&input, &aside).is_ok() {
             input = aside;
@@ -793,15 +1274,21 @@ fn two_pass_encode(
             None => (false, String::new()),
         }
     };
-    if input != output && input.exists() {
-        let _ = std::fs::remove_file(&input);
-    }
     if ok {
-        (output, None)
-    } else {
-        log::warn!("The second pass of the recording failed.");
-        (output, Some(ffmpeg_output))
+        if input != output && input.exists() {
+            let _ = std::fs::remove_file(&input);
+        }
+        return (output, None);
     }
+    log::warn!("The second pass of the recording failed.");
+    // What there is of its output is no recording.
+    if input != output {
+        let _ = std::fs::remove_file(&output);
+    }
+    // Under a name nobody has: the same pattern may have given the recording before this one
+    // the same name, and that one's first pass is all there is of it.
+    let first_pass = set_aside(&input, &append_to_file_name(&params.path, FIRST_PASS));
+    (output, Some((ffmpeg_output, first_pass)))
 }
 
 /// A frame source that repeats one picture (QA, tests): BGRA from an RGBA image.
@@ -861,7 +1348,7 @@ mod tests {
         assert!(control.stop_requested());
         control.restart();
         assert_eq!(control.status(), RecordingStatus::Waiting);
-        assert!(control.consume_restart());
+        assert!(control.consume_restart(0.0));
         control.change_state(RecordState::AfterRecordingStart);
         control.start_stop();
         assert_eq!(control.status(), RecordingStatus::Stopped);
@@ -905,6 +1392,21 @@ mod tests {
         assert_eq!(control.stop_requests(), 1);
         control.abort();
         assert_eq!(control.stop_requests(), 2);
+    }
+
+    /// A recording of the same name (the pattern has only the date in it, say) was cut off in
+    /// a pause and is not brought in yet: the next one deleted its parts as it began.
+    #[test]
+    fn a_new_recording_takes_no_name_with_parts_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| dir.path().join(name);
+        let path = file("clip.mp4");
+        assert_eq!(free_path(&path), path);
+        std::fs::write(file("clip-concat.mp4"), "a part").unwrap();
+        assert_eq!(free_path(&path), file("clip (2).mp4"));
+        std::fs::write(file("clip (2).mp4"), "another").unwrap();
+        std::fs::write(file("clip (3)-temp.mp4"), "a first pass").unwrap();
+        assert_eq!(free_path(&path), file("clip (4).mp4"));
     }
 
     #[test]

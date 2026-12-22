@@ -24,7 +24,7 @@ use modlight_core::icons;
 #[cfg(not(windows))]
 use modlight_core::l10n::mac;
 use modlight_core::l10n::{Arg, Key, capture as c, format, t};
-use modlight_core::recording::args::{Devices, ScreenRecordingOptions};
+use modlight_core::recording::args::{Devices, FrameFormat, ScreenRecordingOptions};
 use modlight_core::recording::options::{
     FFmpegAMFQuality, FFmpegAMFUsage, FFmpegAudioCodec, FFmpegNVENCPreset, FFmpegNVENCTune,
     FFmpegOptions, FFmpegPaletteGenStatsMode, FFmpegPaletteUseDither, FFmpegPreset,
@@ -100,6 +100,16 @@ pub struct FFmpegWindow {
     installed: Option<PathBuf>,
     /// Where an installed FFmpeg would be (for "not found at").
     expected: PathBuf,
+}
+
+/// `options` as a recording on this system runs them: a Mac gives the screen as NV12 when
+/// the video keeps no more of it.
+fn as_recorded(options: &ScreenRecordingOptions) -> ScreenRecordingOptions {
+    let mut options = options.clone();
+    if cfg!(target_os = "macos") && options.ends_in_yuv420() {
+        options.frame_format = FrameFormat::Nv12;
+    }
+    options
 }
 
 impl FFmpegWindow {
@@ -1472,6 +1482,8 @@ fn advanced_tab(ui: &mut Ui, window: &mut FFmpegWindow, colors: &Colors) {
                 vec2(ui.available_width() - check_w - 12.0, 24.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
+                    // The title's column is as wide as the check box leaves it.
+                    ui.set_min_width(ui.available_width());
                     section_title(ui, colors, t(c::FFmpegOptionsWindow_FFmpeg_command));
                 },
             );
@@ -1499,7 +1511,8 @@ fn advanced_tab(ui: &mut Ui, window: &mut FFmpegWindow, colors: &Colors) {
         let mut preview = if custom {
             window.options.ffmpeg.CustomCommands.clone()
         } else {
-            window.options.ffmpeg_args_text(false).unwrap_or_default()
+            let options = as_recorded(&window.options);
+            options.ffmpeg_args_text(false).unwrap_or_default()
         };
         let frame = egui::Frame::NONE
             .fill(colors.control_background())

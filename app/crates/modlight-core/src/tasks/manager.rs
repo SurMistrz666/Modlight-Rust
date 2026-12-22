@@ -118,6 +118,13 @@ impl TaskManager {
         }
     }
 
+    /// The app closes and does not wait any longer ([`WorkerTask::leave`]).
+    pub fn leave_all(&self, ctx: &TaskContext) {
+        for task in self.tasks.iter().filter(|task| task.is_busy()) {
+            task.leave(ctx);
+        }
+    }
+
     /// The average progress of the tasks uploading now, for the title and the tray
     /// (`UpdateProgressUI`); `None` when nothing is uploading.
     pub fn average_progress(&self) -> Option<f64> {

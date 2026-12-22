@@ -11,7 +11,8 @@ Everything not listed behaves as upstream does. The per-screen state is in
 |---|---|---|
 | Token encrypted with DPAPI inside `UploadersConfig.json` | Login Keychain, generic password, service `Modlight`, written and read through `/usr/bin/security` | An item created by the app binary itself would be tied to that build and every rebuild would prompt; `security` is a stable owner. QA runs (`--qa-profile`) keep the token in a plain file in the profile instead and never touch the Keychain. The item holds the token together with the origin it was issued for: with the host in one place and the token in another, a host changed in `UploadersConfig.json` (an edited file, somebody else's backup) would otherwise receive the token. A host that is not that origin reads as signed out until the person signs in there; a token saved without its origin (an earlier build) asks for one new sign-in. The file still says whether the account is signed in (`SignedInAt`, cleared by a sign-out), so a sign-out sticks even when the Keychain would not delete the item. |
 | Personal folder `Documents\Modlight` (`Program.PersonalFolder`) | `~/Library/Application Support/Modlight` | Same file names inside: `ApplicationConfig.json`, `Queue.json`, `Queue/`, `History.db`. |
-| Notification area icon and its menu (`TrayIconService`) | Menu bar extra (`tray-icon` + `muda`) | Normal mode only; never in QA mode. Exit from it ends the process directly, because a hidden window may never be redrawn to receive a close. |
+| Notification area icon and its menu (`TrayIconService`) | Menu bar extra (`tray-icon` + `muda`) | Normal mode only; never in QA mode. Exit closes the main window like Quit; should no frame come to receive the close, the process ends three seconds later. |
+| The app at work with its window hidden, covered or minimised (WinForms' message loop runs whatever the windows look like) | A second window that is never shown (`app.rs keep_running_unseen`); an activity (`NSProcessInfo`) while something is under way | All the app does is done in the main window's frame, and eframe 0.36 draws none of a window the system reports as not visible. On a Mac that is a hidden window and one wholly behind others, so nothing worked from the menu bar: no hotkey, no notice, no upload's next step, and a capture that hides the window first was never taken. eframe does draw them while a child window may be seen, and it takes a window the system has said nothing about for one. With no window in sight frames come at most 20 times a second (`rest_unseen`). The main loop is the app's own around eframe's (`main_loop.rs`): eframe puts a frame of an unseen window off by 100 ms and draws it where no window can be opened, so the first notice or overlay asked for from the menu bar ended the app; and what a hotkey, the tray or a finished upload asks for is drawn at once (a hotkey's overlay is up in 78 ms where it took 265). The activity keeps App Nap off while the app uploads, downloads, auto captures or records; while it records the Mac and its display do not go to sleep either. |
 | Window chrome: custom title bar with caption buttons | Native traffic lights over a full-size content view | The logo and title start at x = 78 to clear the lights; the band drags and double-click zooms the window. |
 | Main window bounds (`SaveWindowBounds`, `RestoreWindowBounds`: maximised as a state, the rest clamped to a screen's working area) | The same rules; zoom stands for maximised, full screen for Avalonia's full screen | egui reads a Mac window's zoom state only when the window opens: a zoom from the title band is remembered as maximised, one made with Option and the green button as a size. Bounds are written to disk a second after they stop changing (the menu bar's Exit leaves without `on_exit`). |
 | `Ctrl` shortcuts | `Cmd` | `Cmd` stands for `Ctrl` everywhere. Up a folder: Backspace, Alt+Left or Cmd+Up. Trash: Delete (Fn+Backspace) or Cmd+Backspace. Delete for good: Shift with those, Cmd+Option+Backspace, or the same keys in the trash view. |
@@ -22,20 +23,20 @@ Everything not listed behaves as upstream does. The per-screen state is in
 | Desktop notice placement (`NotificationWindow`, screen working area) | The visible frame of the main screen (menu bar and Dock excluded) | |
 | Explorer "Show in folder" | `open -R` (reveal in Finder) | Opening a file or folder is `open -- <path>`. |
 | `NetworkChange` events + `NetworkInterface.GetIsNetworkAvailable` | `getifaddrs`: an interface other than loopback that is up, running and has an address that is not link-local IPv6, read before every pass of the queue (at least every 15 s) | Nothing is sent to find out. A Mac on no network keeps tunnels (`utun`) and AirDrop's `awdl0`/`llw0` up with only `fe80::` addresses (Windows leaves tunnels out too). There is no change event: the queue's 15 s poll and its wake-ups stand in for `NetworkAvailabilityChanged`. |
-| `FileSystemWatcher` (watch folders) | FSEvents through the `notify` crate | Same filter rules, 1 s duplicate timer and "wait until the size stops changing" timing. FSEvents repeats flags and does not pair renames, so files are tracked by device, inode and birth time; a rename inside one folder is ignored, a move between folders or from outside is reported (as Windows' Deleted + Created). Folders and symlinks are never reported. On SMB volumes only this Mac's own changes are seen. A watched folder's "move to the screenshots folder" takes a unique name when the name exists instead of asking (nobody is at the window). |
+| `FileSystemWatcher` (watch folders) | FSEvents through the `notify` crate | Same filter rules, 1 s duplicate timer and "wait until the size stops changing" timing. FSEvents repeats flags and does not pair renames, so files are tracked by device, inode and birth time; a rename inside one folder is ignored, a move between folders or from outside is reported (as Windows' Deleted + Created). Folders and symlinks are never reported. On SMB volumes only this Mac's own changes are seen. A watched folder's "move to the screenshots folder" takes a unique name when the name exists instead of asking (nobody is at the window). See "Watched folders" below for what differs on both systems. |
 | Clipboard (`ClipboardHelpers`) | NSPasteboard through `arboard` | Text, images and Finder file lists. Reading asks for the file list first: Finder also puts the file's icon and name on the pasteboard, which upstream's image-then-text order would upload instead of the file. A picture is read as its PNG or TIFF bytes (PNG first, as the pasteboard holds it) and decoded under the app's limits, not by arboard. QA and headless runs never read the real clipboard (macOS may ask for paste permission). |
 | Taskbar progress (`TaskbarManager`) | Not shown | macOS has no per-window taskbar progress; the tray icon's progress and the Upload tab carry it. The setting's check box is shown disabled, as upstream shows it where the platform does not support it. |
 | Inno Setup installer | `scripts/build-app.sh`: release build, `Modlight.app` with `Info.plist`, `.icns` cut from `ShareX/Modlight_Icon.ico`, signed with the Keychain's Apple Development certificate when there is one (the same signature every build, so macOS keeps the app's permissions), ad hoc otherwise (`MODLIGHT_SIGN_IDENTITY` chooses); then `Modlight-<version>-<build>-macos-<arch>.zip`, published to the server's Downloads when configured (see "Updates and publishing") | Bundle id `org.modlight.Modlight` (to confirm with the owner). The script never starts the app. A DMG and components downloaded from the Components window come with phase 3. |
 | Start with Windows (`StartupManager`) | Login item through `SMAppService.mainApp` | Only a copy inside an app bundle can register; the check box says why it cannot change (turned off in System Settings, waiting for approval, not an app bundle) and offers System Settings' Login Items. |
 | Explorer context menu "Upload with Modlight" and "Send to" | Finder Services: `NSServices` in `Info.plist` (`uploadFiles`, any file or folder), provider installed at start | macOS lists the service by itself; it cannot be switched on or off from the app, so the integration page and the first-run window explain where it is and open the Services shortcuts. Files arrive through `uploadFiles:userData:error:` and go through the task flow. The Polish name is upstream's "Prześlij za pomocą Modlight" (`ServicesMenu.strings`). |
 | Print Screen and global hotkeys (`RegisterHotKey`) | `global-hotkey` (Carbon `RegisterEventHotKey`, no permission) | Mapping: `Control` = Cmd, `Alt` = Option, `Win` = Control, `Shift` = Shift. Print Screen, Scroll Lock and Pause are F13, F14 and F15 (their place on Apple keyboards) and are labelled so; typing F13 stores Print Screen, so a binding means the same key on Windows. Defaults avoid the system's Cmd+Shift+3/4/5/6: region Cmd+Shift+2, full screen Cmd+Shift+1, active window Cmd+Shift+7, recording Cmd+Shift+8, GIF Cmd+Shift+9. Registered in the real app only. |
-| Typing a hotkey on the shortcuts page (`IgnoreHotkeys` while capturing) | Every hotkey is unregistered while one is typed, and registered again after | A combination the system already delivers to this app as a hotkey would never arrive as a key press. |
+| Typing a hotkey on the shortcuts page (`IgnoreHotkeys` while capturing) | Every hotkey is unregistered while one is typed, and registered again after | A combination the system already delivers to this app as a hotkey would never arrive as a key press. The AppKit key monitor reports the keys egui makes something else of: Cmd+C, Cmd+X and Cmd+V with another modifier (copy, cut and paste, so Cmd+Shift+C could not be bound) and the number pad (its 5 was bound as the 5 above T). |
 | `DisableHotkeysOnFullscreen` | The active app's presentation options include full screen | |
-| GDI / DXGI capture (`Screenshot`, `CaptureHelpers`) | ScreenCaptureKit (`SCScreenshotManager`) for pictures; `CGWindowListCopyWindowInfo` for windows; CoreGraphics for displays and the pointer | Coordinates are CoreGraphics global points (top left of the main display); a picture is taken at the highest scale of the displays it covers. Needs Screen Recording permission; without it a capture, a tool's area, the screen colour picker or a recording asks to open System Settings → Privacy & Security → Screen & System Audio Recording (once, however often it is tried) instead of taking a black picture or doing nothing. |
+| GDI / DXGI capture (`Screenshot`, `CaptureHelpers`) | ScreenCaptureKit (`SCScreenshotManager`) for pictures; `CGWindowListCopyWindowInfo` for windows; CoreGraphics for displays and the pointer | Coordinates are CoreGraphics global points (top left of the main display); a picture is taken at the highest scale of the displays it covers, in sRGB (see "Colours" below). Needs Screen Recording permission; without it a capture, a tool's area, the screen colour picker or a recording asks to open System Settings → Privacy & Security → Screen & System Audio Recording (once, however often it is tried) instead of taking a black picture or doing nothing. |
 | Region capture forms (`RegionCaptureWindow`, `RegionCaptureLightForm`) | One borderless always-on-top viewport per display, raised above the menu bar and full-screen spaces (`NSWindow` level 1000, all spaces) | Same selection state machine (window and control detection, magnifier, crosshair, keyboard, multi-monitor, info text). Annotation tools from the image editor, drawn on the frozen desktop. |
 | Scrolling capture (`ScrollingCaptureManager`, `InputHelpers.SendMouseWheel`) | Posted CoreGraphics scroll and key events | macOS delivers posted events only for apps trusted under Accessibility; the stitcher is upstream's. |
-| Screen recorder input (`gdigrab`, `ddagrab`, dshow) | ScreenCaptureKit (`SCStream`, own app excluded) frames piped to ffmpeg's standard input (`-f rawvideo -pix_fmt bgra`), cameras and microphones through ffmpeg's avfoundation | Stop closes standard input (ffmpeg prints no "Press [q]" for a pipe, so the first frame written marks the recording as started); pause records segments joined with concat, as upstream. The screen source is stored as upstream's `gdigrab`, and `ddagrab`, `screen-capture-recorder` and the old "GDI grab" all mean the screen, so a document synced to Windows records the screen there too. |
-| FFmpeg options window (`FFmpegOptionsWindow`) | Same window | Sources list the screen and avfoundation devices ("DirectShow" in the status line reads "AVFoundation", from `Mac.resx`); no "Get recorder devices" (a DirectShow filter). NVENC, AMF and Quick Sync are not offered; a synced value naming one encodes with VideoToolbox and keeps only its bitrate. The custom command template starts after the pipe input, which a custom command always gets first. |
+| Screen recorder input (`gdigrab`, `ddagrab`, dshow) | ScreenCaptureKit (`SCStream`, own app excluded) frames piped to ffmpeg's standard input (`-f rawvideo -pix_fmt nv12`, or `bgra` for a GIF, WebP, APNG, a first pass, custom commands and arguments with a `-pix_fmt` of their own), cameras and microphones through ffmpeg's avfoundation | NV12 is three eighths of the bytes and made by the GPU: ffmpeg took 3024 x 1964 pixels 205 times a second instead of 80. Frames carry the time they arrived (`-use_wallclock_as_timestamps`), so a Mac that cannot take every one makes a video as long as the recording was; they were counted, which made it shorter and let the sound run behind. After a gap of more than a minute (the Mac slept, or its clock was set) they are counted all the same, or ffmpeg fills the gap with a still picture (`-dts_error_threshold`). As many wait for the encoder as fit in 512 MB. Stop closes standard input (ffmpeg prints no "Press [q]" for a pipe, so the first frame written marks the recording as started); pause records segments joined with concat, as upstream. The screen source is stored as upstream's `gdigrab`, and `ddagrab`, `screen-capture-recorder` and the old "GDI grab" all mean the screen, so a document synced to Windows records the screen there too. A saved Windows hardware encoder records with VideoToolbox; its H.264 takes no side of more than 4096 pixels, so a whole 5K or 6K display is recorded with x264. |
+| FFmpeg options window (`FFmpegOptionsWindow`) | Same window | Sources list the screen and avfoundation devices ("DirectShow" in the status line reads "AVFoundation", from `Mac.resx`); no "Get recorder devices" (a DirectShow filter). NVENC, AMF and Quick Sync are not offered; a synced value naming one encodes with VideoToolbox and keeps only its bitrate. The custom command template starts after the pipe input, which a custom command always gets: behind its microphone, or first where it counts its inputs (`-map`, `[0:v]`) or has a filter graph (`-filter_complex`), which takes them in their order. |
 | `TaskHelpers.CheckFFmpeg` | Same: the components window offers FFmpeg and the recording goes on when it arrives | |
 | WebView2 (YouTube sign-in) | WKWebView | See the components rows below. |
 | `DebugHelper.Logger` and `Logs\Modlight-Log-yyyy-MM.txt` | The same line format in `Logs/Modlight-Log-yyyy-MM.txt` of the personal folder; the app's crates from Info, others from Warn | Upstream's main menu no longer reaches the Debug log window; the port links it from About. "Loaded assemblies" is not ported (there are none). |
@@ -57,7 +58,7 @@ Everything not listed behaves as upstream does. The per-screen state is in
 
 | Windows (upstream) | macOS (this port) | Notes |
 |---|---|---|
-| Windows OCR (`Windows.Media.Ocr`) | Apple Vision (`VNRecognizeTextRequest`, accurate level) | No permission of its own. Languages are Vision's BCP 47 tags, named in the app's language and sorted by name; a tag saved on Windows ("en", "pl") selects the Vision language with the same language subtag. Upstream's help button (getsharex.com) is not drawn. |
+| Windows OCR (`Windows.Media.Ocr`) | Apple Vision (`VNRecognizeTextRequest`, accurate level) | No permission of its own. Languages are Vision's BCP 47 tags, named in the app's language and sorted by name; a tag saved on Windows ("en", "pl") selects the Vision language with the same language subtag. In silent mode the picture is scaled up at most 4 times, as in the window. The text file beside a picture never replaces a file with another text (`notes.png` cost the person their `notes.txt` upstream): the next free name is taken. Upstream's help button (getsharex.com) is not drawn. |
 | Screen colour picker on a GDI copy of the desktop | A frozen desktop from ScreenCaptureKit, one texture per display | Screen Recording permission (as captures). `Ctrl` keys are `Cmd`. |
 | Pinned pictures (layered top-most forms) | Transparent, undecorated, always-on-top viewports | Opacity with Cmd+wheel (Ctrl+wheel upstream). |
 | ZXing.Net | rxing 0.9.3 (a Rust port of ZXing) | Same formats and hints; SVG output written like ZXing.Net's. |
@@ -222,6 +223,15 @@ own output and two Developer ID apps.
   Choosing a tab closes the settings as closing their window does; switching to another
   skin moves an open settings page into its own window. The other skins keep upstream's
   tab strip and windows.
+- **Trimming in the video converter** (not upstream): "Trim..." beside "Browse" opens the
+  film as a strip of pictures with a handle at each end (mouse, arrow keys, or a time
+  typed in), the picture at the handle large above it. The part goes to ffmpeg as
+  `-ss`/`-to` before `-i`, exact to the picture, and belongs to this one input: it is not
+  saved. `modlight-app/src/tools/trim.rs`, `modlight-tools/src/film.rs`.
+- **The last region** is kept in the settings (`ModlightLastRegion`, which does not
+  travel with the account), so "Last region" repeats it after a restart; upstream forgets
+  it on exit. When the display it was on has gone, or when there is no area yet, the area
+  is chosen, for a recording too (upstream's recording then does nothing).
 - **Image effects** is the effects branch's; until it lands its settings are edited and
   stored and its buttons say "later". Printing and OCR are phase 5's tools.
 - **The image editor selector** stores the choice the first time the editor is asked
@@ -419,6 +429,17 @@ own output and two Developer ID apps.
     starting again; a session nobody will resume (stopped, or failed for good) is
     deleted on the server at once. Files up to 50 MiB, the ordinary screenshot or clip,
     still go as one `POST /upload` byte for byte as upstream sends it.
+- **A server that is down behind Cloudflare is a server that did not answer.** Cloudflare
+  answers for it with codes of its own (520 to 526, 530 behind a tunnel). Upstream took them
+  for the server's refusal, so an upload made during a restart of the server failed for good
+  instead of waiting in the offline queue. In the queue, 521, 522, 523 and 530 cost an item
+  none of its attempts (`modlight-api/src/{extras,tus}.rs`).
+- **An upload that is under way when the app quits is not lost.** Upstream closed over it.
+  Captures and uploads have three seconds to end, their link is wanted; then what goes to
+  Modlight is the offline queue's, a large file from where it stopped, and goes on the next
+  time the app runs. A capture that waits for its turn is saved and queued. A custom uploader
+  resumes nothing: what it was sending is kept in the screenshots folder if it has no file.
+  A task that waits for an answer is not waited for (`tasks/worker.rs leave`, `quit.rs`).
 - **Error texts** keep upstream's shape (the readable sentence, then the request URL,
   status, headers and response) without the .NET stack trace section; transport errors
   are Rust's wording, and the HTTP reason phrase is the standard one for the status.
@@ -450,9 +471,20 @@ own output and two Developer ID apps.
   reordered the one the core still remembered from an undone step. When the exit
   confirmation's "Yes" cannot save the picture, the error is shown and the editor stays
   open; upstream closed after the error and the picture was lost. Moving, resizing,
-  rotating, restyling or retyping an annotation leaves no undo step (as upstream) but
-  counts as an unsaved change: upstream marked only undoable steps, so these edits made
-  after a save were dropped on close without the exit confirmation. Turning the image
+  rotating, restyling or retyping an annotation is an undo step of its own and leaves the
+  annotation selected when undone; one drag, one run of arrow keys and one visit to a
+  slider or a colour are one step each. Upstream recorded none of these, so undoing took
+  away the last addition with every move made since. They have a limit of their own (100),
+  so upstream's 50 steps are never pushed out by them, they count as unsaved changes
+  (upstream marked only undoable steps, so edits made after a save were dropped on close
+  without the exit confirmation), and "Auto copy image to clipboard" copies the picture
+  once each is over. Selecting an annotation only reads its settings; upstream wrote them
+  back, which cut an outline scaled with the image down to whole pixels. Resizing the image
+  takes the text of a balloon, the number of a step and the strength of a blur or a
+  pixelation along with their boxes; upstream left them, so in a picture made four times as
+  large a pixelation showed what it had hidden. An effect's dialog follows a picture that
+  changes under it (undo, a turn), and a copy or an upload made meanwhile has the effect in
+  it, as the canvas does. Turning the image
   by 90 degrees or by a custom angle moves a rectangle, ellipse, text, balloon, picture,
   emoji, cursor or effect as a whole: its centre goes with the image, its size stays and
   it turns by the angle. Upstream moved two of its corners, which swaps width and height,
@@ -460,6 +492,85 @@ own output and two Developer ID apps.
   the clear) and an inserted picture shrank. A picture loaded from an address on the
   start screen opens only while the start screen still waits for it; upstream opened it
   whenever the download ended, over a picture opened and annotated in the meantime.
+- **Colours.** A capture, a frame of a recording and the screen colour picker have the
+  colours of the screen as sRGB numbers, and the app's own windows show sRGB
+  (`capture.rs in_srgb`, `windows.rs show_srgb`). ScreenCaptureKit gives the display's own
+  numbers unless asked, and a window draws in them, and every newer Mac has a display wider
+  than sRGB: #FF0000 on the screen was #EE3C1B in the picture, the upload, the video and the
+  picker, while the app's windows showed every picture too vivid. An H.264, HEVC or VP9
+  recording is BT.709 and says so, on Windows too (`args.rs TRUE_COLOURS`): ffmpeg counted by
+  the rule for SD without saying it, and a player takes a video of 720 lines or more for HD,
+  so red played as (255, 24, 0) and green as (0, 216, 0). Upstream records that way.
+- **Watched folders wait for a file as long as it takes.** Upstream gave a new file five
+  seconds to stop growing and then forgot it, so a film being exported or a large file from
+  the network was never uploaded, and nothing said so. The five seconds start again whenever
+  the file grows, and a file that a program has open for writing is not finished however long
+  it pauses. A watched folder on a drive or a server that goes away is watched again when it
+  is back, and "move to the screenshots folder" runs on a thread of its own (from another
+  drive it is a copy, which stopped the windows). Such a copy has a name of its own
+  (`.….modlight-copy`) until it is whole; quitting waits for the one that is being made, and
+  what a crash leaves of one is deleted later. No folder is asked for on the thread of the
+  windows: one on a server that does not answer stopped them. `modlight-core/src/watch.rs`,
+  `tasks/naming.rs move_to_free_path`.
+- **Two captures of one second are two files.** With a name pattern that has no more than
+  the time in it (`%y-%mo-%d %h-%mi-%s`), captures taken within a second (auto capture, two
+  hotkeys) all found the name free and wrote over one another: of eight, two were left. A new
+  name is now taken with an empty file as soon as it is chosen, and given back when nothing
+  comes (`tasks/naming.rs claim_file_path`). A disk that fills up leaves no half of a picture.
+- **PNG files are written on every core** (`modlight-core/src/png.rs`), at zlib's usual level.
+  A screen of 3024 x 1964 pixels takes 5 ms and 473 KB, where the encoder's fastest setting on
+  one core took 10 ms and 776 KB; a photograph takes longer (25 ms for 14) and is a quarter
+  smaller. The size from which a PNG becomes a JPEG is reached later for it.
+- **The editor saves in the format of the name.** `.webp` is a WebP (lossless), and Save on a
+  picture the editor can open but not write (HEIC) asks where, with a `.png` beside it as the
+  suggestion; upstream wrote a PNG under the photo's own name. A save that runs out of disk
+  leaves the picture that was there.
+- **A smart eraser goes on hiding what it hid** when the picture is turned or flipped: its
+  box covers the same place and its fill turns with the picture. Upstream moved two of its
+  corners (at 45 degrees most of what was hidden came out) and left the fill's stripes in
+  their old direction, across the picture's.
+- **Settings are written within a second of the change**, not only on quitting: the name
+  counter, the recent items and the last save folder were lost with a crash or a power cut.
+- **A recording with a microphone ends when it is stopped.** The screen comes to ffmpeg
+  through its standard input, where upstream typed `q`, and the end of the frames ended only
+  the picture: ffmpeg waited for the microphone, which has no end, so Stop never came back,
+  and with the app closed it went on listening. The recording ends with its shortest stream
+  now (`-shortest`; custom commands with a device get it too), and the app asks such an
+  ffmpeg to finish when it exits. The microphone is opened before the screen: ffmpeg opens
+  its inputs one after the other and counts each from its own start, so with the screen first,
+  as upstream has it, the sound ran ahead of the picture by the time the microphone took to
+  open (0.7 s for one that takes 0.8 s, 0.03 s now).
+- **A microphone that goes away does not take the recording along.** ffmpeg waits for a
+  silent one with the picture as well, so whatever came after headphones went back into
+  their case was lost. Nothing moving for five seconds, the part is ended, the
+  microphone tried once more, and the recording goes on, without sound if it has to, with a
+  notice. All of it is one file (`session.rs PartEnd::MicrophoneGone`).
+- **A recording survives a crash.** An MP4 has its index at the end, without which nothing
+  plays it, and that was in ffmpeg's memory: a power cut, a killed ffmpeg or a full disk left
+  hours of recording as a file nobody could open, and the app deleted what an ffmpeg that
+  failed had written. ffmpeg 7.1 and later (the component is 8.1) write the index of every
+  second with it (`args.rs RECOVERABLE`), make a plain MP4 of it at the end, packet for packet
+  the same as before, and the app moves the index to the front as `+faststart` did. What had
+  been recorded when ffmpeg failed is delivered with the reason, of the other formats too; a
+  file that does not play stays where it is, and the message says where. A note in the
+  profile (`Recordings/`) names a recording until it is in the history, and the next start
+  brings in the ones left behind: joined, in order and with a notice, but not uploaded
+  (`recording/recovery.rs`). Of two passes the second one is taken if it got to its end, else
+  the first. A note stays, and is followed ten minutes later or at the next start, while its
+  drive is not there or its file is still written to; that of a recording another Modlight
+  is making is locked, and left alone. An older ffmpeg of one's own records as before.
+- **A recording that cannot be converted is kept** as it was recorded (`-original.mp4`, or
+  the next free name), and the message says where. Upstream deleted the first pass whether
+  or not a GIF came of it.
+  Joining the parts of a paused recording counts as done only when ffmpeg could read them
+  all: it calls it a success to leave one out, and both were deleted.
+- **Custom uploaders can send pictures without their metadata** (off by default, "Remove
+  metadata from pictures before sending" on their page): where a photo was taken, with what and when, for JPEG,
+  PNG, WebP, GIF, HEIC and AVIF, by the rewriters the server uses for its own uploads
+  (`modlight-core/src/strip`, compared with the server's by a test). The picture is not
+  encoded again and the file on the disk stays as it is; one that cannot be cleaned is not
+  sent, and the message says so. Videos and documents go as they are. ShareX has nothing
+  of the kind.
 - **Aborting a screen recording** is final whenever it is pressed: while the paused
   parts are being joined, during the second pass (its hotkey: the window is hidden then)
   or while ffmpeg is still starting, nothing is kept or uploaded. Upstream read the abort
@@ -478,7 +589,7 @@ own output and two Developer ID apps.
 | Ctrl+mouse wheel zoom, middle-button pan | Cmd+wheel and trackpad pinch (one zoom level per step, 150 ms apart), middle-button pan, two-finger scroll | |
 | Cmd+V in the editor | AppKit key monitor (as the main window) | egui reports a paste only when the clipboard holds text. |
 | Avalonia's default font (Inter) and `FontWeight.Bold` | Bundled Inter Regular and SemiBold; bold Inter text uses SemiBold (Bold is not bundled), other families bold and italic from the system or simulated (Skia's fake bold, 0.2 skew) | "Segoe UI" (upstream's default family) is not on a Mac and falls back to Inter, as Avalonia does there. |
-| Emoji (`EmojiPreviewImage`, Segoe UI Emoji / Noto) | Apple Color Emoji `sbix` strikes | |
+| Emoji (`EmojiPreviewImage`, Segoe UI Emoji / Noto) | Apple Color Emoji `sbix` strikes | Those inside a text, a balloon or a step too: the font has no outlines, and an emoji typed there was an empty place. |
 | Cursor annotation (`WindowsCursorBitmapRenderer`, Windows cursors; nothing on a Mac) | `NSCursor` pictures at 2x, trimmed to the cursor | Arrow, Default, AppStarting, Help and WaitCursor are the arrow; SizeAll/NoMove2D the open hand; vertical and horizontal kinds the resize cursors; diagonals macOS 15's frame-resize cursors (crosshair before). |
 | Wallpaper background (`MacOSDesktopWallpaperService`: `osascript` to System Events, `defaults read`) | `NSWorkspace.desktopImageURL`/`desktopImageOptions` of the main screen, read through `NSImage` (HEIC) | Upstream's way needs the Automation permission; this one needs none. Scaling none = Center, axes independently = Stretch, proportionally down = Fit, up or down = Fill (Fit without clipping). |
 | `ColorView` (Avalonia's colour picker) | Same three tabs (spectrum, palette, components), `FluentColorPalette` with `ColorPickerPanel`'s three replacements, the previewer with accent shades, "Pick colour from screen" | Drawn by the port; sizes approximate Avalonia's template. "Pick colour from screen" is the tools' screen colour picker. |

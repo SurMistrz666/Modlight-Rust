@@ -446,7 +446,7 @@ pub struct SpotlightData {
 }
 
 /// What each concrete annotation class adds to the base class.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     Rectangle {
         border_style: BorderStyle,
@@ -501,7 +501,7 @@ pub enum Kind {
 }
 
 /// `Annotation`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Annotation {
     pub id: AnnotationId,
     pub tool: EditorTool,
@@ -1565,6 +1565,58 @@ pub fn configure_smart_eraser(a: &mut Annotation, source: &RgbaImage) {
     {
         *fill_mode = mode;
         *edge_pixels = edge.map(Arc::new);
+    }
+}
+
+/// Turns a smart eraser's fill clockwise by `angle` degrees, with the image it hides a
+/// part of. It is drawn upright whatever the angle, so only quarter turns keep the
+/// stretched edge; at any other angle its plain colour is left.
+pub fn turn_smart_eraser(a: &mut Annotation, angle: f32) {
+    use SmartEraserFillMode::*;
+    let Kind::SmartEraser {
+        fill_mode,
+        edge_pixels,
+    } = &mut a.kind
+    else {
+        return;
+    };
+    let angle = angle.rem_euclid(360.0);
+    let (mode, reversed) = match *fill_mode {
+        mode if angle == 0.0 => (mode, false),
+        mode if angle == 180.0 => (mode, true),
+        StretchHorizontally if angle == 90.0 => (StretchVertically, true),
+        StretchHorizontally if angle == 270.0 => (StretchVertically, false),
+        StretchVertically if angle == 90.0 => (StretchHorizontally, false),
+        StretchVertically if angle == 270.0 => (StretchHorizontally, true),
+        _ => (SolidColor, false),
+    };
+    *fill_mode = mode;
+    if mode == SolidColor {
+        *edge_pixels = None;
+    } else if reversed {
+        reverse_edge(edge_pixels);
+    }
+}
+
+/// Mirrors a smart eraser's fill with the image.
+pub fn flip_smart_eraser(a: &mut Annotation, horizontally: bool, vertically: bool) {
+    if let Kind::SmartEraser {
+        fill_mode,
+        edge_pixels,
+    } = &mut a.kind
+        && match fill_mode {
+            SmartEraserFillMode::StretchVertically => horizontally,
+            SmartEraserFillMode::StretchHorizontally => vertically,
+            SmartEraserFillMode::SolidColor => false,
+        }
+    {
+        reverse_edge(edge_pixels);
+    }
+}
+
+fn reverse_edge(edge: &mut Option<Arc<Vec<u32>>>) {
+    if let Some(edge) = edge {
+        Arc::make_mut(edge).reverse();
     }
 }
 

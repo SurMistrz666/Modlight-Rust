@@ -12,7 +12,7 @@
 //! Ctrl+Pause reaches Windows as Ctrl+Break (`VK_CANCEL`), so a binding of Pause with
 //! Control (or of WinForms' `Cancel`, what typing Ctrl+Break stores) registers that.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use modlight_core::hotkeys::{HotkeyBackend, HotkeyInfo, Keys};
@@ -168,8 +168,39 @@ fn raw_modifiers(info: HotkeyInfo) -> u32 {
     mods
 }
 
-/// Ids of the keys registered by their virtual-key code that were pressed.
-static RAW_PRESSED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// The presses the app has not taken yet ([`SystemHotkeys::pressed`]), of both kinds:
+/// `global-hotkey`'s and those of the keys registered by their virtual-key code.
+static PRESSED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// What draws the app's next frame ([`wake_with`]).
+static WAKE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+fn presses() -> MutexGuard<'static, Vec<u32>> {
+    PRESSED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn note_press(id: u32) {
+    presses().push(id);
+    if let Some(wake) = WAKE.get() {
+        wake();
+    }
+}
+
+/// Call `wake` at every press, from now on: the app takes the presses in a frame, and an
+/// idle app draws none. (A thread looked for a press 40 times a second, for as long as
+/// the app ran.)
+pub fn wake_with(wake: impl Fn() + Send + Sync + 'static) {
+    if WAKE.set(Box::new(wake)).is_err() {
+        return;
+    }
+    global_hotkey::GlobalHotKeyEvent::set_event_handler(Some(
+        |event: global_hotkey::GlobalHotKeyEvent| {
+            if event.state == global_hotkey::HotKeyState::Pressed {
+                note_press(event.id);
+            }
+        },
+    ));
+}
+
 /// Ids of those keys: the application range of `RegisterHotKey` ends at 0xBFFF.
 const RAW_IDS: std::ops::RangeInclusive<u32> = 0xB000..=0xBFFF;
 
@@ -229,10 +260,7 @@ unsafe extern "system" fn raw_window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if message == WM_HOTKEY {
-        RAW_PRESSED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(wparam as u32);
+        note_press(wparam as u32);
     }
     // SAFETY: every message goes on to the default handling.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
@@ -269,24 +297,7 @@ impl SystemHotkeys {
 
     /// Ids of the hotkeys pressed since the last call.
     pub fn pressed() -> Vec<u32> {
-        let mut ids = Vec::new();
-        while let Ok(event) = global_hotkey::GlobalHotKeyEvent::receiver().try_recv() {
-            if event.state == global_hotkey::HotKeyState::Pressed {
-                ids.push(event.id);
-            }
-        }
-        ids.append(&mut RAW_PRESSED.lock().unwrap_or_else(|e| e.into_inner()));
-        ids
-    }
-
-    /// Whether a press waits for [`pressed`](Self::pressed), of either kind: the app's
-    /// wake-up thread asks this, so an idle or hidden window takes the hotkey at once.
-    pub fn waiting() -> bool {
-        !global_hotkey::GlobalHotKeyEvent::receiver().is_empty()
-            || !RAW_PRESSED
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_empty()
+        std::mem::take(&mut *presses())
     }
 
     /// Register a key `global-hotkey` has no `Code` for, by its virtual-key code.
@@ -408,17 +419,19 @@ mod tests {
     }
 
     /// A key registered by its virtual-key code is pressed while the window is idle: the
-    /// wake-up thread must see it, as it sees `global-hotkey`'s, or the hotkey waits for
-    /// the next repaint (with the window in the tray, for ever).
+    /// app must be woken for it, as for `global-hotkey`'s, or the hotkey waits for the next
+    /// repaint (with the window in the tray, for ever).
     #[test]
     fn a_key_registered_by_its_code_wakes_the_window() {
+        static WOKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        wake_with(|| WOKEN.store(true, std::sync::atomic::Ordering::SeqCst));
         use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
         let window = RawWindow::new().expect("a message-only window");
         let id = 0xBFF0;
         // What the system posts when the key is pressed.
         // SAFETY: a window of this thread; the message carries no pointers.
         unsafe { SendMessageW(window.hwnd, WM_HOTKEY, id as WPARAM, 0) };
-        assert!(SystemHotkeys::waiting());
+        assert!(WOKEN.load(std::sync::atomic::Ordering::SeqCst));
         assert!(SystemHotkeys::pressed().contains(&id));
     }
 

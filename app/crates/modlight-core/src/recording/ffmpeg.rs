@@ -1,11 +1,11 @@
 //! `FFmpegCLIManager`: one ffmpeg process, its output, the moment encoding starts and
 //! the encode progress. Arguments go in as a vector; nothing passes through a shell.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 /// What the process said and how far it got.
 #[derive(Debug, Default)]
@@ -16,6 +16,21 @@ pub struct FFmpegState {
     pub encode_time: Option<Duration>,
     /// 0 to 100 while an encode with a known length runs.
     pub percentage: Option<f32>,
+    /// How far it last said it was, and since when that has not changed.
+    progress: Option<(String, Instant)>,
+}
+
+/// What a line of ffmpeg's progress says of the work done: the frames, the size and the
+/// time. (Its speed and the time spent change all the same when nothing moves.)
+fn work_done(line: &str) -> Option<String> {
+    let mut done = String::new();
+    for name in ["frame=", "size=", "time="] {
+        if let Some(at) = line.find(name) {
+            done.extend(line[at + name.len()..].split_whitespace().next());
+            done.push(' ');
+        }
+    }
+    (!done.is_empty()).then_some(done)
 }
 
 /// Something that wants to hear when encoding starts or moves on.
@@ -34,6 +49,8 @@ pub struct FFmpegRun {
     reader: Option<std::thread::JoinHandle<()>>,
     close_tries: u32,
     stdin_is_frames: bool,
+    /// When it was given up ([`FFmpegRun::give_up`]).
+    given_up: Option<Instant>,
     /// Asked to finish when the app exits ([`FFmpegRun::stop_at_exit`]).
     #[cfg(unix)]
     at_exit: Option<at_exit::Registration>,
@@ -43,8 +60,9 @@ pub struct FFmpegRun {
 /// never at the end of its standard input, which is all an app that quits leaves it:
 /// it would go on recording with nobody left to stop it. Each one still running when
 /// the app exits (normally or through `process::exit`) is sent SIGINT, ffmpeg's Ctrl+C:
-/// it finishes the file and exits. A recording of the screen needs none of this: its
-/// frames come through standard input, whose end finishes it.
+/// it finishes the file and exits. A recording of the screen alone needs none of this:
+/// its frames come through standard input, whose end finishes it. With a microphone
+/// beside them it does need it, being two inputs of which one never ends.
 #[cfg(unix)]
 pub mod at_exit {
     use std::sync::{Mutex, Once};
@@ -185,6 +203,11 @@ impl FFmpegRun {
                         }
                         let line = String::from_utf8_lossy(&line_bytes).into_owned();
                         line_bytes.clear();
+                        if line.contains("invalid dropping") {
+                            // Said twice of every frame once the clock has jumped
+                            // (`LONGEST_GAP`): megabytes in an hour, and nothing in them.
+                            continue;
+                        }
                         let (started, progress) = {
                             let mut state = shared.lock().unwrap();
                             state.output.push_str(&line);
@@ -193,6 +216,11 @@ impl FFmpegRun {
                                 && line.to_ascii_lowercase().contains("press [q] to stop");
                             if started {
                                 state.is_encoding = true;
+                            }
+                            if let Some(done) = work_done(&line)
+                                && state.progress.as_ref().is_none_or(|(was, _)| *was != done)
+                            {
+                                state.progress = Some((done, Instant::now()));
                             }
                             let progress = if track_progress {
                                 track_line(&mut state, &line)
@@ -223,14 +251,15 @@ impl FFmpegRun {
             reader,
             close_tries: 0,
             stdin_is_frames: frames_on_stdin,
+            given_up: None,
             #[cfg(unix)]
             at_exit: None,
         })
     }
 
-    /// Ask this ffmpeg to finish if the app exits while it runs (a camera or a
-    /// microphone, which nothing else would stop; see [`at_exit`]). On Windows it is
-    /// left as upstream leaves it.
+    /// Ask this ffmpeg to finish if the app exits while it runs (it records a camera or a
+    /// microphone, with or without the screen, and nothing else would stop it; see
+    /// [`at_exit`]). On Windows it is left as upstream leaves it.
     pub fn stop_at_exit(&mut self) {
         #[cfg(unix)]
         if self.at_exit.is_none() && self.is_running() {
@@ -259,6 +288,32 @@ impl FFmpegRun {
             self.at_exit = None;
         }
         running
+    }
+
+    /// How long nothing has moved in it, by what it says itself. Of one that has not said
+    /// anything yet nothing is known.
+    pub fn idle(&self) -> Option<Duration> {
+        let state = self.state.lock().unwrap();
+        state.progress.as_ref().map(|(_, since)| since.elapsed())
+    }
+
+    /// End an ffmpeg that does not end by itself, called until it has: it is interrupted
+    /// (its Ctrl+C, after which it finishes what it has), and killed when that does not
+    /// help within two seconds. Windows has only the latter for a program with no console.
+    pub fn give_up(&mut self) {
+        let first = self.given_up.is_none();
+        let since = *self.given_up.get_or_insert_with(Instant::now);
+        #[cfg(unix)]
+        if first && let Ok(pid) = i32::try_from(self.child.id()) {
+            // SAFETY: a plain signal to a child of ours that has not been waited for.
+            unsafe {
+                libc::kill(pid, libc::SIGINT);
+            }
+            return;
+        }
+        if cfg!(windows) && first || since.elapsed() >= Duration::from_secs(2) {
+            self.kill();
+        }
     }
 
     /// `Close`: ask ffmpeg to finish (end of frames, or `q`), and kill it on the third ask.
@@ -301,6 +356,84 @@ impl FFmpegRun {
         }
         (ok, output)
     }
+}
+
+/// Whether this ffmpeg is of version 7.1 or later, which writes recordings that play though
+/// nobody finished them ([`super::args`]). It is asked, once: the version of one that was
+/// built from the source is a date or a hash.
+pub fn is_recent(ffmpeg: &Path) -> bool {
+    type Mark = (PathBuf, Option<SystemTime>, u64);
+    static KNOWN: Mutex<Vec<(Mark, bool)>> = Mutex::new(Vec::new());
+    let Ok(file) = std::fs::metadata(ffmpeg) else {
+        return false;
+    };
+    let mark = (ffmpeg.to_path_buf(), file.modified().ok(), file.len());
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, recent)) = known.iter().find(|(of, _)| *of == mark) {
+        return *recent;
+    }
+    let recent = help_of_the_mp4_muxer(ffmpeg).is_some_and(|t| t.contains("hybrid_fragmented"));
+    known.retain(|(of, _)| of.0 != mark.0);
+    known.push((mark, recent));
+    recent
+}
+
+/// `ffmpeg -h muxer=mp4`; nothing from a program that has not ended in five seconds.
+fn help_of_the_mp4_muxer(ffmpeg: &Path) -> Option<String> {
+    let mut command = Command::new(ffmpeg);
+    command
+        .args(["-hide_banner", "-h", "muxer=mp4"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    crate::components::process::no_window(&mut command);
+    let mut child = command.spawn().ok()?;
+    let mut output = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = output.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    let from = Instant::now();
+    while matches!(child.try_wait(), Ok(None)) {
+        if from.elapsed() > Duration::from_secs(5) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    reader.join().ok()
+}
+
+/// Puts an MP4 in order without encoding it again: one file, its index first. In place:
+/// `scratch` is the name of the new one until it is whole. Whatever goes wrong, `path`
+/// stays as it was.
+pub fn put_in_order(ffmpeg: &Path, path: &Path, scratch: &Path) -> Result<(), String> {
+    let args: Vec<String> = vec![
+        "-i".into(),
+        path.to_string_lossy().into_owned(),
+        "-map".into(),
+        "0".into(),
+        "-c".into(),
+        "copy".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        "-y".into(),
+        scratch.to_string_lossy().into_owned(),
+    ];
+    let (ok, output) = run(ffmpeg, &args, false, Arc::new(()));
+    let done = if !ok {
+        Err(output)
+    } else if !super::mp4::layout(scratch).is_ok_and(|layout| layout.is_in_order()) {
+        Err("not a whole file".to_string())
+    } else {
+        std::fs::rename(scratch, path).map_err(|e| e.to_string())
+    };
+    if done.is_err() {
+        let _ = std::fs::remove_file(scratch);
+    }
+    done
 }
 
 /// Run ffmpeg to the end with no input of ours.
@@ -353,6 +486,9 @@ pub fn concatenate(
         return Err(error.to_string());
     }
     let (ok, text) = run(ffmpeg, &args, false, Arc::new(()));
+    // A part it cannot read is left out, and that is a success too: the part was deleted
+    // with the rest, and nobody was told.
+    let ok = ok && !text.contains("Impossible to open");
     if ok && delete_inputs {
         for input in inputs {
             let _ = std::fs::remove_file(input);

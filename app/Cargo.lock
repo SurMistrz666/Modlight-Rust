@@ -2907,6 +2907,7 @@ dependencies = [
  "tray-icon",
  "url",
  "windows",
+ "winit",
  "winresource",
 ]
 
@@ -2965,6 +2966,7 @@ dependencies = [
  "tiny-skia",
  "ttf-parser",
  "unicode-linebreak",
+ "unicode-segmentation",
 ]
 
 [[package]]

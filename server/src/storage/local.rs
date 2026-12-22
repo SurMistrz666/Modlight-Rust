@@ -44,9 +44,13 @@ impl LocalDriver {
     }
 
     /// Resolve a storage key to an absolute path, guarding against traversal.
+    ///
+    /// Not upstream, which let `a/../b` through because it stays under the root: no key
+    /// this app makes climbs, and one that does names another account's object.
     pub fn full(&self, key: &str) -> anyhow::Result<PathBuf> {
+        let climbs = Path::new(key).components().any(|c| c == Component::ParentDir);
         let p = resolve_lexically(&self.root, Path::new(key));
-        if p != self.root && !p.starts_with(&self.root) {
+        if climbs || (p != self.root && !p.starts_with(&self.root)) {
             bail!("Path traversal blocked: {key}");
         }
         Ok(p)
@@ -75,6 +79,44 @@ fn stream_file(file: tokio::fs::File, limit: Option<u64>) -> ByteStream {
     }
 }
 
+/// An object on its way in, beside the place it will have.
+///
+/// Not upstream, which wrote it under its own name from the first byte: a full disk, a
+/// restart or a caller who went away half way left a part of it there, and what reads a
+/// cached conversion took that part for the file from then on. It gets its name once all of
+/// it is on the disk; whatever stops it before removes it.
+struct PartFile {
+    path: Option<PathBuf>,
+}
+
+impl PartFile {
+    /// A name of its own in the target's folder (made when missing).
+    async fn beside(target: &Path) -> anyhow::Result<PartFile> {
+        let folder = target.parent().unwrap_or(Path::new("/"));
+        tokio::fs::create_dir_all(folder).await?;
+        let name = format!(".{:016x}.part", rand::random::<u64>());
+        Ok(PartFile { path: Some(folder.join(name)) })
+    }
+
+    fn path(&self) -> &Path {
+        self.path.as_deref().unwrap_or(Path::new(""))
+    }
+
+    async fn publish(mut self, target: &Path) -> anyhow::Result<()> {
+        tokio::fs::rename(self.path(), target).await?;
+        self.path = None;
+        Ok(())
+    }
+}
+
+impl Drop for PartFile {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 impl StorageDriver for LocalDriver {
     fn name(&self) -> &'static str {
         "local"
@@ -83,15 +125,15 @@ impl StorageDriver for LocalDriver {
     fn write<'a>(&'a self, path: &'a str, mut body: ByteStream) -> BoxFuture<'a, anyhow::Result<()>> {
         Box::pin(async move {
             let target = self.full(path)?;
-            if let Some(parent) = target.parent() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-            let mut out = tokio::fs::File::create(&target).await?;
+            let part = PartFile::beside(&target).await?;
+            let mut out = tokio::fs::File::create(part.path()).await?;
             while let Some(chunk) = body.next().await {
                 out.write_all(&chunk?).await?;
             }
             out.flush().await?;
-            Ok(())
+            out.sync_all().await?;
+            drop(out);
+            part.publish(&target).await
         })
     }
 
@@ -101,6 +143,9 @@ impl StorageDriver for LocalDriver {
             if let Some(parent) = target.parent() {
                 tokio::fs::create_dir_all(parent).await?;
             }
+            // Not upstream: on the disk before anybody is told it is stored (a
+            // conversion deletes the old file right after).
+            tokio::fs::File::open(local_tmp_path).await?.sync_all().await?;
             // Fast path: atomic rename when on the same filesystem.
             match tokio::fs::rename(local_tmp_path, &target).await {
                 Ok(()) => Ok(()),
@@ -110,7 +155,10 @@ impl StorageDriver for LocalDriver {
                     if !cross {
                         return Err(err.into());
                     }
-                    tokio::fs::copy(local_tmp_path, &target).await?;
+                    let part = PartFile::beside(&target).await?;
+                    tokio::fs::copy(local_tmp_path, part.path()).await?;
+                    tokio::fs::File::open(part.path()).await?.sync_all().await?;
+                    part.publish(&target).await?;
                     let _ = tokio::fs::remove_file(local_tmp_path).await;
                     Ok(())
                 }
@@ -229,8 +277,43 @@ mod tests {
         let d = LocalDriver::new("/srv/storage");
         assert!(d.full("../etc/passwd").is_err());
         assert!(d.full("/etc/passwd").is_err());
-        assert_eq!(d.full("a/../b").unwrap(), PathBuf::from("/srv/storage/b"));
+        // Inside the root as well: `avatars/../<somebody's key>` was a way to read it.
+        assert!(d.full("a/../b").is_err());
+        assert!(d.full("avatars/..").is_err());
+        assert_eq!(d.full("a/..b").unwrap(), PathBuf::from("/srv/storage/a/..b"));
         assert_eq!(d.full("").unwrap(), PathBuf::from("/srv/storage"));
+    }
+
+    /// An object is there whole or not at all. It used to be written under its own name
+    /// from the first byte, so a body that broke off, or a caller who went away in the
+    /// middle of it, left a part of a file that everybody was given from then on.
+    #[tokio::test]
+    async fn a_write_that_stops_half_way_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = LocalDriver::new(dir.path().to_str().unwrap());
+        let files = || std::fs::read_dir(dir.path().join("derived/u1")).unwrap().count();
+        let half = || futures_util::stream::iter([Ok(Bytes::from_static(b"half"))]);
+
+        let broken: ByteStream =
+            Box::pin(half().chain(futures_util::stream::iter([Err(std::io::Error::other("gone"))])));
+        assert!(d.write("derived/u1/a.pdf", broken).await.is_err());
+        assert_eq!(files(), 0);
+
+        // The request that asked for it was dropped.
+        let waiting: ByteStream = Box::pin(half().chain(futures_util::stream::pending()));
+        let write = d.write("derived/u1/a.pdf", waiting);
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(200), write).await.is_err());
+        assert_eq!(files(), 0);
+
+        // One that was there stays as it was until the new one is whole.
+        d.write("derived/u1/a.pdf", bytes_stream(b"first")).await.unwrap();
+        let broken: ByteStream =
+            Box::pin(half().chain(futures_util::stream::iter([Err(std::io::Error::other("gone"))])));
+        assert!(d.write("derived/u1/a.pdf", broken).await.is_err());
+        assert_eq!(d.read_buffer("derived/u1/a.pdf").await.unwrap(), Bytes::from_static(b"first"));
+        d.write("derived/u1/a.pdf", bytes_stream(b"second")).await.unwrap();
+        assert_eq!(d.read_buffer("derived/u1/a.pdf").await.unwrap(), Bytes::from_static(b"second"));
+        assert_eq!(files(), 1);
     }
 
     #[tokio::test]

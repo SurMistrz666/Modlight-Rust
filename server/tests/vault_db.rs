@@ -200,6 +200,12 @@ impl World {
     async fn pass(&self, limit: u64) -> u64 {
         run_with(&self.state, false, &Stop::default(), limit).await.unwrap()
     }
+
+    /// What encrypts for the vault the account has now.
+    async fn sealer(&self, user_id: &str) -> modlight_server::vault::write::Sealer {
+        let vault = modlight_server::vault::store::load(&self.pool, user_id).await.unwrap().unwrap();
+        modlight_server::vault::write::Sealer::from_vault(SECRET, &vault).unwrap()
+    }
 }
 
 fn state_on(pool: &PgPool, root: &std::path::Path) -> AppState {
@@ -910,7 +916,7 @@ async fn the_pass_encrypts_existing_files_resumes_after_a_restart_and_decrypts_b
     }
     // A plaintext row that raced into an "on" vault sends it back to work.
     let mut tx = w.pool.begin().await.unwrap();
-    modlight_server::vault::write::confirm_vault_for_write(&mut tx, &owner, false).await.unwrap();
+    modlight_server::vault::write::confirm_vault_for_write(&mut tx, &owner, None).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!(w.vault_state(&owner).await.as_deref(), Some("encrypting"));
     w.pass(u64::MAX).await;
@@ -1014,17 +1020,111 @@ async fn unlock_attempts_are_throttled_per_address_and_per_account() {
     w.drop().await;
 }
 
-/// The writer's check: an encrypted object needs a vault that still exists.
+/// The writer's check: an encrypted object needs the vault it was sealed for. The check
+/// asked only for A vault, so an upload that began before encryption was switched off and
+/// on again was kept, sealed to a key pair nobody has any more.
 #[tokio::test]
 async fn an_encrypted_write_into_a_vault_that_is_gone_is_refused() {
+    use modlight_server::vault::write::confirm_vault_for_write;
     let w = world!();
     let owner = w.user("user").await;
+    let session = w.session(&owner).await;
+    w.enable(&owner, &session).await;
+    let sealer = w.sealer(&owner).await;
     let mut tx = w.pool.begin().await.unwrap();
-    assert!(modlight_server::vault::write::confirm_vault_for_write(&mut tx, &owner, true).await.is_err());
+    confirm_vault_for_write(&mut tx, &owner, Some(&sealer)).await.unwrap();
+    tx.rollback().await.unwrap();
+
+    sqlx::query(r#"delete from "file_vaults" where "user_id" = $1"#).bind(&owner).execute(&w.pool).await.unwrap();
+    let mut tx = w.pool.begin().await.unwrap();
+    assert!(confirm_vault_for_write(&mut tx, &owner, Some(&sealer)).await.is_err());
     tx.rollback().await.unwrap();
     let mut tx = w.pool.begin().await.unwrap();
-    modlight_server::vault::write::confirm_vault_for_write(&mut tx, &owner, false).await.unwrap();
+    confirm_vault_for_write(&mut tx, &owner, None).await.unwrap();
     tx.commit().await.unwrap();
+
+    // On again, with a key pair of its own.
+    w.enable(&owner, &session).await;
+    let mut tx = w.pool.begin().await.unwrap();
+    assert!(confirm_vault_for_write(&mut tx, &owner, Some(&sealer)).await.is_err());
+    tx.rollback().await.unwrap();
+    let mut tx = w.pool.begin().await.unwrap();
+    confirm_vault_for_write(&mut tx, &owner, Some(&w.sealer(&owner).await)).await.unwrap();
+    tx.rollback().await.unwrap();
+    w.drop().await;
+}
+
+/// Two browsers switching encryption off: the slower one (it was still checking the
+/// password) used to put the key of the vault it had read into the one that is there now,
+/// and the pass that decrypts then had a key that opens none of the files.
+#[tokio::test]
+async fn switching_off_a_vault_that_was_replaced_does_nothing() {
+    use modlight_server::vault::{store, unlock};
+    let w = world!();
+    let owner = w.user("user").await;
+    let session = w.session(&owner).await;
+    w.enable(&owner, &session).await;
+    let read = store::load(&w.pool, &owner).await.unwrap().unwrap();
+    let secret = unlock::open_with_password(&read, FILE_PASSWORD).await.unwrap().unwrap();
+    sqlx::query(r#"delete from "file_vaults" where "user_id" = $1"#).bind(&owner).execute(&w.pool).await.unwrap();
+    w.enable(&owner, &session).await;
+
+    assert!(!unlock::start_decrypting(&w.state, &read, &secret).await.unwrap());
+    let now = store::load(&w.pool, &owner).await.unwrap().unwrap();
+    assert_eq!((now.state.as_str(), now.job_key.is_none()), ("encrypting", true));
+    // The one that is there is switched off once.
+    let secret = unlock::open_with_password(&now, FILE_PASSWORD).await.unwrap().unwrap();
+    assert!(unlock::start_decrypting(&w.state, &now, &secret).await.unwrap());
+    assert!(!unlock::start_decrypting(&w.state, &now, &secret).await.unwrap());
+    assert_eq!(w.vault_state(&owner).await.as_deref(), Some("decrypting"));
+    w.drop().await;
+}
+
+/// The cached conversions of a file go once its row points at the encrypted object. A
+/// server stopped between the two left them, plain, and the next pass had no word of them.
+#[tokio::test]
+async fn conversions_left_by_a_pass_that_was_cut_short_are_found_again() {
+    use modlight_server::vault::store;
+    let w = world!();
+    let owner = w.user("user").await;
+    let session = w.session(&owner).await;
+    let id = w.file(&owner, "doc", "d.txt", "text/plain", b"plaintext number one").await;
+    let derived = w.storage_dir().join(format!("derived/{id}"));
+    std::fs::create_dir_all(&derived).unwrap();
+    std::fs::write(derived.join("a.pdf"), b"plaintext number one").unwrap();
+    w.enable(&owner, &session).await;
+    w.pass(u64::MAX).await;
+    assert!(!derived.exists());
+    assert_eq!(store::cleanup_for(&w.pool, &owner).await.unwrap(), Vec::<String>::new());
+
+    // As that server left it.
+    std::fs::create_dir_all(&derived).unwrap();
+    std::fs::write(derived.join("a.pdf"), b"plaintext number one").unwrap();
+    store::add_cleanup(&w.pool, &format!("derived/{id}/"), Some(&owner)).await.unwrap();
+    run_with(&w.restarted(), true, &Stop::default(), u64::MAX).await.unwrap();
+    assert!(!derived.exists());
+    assert_eq!(store::cleanup_for(&w.pool, &owner).await.unwrap(), Vec::<String>::new());
+    w.drop().await;
+}
+
+/// Whether a new file password is the sign-in password is an answer about the sign-in
+/// password, and changing it gave that answer without counting who asked.
+#[tokio::test]
+async fn a_password_change_is_counted_before_it_is_looked_at() {
+    let w = world!();
+    let owner = w.user("user").await;
+    let session = w.session(&owner).await;
+    w.enable(&owner, &session).await;
+    let change = async |next: &str| {
+        let args = json!(["not it", next, next]);
+        let (res, _) = w.rpc(&session, "192.0.2.1", "encryption", "changeFilePassword", args).await;
+        res["ok"]["reason"].as_str().unwrap_or_default().to_string()
+    };
+    assert_eq!(change(SIGN_IN_PASSWORD).await, "same-as-sign-in");
+    for n in 0..modlight_server::vault::unlock::PER_OWNER {
+        change(&format!("a guess {n}")).await;
+    }
+    assert_eq!(change(SIGN_IN_PASSWORD).await, "rate-limited");
     w.drop().await;
 }
 
@@ -1133,7 +1233,8 @@ async fn switching_off_never_strands_an_encrypted_row_written_meanwhile() {
 
     // The upload: it holds the vault row (FOR SHARE) and is about to insert.
     let mut writer = w.pool.begin().await.unwrap();
-    modlight_server::vault::write::confirm_vault_for_write(&mut writer, &owner, true).await.unwrap();
+    let sealer = w.sealer(&owner).await;
+    modlight_server::vault::write::confirm_vault_for_write(&mut writer, &owner, Some(&sealer)).await.unwrap();
     // The pass, finishing meanwhile.
     let (pool, id) = (w.pool.clone(), owner.clone());
     let pass = tokio::spawn(async move { modlight_server::vault::pass::finish_decrypting(&pool, &id).await });
@@ -1158,7 +1259,7 @@ async fn switching_on_never_finishes_over_a_plaintext_row_written_meanwhile() {
     assert_eq!(w.vault_state(&owner).await.as_deref(), Some("encrypting"));
 
     let mut writer = w.pool.begin().await.unwrap();
-    modlight_server::vault::write::confirm_vault_for_write(&mut writer, &owner, false).await.unwrap();
+    modlight_server::vault::write::confirm_vault_for_write(&mut writer, &owner, None).await.unwrap();
     let (pool, id) = (w.pool.clone(), owner.clone());
     let pass = tokio::spawn(async move { modlight_server::vault::pass::finish_encrypting(&pool, &id).await });
     until_a_session_waits_on_a_lock(&w).await;
@@ -1195,7 +1296,7 @@ async fn two_plaintext_writes_into_an_on_vault_do_not_deadlock() {
         .unwrap();
     let writer = |pool: PgPool, owner: String| async move {
         let mut tx = pool.begin().await?;
-        modlight_server::vault::write::confirm_vault_for_write(&mut tx, &owner, false).await?;
+        modlight_server::vault::write::confirm_vault_for_write(&mut tx, &owner, None).await?;
         write_row_in(&mut tx, &owner, None).await;
         tx.commit().await?;
         anyhow::Ok(())
@@ -1337,6 +1438,31 @@ async fn a_password_change_that_lost_a_race_is_refused() {
     let now = modlight_server::vault::store::load(&w.pool, &owner).await.unwrap().unwrap();
     assert!(modlight_server::vault::unlock::open_with_password(&now, "first new password").await.unwrap().is_ok());
     assert!(modlight_server::vault::unlock::open_with_password(&now, "second new password").await.unwrap().is_err());
+    w.drop().await;
+}
+
+/// Encryption switched off and on again while the other browser was still checking the
+/// old password: a new key, and the generation starts over. The change then wrapped the
+/// OLD key into the new vault, and nothing opened the files sealed with the new one.
+#[tokio::test]
+async fn a_password_change_does_not_put_an_old_key_into_a_new_vault() {
+    let w = world!();
+    let owner = w.user("user").await;
+    let session = w.session(&owner).await;
+    w.enable(&owner, &session).await;
+    let old = modlight_server::vault::store::load(&w.pool, &owner).await.unwrap().unwrap();
+    let old_secret = modlight_server::vault::unlock::open_with_password(&old, FILE_PASSWORD).await.unwrap().unwrap();
+    let (off, _) = w.rpc(&session, "192.0.2.1", "encryption", "disableEncryption", json!([FILE_PASSWORD])).await;
+    assert_eq!(off["ok"], json!({ "ok": true }), "{off}");
+    w.pass(u64::MAX).await;
+    w.enable(&owner, &session).await;
+
+    let late = modlight_server::vault::unlock::change_password(&w.state, &old, &old_secret, "a new password").await;
+    assert!(late.is_err(), "the old key was put into the new vault");
+    let now = modlight_server::vault::store::load(&w.pool, &owner).await.unwrap().unwrap();
+    assert_eq!(now.generation, old.generation);
+    assert_ne!(now.public_key, old.public_key);
+    assert!(modlight_server::vault::unlock::open_with_password(&now, FILE_PASSWORD).await.unwrap().is_ok());
     w.drop().await;
 }
 

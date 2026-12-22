@@ -1,0 +1,9 @@
+{
+  "undo": "Cofnij",
+  "restored": "{count, plural, one {Przywrócono plik} few {Przywrócono # pliki} many {Przywrócono # plików} other {Przywrócono # pliku}}",
+  "couldntRestore": "{count, plural, one {Nie udało się przywrócić pliku. Nadal jest w koszu.} few {Nie udało się przywrócić # plików. Nadal są w koszu.} many {Nie udało się przywrócić # plików. Nadal są w koszu.} other {Nie udało się przywrócić # pliku. Nadal są w koszu.}}",
+  "uploaderMissing": "Nie można zacząć wysyłania: część panelu się nie wczytała. Wczytaj stronę ponownie i dodaj pliki jeszcze raz.",
+  "reload": "Wczytaj ponownie",
+  "keyOnly": "Adres pliku nie dotarł. Otwórz plik w bibliotece i dopisz to na końcu jego adresu.",
+  "pasted": "Wklejone"
+}

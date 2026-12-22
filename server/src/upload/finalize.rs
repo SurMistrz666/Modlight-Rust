@@ -28,6 +28,7 @@ use crate::media::strip::{Cleaned, KeptReason, Outcome, Source, strip_upload};
 use crate::media::urls::{LinkOwner, delete_url, media_urls, new_storage_key, user_base_url};
 use crate::naming::{CodeBaseInput, allocate_code, is_naming_scheme, is_reserved_tag, local_now, plan_code};
 use crate::storage::StorageDriver;
+use crate::upload::checksums;
 use crate::upload::disk::{fits_on_disk, free_bytes_for_uploads, same_filesystem};
 
 /// Why finalize refused, in the words the clients have always received.
@@ -407,6 +408,14 @@ pub async fn finalize_upload(
     };
     let size = cleaned.as_ref().map_or(input.size, |c| c.size);
     let checksum = cleaned.as_ref().map(|c| c.checksum.clone()).or_else(|| input.checksum.clone());
+    // Not upstream (`checksums`). An encrypted account keeps none of a tus upload, as
+    // before: it would tell a copy of the database which known files are there.
+    let checksum = match (checksum, source_local) {
+        (None, Some(local)) if sealer.is_none() && size <= checksums::AT_FINISH_MAX => {
+            checksums::of_file(local).await.ok()
+        }
+        (known, _) => known,
+    };
     let known_head = cleaned.as_ref().map(|c| c.head.clone()).or_else(|| input.head.clone());
 
     let storage_key = match (source_key, sealer.is_some()) {
@@ -451,6 +460,7 @@ pub async fn finalize_upload(
         let mut height: Option<i64> = None;
         let mut blurhash: Option<String> = None;
         let mut frames: Option<i64> = None;
+        let mut checksum = checksum;
         if mime.starts_with("image/")
             && size <= IMAGE_META_MAX
             && let Ok(buf) = match &plain {
@@ -458,6 +468,10 @@ pub async fn finalize_upload(
                 None => storage.read_buffer(&storage_key).await,
             }
         {
+            // Not upstream: a picture that went straight into a bucket is read here anyway.
+            if checksum.is_none() && plain.is_none() {
+                checksum = checksums::of_bytes(buf.clone()).await;
+            }
             let meta = crate::media::image::image_meta_from_buffer(buf).await;
             width = meta.width.map(i64::from);
             height = meta.height.map(i64::from);
@@ -529,7 +543,8 @@ pub async fn finalize_upload(
         // Not upstream: the vault is re-read under a lock with the insert, so a
         // switch on or off that raced with this upload is never missed.
         let mut tx = db.begin().await?;
-        crate::vault::write::confirm_vault_for_write(&mut tx, &owner.id, encryption.is_some()).await?;
+        let sealed_by = sealer.as_ref().filter(|_| encryption.is_some());
+        crate::vault::write::confirm_vault_for_write(&mut tx, &owner.id, sealed_by).await?;
         let inserted: sqlx::Result<(Uuid, Option<Uuid>)> = sqlx::query_as(
             r#"insert into "uploads" ("owner_id", "code", "filename", "ext", "mime_type", "size", "storage_key", "checksum",
                                       "width", "height", "frames", "duration_seconds", "fps", "blurhash", "published",

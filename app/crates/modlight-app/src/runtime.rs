@@ -54,7 +54,7 @@ impl Runtime {
             let completion: Completion = Box::new(work.await);
             let _ = sender.send(completion);
             if let Some(ctx) = ctx {
-                ctx.request_repaint();
+                crate::main_loop::prompt(&ctx);
             }
         });
     }
@@ -74,7 +74,7 @@ impl Runtime {
             let completion: Completion = Box::new(work());
             let _ = sender.send(completion);
             if let Some(ctx) = ctx {
-                ctx.request_repaint();
+                crate::main_loop::prompt(&ctx);
             }
         });
     }
@@ -87,12 +87,13 @@ impl Runtime {
             .expect("the background runtime starts")
     }
 
-    /// A function that repaints the window from any thread, once one is attached.
+    /// A function that repaints the window from any thread, once one is attached. For
+    /// news that may come many times a second (an upload's progress).
     pub fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
         let ctx = self.ctx.clone();
         Arc::new(move || {
             if let Some(ctx) = ctx.lock().ok().and_then(|c| c.clone()) {
-                ctx.request_repaint();
+                crate::main_loop::prompt_at_times(&ctx);
             }
         })
     }

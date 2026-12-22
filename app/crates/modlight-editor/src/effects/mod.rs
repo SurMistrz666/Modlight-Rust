@@ -623,6 +623,8 @@ pub enum ResizeAnchor {
 pub struct PreviewState {
     pub original: Arc<RgbaImage>,
     pub latest: Option<Arc<RgbaImage>>,
+    /// The picture was saved with the effect as it was shown (see `Editor::saved`).
+    pub saved: bool,
 }
 
 impl PartialEq for PreviewState {

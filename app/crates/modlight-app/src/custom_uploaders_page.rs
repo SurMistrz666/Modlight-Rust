@@ -705,6 +705,7 @@ enum Ask {
     Enable(bool),
     Use(UploaderKind, bool),
     Choose(UploaderKind, Option<usize>),
+    StripMetadata(bool),
     Select(usize),
     New,
     ImportFile,
@@ -887,6 +888,7 @@ fn carry_out(state: &mut AppState, ask: Ask) {
             }
         }
         Ask::Choose(kind, index) => state.change_custom_uploaders(|c| c.select(kind, index)),
+        Ask::StripMetadata(on) => state.change_custom_uploaders(|c| c.strip_metadata = on),
         Ask::Select(index) => {
             if let Some(page) = state.custom_uploaders_page() {
                 page.select(Some(index));
@@ -1207,6 +1209,21 @@ fn uses_card(ui: &mut Ui, colors: &Colors, custom: &CustomUploaders, asks: &mut 
                 }
             }
         }
+        rule(ui, colors);
+        let mut strip = custom.strip_metadata;
+        if checkbox_weighted(
+            ui,
+            colors,
+            &mut strip,
+            Some(t(port::CustomUploaderStripMetadata)),
+            true,
+            Weight::Normal,
+        )
+        .changed()
+        {
+            asks.push(Ask::StripMetadata(strip));
+        }
+        hint(ui, colors, t(port::CustomUploaderStripMetadataHint));
     });
 }
 

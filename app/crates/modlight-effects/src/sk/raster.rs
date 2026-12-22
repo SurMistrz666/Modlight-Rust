@@ -270,6 +270,8 @@ pub fn coverage(lines: &[(Point, Point)], w: u32, h: u32) -> Mask {
     let (wi, hi) = (w as usize, h as usize);
     let stride = wi + 2;
     let mut acc = vec![0f32; stride * hi + 2];
+    // The columns of each row that a line touches: outside them the sum stands still.
+    let mut touched = vec![(usize::MAX, 0usize); hi];
     for &(a, b) in lines {
         let (mut p0, mut p1) = (a, b);
         if p0.y == p1.y {
@@ -302,6 +304,8 @@ pub fn coverage(lines: &[(Point, Point)], w: u32, h: u32) -> Mask {
             let x0i = x0f as usize;
             let x1c = x1.ceil();
             let x1i = x1c as usize;
+            let reach = &mut touched[row as usize];
+            *reach = (reach.0.min(x0i), reach.1.max(x1i.max(x0i + 1)));
             if x1i <= x0i + 1 {
                 let xmf = 0.5 * (x0 + x1) - x0f;
                 acc[line + x0i] += d - d * xmf;
@@ -332,12 +336,21 @@ pub fn coverage(lines: &[(Point, Point)], w: u32, h: u32) -> Mask {
     }
     let mut mask = Mask::new(w, h).unwrap();
     let data = mask.data_mut();
-    for row in 0..hi {
+    for (row, &(first, last)) in touched.iter().enumerate() {
+        if first > last {
+            continue;
+        }
+        let line = &mut data[row * wi..][..wi];
         let mut sum = 0f32;
-        for col in 0..wi {
+        let mut value = 0u8;
+        for col in first..(last + 1).min(wi) {
             sum += acc[row * stride + col];
             let c = sum.abs().min(1.0);
-            data[row * wi + col] = (c * 255.0 + 0.5) as u8;
+            value = (c * 255.0 + 0.5) as u8;
+            line[col] = value;
+        }
+        if value != 0 && last + 1 < wi {
+            line[last + 1..].fill(value);
         }
     }
     mask

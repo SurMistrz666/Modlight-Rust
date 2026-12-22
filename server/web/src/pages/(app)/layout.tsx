@@ -13,6 +13,8 @@ import { TransfersProvider } from "@/components/transfers/TransfersProvider";
 import { GlobalDropZone } from "@/components/transfers/GlobalDropZone";
 import { TransferDock } from "@/components/transfers/TransferDock";
 import { DuplicateReminderSlot } from "@/components/duplicates/DuplicateReminderSlot";
+import { EncryptedUploadsWatch } from "../../encrypted-uploads/EncryptedUploadsWatch";
+import { PasteUpload } from "../../library/bring-files";
 import type { AppLayoutData } from "../../contract/layouts";
 
 export default function AppLayout({ data, children }: { data: AppLayoutData; children: React.ReactNode }) {
@@ -36,7 +38,11 @@ export default function AppLayout({ data, children }: { data: AppLayoutData; chi
           {children}
         </AppShell>
         <GlobalDropZone />
+        {/* Not upstream: Ctrl+V does what a drop does. */}
+        <PasteUpload />
         <TransferDock />
+        {/* Not upstream: encrypted uploads outlive their page as well. */}
+        <EncryptedUploadsWatch account={data.user.email} />
       </TransfersProvider>
     </>
   );

@@ -1,9 +1,8 @@
 //! The few things the window asks of Windows itself, beside `modlight-windows`: the
 //! parent's console for a GUI program started from one, the taskbar button's progress
-//! (`TaskbarManager`), the tray icon's double-click time, whether ShareX is running
-//! (`HotkeyProblemViewModel`), and a wake-up for hotkeys that arrive while the window is
-//! idle. (App updates replace the program's files through a helper script:
-//! `modlight_core::update::install`.)
+//! (`TaskbarManager`), the tray icon's double-click time and whether ShareX is running
+//! (`HotkeyProblemViewModel`). (App updates replace the program's files through a helper
+//! script: `modlight_core::update::install`.)
 
 use std::os::windows::ffi::OsStrExt;
 use std::time::Duration;
@@ -133,26 +132,6 @@ fn mutex_exists(opened: windows::core::Result<windows::Win32::Foundation::HANDLE
             true
         }
         Err(error) => error.code() == ERROR_ACCESS_DENIED.to_hresult(),
-    }
-}
-
-/// Wake the window whenever a global hotkey is waiting: the app takes the hotkeys once a
-/// frame, and an idle window has no frames until something asks for one. Both kinds
-/// count, those of `global-hotkey` and the keys registered by their virtual-key code
-/// (`SystemHotkeys::waiting`). Normal mode only; the thread lives as long as the app.
-pub fn wake_for_hotkeys(ctx: egui::Context) {
-    let spawned = std::thread::Builder::new()
-        .name("modlight-hotkey-wake".into())
-        .spawn(move || {
-            loop {
-                if crate::platform::hotkeys::SystemHotkeys::waiting() {
-                    ctx.request_repaint();
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-        });
-    if let Err(error) = spawned {
-        log::warn!("Modlight: the hotkey wake-up could not start: {error}");
     }
 }
 

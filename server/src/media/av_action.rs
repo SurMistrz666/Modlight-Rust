@@ -46,7 +46,7 @@ use crate::media::av_targets::{
 use crate::media::av_workspace::{OpenedWorkspace, open_av_workspace, read_and_dispose};
 use crate::media::convert_verdict::{ConvertVerdict, VerdictKeyParts, read_verdict, remember_verdict, verdict_key};
 use crate::media::derived_cache::{
-    derived_key, may_cache_derived, read_derived, read_derived_stream, write_derived, write_derived_file,
+    derived_key, keep_derived, keep_derived_file, may_cache_derived, read_derived, read_derived_stream,
 };
 use crate::media::ffmpeg::ffmpeg_available;
 use crate::media::mime::{MediaKind, media_kind};
@@ -324,8 +324,8 @@ impl RunOne {
         // Written to the cache BEFORE the response streams, because the
         // response stream owns the workspace and deletes it on close.
         if cacheable {
-            write_derived_file(&state.storage, &key, &plan.output_path).await;
-            write_cached_note(&state, &format!("{key}.note"), plan.note).await;
+            keep_derived_file(&state, media.id, &key, &plan.output_path).await;
+            write_cached_note(&state, media.id, &format!("{key}.note"), plan.note).await;
         }
 
         // read_and_dispose hands ownership of the workspace to the stream, so
@@ -403,10 +403,10 @@ async fn read_cached_note(state: &AppState, key: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-async fn write_cached_note(state: &AppState, key: &str, note: Option<&str>) {
+async fn write_cached_note(state: &AppState, upload_id: uuid::Uuid, key: &str, note: Option<&str>) {
     // A missing note costs a missing warning, not a missing file.
     if let Some(note) = note {
-        write_derived(&state.storage, key, bytes::Bytes::from(note.to_string())).await;
+        keep_derived(state, upload_id, key, bytes::Bytes::from(note.to_string())).await;
     }
 }
 

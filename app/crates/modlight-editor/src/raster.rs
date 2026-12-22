@@ -338,7 +338,7 @@ fn blur_planes(planes: &mut Planes, sigma: f32) {
     }
     let blur_columns = |mut share: Vec<&mut [[f32; 4]]>| {
         let width = share[0].len();
-        let mut lines = vec![Vec::with_capacity(h); COLUMNS];
+        let mut lines: [Vec<[f32; 4]>; COLUMNS] = std::array::from_fn(|_| Vec::with_capacity(h));
         let mut out = Vec::new();
         for x in (0..width).step_by(COLUMNS) {
             let end = (x + COLUMNS).min(width);

@@ -608,4 +608,73 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="QuitFinishesRecording" xml:space="preserve">
     <value>Trwa kończenie nagrania. Modlight zamknie się zaraz potem.</value>
   </data>
+  <data name="QuitFinishesMove" xml:space="preserve">
+    <value>Trwa przenoszenie pliku do folderu zrzutów ekranu. Modlight zamknie się zaraz potem.</value>
+  </data>
+  <data name="QuitWaitsForWork" xml:space="preserve">
+    <value>Obraz ma niezapisane zmiany albo trwa jeszcze nagranie, przenoszenie lub wysyłanie pliku.</value>
+  </data>
+  <data name="TrimButton" xml:space="preserve">
+    <value>Przytnij...</value>
+  </data>
+  <data name="TrimTitle" xml:space="preserve">
+    <value>Modlight - Przycinanie wideo</value>
+  </data>
+  <data name="TrimFrom" xml:space="preserve">
+    <value>Początek</value>
+  </data>
+  <data name="TrimTo" xml:space="preserve">
+    <value>Koniec</value>
+  </data>
+  <data name="TrimLength" xml:space="preserve">
+    <value>Długość: {0}</value>
+  </data>
+  <data name="TrimWhole" xml:space="preserve">
+    <value>Całe wideo</value>
+  </data>
+  <data name="TrimUse" xml:space="preserve">
+    <value>Użyj tego fragmentu</value>
+  </data>
+  <data name="TrimReading" xml:space="preserve">
+    <value>Wczytywanie wideo...</value>
+  </data>
+  <data name="TrimUnreadable" xml:space="preserve">
+    <value>ffmpeg nie może odczytać tego pliku: {0}</value>
+  </data>
+  <data name="TrimKeys" xml:space="preserve">
+    <value>Strzałki przesuwają wybrany koniec o 0,1 s, a z klawiszem Shift o 1 s.</value>
+  </data>
+  <data name="CustomUploaderStripMetadata" xml:space="preserve">
+    <value>Usuwaj metadane z obrazów przed wysłaniem</value>
+  </data>
+  <data name="CustomUploaderStripMetadataHint" xml:space="preserve">
+    <value>Z obrazów JPEG, PNG, WebP, GIF, HEIC i AVIF znikają lokalizacja (GPS), model aparatu lub telefonu, autor i daty. Sam obraz i plik na dysku zostają bez zmian. Filmy, dokumenty i inne pliki są wysyłane tak, jak są.</value>
+  </data>
+  <data name="CustomUploaderStripMetadataFailed" xml:space="preserve">
+    <value>Nie udało się usunąć metadanych z tego obrazu, więc nie został wysłany. Aby wysłać go bez zmian, wyłącz „{0}” w Ustawienia &gt; {1}.</value>
+  </data>
+  <data name="RecordingNoPicture" xml:space="preserve">
+    <value>Ekran przez 5 sekund nie dał żadnego obrazu, więc nic się nie nagrało. Spróbuj jeszcze raz, a jeśli to się powtarza, uruchom komputer ponownie.</value>
+  </data>
+  <data name="RecordingMicrophoneGoneTitle" xml:space="preserve">
+    <value>Nagranie bez dźwięku</value>
+  </data>
+  <data name="RecordingMicrophoneGone" xml:space="preserve">
+    <value>Mikrofon przestał przekazywać dźwięk. Nagrywanie trwa dalej bez niego.</value>
+  </data>
+  <data name="RecordingNotFinished" xml:space="preserve">
+    <value>Nie udało się dokończyć nagrania i nie da się go odtworzyć. Plik został zachowany:
+{0}</value>
+  </data>
+  <data name="RecordingFirstPassKept" xml:space="preserve">
+    <value>Nie udało się przekonwertować nagrania. Zostało zachowane w postaci, w jakiej powstało:
+{0}</value>
+  </data>
+  <data name="RecordingRecovered" xml:space="preserve">
+    <value>Nagranie, w trakcie którego Modlight się zamknął, jest w historii:
+{0}</value>
+  </data>
+  <data name="QuitFinishesTask" xml:space="preserve">
+    <value>Trwa kończenie zadania. Modlight zamknie się za chwilę.</value>
+  </data>
 </root>

@@ -233,7 +233,7 @@ fn frosted_ice(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         .map(|c| (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) / 255.0)
         .collect();
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let row = y * w;
         let yu = if y > 0 { y - 1 } else { 0 };
         let yd = if y < bottom { y + 1 } else { bottom };
@@ -282,7 +282,7 @@ fn frosted_ice(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 clamp_to_byte(a),
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -625,7 +625,7 @@ fn gradient_fade(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         )
     };
     let mut px = vec![C::ZERO; (nw * nh) as usize];
-    for y in 0..nh {
+    crate::helpers::change_rows(&mut px, nw, |y, px| {
         let top = y < border;
         let bottom = y >= border + src.h;
         for x in 0..nw {
@@ -640,13 +640,13 @@ fn gradient_fade(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             let db = if bottom { y - border - src.h + 1 } else { 0 };
             let d = dl.max(dr).max(dt.max(db));
             let t = (d as f32 / border as f32).clamp(0.0, 1.0);
-            px[(y * nw + x) as usize] = if t < mid_t {
+            px[x as usize] = if t < mid_t {
                 lerp_c(ic, mc, smooth_step(0.0, 1.0, t / mid_t))
             } else {
                 lerp_c(mc, oc, smooth_step(0.0, 1.0, (t - mid_t) / (1.0 - mid_t)))
             };
         }
-    }
+    });
     let base = Bitmap::from_pixels(nw, nh, px);
     let mut canvas = Canvas::from_bitmap(&base);
     let b = border as f32;
@@ -674,24 +674,20 @@ fn halation(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let rb = lerp(1.20, 1.85, warmth);
     let gbst = lerp(0.55, 0.85, warmth);
     let bb = lerp(0.35, 0.15, warmth);
-    let halo: Vec<C> = src
-        .px
-        .iter()
-        .map(|c| {
-            let lum = (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) / 255.0;
-            let m = smooth_step(low, high, lum);
-            if m <= 0.0 {
-                return C::ZERO;
-            }
-            let gain = m * (0.40 + 0.60 * lum.powf(1.4));
-            C::new(
-                clamp_to_byte(c.r as f32 * gain * rb),
-                clamp_to_byte(c.g as f32 * gain * gbst),
-                clamp_to_byte(c.b as f32 * gain * bb),
-                clamp_to_byte(c.a as f32 * m),
-            )
-        })
-        .collect();
+    let halo: Vec<C> = crate::helpers::map_pixels(&src.px, |_, c| {
+        let lum = (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) / 255.0;
+        let m = smooth_step(low, high, lum);
+        if m <= 0.0 {
+            return C::ZERO;
+        }
+        let gain = m * (0.40 + 0.60 * lum.powf(1.4));
+        C::new(
+            clamp_to_byte(c.r as f32 * gain * rb),
+            clamp_to_byte(c.g as f32 * gain * gbst),
+            clamp_to_byte(c.b as f32 * gain * bb),
+            clamp_to_byte(c.a as f32 * m),
+        )
+    });
     let halo = Bitmap::from_pixels(src.w, src.h, halo);
     let blurred = blurred_clamp(&halo, radius);
     let ch = |s: u8, hn: f32| {
@@ -702,17 +698,13 @@ fn halation(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         }
         clamp_to_byte(sc * 255.0)
     };
-    let px = src
-        .px
-        .iter()
-        .zip(&blurred.px)
-        .map(|(s, hc)| {
-            let hr = (hc.r as f32 / 255.0) * strength * (1.0 + warmth * 0.5);
-            let hg = (hc.g as f32 / 255.0) * strength * (0.85 + warmth * 0.15);
-            let hb = (hc.b as f32 / 255.0) * strength * (0.65 - warmth * 0.25);
-            C::new(ch(s.r, hr), ch(s.g, hg), ch(s.b, hb), s.a)
-        })
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |i, s| {
+        let hc = &blurred.px[i];
+        let hr = (hc.r as f32 / 255.0) * strength * (1.0 + warmth * 0.5);
+        let hg = (hc.g as f32 / 255.0) * strength * (0.85 + warmth * 0.15);
+        let hb = (hc.b as f32 / 255.0) * strength * (0.65 - warmth * 0.25);
+        C::new(ch(s.r, hr), ch(s.g, hg), ch(s.b, hb), s.a)
+    });
     Ok(Bitmap::from_pixels(src.w, src.h, px))
 }
 
@@ -751,7 +743,7 @@ fn halftone(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         *b = lerp(*b, ib, t);
     };
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let s = src.get(x, y);
             let (r, g, b) = (s.r as f32 / 255.0, s.g as f32 / 255.0, s.b as f32 / 255.0);
@@ -816,7 +808,7 @@ fn halftone(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -843,7 +835,7 @@ fn heat_haze(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let ih = 1.0 / 1f32.max((h - 1) as f32);
     let phase = (seed % 10_000) as f32 * 0.017;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let v = y as f32 * ih;
         for x in 0..w {
             let i = (y * w + x) as usize;
@@ -877,6 +869,6 @@ fn heat_haze(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }

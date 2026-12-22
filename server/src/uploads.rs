@@ -59,7 +59,7 @@ impl UploadOpError {
     }
 }
 
-fn not_found() -> UploadOpError {
+pub(crate) fn not_found() -> UploadOpError {
     UploadOpError::new(UploadIssue::NotFound, "Not found")
 }
 

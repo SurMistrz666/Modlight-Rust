@@ -17,6 +17,16 @@ impl Point {
         Point::new(self.x + dx, self.y + dy)
     }
 
+    /// The upper left corner of two points' box.
+    pub fn min(self, other: Point) -> Point {
+        Point::new(self.x.min(other.x), self.y.min(other.y))
+    }
+
+    /// The lower right one.
+    pub fn max(self, other: Point) -> Point {
+        Point::new(self.x.max(other.x), self.y.max(other.y))
+    }
+
     pub fn distance(self, other: Point) -> f32 {
         let dx = self.x - other.x;
         let dy = self.y - other.y;

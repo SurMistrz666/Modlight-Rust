@@ -268,10 +268,10 @@ impl InputState {
 /// `ClearSelection`.
 pub fn clear_selection(e: &mut Editor) {
     let was = e.input.sel.selected.is_some();
+    finalize_emoji_render(e);
     e.input.sel.selected = None;
     e.input.sel.dragging_handle = None;
     e.input.sel.dragging_shape = false;
-    e.input.sel.pending_emoji_exact = false;
     e.input.sel.hovered = None;
     if was {
         selection_changed(e, false);
@@ -501,6 +501,7 @@ fn selection_pressed(e: &mut Editor, p: Point, m: Modifiers, clicks: u32) -> boo
         }
         e.input.sel.dragging_handle = Some(tag);
         e.input.sel.start_point = p;
+        e.core.close_edit();
         return true;
     }
     let tool = e.tools.active_tool;
@@ -546,6 +547,7 @@ fn begin_drag(e: &mut Editor, id: AnnotationId, p: Point) {
     e.input.sel.selected = Some(id);
     e.input.sel.dragging_shape = true;
     e.input.sel.last_drag_point = p;
+    e.core.close_edit();
     selection_changed(e, true);
     e.invalidate();
 }
@@ -578,7 +580,7 @@ fn double_click_edit(e: &mut Editor, id: AnnotationId) -> bool {
     }
 }
 
-fn select_quietly(e: &mut Editor, id: AnnotationId) {
+pub(super) fn select_quietly(e: &mut Editor, id: AnnotationId) {
     e.input.sel.selected = Some(id);
     selection_changed(e, true);
 }
@@ -610,12 +612,14 @@ fn selection_released(e: &mut Editor) -> bool {
     if e.input.sel.dragging_handle.is_some() {
         finalize_emoji_render(e);
         e.input.sel.dragging_handle = None;
+        e.core.close_edit();
         e.refresh_selected_effect();
         return true;
     }
     if e.input.sel.dragging_shape {
         e.input.sel.pending_emoji_exact = false;
         e.input.sel.dragging_shape = false;
+        e.core.close_edit();
         e.refresh_selected_effect();
         return true;
     }
@@ -627,6 +631,15 @@ fn finalize_emoji_render(e: &mut Editor) {
         return;
     }
     e.input.sel.pending_emoji_exact = false;
+    if let Some(a) = e
+        .input
+        .sel
+        .selected
+        .and_then(|id| e.core.annotation_mut(id))
+        && let Kind::Emoji { bitmap, .. } = &mut a.kind
+    {
+        *bitmap = None;
+    }
     e.invalidate();
 }
 
@@ -766,6 +779,16 @@ fn handle_resize(e: &mut Editor, tag: HandleTag, current: Point, shift: bool) {
                 if let Some(r) = rotated_square_resize(&a, tag, current, 16.0) {
                     a.start = Point::new(r.left, r.top);
                     a.end = Point::new(r.right, r.bottom);
+                    // `GetInteractiveStickerSize`: a few sizes to draw while the pointer
+                    // moves instead of every one, the exact one when it is let go.
+                    let size = r.width().max(r.height()).ceil().max(1.0) as u32;
+                    if let Kind::Emoji {
+                        unicode, bitmap, ..
+                    } = &mut a.kind
+                    {
+                        let size = crate::emoji::interactive_sticker_size(size);
+                        *bitmap = crate::emoji::sticker(unicode, size);
+                    }
                     e.input.sel.pending_emoji_exact = true;
                 }
             } else {
@@ -842,10 +865,7 @@ fn handle_resize(e: &mut Editor, tag: HandleTag, current: Point, shift: bool) {
             }
         }
     }
-    if let Some(slot) = e.core.annotation_mut(id) {
-        *slot = a;
-        e.is_dirty = true;
-    }
+    e.edit_annotation("resize", a);
     e.input.sel.start_point = current;
     if refresh_effect {
         e.refresh_effect(id);
@@ -979,27 +999,30 @@ fn handle_move(e: &mut Editor, current: Point) {
     };
     let dx = current.x - e.input.sel.last_drag_point.x;
     let dy = current.y - e.input.sel.last_drag_point.y;
-    let mut is_effect = false;
-    if let Some(a) = e.core.annotation_mut(id) {
-        a.translate(dx, dy);
-        is_effect = a.is_effect();
-        e.is_dirty |= dx != 0.0 || dy != 0.0;
-    }
     e.input.sel.last_drag_point = current;
-    if is_effect {
-        e.refresh_effect(id);
+    move_annotation(e, id, dx, dy, "move");
+}
+
+fn move_annotation(e: &mut Editor, id: AnnotationId, dx: f32, dy: f32, what: &'static str) {
+    if (dx != 0.0 || dy != 0.0) && e.core.annotation(id).is_some() {
+        e.record_edit(id, what);
+        let mut is_effect = false;
+        if let Some(a) = e.core.annotation_mut(id) {
+            a.translate(dx, dy);
+            is_effect = a.is_effect();
+        }
+        if is_effect {
+            e.refresh_effect(id);
+        }
     }
     e.invalidate();
 }
 
 /// `MoveSelectedShape` (arrow keys).
 pub fn move_selected(e: &mut Editor, dx: f32, dy: f32) {
-    if e.input.sel.selected.is_none() {
-        return;
+    if let Some(id) = e.input.sel.selected {
+        move_annotation(e, id, dx, dy, "nudge");
     }
-    e.input.sel.last_drag_point = Point::default();
-    handle_move(e, Point::new(dx, dy));
-    e.refresh_selected_effect();
 }
 
 /// `SnapTo45Degrees`.
@@ -1091,12 +1114,13 @@ pub fn commit_text_edit(e: &mut Editor) {
         e.pump();
         return;
     }
-    if let Some(a) = e.core.annotation_mut(edit.id)
+    if let Some(mut a) = e.core.annotation(edit.id).cloned()
         && let Some(t) = a.text_data_mut()
         && t.text != edit.text
     {
         t.text = edit.text;
-        e.is_dirty = true;
+        e.core.close_edit();
+        e.edit_annotation("text", a);
     }
     e.invalidate();
 }
@@ -2235,6 +2259,7 @@ impl Editor {
 mod tests {
     use super::*;
     use crate::editor::EditorConfig;
+    use crate::model::StepType;
     use crate::options::ImageEditorOptions;
 
     fn editor() -> Editor {
@@ -2428,6 +2453,45 @@ mod tests {
         assert_eq!(e.tools.number_counter, 3);
     }
 
+    /// Undoing a change of the steps' type puts the tool's back with them. It stayed, so
+    /// picking the Step tool again gave the undone type to every step (and no Redo was
+    /// left), and the next step was of another type than the rest.
+    #[test]
+    fn an_undone_step_type_stays_undone() {
+        let mut e = editor();
+        e.select_tool(EditorTool::Step);
+        let step = |e: &mut Editor, x: f32| {
+            let at = Point::new(x, 50.0);
+            pointer_pressed(e, at, Button::Left, Modifiers::NONE, 1);
+            pointer_released(e, at, Button::Left, Modifiers::NONE);
+        };
+        let types = |e: &Editor| -> Vec<StepType> {
+            let steps = e.core.annotations().iter();
+            steps
+                .filter_map(|a| match &a.kind {
+                    Kind::Number(n) => Some(n.step_type),
+                    _ => None,
+                })
+                .collect()
+        };
+        step(&mut e, 50.0);
+        step(&mut e, 120.0);
+        let (before, after) = (e.tools.step_type, StepType::UppercaseLetter);
+        assert_ne!(before, after);
+        e.set_step_type(after);
+        assert_eq!(types(&e), [after; 2]);
+        e.undo();
+        assert_eq!(types(&e), [before; 2]);
+        e.select_tool(EditorTool::Select);
+        e.select_tool(EditorTool::Step);
+        assert_eq!(types(&e), [before; 2], "the undone type came back");
+        assert_eq!((e.tools.step_type, e.options.step_type), (before, before));
+        e.redo();
+        assert_eq!(types(&e), [after; 2], "nothing left to redo");
+        step(&mut e, 190.0);
+        assert_eq!(types(&e), [after; 3]);
+    }
+
     #[test]
     fn text_is_created_when_its_box_closes() {
         let mut e = editor();
@@ -2449,11 +2513,157 @@ mod tests {
         assert_eq!(e.selected(), Some(a.id));
     }
 
-    /// Edits that leave no undo step (moving, resizing, restyling, retyping) are unsaved
-    /// changes too: after a save, closing asks again instead of dropping them.
-    /// Selecting an annotation changes nothing.
+    /// Undo takes back the last thing done to an annotation, one at a time, and leaves it
+    /// selected. It used to take the annotation itself away, every move with it.
     #[test]
-    fn edits_without_an_undo_step_ask_before_closing() {
+    fn moves_sizes_colours_and_texts_are_undone_one_by_one() {
+        let mut e = editor();
+        e.select_tool(EditorTool::Rectangle);
+        drag(
+            &mut e,
+            Point::new(10.0, 10.0),
+            Point::new(110.0, 60.0),
+            Modifiers::NONE,
+        );
+        let id = e.core.annotations()[0].id;
+        let drawn = e.core.annotations()[0].clone();
+        e.select_tool(EditorTool::Select);
+        drag(
+            &mut e,
+            Point::new(50.0, 30.0),
+            Point::new(70.0, 40.0),
+            Modifiers::NONE,
+        );
+        let moved = e.core.annotations()[0].clone();
+        // A second drag right after the first is a step of its own.
+        drag(
+            &mut e,
+            Point::new(70.0, 40.0),
+            Point::new(80.0, 40.0),
+            Modifiers::NONE,
+        );
+        let moved_again = e.core.annotations()[0].clone();
+        drag(
+            &mut e,
+            Point::new(140.0, 70.0),
+            Point::new(150.0, 100.0),
+            Modifiers::NONE,
+        );
+        let resized = e.core.annotations()[0].clone();
+        assert_eq!(resized.bounds(), Rect::new(40.0, 20.0, 150.0, 100.0));
+        e.set_selected_color("#FF00FF00");
+        // A click without a move, and a value set to what it is, are no steps.
+        drag(
+            &mut e,
+            Point::new(80.0, 40.0),
+            Point::new(80.0, 40.0),
+            Modifiers::NONE,
+        );
+        e.set_selected_color("#FF00FF00");
+        for before in [&resized, &moved_again, &moved, &drawn] {
+            e.undo();
+            assert_eq!(&e.core.annotations()[0], before);
+            assert_eq!(e.selected(), Some(id));
+        }
+        e.undo();
+        assert!(e.core.annotations().is_empty());
+        assert!(!e.core.can_undo());
+        e.redo();
+        assert_eq!(e.core.annotations(), std::slice::from_ref(&drawn));
+        set_selected_shape(&mut e, id);
+        for after in [&moved, &moved_again, &resized] {
+            e.redo();
+            assert_eq!(&e.core.annotations()[0], after);
+            assert_eq!(e.selected(), Some(id));
+        }
+        e.redo();
+        assert_eq!(e.core.annotations()[0].stroke_color, "#FF00FF00");
+        // The toolbar shows what is selected now.
+        e.undo();
+        assert_eq!(e.tools.selected_color, resized.stroke_color);
+
+        e.select_tool(EditorTool::Text);
+        pointer_pressed(
+            &mut e,
+            Point::new(200.0, 200.0),
+            Button::Left,
+            Modifiers::NONE,
+            1,
+        );
+        e.text_editing.as_mut().unwrap().text = "Hello".into();
+        commit_text_edit(&mut e);
+        let text = e.core.annotations().last().unwrap().id;
+        show_text_editor(&mut e, text);
+        e.text_editing.as_mut().unwrap().text = "Hello world".into();
+        commit_text_edit(&mut e);
+        e.undo();
+        let now = e.annotation(text).unwrap().text_data().unwrap();
+        assert_eq!(now.text, "Hello");
+    }
+
+    /// Arrow keys and a colour picked by dragging are one step, not one for each pixel or
+    /// frame; changing another setting starts the next one.
+    #[test]
+    fn a_run_of_nudges_and_a_picked_colour_are_one_step_each() {
+        let mut e = editor();
+        e.select_tool(EditorTool::Rectangle);
+        drag(
+            &mut e,
+            Point::new(10.0, 10.0),
+            Point::new(110.0, 60.0),
+            Modifiers::NONE,
+        );
+        e.select_tool(EditorTool::Select);
+        let id = e.core.annotations()[0].id;
+        set_selected_shape(&mut e, id);
+        let steps = e.core.history().undo_len();
+        for _ in 0..30 {
+            move_selected(&mut e, 1.0, 0.0);
+        }
+        assert_eq!(e.core.history().undo_len(), steps + 1);
+        for green in 10..40 {
+            e.set_selected_color(&format!("#FF00{green}00"));
+        }
+        e.set_stroke_width(9);
+        assert_eq!(e.core.history().undo_len(), steps + 3);
+        e.undo();
+        e.undo();
+        assert_eq!(e.core.annotations()[0].start, Point::new(40.0, 10.0));
+        e.undo();
+        assert_eq!(e.core.annotations()[0].start, Point::new(10.0, 10.0));
+    }
+
+    /// Clicking an annotation only reads its settings. The outline of a picture made
+    /// smaller is not a whole number of pixels wide, and the click cut it down to one.
+    #[test]
+    fn selecting_changes_nothing_about_the_annotation() {
+        let mut e = editor();
+        e.select_tool(EditorTool::Rectangle);
+        drag(
+            &mut e,
+            Point::new(10.0, 10.0),
+            Point::new(110.0, 60.0),
+            Modifiers::NONE,
+        );
+        e.deselect();
+        let (w, h) = e.image_size();
+        assert!(e.core.resize_image(w * 7 / 10, h * 7 / 10));
+        e.pump();
+        let before = e.core.annotations()[0].clone();
+        assert_ne!(before.stroke_width.fract(), 0.0);
+        let steps = e.core.history().undo_len();
+        e.is_dirty = false;
+        set_selected_shape(&mut e, before.id);
+        assert_eq!(e.core.annotations()[0], before);
+        assert_eq!(e.core.history().undo_len(), steps);
+        assert!(!e.is_dirty);
+    }
+
+    /// Edits (moving, resizing, restyling, retyping) are unsaved changes too: after a
+    /// save, closing asks again instead of dropping them. Selecting an annotation changes
+    /// nothing.
+    #[test]
+    fn edits_ask_before_closing() {
         let mut e = editor();
         e.select_tool(EditorTool::Rectangle);
         drag(
@@ -2520,6 +2730,42 @@ mod tests {
         assert!(e.is_dirty, "retyped");
         e.request_close(false);
         assert_eq!(e.modal, Some(Modal::Confirmation));
+    }
+
+    /// Closing the window asks about text that is still in its box, new or retyped, and the
+    /// picture has it by then. Nothing took the focus from the box, so closing asked
+    /// nothing and the text was gone.
+    #[test]
+    fn closing_asks_about_text_still_in_its_box() {
+        let mut e = editor();
+        let type_in = |e: &mut Editor, text: &str| {
+            e.text_editing.as_mut().expect("a text box").text = text.into();
+        };
+        let in_picture = |e: &Editor| {
+            let last = e.core.annotations().last();
+            last.and_then(|a| a.text_data()).map(|t| t.text.clone())
+        };
+        e.select_tool(EditorTool::Text);
+        let at = Point::new(30.0, 30.0);
+        pointer_pressed(&mut e, at, Button::Left, Modifiers::NONE, 1);
+        type_in(&mut e, " ");
+        assert!(!e.asks_about_changes(), "nothing is lost");
+        type_in(&mut e, "Hello");
+        assert!(e.asks_about_changes());
+        e.request_close(true);
+        assert_eq!(e.modal, Some(Modal::Confirmation));
+        assert_eq!(in_picture(&e).as_deref(), Some("Hello"));
+
+        e.confirmation_answer(None);
+        e.is_dirty = false;
+        let id = e.core.annotations()[0].id;
+        show_text_editor(&mut e, id);
+        assert!(!e.asks_about_changes(), "opened, and nothing typed");
+        type_in(&mut e, "Hello world");
+        // Another picture in its place asks as well.
+        e.request(Request::OpenImage);
+        assert!(e.confirms_another_picture());
+        assert_eq!(in_picture(&e).as_deref(), Some("Hello world"));
     }
 
     /// A duplicate or a pasted copy is the same shape 20 pixels away: a bent line's
@@ -2651,6 +2897,30 @@ mod tests {
             Modifiers::NONE,
         );
         assert_eq!(e.take_requests(), vec![Request::AutoCopyImage]);
+        // A move is copied once, when it is over; upstream left the clipboard with the
+        // picture from before it.
+        e.select_tool(EditorTool::Select);
+        pointer_pressed(
+            &mut e,
+            Point::new(15.0, 15.0),
+            Button::Left,
+            Modifiers::NONE,
+            1,
+        );
+        for x in 16..20 {
+            pointer_moved(&mut e, Point::new(x as f32, 15.0), false, Modifiers::NONE);
+        }
+        assert_eq!(e.take_requests(), vec![]);
+        pointer_released(
+            &mut e,
+            Point::new(19.0, 15.0),
+            Button::Left,
+            Modifiers::NONE,
+        );
+        e.settle_edit();
+        assert_eq!(e.take_requests(), vec![Request::AutoCopyImage]);
+        e.settle_edit();
+        assert_eq!(e.take_requests(), vec![]);
     }
 
     #[test]

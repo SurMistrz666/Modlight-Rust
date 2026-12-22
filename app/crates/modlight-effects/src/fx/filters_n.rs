@@ -202,7 +202,7 @@ fn vhs(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let (w, h) = (src.w, src.h);
     let sp = &src.px;
     let mut px = Vec::with_capacity(sp.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let yf = y as f32;
         let row_noise = hash01(y, 0, 1703) * 2.0 - 1.0;
         let shift =
@@ -245,7 +245,7 @@ fn vhs(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 clamp_to_byte(a),
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -262,7 +262,7 @@ fn vignette(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let icy = if cy > 0.0 { 1.0 / cy } else { 1.0 };
     let inv_sqrt2 = 0.707_106_8f32;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let dy = (y as f32 - cy) * icy;
         for x in 0..w {
             let dx = (x as f32 - cx) * icx;
@@ -278,7 +278,7 @@ fn vignette(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 c.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -300,7 +300,7 @@ fn vintage_print(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let inv_sqrt2 = 0.707_106_8f32;
     let cell = 8f32.max(26.0 - dust * 18.0);
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let dyn_ = (y as f32 - cy) * icy;
         for x in 0..w {
             let s = src.get(x, y);
@@ -381,7 +381,7 @@ fn vintage_print(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -416,7 +416,7 @@ fn voronoi(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let mut assignment = vec![0usize; src.px.len()];
     let mut sums = vec![[0i64; 3]; n];
     let mut counts = vec![0i64; n];
-    for y in 0..h {
+    crate::helpers::change_rows(&mut assignment, w, |y, assignment| {
         let r0 = ((y as f32 / cs) as i32).clamp(0, gr - 1);
         for x in 0..w {
             let c0 = ((x as f32 / cs) as i32).clamp(0, gc - 1);
@@ -435,14 +435,14 @@ fn voronoi(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                     }
                 }
             }
-            let i = (y * w + x) as usize;
-            assignment[i] = bi;
-            let c = src.px[i];
-            sums[bi][0] += c.r as i64;
-            sums[bi][1] += c.g as i64;
-            sums[bi][2] += c.b as i64;
-            counts[bi] += 1;
+            assignment[x as usize] = bi;
         }
+    });
+    for (&bi, c) in assignment.iter().zip(&src.px) {
+        sums[bi][0] += c.r as i64;
+        sums[bi][1] += c.g as i64;
+        sums[bi][2] += c.b as i64;
+        counts[bi] += 1;
     }
     let colors: Vec<C> = (0..n)
         .map(|i| {
@@ -469,7 +469,7 @@ fn voronoi(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     if p.b("draw_edges") {
         let edge = p.c("edge_color");
         let ed = 1.max(p.f("edge_thickness").ceil() as i32);
-        for y in 0..h {
+        crate::helpers::change_rows(&mut px, w, |y, px| {
             for x in 0..w {
                 let i = (y * w + x) as usize;
                 let mine = assignment[i];
@@ -485,10 +485,10 @@ fn voronoi(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                     d += 1;
                 }
                 if is_edge {
-                    px[i] = edge;
+                    px[x as usize] = edge;
                 }
             }
-        }
+        });
     }
     Ok(Bitmap::from_pixels(w, h, px))
 }
@@ -507,7 +507,7 @@ fn watercolor_border(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         wash.b as f32 / 255.0,
     );
     let mut px = vec![C::ZERO; (nw * nh) as usize];
-    for y in 0..nh {
+    crate::helpers::change_rows(&mut px, nw, |y, px| {
         for x in 0..nw {
             let (sx, sy) = (x - border, y - border);
             let dl = (border - x + bp) as f32;
@@ -515,9 +515,8 @@ fn watercolor_border(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             let dr = (x - (border + src.w - 1 - bp)) as f32;
             let db = (y - (border + src.h - 1 - bp)) as f32;
             let md = dl.max(dt).max(dr.max(db));
-            let i = (y * nw + x) as usize;
             if md <= 0.0 {
-                px[i] = src.get(sx, sy);
+                px[x as usize] = src.get(sx, sy);
                 continue;
             }
             let cross = (md / (border + bp) as f32).clamp(0.0, 1.0);
@@ -528,7 +527,7 @@ fn watercolor_border(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             let pn = fractal_noise(xf * 0.04, yf * 0.04, 3, 2.0, 0.4, 99);
             wa *= 0.85 + pn * 0.3;
             wa = wa.clamp(0.0, 1.0);
-            px[i] = if wa >= 0.999 {
+            px[x as usize] = if wa >= 0.999 {
                 let ps = pn * 0.12 - 0.06;
                 C::new(
                     clamp_to_byte((wr + ps) * 255.0),
@@ -556,7 +555,7 @@ fn watercolor_border(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 )
             };
         }
-    }
+    });
     Ok(Bitmap::from_pixels(nw, nh, px))
 }
 
@@ -600,7 +599,7 @@ fn kuwahara(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             + a[(y0 * s + x0) as usize]
     };
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let mut best = (0f64, 0f64, 0f64);
             let mut best_var = f64::MAX;
@@ -658,7 +657,7 @@ fn kuwahara(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             }
             px.push(f);
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -770,7 +769,7 @@ fn wet_plate(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let max_dist = (cx * cx + cy * cy).sqrt().max(1.0);
     let (shadow, highlight) = (C::rgb(20, 16, 18), C::rgb(220, 213, 202));
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let s = src.get(x, y);
             let lum = apply_contrast(luminance01(s), contrast);
@@ -808,7 +807,7 @@ fn wet_plate(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -819,7 +818,7 @@ fn wind_streaks(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let alpha = (p.f("opacity") / 100.0).clamp(0.0, 1.0);
     let dir = if p.e("direction") == "Left" { -1 } else { 1 };
     let mut dst = src.px.clone();
-    for y in 0..h {
+    crate::helpers::change_rows(&mut dst, w, |y, dst| {
         for x in 0..w {
             let c = src.get(x, y);
             let lum = 0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32;
@@ -833,12 +832,12 @@ fn wind_streaks(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                     break;
                 }
                 let blend = sa * (1.0 - s as f32 / len as f32);
-                let i = (y * w + tx) as usize;
+                let i = tx as usize;
                 let e = dst[i];
                 let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * blend) as u8;
                 dst[i] = C::new(mix(e.r, c.r), mix(e.g, c.g), mix(e.b, c.b), e.a);
             }
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, dst))
 }

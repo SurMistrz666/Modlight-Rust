@@ -11,7 +11,8 @@ pub fn layout(
     sizes: &[(u32, u32)],
     options: &ImageCombinerOptions,
 ) -> (Vec<(i64, i64)>, (u32, u32)) {
-    let space = options.space;
+    // A space from a settings file can be anything; no picture is a million pixels away.
+    let space = options.space.clamp(-1_000_000, 1_000_000);
     let wrap = options.wrap_after.max(0) as usize;
     let mut positions = Vec::with_capacity(sizes.len());
     let (mut x, mut y) = (0i64, 0i64);
@@ -100,13 +101,21 @@ fn blend(dst: &mut Rgba<u8>, src: Rgba<u8>) {
     dst.0[3] = (oa * 255.0).round() as u8;
 }
 
-/// `CombineImages(images, ...)`: `None` for fewer than two pictures.
+/// The most pixels a combined picture may have: 2 GB of memory.
+const PIXELS_MAX: u64 = 1 << 29;
+
+/// `CombineImages(images, ...)`: `None` for fewer than two pictures. Not upstream: and for
+/// a result that would not fit into memory, where the whole app ended.
 pub fn combine(images: &[RgbaImage], options: &ImageCombinerOptions) -> Option<RgbaImage> {
     if images.len() < 2 {
         return None;
     }
     let sizes: Vec<(u32, u32)> = images.iter().map(|i| i.dimensions()).collect();
     let (positions, (w, h)) = layout(&sizes, options);
+    if w as u64 * h as u64 > PIXELS_MAX {
+        log::warn!("Modlight: the pictures were not combined, {w} x {h} pixels is too much");
+        return None;
+    }
     let mut out = RgbaImage::new(w, h);
     for (i, (image, (x, y))) in images.iter().zip(&positions).enumerate() {
         if options.auto_fill_background && i == 0 && image.width() > 0 && image.height() > 0 {
@@ -155,6 +164,31 @@ mod tests {
             wrap_after,
             auto_fill_background: false,
         }
+    }
+
+    /// A space of a billion pixels, from a settings file edited by hand, asked for more
+    /// memory than there is, and the app ended.
+    #[test]
+    fn a_result_that_cannot_be_is_not_tried() {
+        let images = [RgbaImage::new(10, 4), RgbaImage::new(6, 2)];
+        for space in [i64::MAX, i64::MIN, 1_000_000_000] {
+            let options = options(
+                ImageCombinerOrientation::Vertical,
+                ImageCombinerAlignment::LeftOrTop,
+                space,
+                0,
+            );
+            let combined = combine(&images, &options);
+            assert!(combined.is_none_or(|image| image.width() == 10));
+        }
+        let wide = [RgbaImage::new(40_000, 1), RgbaImage::new(1, 1)];
+        let options = options(
+            ImageCombinerOrientation::Vertical,
+            ImageCombinerAlignment::LeftOrTop,
+            20_000,
+            0,
+        );
+        assert!(combine(&wide, &options).is_none());
     }
 
     #[test]

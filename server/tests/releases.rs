@@ -265,6 +265,11 @@ async fn run(pool: &PgPool) {
     assert_eq!(page.status, StatusCode::OK, "{}", page.text());
     let page = page.json();
     assert_eq!(page["meta"]["title"], "Integrations - Modlight");
+    // Its title stayed English in the Polish panel, as those of the profile and the
+    // administration did.
+    let polish = format!("{user}; ml_locale=pl");
+    let translated = get(&app, "/_page?path=%2Fdashboard%2Ftokens", Some(&polish)).await.json();
+    assert_eq!(translated["meta"]["title"], "Integracje - Modlight");
     let props = &page["props"];
     assert_eq!(props["appUrl"], ORIGIN);
     assert_eq!(props["username"], "Bob");
@@ -304,6 +309,66 @@ async fn run(pool: &PgPool) {
     let stored: Option<Option<String>> =
         sqlx::query_scalar("select value from settings where key = 'release_app'").fetch_optional(pool).await.unwrap();
     assert_eq!(stored, Some(None), "unpublishing keeps the row with a NULL value");
+}
+
+/// The channel pointed at a CODE, and a code is free again once its file is renamed or
+/// deleted for good: any account could then give one of its own files that code, and every
+/// installed app was offered it, with its digest, as the update.
+#[tokio::test]
+async fn a_release_is_the_file_it_was_published_from() {
+    let Ok(url) = std::env::var("MODLIGHT_TEST_DATABASE_URL") else {
+        eprintln!("MODLIGHT_TEST_DATABASE_URL is not set: skipping the database tests");
+        return;
+    };
+    let db = TempDb::create(&url).await;
+    let result = std::panic::AssertUnwindSafe(a_code_that_changed_hands(&db.pool));
+    let outcome = futures_util::FutureExt::catch_unwind(result).await;
+    db.drop().await;
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+async fn a_code_that_changed_hands(pool: &PgPool) {
+    modlight_server::db::migrate::run(pool, &Paths::crate_dir().migrations, true).await.unwrap();
+    for (id, role) in [("adm", "admin"), ("mal", "user")] {
+        sql(pool, &format!("insert into \"user\" (id, name, email, role, user_code, theme) values ('{id}', '{id}', '{id}@example.test', '{role}', '{id}', 'modern')")).await;
+    }
+    let insert = |owner: &str, code: &str| {
+        format!(
+            "insert into uploads (owner_id, code, filename, ext, mime_type, size, storage_key, delete_token) \
+             values ('{owner}', '{code}', 'Modlight-0.7.0-setup-x64.exe', 'exe', 'application/octet-stream', 1, \
+             '{owner}/{code}-{}.exe', 'dt-{owner}-{code}')",
+            rand::random::<u32>()
+        )
+    };
+    let token = create_api_token(pool, "adm", "release script", TokenScope::Full).await.unwrap();
+    let app = app_with(pool.clone());
+    sql(pool, &insert("adm", "rel1")).await;
+    let body = json!({ "version": "0.7.0", "code": "rel1" }).to_string();
+    let a = post_release(&app, &body, "application/json", &token).await;
+    assert!(a.status.is_success(), "{}", a.text());
+
+    // Renamed, and somebody else takes the code.
+    sql(pool, "update uploads set code = 'moved1' where code = 'rel1'").await;
+    sql(pool, &insert("mal", "rel1")).await;
+    let a = get(&app, "/api/releases/app", None).await;
+    assert_eq!(a.status, StatusCode::OK, "{}", a.text());
+    assert_eq!(a.json()["url"], format!("{ORIGIN}/adm/moved1/raw.exe"));
+    // Deleted for good: no release, not theirs.
+    sql(pool, "delete from uploads where code = 'moved1'").await;
+    assert_eq!(get(&app, "/api/releases/app", None).await.status, StatusCode::NOT_FOUND);
+
+    // A pointer from before it named the file goes by its code, and only to an
+    // administrator's.
+    let old = |code: &str| {
+        format!("update settings set value = '{{\"version\":\"0.7.0\",\"code\":\"{code}\"}}' where key = 'release_app'")
+    };
+    sql(pool, &old("rel1")).await;
+    assert_eq!(get(&app, "/api/releases/app", None).await.status, StatusCode::NOT_FOUND);
+    sql(pool, &insert("adm", "old1")).await;
+    sql(pool, &old("old1")).await;
+    assert_eq!(get(&app, "/api/releases/app", None).await.json()["url"], format!("{ORIGIN}/adm/old1/raw.exe"));
 }
 
 /// srv-auth hunt NF-2: an upload installed copies could not fetch (encrypted,

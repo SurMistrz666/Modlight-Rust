@@ -346,6 +346,24 @@ mod avatar {
         assert!(!is_avatar_key(Some("")));
     }
 
+    /// `user.image` is whatever `update-user` was given: a value that climbs out of the
+    /// prefix, or names a folder below it, is not a picture this app wrote.
+    #[test]
+    fn a_value_that_names_something_else_is_no_picture() {
+        for value in [
+            "avatars/../vic/secret.webp",
+            "avatars/u1-/../../vic/secret.webp",
+            "avatars/u1-x\\..\\..\\vic\\secret.webp",
+            "avatars/folder/u1-t.webp",
+            "avatars//u1-t.webp",
+            "avatars/",
+            "avatars/.webp",
+            "avatars/u1-t.png",
+        ] {
+            assert!(!is_avatar_key(Some(value)), "{value}");
+        }
+    }
+
     #[test]
     fn url_is_root_relative_and_escapes_the_tag() {
         assert_eq!(

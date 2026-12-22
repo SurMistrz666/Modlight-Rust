@@ -15,6 +15,8 @@ pub mod source;
 use std::sync::{Arc, Mutex};
 
 use geometry::IRect;
+use serde_json::{Value, json};
+
 use region::{RegionKind, RegionOutcome, RegionRequest};
 use source::{CaptureError, CaptureSource, WindowCapture, WindowInfo};
 
@@ -59,6 +61,30 @@ pub struct LastRegion {
     pub rect: IRect,
     /// The light and transparent captures' last area, desktop points.
     pub light_rect: IRect,
+}
+
+impl LastRegion {
+    /// Not upstream, which forgets the area when it closes: the member of the settings
+    /// that keeps it. A place on one computer's screens, it does not travel.
+    pub const MEMBER: &str = "ModlightLastRegion";
+
+    pub fn to_value(self) -> Value {
+        json!({
+            "Type": self.kind.name(),
+            "Region": self.rect.to_text(),
+            "LightRegion": self.light_rect.to_text(),
+        })
+    }
+
+    pub fn from_value(value: &Value) -> Option<LastRegion> {
+        let kind = value.get("Type")?.as_str()?;
+        let area = |member: &str| value.get(member).and_then(IRect::parse_value);
+        Some(LastRegion {
+            kind: RegionKind::ALL.into_iter().find(|k| k.name() == kind)?,
+            rect: area("Region")?,
+            light_rect: area("LightRegion")?,
+        })
+    }
 }
 
 static LAST: Mutex<LastRegion> = Mutex::new(LastRegion {
@@ -182,19 +208,22 @@ fn request_for(
         source.screen_bounds()
     };
     let scale = source.scale_for(bounds);
-    let image = if kind == RegionKind::Transparent {
+    // What the transparent capture's overlay shows instead of the live desktop is there to
+    // aim by only, so the pointer is not drawn into it.
+    let show_cursor_now = show_cursor && kind != RegionKind::Transparent;
+    let image = if kind == RegionKind::Transparent && source.see_through_overlay() {
         None
     } else {
         // The pointer goes into the frozen desktop where it stood, so the overlay shows
         // it and the picture keeps it: the platform's own picture of it (Windows'
         // `CursorData`, which upstream inserts into the overlay's workspace), or, where
         // the platform has none to hand over (macOS), the system's in the pixels.
-        let own = if show_cursor {
+        let own = if show_cursor_now {
             source.cursor_image()
         } else {
             None
         };
-        let mut picture = source.capture_rect(bounds, show_cursor && own.is_none())?;
+        let mut picture = source.capture_rect(bounds, show_cursor_now && own.is_none())?;
         if let Some((pointer, (x, y))) = own {
             image::imageops::overlay(
                 &mut picture,
@@ -305,7 +334,10 @@ pub fn capture(
                 RegionKind::Default => last.rect,
                 RegionKind::Light | RegionKind::Transparent => last.light_rect,
             };
-            if rect.is_empty() {
+            // On a display that is not there any more it would be a picture of nothing.
+            let screens = source.screens();
+            let gone = |s: &source::ScreenInfo| !s.bounds.intersect(&rect).has_area();
+            if rect.is_empty() || (!screens.is_empty() && screens.iter().all(gone)) {
                 // Nothing to repeat yet: the capture it would repeat runs instead.
                 return match capture_request(last.kind, settings, source) {
                     Ok(request) => CaptureStep::Region(request),
@@ -397,9 +429,11 @@ pub fn region_picture(
         return None;
     };
     match &request.image {
-        Some(frozen) => Some(region::crop(frozen, *image_rect)),
+        Some(frozen) if request.kind != RegionKind::Transparent => {
+            Some(region::crop(frozen, *image_rect))
+        }
         // The transparent capture takes the area after the overlay has gone.
-        None => source.capture_rect(*screen_rect, request.show_cursor).ok(),
+        _ => source.capture_rect(*screen_rect, request.show_cursor).ok(),
     }
 }
 
@@ -578,6 +612,99 @@ mod tests {
             overlay_request(capture(CaptureKind::Region(kind), &settings, &source));
             assert_eq!(source.asked(), [false], "{kind:?}");
         }
+    }
+
+    /// Not upstream: the area is kept in the settings. One on a display that has gone
+    /// since is chosen again instead of giving an empty picture.
+    #[test]
+    fn the_last_region_is_kept_and_checked() {
+        let _turn = LAST_REGION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let last = LastRegion {
+            kind: RegionKind::Light,
+            rect: IRect::new(-5, 2, 30, 40),
+            light_rect: IRect::new(10, 10, 40, 30),
+        };
+        assert_eq!(LastRegion::from_value(&last.to_value()), Some(last));
+        for wrong in ["null", "{}", r#"{"Type":"Other","Region":"1, 2, 3, 4"}"#] {
+            let value = serde_json::from_str(wrong).unwrap();
+            assert_eq!(LastRegion::from_value(&value), None, "{wrong}");
+        }
+
+        let settings = TaskSettings::default();
+        let source = PointerSource::new(None);
+        set_last_region(last);
+        let step = capture(CaptureKind::LastRegion, &settings, &source);
+        assert!(matches!(step, CaptureStep::Done(_)));
+        set_last_region(LastRegion {
+            light_rect: IRect::new(90_000, 10, 40, 30),
+            ..last
+        });
+        let step = capture(CaptureKind::LastRegion, &settings, &source);
+        assert_eq!(overlay_request(step).kind, RegionKind::Light);
+        set_last_region(LastRegion::default());
+    }
+
+    /// Where a window cannot be see-through (Windows), the transparent capture's overlay
+    /// was a black screen and the area was chosen blind. It shows the desktop as it was
+    /// now, without the pointer, and the area is still taken live, with it.
+    #[test]
+    fn a_transparent_capture_that_cannot_be_see_through_shows_the_desktop() {
+        struct Opaque(PointerSource);
+        impl CaptureSource for Opaque {
+            fn screens(&self) -> Vec<source::ScreenInfo> {
+                self.0.screens()
+            }
+            fn cursor_position(&self) -> (i32, i32) {
+                self.0.cursor_position()
+            }
+            fn windows(&self) -> Vec<WindowInfo> {
+                self.0.windows()
+            }
+            fn active_window(&self) -> Option<WindowInfo> {
+                self.0.active_window()
+            }
+            fn capture_rect(
+                &self,
+                rect: IRect,
+                cursor: bool,
+            ) -> Result<image::RgbaImage, CaptureError> {
+                self.0.capture_rect(rect, cursor)
+            }
+            fn capture_window(
+                &self,
+                window: &WindowInfo,
+                how: WindowCapture,
+            ) -> Result<image::RgbaImage, CaptureError> {
+                self.0.capture_window(window, how)
+            }
+            fn cursor_image(&self) -> Option<(image::RgbaImage, (i32, i32))> {
+                self.0.cursor_image()
+            }
+            fn see_through_overlay(&self) -> bool {
+                false
+            }
+        }
+        let _turn = LAST_REGION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let settings = TaskSettings::default();
+        let kind = CaptureKind::Region(RegionKind::Transparent);
+        let source = Opaque(PointerSource::new(None));
+        let request = overlay_request(capture(kind.clone(), &settings, &source));
+        assert!(request.image.is_some());
+        assert_eq!(source.0.asked(), [false], "to aim by, without the pointer");
+        let outcome = RegionOutcome::Completed {
+            image_rect: IRect::new(10, 10, 40, 30),
+            screen_rect: IRect::new(10, 10, 40, 30),
+            window: None,
+        };
+        finish_region(&request, &outcome, &source, false).unwrap();
+        assert_eq!(source.0.asked(), [true], "taken live, not cut out");
+        set_last_region(LastRegion::default());
+
+        // A see-through overlay needs no picture, as before.
+        let source = PointerSource::new(None);
+        let request = overlay_request(capture(kind, &settings, &source));
+        assert!(request.image.is_none());
+        assert!(source.asked().is_empty());
     }
 
     /// Where the platform hands over the pointer's own picture, it is drawn into the

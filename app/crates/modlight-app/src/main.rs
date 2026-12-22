@@ -313,6 +313,13 @@ fn main() -> ExitCode {
         .join(modlight_core::config::APPLICATION_CONFIG_FILE)
         .exists();
     let config = AppConfig::load(&profile);
+    {
+        use modlight_core::capture::{LastRegion, set_last_region};
+        let kept = config.get(LastRegion::MEMBER);
+        if let Some(last) = kept.and_then(LastRegion::from_value) {
+            set_last_region(last);
+        }
+    }
     // `CleanupManager`: old settings backups and log files, when asked for.
     modlight_core::debug_log::cleanup(&profile, &config);
     let credentials: Box<dyn CredentialStore> = if qa_mode {
@@ -433,13 +440,24 @@ fn main() -> ExitCode {
             rgba: icon.into_raw(),
         });
     }
+    // One renderer draws every window, and it makes see-through surfaces only when the
+    // main window's viewport asks for them (`egui_wgpu::winit::Painter`): without that
+    // the notice, the drop window, a pinned picture's shadow, the quick task menu's corners
+    // and the whole overlay of the transparent region capture were black. The main window
+    // itself stays opaque: eframe runs the hook on a copy, after which the renderer
+    // still reads the viewport given here. Not on Windows, where a window's swapchain has
+    // no alpha and asking for it only fills the log.
+    #[cfg(target_os = "macos")]
+    let viewport = viewport.with_transparent(true);
     let options = eframe::NativeOptions {
         viewport,
+        #[cfg(target_os = "macos")]
+        window_builder: Some(Box::new(|builder| builder.with_transparent(false))),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
     let mode = if qa_mode { Mode::Qa } else { Mode::Normal };
-    match eframe::run_native(
+    match modlight_app::main_loop::run(
         modlight_core::APP_NAME,
         options,
         Box::new(move |cc| {

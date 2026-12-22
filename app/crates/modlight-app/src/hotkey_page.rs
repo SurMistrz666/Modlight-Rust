@@ -175,13 +175,10 @@ fn win_held() -> bool {
     false
 }
 
-/// Windows: the binding of a key egui never reports (Print Screen, Scroll Lock, Pause,
-/// the media and browser keys), pressed while the row captures; the keyboard hook saw
-/// it with the modifiers held at that moment.
-#[cfg(windows)]
-fn special_binding() -> Option<HotkeyInfo> {
+/// The binding of a key press the system itself reported: on Windows every key, on a Mac
+/// those egui gets wrong (`platform::keys`).
+fn binding(key: crate::platform::keys::KeyPress) -> HotkeyInfo {
     use modlight_core::hotkeys::Keys;
-    let key = crate::platform::keys::take_special_key()?;
     let mut bits = key.key;
     if key.ctrl {
         bits |= Keys::CONTROL;
@@ -192,15 +189,10 @@ fn special_binding() -> Option<HotkeyInfo> {
     if key.alt {
         bits |= Keys::ALT;
     }
-    Some(HotkeyInfo {
+    HotkeyInfo {
         hotkey: Keys(bits),
         win: key.win,
-    })
-}
-
-#[cfg(not(windows))]
-fn special_binding() -> Option<HotkeyInfo> {
-    None
+    }
 }
 
 /// The binding while only modifiers are down (`LeftCtrl` and friends): "Ctrl + ..." on
@@ -902,6 +894,9 @@ fn reset_question(ui: &mut Ui, colors: &Colors, area: Rect, asks: &mut Vec<Ask>)
     }
 }
 
+/// `Keys.Escape`.
+const ESCAPE: u32 = 27;
+
 /// While a row captures: key presses become its binding (`OnHotkeyKeyDown`), Escape
 /// clears it, a click elsewhere ends the capture (`OnHotkeyLostFocus`).
 fn capture_keys(ui: &mut Ui, state: &mut AppState, page: &mut HotkeyPageState) {
@@ -912,10 +907,16 @@ fn capture_keys(ui: &mut Ui, state: &mut AppState, page: &mut HotkeyPageState) {
     let modifiers = ui.input(|i| i.modifiers);
     let mut done = false;
     let mut seen_key = false;
-    if let Some(info) = special_binding() {
+    if let Some(key) = crate::platform::keys::take_key() {
         seen_key = true;
+        done = true;
+        let escape = key.key == ESCAPE;
+        let info = if escape {
+            HotkeyInfo::default()
+        } else {
+            binding(key)
+        };
         state.set_hotkey_binding(index, info);
-        done = info.is_valid();
     }
     for event in events {
         if done {
@@ -1004,7 +1005,7 @@ impl AppState {
             &[modlight_core::l10n::Arg::from(hotkey.description())],
         );
         self.windows.hotkey_task = Some(crate::settings::SettingsWindow::for_hotkey(
-            index,
+            hotkey.serial,
             title,
             &self.options.skin,
         ));
@@ -1017,36 +1018,13 @@ impl AppState {
         }
     }
 
-    /// Keep an open hotkey window on its hotkey when the list changes: `from` moved to
-    /// `to`, or was removed (`to` None); both None means the list was replaced.
-    fn hotkey_window_follows(&mut self, from: Option<usize>, to: Option<usize>) {
-        let Some(window) = self.windows.hotkey_task.as_mut() else {
-            return;
-        };
-        let crate::task_pages::TaskTarget::Hotkey(open) = window.target else {
-            return;
-        };
-        let next = match (from, to) {
-            (None, _) => None,
-            (Some(from), None) if from == open => None,
-            (Some(from), None) => Some(if open > from { open - 1 } else { open }),
-            (Some(from), Some(to)) => {
-                // `move_by` takes the hotkey out at `from` and puts it in at `to`.
-                if open == from {
-                    Some(to)
-                } else {
-                    let after_remove = if open > from { open - 1 } else { open };
-                    Some(if after_remove >= to {
-                        after_remove + 1
-                    } else {
-                        after_remove
-                    })
-                }
-            }
-        };
-        match next {
-            Some(index) => window.target = crate::task_pages::TaskTarget::Hotkey(index),
-            None => self.close_hotkey_task_settings(),
+    /// The list changed: an open hotkey window goes with its hotkey.
+    pub(crate) fn hotkey_window_follows(&mut self) {
+        let target = self.windows.hotkey_task.as_ref().map(|w| w.target);
+        if let Some(crate::task_pages::TaskTarget::Hotkey(serial)) = target
+            && self.hotkey_mut(serial).is_none()
+        {
+            self.close_hotkey_task_settings();
         }
     }
 
@@ -1096,6 +1074,7 @@ impl AppState {
         let Some(index) = page.capturing.take() else {
             return;
         };
+        crate::platform::keys::capture(false);
         if let Some(hotkey) = self.captures.hotkeys.hotkeys.get_mut(index)
             && hotkey.info.is_only_modifiers()
         {
@@ -1129,8 +1108,8 @@ impl AppState {
             Ask::Remove => {
                 if let Some(index) = page.selected {
                     self.stop_hotkey_capture(&mut page);
-                    self.hotkey_window_follows(Some(index), None);
                     self.captures.hotkeys.remove(index);
+                    self.hotkey_window_follows();
                     let count = self.captures.hotkeys.hotkeys.len();
                     page.selected = if count == 0 {
                         None
@@ -1163,7 +1142,6 @@ impl AppState {
             Ask::Move(offset) => {
                 if let Some(index) = page.selected {
                     let to = self.captures.hotkeys.move_by(index, offset);
-                    self.hotkey_window_follows(Some(index), Some(to));
                     page.selected = Some(to);
                     self.save_hotkeys();
                 }
@@ -1188,9 +1166,7 @@ impl AppState {
                 } else {
                     self.stop_hotkey_capture(&mut page);
                     page.capturing = Some(index);
-                    // A key egui misses that was pressed before this is not the binding.
-                    #[cfg(windows)]
-                    let _ = crate::platform::keys::take_special_key();
+                    crate::platform::keys::capture(true);
                     // `SetCaptureMode(true)`, and nothing registered (above).
                     self.captures.hotkeys.ignore = true;
                     self.captures.hotkeys.unregister_all(false);
@@ -1201,8 +1177,8 @@ impl AppState {
             Ask::CancelReset => page.confirm_reset = false,
             Ask::ConfirmReset => {
                 self.stop_hotkey_capture(&mut page);
-                self.hotkey_window_follows(None, None);
                 self.captures.hotkeys.reset();
+                self.hotkey_window_follows();
                 page.confirm_reset = false;
                 page.selected = None;
                 self.save_hotkeys();
@@ -1242,6 +1218,27 @@ mod tests {
             let name = key_name(key).unwrap();
             assert!(modlight_core::hotkeys::key_code(name).is_some(), "{name}");
         }
+    }
+
+    /// What the system says was pressed is what gets bound: the number pad's 5 is not the
+    /// other 5, and Ctrl+Shift+C (Cmd+Shift+C on a Mac) is a key like any other.
+    #[test]
+    fn a_reported_key_is_bound_as_it_is() {
+        let press = |key, ctrl, shift| crate::platform::keys::KeyPress {
+            key,
+            ctrl,
+            shift,
+            alt: false,
+            win: false,
+        };
+        let five = binding(press(101, false, false));
+        assert!(five.is_valid());
+        assert_eq!(five.hotkey.to_value(), serde_json::json!("NumPad5"));
+        let copy = binding(press(67, true, true));
+        assert_eq!(
+            copy.hotkey.to_value(),
+            serde_json::json!("C, Shift, Control")
+        );
     }
 
     #[test]

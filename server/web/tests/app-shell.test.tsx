@@ -12,11 +12,10 @@ import { setLoaderRoutes, setPageSource } from "../src/routes/loader";
 import { installRouter } from "../src/runtime/navigation";
 import { setActionTransport } from "../src/runtime/rpc";
 import { expandFixture, FIXTURES } from "../src/fixtures/source";
+import { settled } from "./settled";
 
 async function settle(router: ReturnType<typeof createMemoryRouter>) {
-  for (let i = 0; i < 200 && (!router.state.initialized || router.state.navigation.state !== "idle"); i++) {
-    await act(() => new Promise((r) => setTimeout(r, 10)));
-  }
+  await settled(router);
   await act(() => new Promise((r) => setTimeout(r, 30)));
 }
 

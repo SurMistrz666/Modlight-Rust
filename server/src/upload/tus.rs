@@ -5,7 +5,8 @@
 //! Authenticated by an API token first and the browser session second; a
 //! PRESENT but invalid token is a refusal, never a fall-through to the
 //! session. Beyond creation nothing re-authenticates: possession of the
-//! upload URL minted here IS the capability for the PATCHes that follow.
+//! upload URL minted here IS the capability for the PATCHes that follow (not
+//! for the answer of an upload finished earlier: [`TusHooks::still_holds`]).
 //! Quota, free space and the drop target are checked at creation, before a
 //! single byte is stored.
 
@@ -23,13 +24,14 @@ use super::finalize::{FinalizeError, FinalizeInput, FinalizeResult, finalize_upl
 use super::folder_target::{FOLDER_KEY, FolderTarget, ROOT_FOLDER, resolve_folder_from_metadata};
 use super::tus_server::file_store::FileStore;
 use super::tus_server::s3_store::S3Store;
-use super::tus_server::server::{FinishPatch, ServerOptions, TusHooks, TusRequest, TusServer};
+use super::tus_server::server::{FinishPatch, ServerOptions, StoredUpload, TusHooks, TusRequest, TusServer};
 use super::tus_server::store::{DataStore, Metadata, StoreError, TusError, Upload};
 use crate::api_scopes::TokenCapability;
 use crate::api_token::{TokenAuth, UserRow, authenticate_api_token, bearer_from_request, token_refusal};
 use crate::auth::session::{RefreshPolicy, find_user, get_session};
 use crate::db::models::User;
 use crate::db::types::JsDate;
+use crate::media::urls::{LinkOwner, media_urls};
 use crate::state::AppState;
 
 /// How long an abandoned upload is kept before the sweeper reclaims it. Long
@@ -212,6 +214,40 @@ impl TusHooks for ModlightHooks {
         })
     }
 
+    /// Not upstream: the file must still be in the library of whoever asks.
+    fn still_holds<'a>(
+        &'a self,
+        req: &'a TusRequest,
+        stored: &'a StoredUpload,
+    ) -> BoxFuture<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let TusAuth::Ok(user) = owner_from_request(&self.state, &req.headers).await? else {
+                return Ok(false);
+            };
+            if user.id != stored.owner_id {
+                return Ok(false);
+            }
+            let found: Option<i32> =
+                sqlx::query_scalar(r#"select 1 from "uploads" where "id" = $1 and "deleted_at" is null"#)
+                    .bind(stored.id)
+                    .fetch_optional(&self.state.db)
+                    .await
+                    .map_err(anyhow::Error::from)?;
+            Ok(found.is_some())
+        })
+    }
+
+    /// Not upstream, where the file went to whoever had begun it. A request nobody is
+    /// signed in for is answered as before: the bytes go to the owner of the upload.
+    fn is_anothers<'a>(&'a self, req: &'a TusRequest, upload: &'a Upload) -> BoxFuture<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let TusAuth::Ok(user) = owner_from_request(&self.state, &req.headers).await? else {
+                return Ok(false);
+            };
+            Ok(upload.meta("userId").is_some_and(|owner| owner != user.id))
+        })
+    }
+
     /// Not upstream (security fix 2, as on ShareX): the reserve is re-checked
     /// while the bytes of a PATCH stream in, not only at creation.
     fn has_room(&self) -> BoxFuture<'_, bool> {
@@ -228,7 +264,11 @@ impl TusHooks for ModlightHooks {
         upload: &'a Upload,
     ) -> BoxFuture<'a, Result<FinishPatch, StoreError>> {
         Box::pin(async move {
-            let (owner, result) = match self.finalize(req, upload).await {
+            let finished = match self.adopted(upload).await? {
+                Some(already) => Ok(already),
+                None => self.finalize(req, upload).await,
+            };
+            let (owner, result) = match finished {
                 Ok(done) => done,
                 Err(err) => {
                     // Not upstream: nothing adopted the upload, and nothing
@@ -270,15 +310,67 @@ impl TusHooks for ModlightHooks {
                     // The link to put on the clipboard, from the account's `copy_raw`.
                     ("X-Media-Copy-Url".to_string(), result.copy_url.clone()),
                 ],
+                stored: Some(StoredUpload { id: result.id, owner_id: owner.id }),
             })
         })
     }
 }
 
+/// The file a finish answers with.
+struct Landed {
+    id: uuid::Uuid,
+    url: String,
+    raw_url: String,
+    copy_url: String,
+}
+
+impl From<FinalizeResult> for Landed {
+    fn from(r: FinalizeResult) -> Landed {
+        Landed { id: r.id, url: r.url, raw_url: r.raw_url, copy_url: r.copy_url }
+    }
+}
+
 impl ModlightHooks {
+    /// The file an S3 upload's object belongs to already: the server stopped
+    /// between storing the file and dropping the upload's record, and the client
+    /// asks for the end of it once more. A second finish gave the same object a
+    /// second file, so deleting either took the bytes of both; refused (the quota
+    /// counted the first one by then), it deleted the object of the first.
+    async fn adopted(&self, upload: &Upload) -> Result<Option<(User, Landed)>, StoreError> {
+        let key = match &upload.storage {
+            Some(storage) if storage.kind != "file" => &storage.path,
+            _ => return Ok(None),
+        };
+        let Some(user_id) = upload.meta("userId").filter(|u| !u.is_empty()) else {
+            return Ok(None);
+        };
+        // The date is there for the index only (with an hour for clocks that differ).
+        let since = upload.creation_millis().and_then(|ms| JsDate::from_millis(ms - 60 * 60 * 1000));
+        let row: Option<(uuid::Uuid, String, String)> = sqlx::query_as(
+            r#"select "id", "code", "ext" from "uploads"
+               where "owner_id" = $1 and "storage_key" = $2 and ($3::timestamptz is null or "created_at" >= $3)
+               order by "created_at" limit 1"#,
+        )
+        .bind(user_id)
+        .bind(key)
+        .bind(since)
+        .fetch_optional(&self.state.db)
+        .await
+        .map_err(anyhow::Error::from)?;
+        let Some((id, code, ext)) = row else {
+            return Ok(None);
+        };
+        let Some(owner) = find_user(&self.state.db, user_id).await? else {
+            return Ok(None);
+        };
+        let links = media_urls(&self.state.config, &LinkOwner::of_user(&owner), &code, &ext);
+        let copy_url = if owner.copy_raw == Some(true) { links.raw_url.clone() } else { links.url.clone() };
+        Ok(Some((owner, Landed { id, url: links.url, raw_url: links.raw_url, copy_url })))
+    }
+
     /// The finish proper: the owner, then the file into storage and the
     /// database.
-    async fn finalize(&self, req: &TusRequest, upload: &Upload) -> Result<(User, FinalizeResult), StoreError> {
+    async fn finalize(&self, req: &TusRequest, upload: &Upload) -> Result<(User, Landed), StoreError> {
         let state = &self.state;
         let Some(user_id) = upload.meta("userId").filter(|u| !u.is_empty()) else {
             return Err(refusal(401, "Missing user."));
@@ -322,7 +414,7 @@ impl ModlightHooks {
         )
         .await;
         match result {
-            Ok(r) => Ok((owner, r)),
+            Ok(r) => Ok((owner, r.into())),
             Err(e @ (FinalizeError::QuotaExceeded | FinalizeError::OutOfSpace)) => Err(refusal(507, &e.to_string())),
             Err(FinalizeError::CodeTaken) => Err(StoreError::Other(anyhow::anyhow!("Custom url code already exists."))),
             // Not upstream (hunt SRVF-N2): a 4xx, so the client shows it and does

@@ -47,6 +47,7 @@ async fn scan(State(state): State<AppState>, Sessions(session): Sessions, req: R
         .await?
         .or_respond(Some(PRIVATE_NO_STORE))?;
 
+    crate::upload::checksums::fill_missing(&state, &owner.id, std::time::Duration::from_secs(5)).await;
     let scan = scan_duplicates(&state.db, &state.config, &owner.id).await?;
     let due = reminder_due(&scan.active);
     let Value::Object(mut payload) = serde_json::to_value(&scan).map_err(AppError::internal)? else {

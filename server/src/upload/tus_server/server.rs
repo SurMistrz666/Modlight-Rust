@@ -12,7 +12,7 @@
 //! Hyper writes an empty body with `content-length: 0` where Node streamed a
 //! zero-length chunked body, and the status line carries a reason phrase.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -86,6 +86,15 @@ pub struct FinishPatch {
     pub status_code: Option<u16>,
     pub body: Option<String>,
     pub headers: Vec<(String, String)>,
+    /// Not in `@tus/server`: what the finish stored, for [`TusHooks::still_holds`].
+    pub stored: Option<StoredUpload>,
+}
+
+/// The file a finished upload became, and whose it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredUpload {
+    pub id: uuid::Uuid,
+    pub owner_id: String,
 }
 
 /// The `ServerOptions` callbacks `lib/upload/tus.ts` sets.
@@ -104,6 +113,23 @@ pub trait TusHooks: Send + Sync {
         req: &'a TusRequest,
         upload: &'a Upload,
     ) -> BoxFuture<'a, Result<FinishPatch, StoreError>>;
+    /// Not in `@tus/server`: may this request still be given the answer of an
+    /// upload finished earlier? The browser's client remembers an upload by the
+    /// file's name, size and date until it hears of its end, so it also asks when
+    /// the file was deleted since, or for somebody else who signed in there.
+    fn still_holds<'a>(
+        &'a self,
+        _req: &'a TusRequest,
+        _stored: &'a StoredUpload,
+    ) -> BoxFuture<'a, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
+    /// Not in `@tus/server`: is this unfinished upload another account's than the one
+    /// that asks? The browser's client goes on with an upload it remembers of the file,
+    /// whoever has signed in there since.
+    fn is_anothers<'a>(&'a self, _req: &'a TusRequest, _upload: &'a Upload) -> BoxFuture<'a, Result<bool, StoreError>> {
+        Box::pin(async { Ok(false) })
+    }
     /// Not in `@tus/server`: may more bytes be written? Asked before a body's
     /// first byte and again every [`SPACE_CHECK_EVERY`] bytes; `false` stops
     /// the body with [`NO_ROOM`] and keeps what arrived (resumable).
@@ -117,6 +143,10 @@ pub const SPACE_CHECK_EVERY: u64 = 8 * 1024 * 1024;
 
 /// The refusal of a body the disk has no room for (the creation's own wording).
 pub const NO_ROOM: TusError = TusError::fixed(507, "Server is low on disk space; upload rejected.");
+
+/// The answer to a HEAD of an upload that is still being finished. 423 is what
+/// tus calls a locked upload: the browser's client waits and asks again.
+pub const STILL_FINISHING: TusError = TusError::fixed(423, "The upload is still being processed.\n");
 
 /// `ServerOptions`
 pub struct ServerOptions {
@@ -142,18 +172,68 @@ pub struct TusServer {
     hooks: Arc<dyn TusHooks>,
     locker: Arc<MemoryLocker>,
     finishes: Arc<Finishes>,
+    finish_patience: Duration,
 }
 
-/// How long a finished upload's answer is kept for a repeated final request.
-const FINISH_MEMORY: Duration = Duration::from_secs(10 * 60);
+/// How long a finished upload's answer is kept for a client that never got it:
+/// as long as an unfinished upload lives. The desktop app's queue asks again
+/// after up to an hour, or when the laptop is opened again.
+const FINISH_MEMORY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// One finish slot per upload id: the answer of the finish that succeeded,
-/// or nothing while none has (yet).
-type FinishSlot = Arc<tokio::sync::Mutex<Option<FinishPatch>>>;
+/// How many of those answers are kept at most (about half a kilobyte each).
+const FINISHES_KEPT: usize = 10_000;
 
-/// Not in `@tus/server`: the finishes in progress or recently done.
+/// How long a HEAD waits for a finish in progress. The desktop app gives a HEAD
+/// 30 seconds.
+const FINISH_PATIENCE: Duration = Duration::from_secs(20);
+
+/// An upload that is stored: what its last request was answered.
+#[derive(Clone)]
+struct Finished {
+    size: u64,
+    patch: FinishPatch,
+}
+
+/// One finish slot per upload id: the finish that succeeded, or nothing while
+/// none has (yet). Locked while one is in progress.
+type FinishSlot = Arc<tokio::sync::Mutex<Option<Finished>>>;
+
+/// Not in `@tus/server`: the finishes in progress and the ones done lately.
 #[derive(Default)]
-struct Finishes(Mutex<HashMap<String, FinishSlot>>);
+struct Finishes(Mutex<KeptFinishes>);
+
+#[derive(Default)]
+struct KeptFinishes {
+    slots: HashMap<String, FinishSlot>,
+    /// Their ids, the oldest first.
+    order: VecDeque<(std::time::Instant, String)>,
+}
+
+impl Finishes {
+    /// The slot of an upload that is being finished or was.
+    fn known(&self, id: &str) -> Option<FinishSlot> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).slots.get(id).cloned()
+    }
+
+    /// The slot to finish an upload in, made when it has none. Old ones go.
+    fn slot(&self, id: &str) -> FinishSlot {
+        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = kept.slots.get(id) {
+            return slot.clone();
+        }
+        while let Some((since, _)) = kept.order.front()
+            && (kept.order.len() >= FINISHES_KEPT || since.elapsed() >= FINISH_MEMORY)
+        {
+            if let Some((_, old)) = kept.order.pop_front() {
+                kept.slots.remove(&old);
+            }
+        }
+        let slot = FinishSlot::default();
+        kept.slots.insert(id.to_string(), slot.clone());
+        kept.order.push_back((std::time::Instant::now(), id.to_string()));
+        slot
+    }
+}
 
 /// A request's abort state (`createContext()`): `abort()` now, or `cancel()`
 /// = abort after the lock drain timeout.
@@ -206,6 +286,8 @@ pub struct MemoryLocker {
     timeout: Duration,
 }
 
+/// Held until it is dropped, however its holder ends: a request that was
+/// dropped with its client, or that panicked, left the upload locked for good.
 pub struct Lock {
     locker: Arc<MemoryLocker>,
     id: String,
@@ -239,8 +321,8 @@ impl MemoryLocker {
     }
 }
 
-impl Lock {
-    fn unlock(self) {
+impl Drop for Lock {
+    fn drop(&mut self) {
         let mut locks = self.locker.locks.lock().unwrap_or_else(|e| e.into_inner());
         if locks.get(&self.id).is_some_and(|e| e.holder == self.holder) {
             locks.remove(&self.id);
@@ -365,7 +447,7 @@ fn utc_string(ms: i64) -> String {
 impl TusServer {
     pub fn new(datastore: Arc<dyn DataStore>, options: ServerOptions, hooks: Arc<dyn TusHooks>) -> TusServer {
         let locker = Arc::new(MemoryLocker::new(options.lock_timeout));
-        TusServer { datastore, options, hooks, locker, finishes: Arc::default() }
+        TusServer { datastore, options, hooks, locker, finishes: Arc::default(), finish_patience: FINISH_PATIENCE }
     }
 
     /// `server.handle(req, res)`
@@ -445,36 +527,55 @@ impl TusServer {
     /// Here a second request waits for the first and gets its answer; a finish
     /// that FAILED is not remembered, so a retry may finish for real.
     async fn finish_once(&self, req: &TusRequest, upload: &Upload) -> Result<FinishPatch, StoreError> {
-        let slot = {
-            let mut slots = self.finishes.0.lock().unwrap_or_else(|e| e.into_inner());
-            slots.entry(upload.id.clone()).or_default().clone()
-        };
+        let slot = self.finishes.slot(&upload.id);
         // On a task of its own: a client that hangs up drops the request, and a
         // finish dropped half way left the quota reserved and its object without
         // a row, and remembered nothing for the client's next try.
-        let (hooks, req, upload) = (self.hooks.clone(), req.clone(), upload.clone());
-        let finishes = self.finishes.clone();
+        let (hooks, datastore) = (self.hooks.clone(), self.datastore.clone());
+        let (req, upload) = (req.clone(), upload.clone());
         let finish = tokio::spawn(async move {
             let mut done = slot.lock().await;
-            if let Some(patch) = done.as_ref() {
-                return Ok(patch.clone());
+            if let Some(finished) = done.as_ref() {
+                return Ok(finished.patch.clone());
             }
+            // The one waited for may have failed and dropped the upload: finished
+            // from what was read before the wait, it became a file without bytes.
+            datastore.get_upload(&upload.id).await?;
             let result = hooks.on_upload_finish(&req, &upload).await;
             if let Ok(patch) = &result {
-                *done = Some(patch.clone());
+                *done = Some(Finished { size: upload.offset, patch: patch.clone() });
             }
-            drop(done);
-            // Forget the slot once nobody can ask for this upload any more.
-            tokio::spawn(async move {
-                tokio::time::sleep(FINISH_MEMORY).await;
-                let mut slots = finishes.0.lock().unwrap_or_else(|e| e.into_inner());
-                if slots.get(&upload.id).is_some_and(|s| Arc::ptr_eq(s, &slot)) {
-                    slots.remove(&upload.id);
-                }
-            });
             result
         });
         finish.await.map_err(|e| StoreError::Other(e.into()))?
+    }
+
+    /// The finish of an upload the store does not have any more, waited for
+    /// when it is still in progress.
+    ///
+    /// Not in `@tus/server`, which knows only the store. The last answer is the
+    /// one most likely to be lost: the file is stripped, encrypted and moved
+    /// before it is sent, and a proxy waits 100 seconds for it (Cloudflare), the
+    /// desktop app 90. A client that asked again was told 404 and sent the whole
+    /// file again, to a second copy in the library, as often as that took too
+    /// long. `gone` itself when there is none, or none for this request.
+    async fn finished(&self, req: &TusRequest, id: &str, gone: StoreError) -> Result<Finished, StoreError> {
+        if !matches!(&gone, StoreError::Tus(e) if *e == errors::FILE_NOT_FOUND || *e == errors::FILE_NO_LONGER_EXISTS) {
+            return Err(gone);
+        }
+        let Some(slot) = self.finishes.known(id) else {
+            return Err(gone);
+        };
+        let done = slot.lock().await.clone();
+        let Some(done) = done else {
+            return Err(gone);
+        };
+        if let Some(stored) = &done.patch.stored
+            && !self.hooks.still_holds(req, stored).await?
+        {
+            return Err(gone);
+        }
+        Ok(done)
     }
 
     fn on_error(&self, ctx: &Context, headers: Headers, err: StoreError) -> Response {
@@ -716,7 +817,7 @@ impl TusServer {
             Ok(())
         }
         .await;
-        lock.unlock();
+        drop(lock);
         if let Err(e) = outcome {
             ctx.abort();
             return Err(e);
@@ -741,7 +842,10 @@ impl TusServer {
             response_headers = merged;
         }
 
-        if self.expiration_on() && upload.creation_date.is_some() {
+        // Not of a finished upload, as the library does it: the finish has taken
+        // it out of the store, so an empty file was answered 404 once it was
+        // stored, which the desktop app reports as a refusal.
+        if !is_final && self.expiration_on() && upload.creation_date.is_some() {
             let created = self.datastore.get_upload(&upload.id).await?;
             if declared.is_none_or(|d| created.offset as f64 != d)
                 && let Some(ms) = upload.creation_millis()
@@ -749,7 +853,10 @@ impl TusServer {
                 response_headers.set("Upload-Expires", utc_string(ms + self.datastore.get_expiration() as i64));
             }
         }
-        if status == 201 || (300..400).contains(&status) {
+        // The library sends none beside the 200 of a finished upload. Its own
+        // browser client takes that for a failed creation and tries again: an
+        // empty file sent from the panel was stored once per attempt.
+        if is_final || status == 201 || (300..400).contains(&status) {
             response_headers.set("Location", url);
         }
         Ok(base_write(status, response_headers, &response_body))
@@ -758,14 +865,45 @@ impl TusServer {
     async fn head(&self, req: &TusRequest, ctx: &Context, mut headers: Headers) -> Result<Response, StoreError> {
         let id = self.file_id(req).ok_or(StoreError::Tus(errors::FILE_NOT_FOUND))?;
         let lock = self.locker.lock(&id, ctx).await?;
-        let file = self.datastore.get_upload(&id).await;
-        lock.unlock();
-        let file = file?;
+        let mut file = self.datastore.get_upload(&id).await;
+        drop(lock);
+        let complete = |file: &Result<Upload, StoreError>| file.as_ref().is_ok_and(|f| Some(f.offset) == f.size);
+        // The desktop app, which sends a token, ends an upload that holds every byte
+        // with an empty PATCH, and gives up on it at a 423.
+        let ends_here = crate::api_token::bearer_from_request(&req.headers).is_none();
+        if complete(&file)
+            && !ends_here
+            && let Some(slot) = self.finishes.known(&id)
+            && tokio::time::timeout(self.finish_patience, slot.lock()).await.is_ok()
+        {
+            file = self.datastore.get_upload(&id).await;
+        }
+        let complete = complete(&file);
+        let file = match file {
+            Ok(file) => file,
+            Err(gone) => {
+                let done = self.finished(req, &id, gone).await?;
+                return Ok(finished_head(headers, done.size, done.patch));
+            }
+        };
+        if self.hooks.is_anothers(req, &file).await? {
+            // The client then starts an upload of its own.
+            return Err(errors::FILE_NOT_FOUND.into());
+        }
         if self.expiration_on()
             && let Some(created) = file.creation_millis()
             && crate::db::types::JsDate::now().millis() > created + self.datastore.get_expiration() as i64
         {
             return Err(errors::FILE_NO_LONGER_EXISTS.into());
+        }
+        if complete && ends_here {
+            // The browser's client takes this answer for the last one, so it is given
+            // the link, or the failure. Told only that every byte is there, it reported
+            // a success without a link, of a file that no request would store any more
+            // when the server had stopped before the finish.
+            let finish = tokio::time::timeout(self.finish_patience, self.finish_once(req, &file)).await;
+            let patch = finish.map_err(|_| StoreError::Tus(STILL_FINISHING))??;
+            return Ok(finished_head(headers, file.offset, patch));
         }
         headers.set("Cache-Control", "no-store");
         headers.set("Upload-Offset", file.offset.to_string());
@@ -840,13 +978,27 @@ impl TusServer {
             Ok((upload, new_offset))
         }
         .await;
-        lock.unlock();
-        let (mut upload, new_offset) = outcome?;
+        drop(lock);
+        let mut response_headers = headers;
+        let (mut upload, new_offset) = match outcome {
+            Ok(written) => written,
+            Err(gone) => {
+                let done = self.finished(req, &id, gone).await?;
+                if done.size as f64 != offset {
+                    return Err(errors::INVALID_OFFSET.into());
+                }
+                response_headers.set("Upload-Offset", done.size.to_string());
+                for (name, value) in done.patch.headers {
+                    response_headers.set(&name, value);
+                }
+                let status = done.patch.status_code.unwrap_or(204);
+                return Ok(base_write(status, response_headers, &done.patch.body.unwrap_or_default()));
+            }
+        };
         upload.offset = new_offset;
 
         let mut status: u16 = 204;
         let mut response_body = String::new();
-        let mut response_headers = headers;
         response_headers.set("Upload-Offset", new_offset.to_string());
         if Some(new_offset) == upload.size {
             let patch = self.finish_once(req, &upload).await?;
@@ -883,7 +1035,7 @@ impl TusServer {
             self.datastore.remove(&id).await
         }
         .await;
-        lock.unlock();
+        drop(lock);
         removed?;
         Ok(base_write(204, headers, ""))
     }
@@ -902,13 +1054,24 @@ impl TusServer {
         let (content_type, disposition) = filter_content_type(stats.metadata.as_ref());
         let lock = self.locker.lock(&id, ctx).await?;
         let stream = self.datastore.read(&id).await;
-        lock.unlock();
+        drop(lock);
         let stream = stream?;
         headers.set("Content-Length", stats.offset.to_string());
         headers.set("Content-Type", content_type);
         headers.set("Content-Disposition", disposition);
         Ok(response(200, headers, None, Some(stream)))
     }
+}
+
+/// The answer to a HEAD of an upload that is finished: complete, with its links.
+fn finished_head(mut headers: Headers, size: u64, patch: FinishPatch) -> Response {
+    for (name, value) in patch.headers {
+        headers.set(&name, value);
+    }
+    headers.set("Cache-Control", "no-store");
+    headers.set("Upload-Offset", size.to_string());
+    headers.set("Upload-Length", size.to_string());
+    response(200, headers, Some(String::new()), None)
 }
 
 /// `GetHandler.filterContentType(stats)`
@@ -1020,7 +1183,7 @@ mod tests {
             _req: &'a TusRequest,
             _upload: &'a Upload,
         ) -> BoxFuture<'a, Result<FinishPatch, StoreError>> {
-            Box::pin(async { Ok(FinishPatch { status_code: None, body: None, headers: vec![] }) })
+            Box::pin(async { Ok(FinishPatch::default()) })
         }
     }
 
@@ -1266,6 +1429,7 @@ mod tests {
                     status_code: Some(200),
                     body: None,
                     headers: vec![("X-Media-Url".into(), format!("https://example.test/finish-{n}"))],
+                    stored: None,
                 })
             })
         }
@@ -1326,6 +1490,370 @@ mod tests {
         // A late repeat gets the same answer as well.
         let third = server.handle(patch("5", "")).await;
         assert_eq!(third.headers().get("x-media-url").unwrap(), "https://example.test/finish-1");
+        assert_eq!(hooks.calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// The file store with the S3 store's slow end of a PATCH: when the whole
+    /// body has arrived, the last part still has to go to the bucket.
+    struct SlowStore {
+        inner: super::super::file_store::FileStore,
+        arrived: tokio::sync::Notify,
+        go_on: tokio::sync::Notify,
+    }
+
+    impl DataStore for SlowStore {
+        fn extensions(&self) -> &[&'static str] {
+            self.inner.extensions()
+        }
+        fn create(&self, upload: Upload) -> BoxFuture<'_, Result<Upload, StoreError>> {
+            self.inner.create(upload)
+        }
+        fn remove<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), StoreError>> {
+            self.inner.remove(id)
+        }
+        fn write<'a>(&'a self, body: ByteStream, id: &'a str, offset: u64) -> BoxFuture<'a, Result<u64, StoreError>> {
+            Box::pin(async move {
+                let written = self.inner.write(body, id, offset).await;
+                self.arrived.notify_one();
+                self.go_on.notified().await;
+                written
+            })
+        }
+        fn get_upload<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Upload, StoreError>> {
+            self.inner.get_upload(id)
+        }
+        fn declare_upload_length<'a>(&'a self, id: &'a str, length: u64) -> BoxFuture<'a, Result<(), StoreError>> {
+            self.inner.declare_upload_length(id, length)
+        }
+        fn delete_expired(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
+            self.inner.delete_expired()
+        }
+        fn get_expiration(&self) -> u64 {
+            self.inner.get_expiration()
+        }
+    }
+
+    /// A finish that takes the upload out of the store, as Modlight's does.
+    struct Adopts {
+        store: Arc<dyn DataStore>,
+        calls: std::sync::atomic::AtomicU32,
+        /// Held by a test that wants the finish to last.
+        busy: tokio::sync::Mutex<()>,
+        /// The first finish fails, and the upload is dropped as Modlight drops it.
+        refuses: AtomicBool,
+        /// What `still_holds` says.
+        holds: AtomicBool,
+    }
+
+    impl TusHooks for Adopts {
+        fn max_size<'a>(&'a self, _req: &'a TusRequest) -> BoxFuture<'a, u64> {
+            Box::pin(async { 0 })
+        }
+        fn on_upload_create<'a>(
+            &'a self,
+            _req: &'a TusRequest,
+            _upload: &'a Upload,
+        ) -> BoxFuture<'a, Result<Option<Metadata>, StoreError>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn on_upload_finish<'a>(
+            &'a self,
+            _req: &'a TusRequest,
+            upload: &'a Upload,
+        ) -> BoxFuture<'a, Result<FinishPatch, StoreError>> {
+            Box::pin(async move {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+                let _busy = self.busy.lock().await;
+                self.store.remove(&upload.id).await?;
+                if self.refuses.swap(false, Ordering::SeqCst) {
+                    return Err(TusError::fixed(507, "Quota exceeded.").into());
+                }
+                Ok(FinishPatch {
+                    status_code: Some(200),
+                    body: None,
+                    headers: vec![("X-Media-Url".into(), format!("https://example.test/finish-{n}"))],
+                    stored: Some(StoredUpload { id: uuid::Uuid::nil(), owner_id: "alice".into() }),
+                })
+            })
+        }
+        fn still_holds<'a>(
+            &'a self,
+            _req: &'a TusRequest,
+            _stored: &'a StoredUpload,
+        ) -> BoxFuture<'a, Result<bool, StoreError>> {
+            Box::pin(async { Ok(self.holds.load(Ordering::SeqCst)) })
+        }
+    }
+
+    fn adopting(store: Arc<dyn DataStore>) -> (Arc<TusServer>, Arc<Adopts>) {
+        let hooks = Arc::new(Adopts {
+            store: store.clone(),
+            calls: std::sync::atomic::AtomicU32::new(0),
+            busy: tokio::sync::Mutex::new(()),
+            refuses: AtomicBool::new(false),
+            holds: AtomicBool::new(true),
+        });
+        let options = ServerOptions {
+            path: "/api/files".into(),
+            respect_forwarded_headers: false,
+            lock_drain_timeout: Duration::from_millis(100),
+            lock_timeout: Duration::from_secs(2),
+            disable_termination_for_finished_uploads: true,
+            serve_finished_uploads: false,
+        };
+        (Arc::new(TusServer::new(store, options, hooks.clone())), hooks)
+    }
+
+    fn head(path: &str) -> Request<Body> {
+        Request::head(path).header("tus-resumable", "1.0.0").body(Body::empty()).unwrap()
+    }
+
+    fn patch(path: &str, offset: u64, body: &'static str) -> Request<Body> {
+        Request::patch(path)
+            .header("tus-resumable", "1.0.0")
+            .header("upload-offset", offset.to_string())
+            .header("content-type", "application/offset+octet-stream")
+            .body(Body::from(body))
+            .unwrap()
+    }
+
+    /// Hyper dropped the request of a client that hung up, wherever it stood. A
+    /// PATCH whose body had arrived and whose last part was still on its way to
+    /// the bucket (a proxy's 100 seconds were over) took the upload's lock with
+    /// it: every HEAD and PATCH after that waited 30 seconds for a 500, and the
+    /// upload could not be resumed until the server was restarted. A PATCH is
+    /// seen through now (`http::serve`), and a lock goes with its holder.
+    #[tokio::test]
+    async fn a_request_that_is_dropped_leaves_no_lock_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(SlowStore {
+            inner: super::super::file_store::FileStore::new(dir.path().to_str().unwrap(), 0),
+            arrived: tokio::sync::Notify::new(),
+            go_on: tokio::sync::Notify::new(),
+        });
+        let (server, hooks) = adopting(store.clone());
+        let path = upload(&server, 10, 0).await;
+        let sending = {
+            let (server, req) = (server.clone(), patch(&path, 0, "12345"));
+            tokio::spawn(async move { server.handle(req).await })
+        };
+        store.arrived.notified().await;
+        sending.abort();
+        assert!(sending.await.unwrap_err().is_cancelled());
+
+        let res = server.handle(head(&path)).await;
+        assert_eq!(res.status().as_u16(), 200, "the upload is locked for good");
+        assert_eq!(res.headers().get("upload-offset").unwrap(), "5");
+        // And it goes on from there to the end.
+        store.go_on.notify_one();
+        let res = server.handle(patch(&path, 5, "67890")).await;
+        assert_eq!(res.status().as_u16(), 200);
+        assert_eq!(hooks.calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// The answer to the last PATCH is the one most likely to be lost: the file
+    /// is stripped, encrypted and moved before it is sent, which takes a large
+    /// one longer than a proxy (100 seconds at Cloudflare) or the desktop app
+    /// (90) waits. The upload was gone from the store by then, so the client's
+    /// question where it stood was answered 404, and it sent the whole file
+    /// again: a second copy in the library, and a third where that took as long.
+    #[tokio::test]
+    async fn a_client_that_lost_the_last_answer_is_told_the_file_is_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(super::super::file_store::FileStore::new(dir.path().to_str().unwrap(), 0));
+        let (server, hooks) = adopting(store);
+        let path = upload(&server, 5, 0).await;
+        // Its answer never reaches the client.
+        assert_eq!(server.handle(patch(&path, 0, "12345")).await.status().as_u16(), 200);
+
+        let res = server.handle(head(&path)).await;
+        assert_eq!(res.status().as_u16(), 200, "the client sends the whole file again");
+        assert_eq!(res.headers().get("upload-offset").unwrap(), "5");
+        assert_eq!(res.headers().get("upload-length").unwrap(), "5");
+        // The panel's client is done here and reads the link from this answer.
+        assert_eq!(res.headers().get("x-media-url").unwrap(), "https://example.test/finish-1");
+        // The desktop apps send an empty PATCH and read it from that one.
+        let res = server.handle(patch(&path, 5, "")).await;
+        assert_eq!(res.status().as_u16(), 200);
+        assert_eq!(res.headers().get("upload-offset").unwrap(), "5");
+        assert_eq!(res.headers().get("x-media-url").unwrap(), "https://example.test/finish-1");
+        assert_eq!(hooks.calls.load(Ordering::SeqCst), 1);
+        // From anywhere else it is still not where the upload stands.
+        assert_eq!(server.handle(patch(&path, 0, "12345")).await.status().as_u16(), 409);
+        // An upload nobody made is still unknown.
+        let unknown = format!("/api/files/{}", "0".repeat(32));
+        assert_eq!(server.handle(head(&unknown)).await.status().as_u16(), 404);
+        assert_eq!(server.handle(patch(&unknown, 5, "")).await.status().as_u16(), 404);
+    }
+
+    /// The panel's client asks once more where the upload stands when a proxy
+    /// has given up on the last PATCH, finds it complete and calls that a
+    /// success: with no link to copy, and before the file is in the library.
+    /// The question is answered when the finish is over.
+    #[tokio::test]
+    async fn a_question_during_the_finish_is_answered_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(super::super::file_store::FileStore::new(dir.path().to_str().unwrap(), 0));
+        let (server, hooks) = adopting(store);
+        let path = upload(&server, 5, 0).await;
+        let busy = hooks.busy.lock().await;
+        let request = |req: Request<Body>| {
+            let server = server.clone();
+            tokio::spawn(async move { server.handle(req).await })
+        };
+        let last = request(patch(&path, 0, "12345"));
+        while hooks.calls.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let asked = request(head(&path));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!asked.is_finished(), "answered while the file was not stored yet");
+        drop(busy);
+        let res = asked.await.unwrap();
+        assert_eq!(res.status().as_u16(), 200);
+        assert_eq!(res.headers().get("upload-offset").unwrap(), "5");
+        assert_eq!(res.headers().get("x-media-url").unwrap(), "https://example.test/finish-1");
+        assert_eq!(last.await.unwrap().status().as_u16(), 200);
+        assert_eq!(hooks.calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// The browser's client remembers an upload by the file's name, size and date
+    /// until it hears of its end. A file whose last answer was lost, deleted from
+    /// the library and picked again was "uploaded" at once, and not stored; and
+    /// whoever signed in next in that browser was given the link of the one before.
+    #[tokio::test]
+    async fn an_old_answer_is_not_given_for_a_file_that_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(super::super::file_store::FileStore::new(dir.path().to_str().unwrap(), 0));
+        let (server, hooks) = adopting(store);
+        let path = upload(&server, 5, 0).await;
+        assert_eq!(server.handle(patch(&path, 0, "12345")).await.status().as_u16(), 200);
+        assert_eq!(server.handle(head(&path)).await.status().as_u16(), 200);
+        hooks.holds.store(false, Ordering::SeqCst);
+        for request in [head(&path), patch(&path, 5, "")] {
+            let res = server.handle(request).await;
+            assert_eq!(res.status().as_u16(), 404, "the client does not send the file");
+            assert!(res.headers().get("x-media-url").is_none());
+        }
+        assert_eq!(hooks.calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// The server stopped when every byte had arrived and nothing was stored yet.
+    /// The browser's client asks where the upload stands, hears "complete", calls
+    /// that a success and never asks again: the file was in no library, and gone a
+    /// day later. The desktop app ends such an upload itself.
+    #[tokio::test]
+    async fn an_upload_nobody_finished_is_finished_when_the_browser_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(super::super::file_store::FileStore::new(dir.path().to_str().unwrap(), 0));
+        let (server, hooks) = adopting(store.clone());
+        let path = upload(&server, 5, 0).await;
+        let id = path.rsplit('/').next().unwrap();
+        let bytes: ByteStream = Box::pin(futures_util::stream::iter([Ok(Bytes::from_static(b"12345"))]));
+        assert_eq!(store.write(bytes, id, 0).await.unwrap(), 5);
+
+        let mut app = head(&path);
+        app.headers_mut().insert("authorization", HeaderValue::from_static("Bearer token"));
+        let res = server.handle(app).await;
+        assert_eq!((res.status().as_u16(), res.headers()["upload-offset"].to_str().unwrap()), (200, "5"));
+        assert_eq!(hooks.calls.load(Ordering::SeqCst), 0);
+
+        let res = server.handle(head(&path)).await;
+        assert_eq!((res.status().as_u16(), res.headers()["upload-offset"].to_str().unwrap()), (200, "5"));
+        assert_eq!(res.headers()["x-media-url"], "https://example.test/finish-1");
+        assert_eq!(hooks.calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// A finish that takes longer than a question waits was answered "complete",
+    /// without a link: a success, to the browser's client. For a file encrypted in
+    /// the browser that was the end of its key. "Locked" makes it ask again.
+    #[tokio::test]
+    async fn a_question_that_waited_long_enough_is_to_be_asked_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(super::super::file_store::FileStore::new(dir.path().to_str().unwrap(), 0));
+        let (mut server, hooks) = adopting(store);
+        Arc::get_mut(&mut server).unwrap().finish_patience = Duration::from_millis(50);
+        let path = upload(&server, 5, 0).await;
+        let busy = hooks.busy.lock().await;
+        let last = {
+            let (server, req) = (server.clone(), patch(&path, 0, "12345"));
+            tokio::spawn(async move { server.handle(req).await })
+        };
+        while hooks.calls.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(server.handle(head(&path)).await.status().as_u16(), 423);
+        drop(busy);
+        assert_eq!(last.await.unwrap().status().as_u16(), 200);
+        let res = server.handle(head(&path)).await;
+        assert_eq!(res.headers()["x-media-url"], "https://example.test/finish-1");
+        assert_eq!(hooks.calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// A finish that fails drops the upload. The request that waited for it went on
+    /// with what it had read before, and in a bucket that became a file without
+    /// bytes in the library.
+    #[tokio::test]
+    async fn an_upload_that_was_dropped_is_not_finished_from_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(super::super::file_store::FileStore::new(dir.path().to_str().unwrap(), 0));
+        let (server, hooks) = adopting(store);
+        hooks.refuses.store(true, Ordering::SeqCst);
+        let path = upload(&server, 5, 0).await;
+        let busy = hooks.busy.lock().await;
+        let request = |req: Request<Body>| {
+            let server = server.clone();
+            tokio::spawn(async move { server.handle(req).await })
+        };
+        let first = request(patch(&path, 0, "12345"));
+        while hooks.calls.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let second = request(patch(&path, 5, ""));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(busy);
+        assert_eq!(first.await.unwrap().status().as_u16(), 507);
+        let second = second.await.unwrap().status().as_u16();
+        assert!(matches!(second, 404 | 410), "{second}");
+        assert_eq!(hooks.calls.load(Ordering::SeqCst), 1, "finished an upload that is gone");
+    }
+
+    /// The answers are kept for a day, and no more of them than have room.
+    #[test]
+    fn the_oldest_answers_are_forgotten_first() {
+        let finishes = Finishes::default();
+        for n in 0..FINISHES_KEPT + 5 {
+            finishes.slot(&n.to_string());
+        }
+        assert!(finishes.known("4").is_none());
+        assert!(finishes.known("5").is_some());
+        let slot = finishes.slot("5");
+        assert!(Arc::ptr_eq(&slot, &finishes.known("5").unwrap()), "one slot per upload");
+        let kept = finishes.0.lock().unwrap();
+        assert_eq!((kept.slots.len(), kept.order.len()), (FINISHES_KEPT, FINISHES_KEPT));
+    }
+
+    /// An empty file is finished as it is created. The library then asked its
+    /// store about the upload once more, for `Upload-Expires`, and answered 404
+    /// although the file was stored: the desktop app reported a refusal. The
+    /// panel's client needs the address of the upload beside the links.
+    #[tokio::test]
+    async fn an_empty_file_is_answered_with_its_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(super::super::file_store::FileStore::new(dir.path().to_str().unwrap(), 60_000));
+        let (server, hooks) = adopting(store);
+        let create = Request::post("/api/files")
+            .header("host", "127.0.0.1")
+            .header("tus-resumable", "1.0.0")
+            .header("upload-length", "0")
+            .body(Body::empty())
+            .unwrap();
+        let res = server.handle(create).await;
+        assert_eq!(res.status().as_u16(), 200);
+        assert_eq!(res.headers().get("x-media-url").unwrap(), "https://example.test/finish-1");
+        let location = res.headers().get("location").expect("tus-js-client asks for one").to_str().unwrap();
+        assert!(location.contains("/api/files/"), "{location}");
+        assert!(res.headers().get("upload-expires").is_none());
         assert_eq!(hooks.calls.load(Ordering::SeqCst), 1);
     }
 

@@ -14,6 +14,7 @@ import { httpTransport, setActionTransport } from "../src/runtime/rpc";
 import { expandFixture, FIXTURES } from "../src/fixtures/source";
 import { TURNSTILE_SCRIPT, type TurnstileApi } from "../src/turnstile/widget";
 import type { PagePayload } from "../src/runtime/payload";
+import { settled } from "./settled";
 
 const SITE_KEY = "1x00000000000000000000AA";
 
@@ -68,9 +69,7 @@ async function mount(name: string, siteKey: string | null) {
   const router = createMemoryRouter(routes, { initialEntries: [FIXTURES[name].url] });
   installRouter(router, routes);
   const view = render(<RouterProvider router={router} />);
-  for (let i = 0; i < 200 && (!router.state.initialized || router.state.navigation.state !== "idle"); i++) {
-    await act(() => new Promise((r) => setTimeout(r, 10)));
-  }
+  await settled(router);
   await act(() => new Promise((r) => setTimeout(r, 30)));
   return view;
 }

@@ -44,6 +44,21 @@ pub struct AppConfig {
     /// The hotkeys document (`HotkeysConfig.json`), when one exists. `None` means "not
     /// loaded", which the synced document must leave out rather than send as empty.
     hotkeys: Option<Map<String, Value>>,
+    on_disk: OnDisk,
+}
+
+/// Both documents as the last save wrote them, or the load read them. Not a setting: it
+/// makes no difference between two configurations.
+#[derive(Clone, Debug, Default)]
+struct OnDisk(std::cell::RefCell<Documents>);
+
+/// `ApplicationConfig.json` and `HotkeysConfig.json`.
+type Documents = (Map<String, Value>, Option<Map<String, Value>>);
+
+impl PartialEq for OnDisk {
+    fn eq(&self, _: &OnDisk) -> bool {
+        true
+    }
 }
 
 impl Default for AppConfig {
@@ -53,6 +68,7 @@ impl Default for AppConfig {
             hotkeys_path: None,
             values: Map::new(),
             hotkeys: None,
+            on_disk: OnDisk::default(),
         }
     }
 }
@@ -275,9 +291,11 @@ impl AppConfig {
                 read_object(file)
             }
         };
+        let (values, hotkeys) = (read(&path).unwrap_or_default(), read(&hotkeys_path));
         AppConfig {
-            values: read(&path).unwrap_or_default(),
-            hotkeys: read(&hotkeys_path),
+            on_disk: OnDisk((values.clone(), hotkeys.clone()).into()),
+            values,
+            hotkeys,
             path: Some(path),
             hotkeys_path: Some(hotkeys_path),
         }
@@ -300,7 +318,17 @@ impl AppConfig {
             let text = serde_json::to_vec_pretty(&Value::Object(hotkeys.clone()))?;
             save_settings_file(path, &text, backup)?;
         }
+        self.on_disk
+            .0
+            .replace((self.values.clone(), self.hotkeys.clone()));
         Ok(())
+    }
+
+    /// Whether anything changed that no save has written (never for settings that live in
+    /// memory only).
+    pub fn unsaved(&self) -> bool {
+        let on_disk = self.on_disk.0.borrow();
+        self.path.is_some() && (on_disk.0 != self.values || on_disk.1 != self.hotkeys)
     }
 
     /// `SettingManager.BackupFolder`: the copies the saves keep, and the synced documents
@@ -676,6 +704,33 @@ pub struct ToastSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The window writes what changed within a second, by this answer: a change counts
+    /// once, and one taken back is none.
+    #[test]
+    fn a_change_is_unsaved_until_a_save_writes_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut config = AppConfig::load(folder.path());
+        assert!(!config.unsaved(), "nothing was changed yet");
+        config.set("NameParserAutoIncrementNumber", json!(7));
+        assert!(config.unsaved());
+        config.save().unwrap();
+        assert!(!config.unsaved());
+        config.values_mut().insert("ShowTray".into(), json!(false));
+        assert!(config.unsaved());
+        config.values_mut().remove("ShowTray");
+        assert!(!config.unsaved(), "as it was");
+        config.set_hotkeys(Map::from_iter([("Hotkeys".to_string(), json!([]))]));
+        assert!(config.unsaved());
+        config.save().unwrap();
+        assert!(!config.unsaved());
+        assert!(!AppConfig::load(folder.path()).unsaved());
+        assert_eq!(AppConfig::load(folder.path()), config);
+
+        let mut in_memory = AppConfig::in_memory();
+        in_memory.set("ShowTray", json!(false));
+        assert!(!in_memory.unsaved(), "there is no file to write");
+    }
 
     #[test]
     fn unknown_members_survive_a_round_trip() {

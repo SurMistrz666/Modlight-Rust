@@ -3,7 +3,9 @@
 
 pub mod args;
 pub mod ffmpeg;
+pub mod mp4;
 pub mod options;
+pub mod recovery;
 pub mod session;
 
 pub use args::ScreenRecordingOptions;

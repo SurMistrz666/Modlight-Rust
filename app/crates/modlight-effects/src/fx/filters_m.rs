@@ -253,7 +253,7 @@ fn stained_glass(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         }
     }
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let gy = y / tile + 1;
         for x in 0..w {
             let gx = x / tile + 1;
@@ -290,7 +290,7 @@ fn stained_glass(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             }
             px.push(out);
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -311,7 +311,7 @@ fn star_filter(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let dirs: Vec<(f32, f32)> = angles.iter().map(|a| (a.cos(), a.sin())).collect();
     let denom = 0.0001f32.max(1.0 - threshold);
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let mut streak = 0f32;
             for (d, &(dx, dy)) in dirs.iter().enumerate() {
@@ -339,7 +339,7 @@ fn star_filter(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -352,7 +352,7 @@ fn starfield_border(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let seed = 4207;
     let scale = 0.012f32;
     let mut px = vec![C::ZERO; (nw * nh) as usize];
-    for y in 0..nh {
+    crate::helpers::change_rows(&mut px, nw, |y, px| {
         let top = y < border;
         let bottom = y >= border + src.h;
         for x in 0..nw {
@@ -391,14 +391,14 @@ fn starfield_border(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 g += sb * (0.7 + (1.0 - hs) * 0.3);
                 b += sb * 0.9;
             }
-            px[(y * nw + x) as usize] = C::new(
+            px[x as usize] = C::new(
                 clamp_to_byte(r * 255.0),
                 clamp_to_byte(g * 255.0),
                 clamp_to_byte(b * 255.0),
                 255,
             );
         }
-    }
+    });
     let mut canvas = Canvas::from_bitmap(&Bitmap::from_pixels(nw, nh, px));
     if p.b("bright_stars") {
         let count = ((nw + nh) as f32 * 0.15 * dens) as i32;
@@ -468,7 +468,7 @@ fn surface_blur(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         }
     }
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let c0 = src.get(x, y);
             let (mut sr, mut sg, mut sb, mut sa, mut sw) =
@@ -496,7 +496,7 @@ fn surface_blur(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 clamp_to_byte(sa * inv),
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -552,29 +552,25 @@ fn thermal(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     if src.w <= 0 || src.h <= 0 {
         return Ok(src.clone());
     }
-    let px = src
-        .px
-        .iter()
-        .map(|s| {
-            let mut lum = (0.2126 * s.r as f32 + 0.7152 * s.g as f32 + 0.0722 * s.b as f32) / 255.0;
-            lum = ((lum - 0.5) * contrast + 0.5).clamp(0.0, 1.0);
-            if invert {
-                lum = 1.0 - lum;
-            }
-            let q = round(lum * (levels - 1) as f32) / 1f32.max(levels as f32 - 1.0);
-            let t = thermal_gradient(q);
-            let gb = glow * q.powf(2.2);
-            let tr = t.r as f32 + t.r as f32 * gb * 0.20;
-            let tg = t.g as f32 + t.g as f32 * gb * 0.25;
-            let tb = t.b as f32 + t.b as f32 * gb * 0.35;
-            C::new(
-                clamp_to_byte(lerp(s.r as f32, tr, blend)),
-                clamp_to_byte(lerp(s.g as f32, tg, blend)),
-                clamp_to_byte(lerp(s.b as f32, tb, blend)),
-                s.a,
-            )
-        })
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |_, s| {
+        let mut lum = (0.2126 * s.r as f32 + 0.7152 * s.g as f32 + 0.0722 * s.b as f32) / 255.0;
+        lum = ((lum - 0.5) * contrast + 0.5).clamp(0.0, 1.0);
+        if invert {
+            lum = 1.0 - lum;
+        }
+        let q = round(lum * (levels - 1) as f32) / 1f32.max(levels as f32 - 1.0);
+        let t = thermal_gradient(q);
+        let gb = glow * q.powf(2.2);
+        let tr = t.r as f32 + t.r as f32 * gb * 0.20;
+        let tg = t.g as f32 + t.g as f32 * gb * 0.25;
+        let tb = t.b as f32 + t.b as f32 * gb * 0.35;
+        C::new(
+            clamp_to_byte(lerp(s.r as f32, tr, blend)),
+            clamp_to_byte(lerp(s.g as f32, tg, blend)),
+            clamp_to_byte(lerp(s.b as f32, tb, blend)),
+            s.a,
+        )
+    });
     Ok(Bitmap::from_pixels(src.w, src.h, px))
 }
 
@@ -603,7 +599,7 @@ fn tilt_shift(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let fall_lin = (h as f32 * falloff).max(1.0);
     let fall_rad = (min_dim * falloff).max(1.0);
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let mask = if radial {
                 let (dx, dy) = (x as f32 - cx, y as f32 - cy);
@@ -631,7 +627,7 @@ fn tilt_shift(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -788,11 +784,9 @@ fn unsharp(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         }
         clamp_to_byte(o as f32 + diff as f32 * amount)
     };
-    let px = src
-        .px
-        .iter()
-        .zip(&blurred.px)
-        .map(|(o, b)| C::new(ch(o.r, b.r), ch(o.g, b.g), ch(o.b, b.b), o.a))
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |i, o| {
+        let b = &blurred.px[i];
+        C::new(ch(o.r, b.r), ch(o.g, b.g), ch(o.b, b.b), o.a)
+    });
     Ok(Bitmap::from_pixels(src.w, src.h, px))
 }

@@ -13,6 +13,7 @@ import { setLoaderRoutes, setPageSource } from "../src/routes/loader";
 import { installRouter } from "../src/runtime/navigation";
 import { expandFixture, FIXTURES } from "../src/fixtures/source";
 import { splitNewest, type Build, type DownloadsList } from "../src/downloads/api";
+import { settled } from "./settled";
 
 const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>();
 
@@ -39,9 +40,7 @@ async function mount(name: string) {
   const router = createMemoryRouter(routes, { initialEntries: [file.url] });
   installRouter(router, routes);
   const view = render(<RouterProvider router={router} />);
-  for (let i = 0; i < 200 && (!router.state.initialized || router.state.navigation.state !== "idle"); i++) {
-    await act(() => new Promise((r) => setTimeout(r, 10)));
-  }
+  await settled(router);
   await settle();
   return view;
 }

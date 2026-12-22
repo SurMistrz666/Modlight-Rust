@@ -105,9 +105,11 @@ impl Editor {
     /// `StartEffectPreview`.
     pub fn start_effect_preview(&mut self) {
         if let Some(source) = self.core.source().cloned() {
+            self.end_effect_preview();
             self.preview = Some(PreviewState {
                 original: source,
                 latest: None,
+                saved: false,
             });
             self.invalidate();
         }
@@ -171,7 +173,7 @@ impl Editor {
         };
         if let Some(op) = effects::operation_for(effect.id()) {
             // `RestorePreEffectSourceImage`, the operation through the core, `EndEffectPreview`.
-            self.preview = None;
+            self.end_effect_preview();
             self.run_operation(op, &dialog.values);
             self.close_effects_panel();
             return;
@@ -192,7 +194,7 @@ impl Editor {
         &mut self,
         effect: impl FnOnce(&image::RgbaImage) -> Result<image::RgbaImage, String>,
     ) -> bool {
-        let Some(preview) = self.preview.take() else {
+        let Some(preview) = self.end_effect_preview() else {
             return false;
         };
         let result = match preview.latest {
@@ -215,9 +217,17 @@ impl Editor {
 
     /// `CancelEffectPreview`.
     pub fn cancel_effect_preview(&mut self) {
-        if self.preview.take().is_some() {
+        if self.end_effect_preview().is_some() {
             self.invalidate();
         }
+    }
+
+    /// Takes the preview down. A picture saved with it is then not the one in the file any
+    /// more, and closing asks about it (not upstream).
+    fn end_effect_preview(&mut self) -> Option<PreviewState> {
+        let preview = self.preview.take()?;
+        self.is_dirty |= preview.saved;
+        Some(preview)
     }
 
     /// The image the view shows: the live preview while an effect dialog is open.
@@ -385,6 +395,52 @@ mod tests {
         );
     }
 
+    /// Copy, save and upload take what the canvas shows, an effect still in its dialog
+    /// included. They took the picture without it.
+    #[test]
+    fn an_export_has_the_previewed_effect() {
+        let mut e = editor();
+        e.run_effect("brightness");
+        e.set_effect_value("amount", ParamValue::Number(20.0));
+        assert_eq!(e.snapshot().unwrap().get_pixel(0, 0).0[0], 251);
+        e.cancel_effect_preview();
+        e.close_effects_panel();
+        assert_eq!(e.snapshot().unwrap().get_pixel(0, 0).0[0], 200);
+    }
+
+    /// A picture that changes under an open effect is what the effect is applied to.
+    /// Apply used to put back the one from when the dialog opened: an undone step came
+    /// back, and annotations flattened meanwhile were gone.
+    #[test]
+    fn an_open_effect_follows_the_picture() {
+        let red = |e: &Editor| e.core.source().unwrap().get_pixel(0, 0).0[0];
+        let mut e = editor();
+        e.run_effect("invert");
+        assert_eq!(red(&e), 55);
+        e.run_effect("brightness");
+        e.set_effect_value("amount", ParamValue::Number(20.0));
+        e.undo();
+        assert_eq!(e.display_image().unwrap().get_pixel(0, 0).0[0], 251);
+        e.apply_effect_dialog();
+        assert_eq!(red(&e), 251);
+
+        let mut e = editor();
+        let mut a = crate::model::Annotation::rectangle();
+        (a.start, a.end) = (
+            crate::geom::Point::new(0.0, 0.0),
+            crate::geom::Point::new(10.0, 10.0),
+        );
+        (a.fill_color, a.stroke_color) = ("#FF000000".into(), "#FF000000".into());
+        e.core.add_annotation(a);
+        e.pump();
+        e.run_effect("brightness");
+        e.set_effect_value("amount", ParamValue::Number(20.0));
+        e.flatten();
+        assert_eq!(red(&e), 0, "without the effect");
+        e.apply_effect_dialog();
+        assert_eq!(red(&e), 51, "the rectangle, brighter");
+    }
+
     #[test]
     fn dialog_previews_then_applies_or_cancels() {
         let mut e = editor();
@@ -478,6 +534,25 @@ mod tests {
         let turned = e.snapshot().unwrap();
         assert_eq!(turned.dimensions(), (60, 100));
         assert!(yellow(&turned, 45, 85) && !yellow(&turned, 15, 50));
+    }
+
+    /// Another picture (opened, pasted, received) while an effect's dialog is open: the
+    /// dialog stayed, about the picture before, its sliders and its Apply did nothing.
+    #[test]
+    fn another_picture_closes_the_effects_dialog() {
+        let mut e = editor();
+        e.run_effect("brightness");
+        assert!(matches!(e.effects_panel, Some(SidePanel::Effect(_))));
+        let next = RgbaImage::from_pixel(8, 8, Rgba([10, 20, 30, 255]));
+        e.load_image(next.clone(), None);
+        assert!(e.effects_panel.is_none() && !e.is_effects_panel_open);
+        assert!(e.preview.is_none());
+        assert_eq!(*e.display_image().unwrap(), next);
+        // A dialog opened from here on is about the new picture.
+        e.run_effect("brightness");
+        e.set_effect_value("amount", ParamValue::Number(20.0));
+        e.apply_effect_dialog();
+        assert_eq!(e.core.source().unwrap().get_pixel(0, 0).0[0], 61);
     }
 
     #[test]

@@ -4,7 +4,8 @@
 use std::io::Cursor;
 
 use image::codecs::jpeg::JpegEncoder;
-use image::{DynamicImage, ImageFormat as Codec, Rgba, RgbaImage};
+use image::codecs::webp::WebPEncoder;
+use image::{DynamicImage, ExtendedColorType, ImageFormat as Codec, Rgba, RgbaImage};
 
 use crate::tasks::settings::{GifQuality, ImageFormat, PngBitDepth, TaskSettings};
 
@@ -110,6 +111,23 @@ fn encode(image: &DynamicImage, codec: Codec) -> Vec<u8> {
     out.into_inner()
 }
 
+/// A lossless WebP; empty when the picture is past the format's 16384 pixels a side.
+pub fn webp(image: &RgbaImage) -> Vec<u8> {
+    let mut out = Vec::new();
+    match WebPEncoder::new_lossless(&mut out).encode(
+        image.as_raw(),
+        image.width(),
+        image.height(),
+        ExtendedColorType::Rgba8,
+    ) {
+        Ok(()) => out,
+        Err(error) => {
+            log::warn!("Modlight: the image could not be encoded: {error}");
+            Vec::new()
+        }
+    }
+}
+
 /// `SavePNG`: 32-bit unless asked otherwise; Automatic drops the alpha channel when
 /// no pixel uses it.
 fn png(image: &RgbaImage, depth: PngBitDepth) -> Vec<u8> {
@@ -123,17 +141,19 @@ fn png(image: &RgbaImage, depth: PngBitDepth) -> Vec<u8> {
         }
         other => other,
     };
-    match depth {
-        PngBitDepth::Bit24 => encode(
-            &DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(image.clone()).to_rgb8()),
-            Codec::Png,
-        ),
-        _ => encode(&DynamicImage::ImageRgba8(image.clone()), Codec::Png),
-    }
+    crate::png::encode(image, depth != PngBitDepth::Bit24).unwrap_or_else(|| {
+        log::warn!("Modlight: the image could not be encoded: it is empty");
+        Vec::new()
+    })
 }
 
 fn is_transparent(image: &RgbaImage) -> bool {
-    image.pixels().any(|p| p.0[3] < 255)
+    // In blocks, which the compiler turns into vector instructions.
+    image.as_raw().chunks(4096).any(|block| {
+        let pixels = block.as_chunks::<4>().0;
+        let alpha = pixels.iter().fold(255, |all, pixel| all & pixel[3]);
+        alpha < 255
+    })
 }
 
 /// `SaveJPEG`.

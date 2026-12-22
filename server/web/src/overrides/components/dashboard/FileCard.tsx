@@ -1,5 +1,10 @@
 "use client";
 
+// Port of upstream components/dashboard/FileCard.tsx: upstream's, line for line, except
+// that its checkbox can be clicked. It is here for its import of FileMenu too, which is
+// a port as well.
+// @upstream components/dashboard/FileCard.tsx
+
 import { useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { toast } from "sonner";
@@ -26,8 +31,8 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { humanFileSize, relativeTime } from "@/lib/format";
-import { Thumbnail, TypeBadge, TypeChip, useInView } from "./Thumbnail";
-import { FileMenu } from "./FileMenu";
+import { Thumbnail, TypeBadge, TypeChip, useInView } from "@/components/dashboard/Thumbnail";
+import { FileMenu } from "@/components/dashboard/FileMenu";
 import {
   buildOpenUrl,
   buildPublicUrl,
@@ -36,8 +41,8 @@ import {
   canShowImage,
   extLabel,
   isGif,
-} from "./media";
-import type { FileItem, FileViewMode } from "./types";
+} from "@/components/dashboard/media";
+import type { FileItem, FileViewMode } from "@/components/dashboard/types";
 
 /** Stop a control inside the tile from also triggering the tile's own click. */
 function swallow(e: React.MouseEvent | React.KeyboardEvent) {
@@ -257,6 +262,10 @@ export function FileCard({
         {onToggleSelect ? (
           <label
             onClick={(e) => {
+              // Not upstream: a label hands its click on to the control inside it, whose
+              // own click comes back up here. The file was selected and unselected at
+              // once, so the checkbox did nothing.
+              e.preventDefault();
               swallow(e);
               onToggleSelect();
             }}

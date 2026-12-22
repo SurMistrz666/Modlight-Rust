@@ -108,7 +108,8 @@ export default function FoldersPage({ props }: { props: FoldersPageProps }) {
               </Link>
             </Button>
             <Button size="sm" asChild>
-              <Link href="/dashboard/upload">
+              {/* Not upstream, where the link forgot the open folder. */}
+              <Link href={current ? `/dashboard/upload?folder=${current.id}` : "/dashboard/upload"}>
                 <UploadCloud className="size-4" />
                 {tNav("upload")}
               </Link>

@@ -198,7 +198,13 @@ impl OcrWindow {
     }
 
     /// `ReplaceSourceAsync`.
+    ///
+    /// Not upstream: the text so far goes beside its own picture, and that of the new one
+    /// nowhere. The window kept the first file, and wrote the text of the last picture
+    /// beside it.
     pub fn replace_source(&mut self, state: &mut AppState, image: RgbaImage) {
+        self.save_text();
+        self.file = None;
         self.source = Arc::new(image);
         self.recognize(state);
     }
@@ -587,14 +593,7 @@ impl ToolWindow for OcrWindow {
 
     fn closed(&mut self, _state: &mut AppState) {
         self.version += 1;
-        // `OCRImage(bmp, filePath)`: the text goes beside the picture file.
-        let text = self.result.trim();
-        if !text.is_empty()
-            && let Some(file) = &self.file
-            && let Err(error) = std::fs::write(ocr::text_file_for(file), text)
-        {
-            log::warn!("The recognised text could not be saved: {error}");
-        }
+        self.save_text();
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
@@ -603,6 +602,17 @@ impl ToolWindow for OcrWindow {
 }
 
 impl OcrWindow {
+    /// `OCRImage(bmp, filePath)`: the text goes beside the picture file.
+    fn save_text(&self) {
+        let text = self.result.trim();
+        if !text.is_empty()
+            && let Some(file) = &self.file
+            && let Err(error) = ocr::save_text(file, text)
+        {
+            log::warn!("The recognised text could not be saved: {error}");
+        }
+    }
+
     /// The `IsEditingServices` overlay.
     fn services_editor(&mut self, ui: &mut Ui, state: &mut AppState) {
         let colors = state.colors.clone();
@@ -895,13 +905,16 @@ impl AppState {
             self.rt.spawn_blocking(move || {
                 let result =
                     recognizer.recognize(&image, &tag, options.scale_factor, options.single_line);
+                if let (Ok(text), Some(file)) = (&result, &file)
+                    && !text.is_empty()
+                    && let Err(error) = ocr::save_text(file, text)
+                {
+                    log::warn!("The recognised text could not be saved: {error}");
+                }
                 move |state: &mut AppState, _ctx: &egui::Context| {
                     match result {
                         Ok(text) if !text.is_empty() => {
-                            state.effects.push(Effect::CopyText(text.clone()));
-                            if let Some(file) = &file {
-                                let _ = std::fs::write(ocr::text_file_for(file), &text);
-                            }
+                            state.effects.push(Effect::CopyText(text));
                         }
                         Ok(_) => state.effects.push(Effect::ClearClipboard),
                         Err(error) => {

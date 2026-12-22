@@ -12,7 +12,12 @@
 //! click "On tray icon double left click" (the single click waits the system's
 //! double-click time when a double-click action is set), the middle button "On tray icon
 //! middle click". A Mac's menu bar extra opens its menu on any click.
+//!
+//! The menu is made from what the last frame saw, and a quiet app draws no frames: the
+//! pointer coming over the icon wakes it, so the menu opens with the windows of now.
 
+#[cfg(windows)]
+use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, channel};
 #[cfg(windows)]
 use std::time::{Duration, Instant};
@@ -108,8 +113,10 @@ pub struct Tray {
     /// The percentage the icon shows, -1 for the app icon (`lastIconStatus`).
     shown_progress: i32,
     /// What the menu was built from; a change rebuilds it.
+    #[cfg(not(windows))]
     built_for: Vec<Entry>,
     /// The command behind each id of this menu and the ones it replaced.
+    #[cfg(not(windows))]
     commands: MenuCommands,
     events: Receiver<String>,
     /// Windows: the icon's own clicks.
@@ -124,6 +131,46 @@ pub struct Tray {
     /// Windows: whether the icon is in the notification area (`ShowTray`).
     #[cfg(windows)]
     visible: bool,
+}
+
+/// Windows: what the right button opens. The menu is built as it opens, not with every
+/// change like a Mac's: muda numbers each entry it ever makes, and the message a menu
+/// attached to the icon sends for the chosen one has room for 65,535 of them. An app that
+/// had rebuilt its menu some 500 times (a window's title that counts seconds did it in
+/// minutes) had a tray menu that did nothing any more, Exit included. Shown by itself the
+/// menu returns the whole number.
+#[cfg(windows)]
+#[derive(Default)]
+struct Popup {
+    /// The icon's window, which the menu belongs to.
+    window: isize,
+    entries: Vec<Entry>,
+    commands: MenuCommands,
+}
+
+#[cfg(windows)]
+thread_local! {
+    /// On the main thread, where the icon's window reports the mouse.
+    static POPUP: RefCell<Popup> = RefCell::default();
+}
+
+#[cfg(windows)]
+impl Popup {
+    /// Build the menu and show it at the pointer, until an entry is chosen (muda's
+    /// handler hears of it) or it is dismissed. A frame may come meanwhile and update the
+    /// entries, so nothing stays borrowed.
+    fn show() {
+        let (window, menu) = POPUP.with_borrow_mut(|popup| {
+            let menu = build_menu(&popup.entries, &mut popup.commands);
+            (popup.window, menu)
+        });
+        if window != 0 {
+            use tray_icon::menu::ContextMenu;
+            // SAFETY: the icon's window; the tray lives as long as the app, and this runs
+            // in a message that window received.
+            unsafe { menu.show_context_menu_for_hwnd(window, None) };
+        }
+    }
 }
 
 /// Windows: a button of the mouse let go over the icon, and when.
@@ -162,6 +209,12 @@ impl Clicks {
         tray_icon::TrayIconEvent::set_event_handler(Some(move |event| {
             use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
             let click = match event {
+                TrayIconEvent::Enter { .. } => return crate::main_loop::prompt(&repaint),
+                TrayIconEvent::Click {
+                    button: MouseButton::Right,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } => return Popup::show(),
                 TrayIconEvent::Click {
                     button: MouseButton::Left,
                     button_state: MouseButtonState::Up,
@@ -175,7 +228,7 @@ impl Clicks {
                 _ => return,
             };
             let _ = sender.send(click);
-            repaint.request_repaint();
+            crate::main_loop::prompt(&repaint);
         }));
         Clicks {
             events,
@@ -223,6 +276,7 @@ impl Clicks {
                 self.first_left = None;
                 jobs.push(left);
             } else {
+                crate::main_loop::hurry();
                 self.wake.request_repaint_after(self.double_click - waited);
             }
         }
@@ -466,10 +520,9 @@ impl Tray {
             let id = event.id().0.clone();
             // A Mac's Exit goes to the window as Quit, which writes what is held only in
             // memory (the name counter, the recent items, the last save folder) before
-            // closing. A hidden window may never be redrawn to receive the close, so the
-            // process still leaves from here a moment later. Windows draws a hidden window
-            // on request, so there the window closes the app properly and the icon leaves
-            // the notification area with it.
+            // closing. Should no frame come to receive the close, the process still
+            // leaves from here a moment later. On Windows the window closes the app, and
+            // the icon leaves the notification area with it.
             #[cfg(not(windows))]
             if id == EXIT {
                 if crate::platform::quit::busy() {
@@ -483,28 +536,41 @@ impl Tray {
                 crate::platform::system::show_app_windows();
             }
             let _ = sender.send(id);
-            wake.request_repaint();
+            crate::main_loop::prompt(&wake);
         }));
         let entries = tray_entries(state);
-        let mut commands = MenuCommands::default();
-        let menu = build_menu(&entries, &mut commands);
         let builder = TrayIconBuilder::new()
             .with_icon(icon.clone())
             .with_icon_as_template(TEMPLATE)
-            .with_tooltip(modlight_core::APP_NAME)
-            .with_menu(Box::new(menu));
-        // Windows: the left button runs its action instead of opening the menu.
-        #[cfg(windows)]
-        let builder = builder.with_menu_on_left_click(false);
+            .with_tooltip(modlight_core::APP_NAME);
+        #[cfg(not(windows))]
+        let mut commands = MenuCommands::default();
+        #[cfg(not(windows))]
+        let builder = {
+            let repaint = ctx.clone();
+            tray_icon::TrayIconEvent::set_event_handler(Some(move |event| {
+                if let tray_icon::TrayIconEvent::Enter { .. } = event {
+                    crate::main_loop::prompt(&repaint);
+                }
+            }));
+            builder.with_menu(Box::new(build_menu(&entries, &mut commands)))
+        };
         let tray = builder
             .build()
             .map_err(|error| log::warn!("Modlight: the tray icon could not be created: {error}"))
             .ok()?;
+        #[cfg(windows)]
+        POPUP.with_borrow_mut(|popup| {
+            popup.window = tray.window_handle() as isize;
+            popup.entries = entries;
+        });
         Some(Tray {
             icon: tray,
             app_icon: Some(icon),
             shown_progress: -1,
+            #[cfg(not(windows))]
             built_for: entries,
+            #[cfg(not(windows))]
             commands,
             events,
             #[cfg(windows)]
@@ -519,6 +585,7 @@ impl Tray {
     }
 
     /// Rebuild the menu when anything it shows changed.
+    #[cfg(not(windows))]
     pub fn update(&mut self, state: &AppState) {
         let entries = tray_entries(state);
         if entries != self.built_for {
@@ -526,6 +593,23 @@ impl Tray {
             self.icon.set_menu(Some(Box::new(menu)));
             self.built_for = entries;
         }
+    }
+
+    /// Windows: what the menu shows when it opens next.
+    #[cfg(windows)]
+    pub fn update(&mut self, state: &AppState) {
+        let entries = tray_entries(state);
+        POPUP.with_borrow_mut(|popup| popup.entries = entries);
+    }
+
+    #[cfg(not(windows))]
+    fn command(&self, id: &str) -> Option<Command> {
+        self.commands.command(id)
+    }
+
+    #[cfg(windows)]
+    fn command(&self, id: &str) -> Option<Command> {
+        POPUP.with_borrow(|popup| popup.commands.command(id))
     }
 
     /// `UpdateTrayIcon`: the average progress drawn as the icon while uploads run, the
@@ -556,14 +640,19 @@ impl Tray {
             self.showed |= ids.iter().any(|id| id.starts_with(SHOWS));
         }
         #[cfg_attr(not(windows), allow(unused_mut))]
-        let mut commands: Vec<Command> = ids
-            .iter()
-            .filter_map(|id| self.commands.command(id))
-            .collect();
+        let mut commands: Vec<Command> = ids.iter().filter_map(|id| self.command(id)).collect();
         #[cfg(windows)]
         commands.extend(self.clicks.jobs(state));
         #[cfg(not(windows))]
-        let _ = state;
+        {
+            let _ = state;
+            // The menu ticks or clears the chosen entry by itself. Where the choice
+            // changes nothing (the delay that is set already) no difference would rebuild
+            // it, and it went on showing no delay at all.
+            if !ids.is_empty() {
+                self.built_for.clear();
+            }
+        }
         commands
     }
 
@@ -925,9 +1014,8 @@ mod tests {
 
     /// A Mac's Exit in the menu bar extra quits through the window (`Command::Quit`, which
     /// saves the settings before closing). It used to end the process from the menu's
-    /// handler, and what only the window's memory held was lost: with the default
-    /// settings the name counter (`NameParserAutoIncrementNumber`), the recent items and
-    /// the last save folder are written on quitting only.
+    /// handler, and what only the window's memory held was lost: the settings changed in
+    /// the last second, an unsaved picture nobody was asked about.
     #[cfg(not(windows))]
     #[test]
     fn exit_quits_through_the_window_which_saves_the_settings() {

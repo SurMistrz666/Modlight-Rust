@@ -364,7 +364,7 @@ pub async fn scan_duplicates(db: &PgPool, config: &Config, user_id: &str) -> any
     let (summaries, prefs, unchecksummed) = tokio::try_join!(
         async { sqlx::query_as::<_, AggregateRow>(&aggregate_sql).bind(user_id).fetch_all(db).await },
         crate::data::user_prefs::get_user_prefs(db, user_id),
-        crate::upload::duplicate_lookup::count_unchecksummed(db, user_id),
+        crate::upload::duplicate_lookup::count_unseen(db, user_id),
     )?;
     if summaries.is_empty() {
         return Ok(empty_scan(unchecksummed));

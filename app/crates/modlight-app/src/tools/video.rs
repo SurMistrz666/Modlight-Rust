@@ -1,6 +1,7 @@
 //! `VideoConverterWindow` and `VideoConverterViewModel`: an input file (browse or drop),
 //! the encoder and its quality or bitrate, the output folder and name, and ffmpeg (from the
 //! Components window) run with progress, stop, and the folder shown when it is done.
+//! Not upstream: the part of the input to convert, chosen in its own window ([`trim`]).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,15 +9,16 @@ use std::sync::{Arc, Mutex};
 
 use egui::{Align2, Id, Rect, Sense, Ui, pos2, vec2};
 use modlight_core::icons;
-use modlight_core::l10n::{Arg, format, s, t, tools as tl};
+use modlight_core::l10n::{Arg, format, port, s, t, tools as tl};
 use modlight_core::recording::ffmpeg::{FFmpegListener, FFmpegRun};
 use modlight_core::tasks::host::MessageIcon;
 use modlight_core::tasks::settings::TaskSettings;
 use modlight_tools::settings::{ConverterVideoCodecs, VideoConverterOptions};
-use modlight_tools::video::{self, Conversion};
+use modlight_tools::video::{self, Conversion, Trim};
 
 use super::jobs::{OptionsHome, ToolContinuation};
 use super::kit::{self, Track};
+use super::trim::{self, TrimWindow};
 use super::{ToolWindow, WindowSpec};
 use crate::state::{AppState, Effect};
 use crate::theme::Weight;
@@ -26,11 +28,23 @@ use crate::theme::Weight;
 pub struct Control {
     pub stop: AtomicBool,
     pub progress: Mutex<f64>,
+    /// ffmpeg counts what is done against the whole input, also when it takes a part.
+    part: Option<Trim>,
+}
+
+impl Control {
+    pub fn of(conversion: &Conversion) -> Control {
+        Control {
+            part: conversion.trim,
+            ..Control::default()
+        }
+    }
 }
 
 impl FFmpegListener for Control {
     fn encode_progress(&self, percentage: f32) {
-        *self.progress.lock().unwrap() = (percentage as f64).clamp(0.0, 100.0);
+        let whole = self.part.map_or(1.0, |p| p.length / (p.to - p.from));
+        *self.progress.lock().unwrap() = (percentage as f64 * whole).clamp(0.0, 100.0);
     }
 }
 
@@ -164,7 +178,7 @@ impl VideoWindow {
         self.encoding = true;
         self.progress = 0.0;
         self.status = t(tl::VideoConverterViewModel_Converting).to_string();
-        let control = Arc::new(Control::default());
+        let control = Arc::new(Control::of(&self.conversion));
         self.control = Some(control.clone());
         // Never over a file that is there (ffmpeg is given `-y`): "name (2)" instead.
         let output = modlight_core::tasks::naming::unique_file_path(std::path::Path::new(
@@ -187,6 +201,32 @@ impl VideoWindow {
                 }
             }
         });
+    }
+
+    /// Opens the window that chooses the part of the input, or brings it to the front.
+    pub(super) fn choose_part(&mut self, state: &mut AppState) {
+        if !std::path::Path::new(&self.conversion.input).is_file() {
+            self.status = t(tl::VideoConverterViewModel_Select_existing_input).to_string();
+            return;
+        }
+        let Some(ffmpeg) = self.ffmpeg.clone() else {
+            self.status = t(tl::VideoConverterWindow_FFmpeg_unavailable).to_string();
+            return;
+        };
+        let parent = self.key;
+        let open = state.tools.windows.iter_mut().find_map(|w| {
+            let trim = w.window.as_any_mut().downcast_mut::<TrimWindow>()?;
+            (trim.parent == parent).then_some(w.key)
+        });
+        if let Some(open) = open {
+            state.tools.restore.push(open);
+            return;
+        }
+        let input = PathBuf::from(&self.conversion.input);
+        let part = self.conversion.trim;
+        state
+            .tools
+            .open_keyed(|key| Box::new(TrimWindow::new(key, parent, ffmpeg, input, part)));
     }
 
     /// The ending of `StartEncodingAsync`.
@@ -280,11 +320,27 @@ impl ToolWindow for VideoWindow {
         let heading_w = kit::text_width(ui, heading, 15.0, Weight::SemiBold);
         let browse_w =
             kit::button_width(ui, &colors, None, Some(t(tl::VideoConverterWindow_Browse)));
+        // Not upstream: the button names the part once there is one.
+        let part = match self.conversion.trim {
+            Some(p) => std::format!("{} - {}", trim::time_text(p.from), trim::time_text(p.to)),
+            None => t(port::TrimButton).to_string(),
+        };
+        let part_w = kit::button_width(ui, &colors, Some(icons::SCISSORS), Some(&part));
         let cols = kit::columns(
             inner,
-            &[Track::Px(heading_w), Track::Star(1.0), Track::Px(browse_w)],
+            &[
+                Track::Px(heading_w),
+                Track::Star(1.0),
+                Track::Px(part_w),
+                Track::Px(browse_w),
+            ],
             12.0,
         );
+        let has_input = !self.conversion.input.trim().is_empty();
+        let glyph = Some(icons::SCISSORS);
+        if kit::button_at(ui, &colors, cols[2], glyph, Some(&part), idle && has_input).clicked() {
+            self.choose_part(state);
+        }
         kit::heading(ui, &colors, cols[0], heading);
         let display = if self.conversion.input.trim().is_empty() {
             t(tl::VideoConverterViewModel_No_file_selected).to_string()
@@ -295,7 +351,7 @@ impl ToolWindow for VideoWindow {
         if kit::button_at(
             ui,
             &colors,
-            cols[2],
+            cols[3],
             None,
             Some(t(tl::VideoConverterWindow_Browse)),
             idle,

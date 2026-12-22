@@ -104,3 +104,88 @@ fn converts_stops_and_reports() {
         assert!(result.error.is_some(), "{result:?}");
     }
 }
+
+/// The picture of a file at a time, small and as plain pixels.
+fn pixels_at(ffmpeg: &std::path::Path, input: &std::path::Path, at: f64) -> Vec<u8> {
+    let picture = modlight_tools::film::picture(ffmpeg, input, at, (160, 120), false);
+    picture.expect("a picture").into_raw()
+}
+
+fn difference(a: &[u8], b: &[u8]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    let sum: u64 = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b) as u64).sum();
+    sum as f64 / a.len() as f64
+}
+
+/// Not upstream: a part of the film. The result starts with the picture at the start, has
+/// the length of the part, and the progress goes to the end of the part, not of the film.
+#[test]
+fn a_part_of_a_film_is_converted() {
+    let Some(ffmpeg) = ffmpeg() else {
+        eprintln!("no ffmpeg on this Mac: skipped");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let input = clip(&ffmpeg, dir.path(), 10, "160x120");
+    let length = modlight_tools::film::length(&ffmpeg, &input).unwrap();
+    assert!((length - 10.0).abs() < 0.1, "{length}");
+    for codec in [ConverterVideoCodecs::X264, ConverterVideoCodecs::Gif] {
+        let mut c = conversion(&input, codec);
+        c.trim = modlight_tools::video::Trim::new(3.4, 5.4, length);
+        let control = Arc::new(Control::of(&c));
+        let result = run_conversion(&ffmpeg, &c.arguments(), control.clone());
+        assert!(result.succeeded, "{codec:?}: {result:?}");
+        let output = PathBuf::from(c.output_path());
+        let part = modlight_tools::film::length(&ffmpeg, &output).unwrap();
+        assert!((part - 2.0).abs() < 0.15, "{codec:?}: {part}");
+        let progress = *control.progress.lock().unwrap();
+        assert!(progress > 80.0, "{codec:?}: {progress}");
+        // The test clip's bars and counter change with every picture.
+        let first = pixels_at(&ffmpeg, &output, 0.0);
+        let at_start = difference(&first, &pixels_at(&ffmpeg, &input, 3.4));
+        let a_second_off = difference(&first, &pixels_at(&ffmpeg, &input, 4.4));
+        assert!(
+            at_start * 2.0 < a_second_off,
+            "{codec:?}: {at_start} {a_second_off}"
+        );
+    }
+}
+
+/// The pictures of the trimming window: also at the very end of the film, where no picture
+/// begins any more, and of files that do not say how long they are.
+#[test]
+fn pictures_of_a_film() {
+    let Some(ffmpeg) = ffmpeg() else {
+        eprintln!("no ffmpeg on this Mac: skipped");
+        return;
+    };
+    use modlight_tools::film;
+    let dir = tempfile::tempdir().unwrap();
+    let input = clip(&ffmpeg, dir.path(), 4, "320x240");
+    for at in [0.0, 2.0, 3.99, 4.0, 4.05] {
+        let picture = film::picture(&ffmpeg, &input, at, (100, 100), false).expect("a picture");
+        assert_eq!(picture.dimensions(), (100, 75), "at {at}");
+    }
+    // Never enlarged.
+    let whole = film::picture(&ffmpeg, &input, 1.0, (4000, 4000), true).unwrap();
+    assert_eq!(whole.dimensions(), (320, 240));
+    let animation = dir.path().join("animation.apng");
+    let status = std::process::Command::new(&ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .arg(&input)
+        .args(["-t", "2", "-f", "apng"])
+        .arg(&animation)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let length = film::length(&ffmpeg, &animation).unwrap();
+    assert!((length - 2.0).abs() < 0.1, "{length}");
+
+    let text = dir.path().join("notes.mov");
+    std::fs::write(&text, "not a film").unwrap();
+    let error = film::length(&ffmpeg, &text).unwrap_err().to_string();
+    assert!(
+        error.contains("Invalid data") || error.contains("Error"),
+        "{error}"
+    );
+}

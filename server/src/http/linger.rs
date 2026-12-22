@@ -134,7 +134,8 @@ impl TokenAccepted {
 /// peer's own when a proxy is trusted and named none.
 pub fn client_key(headers: &HeaderMap, peer: SocketAddr, trust_proxy: bool) -> String {
     let client = crate::password::client_ip(headers, Some(peer), trust_proxy);
-    if client == "unknown" { peer.ip().to_canonical().to_string() } else { client.chars().take(64).collect() }
+    let client = if client == "unknown" { peer.ip().to_canonical().to_string() } else { client };
+    crate::password::throttle_ip(&client).chars().take(64).collect()
 }
 
 /// Whether a request's body is worth reading on: the two ShareX paths.

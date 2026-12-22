@@ -359,8 +359,12 @@ pub async fn get_public_folder(db: &PgPool, user_code: &str, slug: &str) -> sqlx
     let Some(owner) = owner else {
         return Ok(None);
     };
+    // Not upstream: the public one first, the oldest of several. A slug is unique among
+    // the folders of one parent only, and upstream took whichever row came first: a
+    // public gallery answered 404 once a private folder elsewhere had the same name.
     let sql = format!(
-        r#"select {} from {} where ("folders"."owner_id" = $1 and "folders"."slug" = $2) limit 1"#,
+        r#"select {} from {} where ("folders"."owner_id" = $1 and "folders"."slug" = $2)
+           order by "folders"."is_public" desc, "folders"."created_at", "folders"."id" limit 1"#,
         Folder::COLUMNS,
         Folder::TABLE
     );

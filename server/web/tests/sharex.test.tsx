@@ -30,6 +30,7 @@ import {
   uploadSxcu,
   type SxcuFile,
 } from "../src/sharex/sxcu";
+import { settled } from "./settled";
 
 const TOKEN = "Zx-9_abcDEF0123456789abcdefGHIJK";
 const FOLDER = "8f1b3a52-1c3e-4b8a-9a55-0d3c2a7b6e11";
@@ -401,9 +402,7 @@ async function mount(locale: "en" | "pl" = "en", edit?: (props: Props) => void) 
   const router = createMemoryRouter(routes, { initialEntries: [FIXTURES["dashboard-tokens"].url] });
   installRouter(router, routes);
   const view = render(<RouterProvider router={router} />);
-  for (let i = 0; i < 200 && (!router.state.initialized || router.state.navigation.state !== "idle"); i++) {
-    await act(() => new Promise((r) => setTimeout(r, 10)));
-  }
+  await settled(router);
   await act(() => new Promise((r) => setTimeout(r, 30)));
   return view;
 }

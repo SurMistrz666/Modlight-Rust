@@ -122,8 +122,91 @@ pub fn reduce_motion() -> bool {
     defaults_read("com.apple.universalaccess", "reduceMotion").as_deref() == Some("1")
 }
 
+/// Tell the system what goes on out of sight; called in every frame, on the main thread.
+/// macOS puts an app without a window on screen to rest ("App Nap": its timers run late,
+/// its threads and its network come last), and this one is meant to work like that. While
+/// it is `working` it is left alone; while it is `recording` its timers are exact as well,
+/// and the Mac and its display do not go to sleep for want of a key press.
+#[cfg(target_os = "macos")]
+pub fn set_working(working: bool, recording: bool) {
+    use objc2::rc::Retained;
+    use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+    use objc2_foundation::{NSActivityOptions as Options, NSProcessInfo, NSString};
+    use std::cell::RefCell;
+
+    type Activity = Retained<ProtocolObject<dyn NSObjectProtocol>>;
+    thread_local! {
+        static CURRENT: RefCell<Option<(bool, Activity)>> = const { RefCell::new(None) };
+    }
+    let wanted = (working || recording).then_some(recording);
+    CURRENT.with_borrow_mut(|current| {
+        if current.as_ref().map(|(recording, _)| *recording) == wanted {
+            return;
+        }
+        let process = NSProcessInfo::processInfo();
+        let next = wanted.map(|recording| {
+            let (options, reason) = if recording {
+                let options = Options::UserInitiated
+                    | Options::LatencyCritical
+                    | Options::IdleDisplaySleepDisabled;
+                (options, "Recording the screen")
+            } else {
+                (
+                    Options::UserInitiatedAllowingIdleSystemSleep,
+                    "Uploading, downloading or taking screenshots",
+                )
+            };
+            let reason = NSString::from_str(reason);
+            let activity = process.beginActivityWithOptions_reason(options, &reason);
+            (recording, activity)
+        });
+        // The new one begins before the old one ends.
+        if let Some((_, activity)) = std::mem::replace(current, next) {
+            // SAFETY: what `beginActivityWithOptions:reason:` returned, ended once.
+            unsafe { process.endActivity(&activity) };
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_working(_working: bool, _recording: bool) {}
+
 #[cfg(test)]
 mod tests {
+    /// The system lists what each process keeps it from: `pmset -g assertions`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_recording_keeps_the_mac_awake_and_uploads_do_not() {
+        let held = || {
+            let list = std::process::Command::new("/usr/bin/pmset")
+                .args(["-g", "assertions"])
+                .output()
+                .unwrap();
+            let mine = format!("pid {}(", std::process::id());
+            String::from_utf8_lossy(&list.stdout)
+                .lines()
+                .filter(|line| line.contains(&mine))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        super::set_working(true, false);
+        assert_eq!(held(), Vec::<String>::new());
+        super::set_working(true, true);
+        super::set_working(true, true);
+        let recording = held();
+        assert!(
+            recording
+                .iter()
+                .any(|line| line.contains("PreventUserIdleSystemSleep"))
+                && recording
+                    .iter()
+                    .any(|line| line.contains("PreventUserIdleDisplaySleep")),
+            "{recording:?}"
+        );
+        super::set_working(false, false);
+        assert_eq!(held(), Vec::<String>::new());
+    }
+
     #[test]
     fn only_web_links_are_opened() {
         assert!(!super::open_url("file:///etc/passwd"));

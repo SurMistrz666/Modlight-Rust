@@ -1,7 +1,8 @@
 // Client port of upstream components/dashboard/EmptyState.tsx (an async Server Component there).
 // @upstream components/dashboard/EmptyState.tsx
 // Deviation: `async` dropped and getTranslations (next-intl/server) replaced by
-// useTranslations (next-intl); nothing else differs.
+// useTranslations (next-intl). Not upstream: `folderId`, so that "Upload files" in
+// an empty folder uploads into that folder.
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import {
@@ -28,6 +29,7 @@ export function EmptyState({
   filtering,
   mode,
   folderName,
+  folderId,
   clearHref = "/dashboard",
 }: {
   /** Legacy flag: true renders the "no matches" variant. */
@@ -35,6 +37,8 @@ export function EmptyState({
   mode?: EmptyStateMode;
   /** Name of the folder being viewed, for the folder variant. */
   folderName?: string;
+  /** Its id, which the upload page is told. */
+  folderId?: string;
   /** Where "clear filters" points. */
   clearHref?: string;
 }) {
@@ -82,7 +86,7 @@ export function EmptyState({
         </div>
         <div className="relative flex flex-col items-center gap-2 sm:flex-row">
           <Button asChild>
-            <Link href="/dashboard/upload">
+            <Link href={folderId ? `/dashboard/upload?folder=${folderId}` : "/dashboard/upload"}>
               <UploadCloud className="size-4" /> {t("empty.uploadHere")}
             </Link>
           </Button>

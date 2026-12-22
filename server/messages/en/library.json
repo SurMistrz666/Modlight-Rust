@@ -1,0 +1,9 @@
+{
+  "undo": "Undo",
+  "restored": "{count, plural, one {File restored} other {# files restored}}",
+  "couldntRestore": "{count, plural, one {Couldn't restore the file. It is still in the trash.} other {Couldn't restore # files. They are still in the trash.}}",
+  "uploaderMissing": "Uploading could not start: a part of the panel did not load. Reload the page and add the files again.",
+  "reload": "Reload",
+  "keyOnly": "The file's address did not arrive. Open the file from your library and add this to the end of its address.",
+  "pasted": "Pasted"
+}

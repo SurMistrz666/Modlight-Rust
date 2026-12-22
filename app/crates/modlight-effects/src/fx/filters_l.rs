@@ -217,7 +217,7 @@ fn rust(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let (w, h) = (src.w, src.h);
     let fnz = fractal_noise;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let v = y as f32 / 1.max(h - 1) as f32;
         for x in 0..w {
             let s = src.get(x, y);
@@ -291,7 +291,7 @@ fn rust(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -406,7 +406,7 @@ fn smoke(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let ff = cf * 4.4;
     let fnz = fractal_noise;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let drift_off = drift * y as f32 * 0.014;
         for x in 0..w {
             let s = src.get(x, y);
@@ -453,7 +453,7 @@ fn smoke(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -507,7 +507,7 @@ fn snowfall(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let d2 = 0.04 + snow * 0.30;
     let fog_start = 1.0 - fog_h;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let ny = y as f32 * inv_h;
         let depth = 1.0 - ny;
         let persp = 0.55 + ny * 0.45;
@@ -553,7 +553,7 @@ fn snowfall(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 clamp_to_byte(s.a as f32),
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -567,7 +567,7 @@ fn sobel(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         .map(|c| ((c.r as i32 * 77 + c.g as i32 * 150 + c.b as i32 * 29) >> 8) & 0xFF)
         .collect();
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let r0 = (y - 1).clamp(0, h - 1) * w;
         let r1 = y * w;
         let r2 = (y + 1).clamp(0, h - 1) * w;
@@ -588,7 +588,7 @@ fn sobel(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             };
             px.push(C::new(e, e, e, src.get(x, y).a));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -603,39 +603,35 @@ fn soft_diffusion(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     }
     let blur = blurred_clamp(src, radius.max(0.1));
     let post = 1.0 - softness * 0.28;
-    let px = src
-        .px
-        .iter()
-        .zip(&blur.px)
-        .map(|(s, bl)| {
-            let (sr, sg, sb) = (s.r as f32 / 255.0, s.g as f32 / 255.0, s.b as f32 / 255.0);
-            let (br, bg, bb) = (
-                bl.r as f32 / 255.0,
-                bl.g as f32 / 255.0,
-                bl.b as f32 / 255.0,
-            );
-            let bl_lum = luminance01(*bl);
-            let mask = 0.45 + bloom * bl_lum.powf(1.7) * 0.85;
-            let dr = screen(sr, br * mask * (1.02 + warmth * 0.08));
-            let dg = screen(sg, bg * mask * 0.96);
-            let db = screen(sb, bb * mask * (0.92 - warmth * 0.06));
-            let mut r = apply_contrast(lerp(sr, dr, amount), post);
-            let mut g = apply_contrast(lerp(sg, dg, amount), post);
-            let mut b = apply_contrast(lerp(sb, db, amount), post);
-            if warmth > 0.0001 {
-                let wm = warmth * bl_lum.powf(1.35) * 0.22;
-                r = screen(r, wm);
-                g = screen(g, wm * 0.55);
-                b = lerp(b, (b - wm * 0.12).max(0.0), wm);
-            }
-            C::new(
-                clamp_to_byte(r * 255.0),
-                clamp_to_byte(g * 255.0),
-                clamp_to_byte(b * 255.0),
-                s.a,
-            )
-        })
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |i, s| {
+        let bl = &blur.px[i];
+        let (sr, sg, sb) = (s.r as f32 / 255.0, s.g as f32 / 255.0, s.b as f32 / 255.0);
+        let (br, bg, bb) = (
+            bl.r as f32 / 255.0,
+            bl.g as f32 / 255.0,
+            bl.b as f32 / 255.0,
+        );
+        let bl_lum = luminance01(*bl);
+        let mask = 0.45 + bloom * bl_lum.powf(1.7) * 0.85;
+        let dr = screen(sr, br * mask * (1.02 + warmth * 0.08));
+        let dg = screen(sg, bg * mask * 0.96);
+        let db = screen(sb, bb * mask * (0.92 - warmth * 0.06));
+        let mut r = apply_contrast(lerp(sr, dr, amount), post);
+        let mut g = apply_contrast(lerp(sg, dg, amount), post);
+        let mut b = apply_contrast(lerp(sb, db, amount), post);
+        if warmth > 0.0001 {
+            let wm = warmth * bl_lum.powf(1.35) * 0.22;
+            r = screen(r, wm);
+            g = screen(g, wm * 0.55);
+            b = lerp(b, (b - wm * 0.12).max(0.0), wm);
+        }
+        C::new(
+            clamp_to_byte(r * 255.0),
+            clamp_to_byte(g * 255.0),
+            clamp_to_byte(b * 255.0),
+            s.a,
+        )
+    });
     Ok(Bitmap::from_pixels(src.w, src.h, px))
 }
 
@@ -659,7 +655,7 @@ fn spin_blur(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         })
         .collect();
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let dx = x as f32 - cx;
             let dy = y as f32 - cy;
@@ -686,7 +682,7 @@ fn spin_blur(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 clamp_to_byte(sa * inv),
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 

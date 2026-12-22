@@ -206,6 +206,13 @@ async fn profile_page(app: &App, pool: &PgPool) {
     let page = call(app, req).await.json();
     assert_eq!(page["route"], "/dashboard/profile", "{page}");
     assert_eq!(page["meta"]["title"], "Profile - Modlight");
+    // It stayed English in the Polish panel.
+    let req = Request::get("/_page?path=%2Fdashboard%2Fprofile")
+        .header("host", "127.0.0.1:8421")
+        .header("cookie", format!("{}; ml_locale=pl", cookie("tok-cur")))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(call(app, req).await.json()["meta"]["title"], "Profil - Modlight");
     let p = &page["props"];
     assert_eq!(
         p["u"],

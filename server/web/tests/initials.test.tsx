@@ -14,6 +14,7 @@ import { installRouter } from "../src/runtime/navigation";
 import { setActionTransport } from "../src/runtime/rpc";
 import { expandFixture, FIXTURES } from "../src/fixtures/source";
 import type { PagePayload } from "../src/runtime/payload";
+import { settled } from "./settled";
 
 const CASES: [string, string][] = [
   ["alicja@example.com", "AL"],
@@ -58,9 +59,7 @@ describe("the panel's account card", () => {
     const router = createMemoryRouter(routes, { initialEntries: ["/dashboard?all=1"] });
     installRouter(router, routes);
     const view = render(<RouterProvider router={router} />);
-    for (let i = 0; i < 200 && (!router.state.initialized || router.state.navigation.state !== "idle"); i++) {
-      await act(() => new Promise((r) => setTimeout(r, 10)));
-    }
+    await settled(router);
     const fallbacks = [...view.container.querySelectorAll("[data-slot=avatar-fallback]")].map((el) => el.textContent);
     expect(fallbacks.length).toBeGreaterThan(0);
     for (const text of fallbacks) expect(text).toBe("🇵🇱O");

@@ -129,6 +129,36 @@ async fn folders_core() {
     }
     let err = create_folder_for(db, "u1", Some(&json!("deep")), Some(&parent)).await.unwrap_err();
     assert_eq!(err.to_string(), "Folders can be nested at most 8 levels deep");
+    // A move counts what the folder holds. Only the new parent's depth was looked at: a
+    // branch of three went under the seventh level, and the next under that.
+    let mut branch = Vec::new();
+    for name in ["b1", "b2", "b3"] {
+        let above = branch.last().cloned();
+        let made = create_folder_for(db, "u1", Some(&json!(name)), above.as_deref()).await.unwrap();
+        branch.push(made.id.to_string());
+    }
+    let level = |n: usize| {
+        let db = db.clone();
+        async move {
+            // docs2 is level 1, d0 level 2.
+            let sql = r#"select "id" from "folders" where "owner_id" = 'u1' and "name" = $1"#;
+            let id: uuid::Uuid = sqlx::query_scalar(sql).bind(format!("d{}", n - 2)).fetch_one(&db).await.unwrap();
+            id.to_string()
+        }
+    };
+    let err = move_folder_for(db, "u1", &branch[0], Some(&level(6).await)).await.unwrap_err();
+    assert!(matches!(err, FolderError::Op(FolderOpError { reason: FolderIssue::TooDeep, .. })));
+    move_folder_for(db, "u1", &branch[0], Some(&level(5).await)).await.unwrap();
+    // A tree that is past the ceiling already may still go up.
+    sqlx::query(r#"update "folders" set "parent_id" = $1::uuid where "id" = $2::uuid"#)
+        .bind(level(7).await)
+        .bind(&branch[0])
+        .execute(db)
+        .await
+        .unwrap();
+    move_folder_for(db, "u1", &branch[0], Some(&level(6).await)).await.unwrap();
+    move_folder_for(db, "u1", &branch[0], None).await.unwrap();
+    assert_eq!(delete_folder_for(db, None, "u1", &branch[0], true).await.unwrap().folders, 3);
 
     // Files: move in, list, delete folder only, delete with contents.
     let a = upload(db, "u1", "aaaa", 10, None, None).await;
@@ -161,6 +191,27 @@ async fn folders_core() {
         .await
         .unwrap();
     assert!(trashed.is_some());
+    t.drop().await;
+}
+
+/// Slugs are unique under one parent, so a private "Photos" inside another folder has the
+/// slug of the public one. The gallery showed whichever row came first, and answered 404
+/// when that was the private one.
+#[tokio::test]
+async fn a_public_folder_is_found_beside_a_private_namesake() {
+    use modlight_server::data::folders::get_public_folder;
+    use modlight_server::folders::*;
+    let t = db_or_skip!();
+    let db = &t.pool;
+    user(db, "u1", "alice").await;
+    let work = create_folder_for(db, "u1", Some(&json!("Work")), None).await.unwrap();
+    let private = create_folder_for(db, "u1", Some(&json!("Photos")), Some(&work.id.to_string())).await.unwrap();
+    let public = create_folder_for(db, "u1", Some(&json!("Photos")), None).await.unwrap();
+    assert_eq!(private.slug, public.slug);
+    assert!(get_public_folder(db, "alice", "photos").await.unwrap().is_none(), "both are private");
+    set_folder_visibility_for(db, "u1", &public.id.to_string(), true).await.unwrap();
+    let shown = get_public_folder(db, "alice", "photos").await.unwrap().expect("the public one");
+    assert_eq!(shown.folder.id, public.id);
     t.drop().await;
 }
 
@@ -250,6 +301,70 @@ async fn listing_and_operations() {
     let used: i64 =
         sqlx::query_scalar(r#"select "used_quota" from "user" where "id" = 'u1'"#).fetch_one(db).await.unwrap();
     assert_eq!(used, 600);
+    t.drop().await;
+}
+
+/// Files the sort key cannot tell apart came in a different order for every page, so walking
+/// through the library showed some of them twice and others on no page at all.
+#[tokio::test]
+async fn the_pages_of_a_listing_hold_every_file_once() {
+    use modlight_server::data::uploads::*;
+    let t = db_or_skip!();
+    let db = &t.pool;
+    user(db, "u1", "alice").await;
+    sqlx::query(
+        r#"insert into "uploads" ("owner_id", "code", "filename", "ext", "mime_type", "size", "storage_key", "delete_token", "deleted_at")
+           select 'u1', 'c' || n || '-' || gone, 'same.png', 'png', 'image/png', 7, 'u1/' || n || gone, 't' || n || gone,
+                  case when gone then now() end
+           from generate_series(1, 100) n, (values (true), (false)) g(gone)"#,
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    let list = |sort: &str, page: f64, within_last_page: bool| ListParams {
+        user_id: "u1".into(),
+        sort: Some(sort.into()),
+        trashed: sort == SORT_DELETED,
+        page: Some(page),
+        per_page: Some(30),
+        within_last_page,
+        ..Default::default()
+    };
+    for sort in ["newest", "oldest", "largest", "smallest", "name", "views", SORT_DELETED] {
+        let mut seen = std::collections::HashSet::new();
+        for page in 1..=4 {
+            let page = list_uploads(db, &list(sort, f64::from(page), false)).await.unwrap();
+            assert_eq!(page.total, 100);
+            seen.extend(page.items.into_iter().map(|u| u.id));
+        }
+        assert_eq!(seen.len(), 100, "{sort}");
+    }
+
+    // The panel's pages end with the last one: the library was "empty" after the only file
+    // of its last page was moved away. An API client still finds the end by an empty page.
+    let past = list_uploads(db, &list("newest", 9.0, true)).await.unwrap();
+    assert_eq!((past.page, past.items.len(), past.total), (4, 10, 100));
+    let past = list_uploads(db, &list("newest", 9.0, false)).await.unwrap();
+    assert_eq!((past.page, past.items.len(), past.total), (9, 0, 100));
+    sqlx::query(r#"delete from "uploads""#).execute(db).await.unwrap();
+    let none = list_uploads(db, &list("newest", 9.0, true)).await.unwrap();
+    assert_eq!((none.items.len(), none.total), (0, 0));
+
+    // The trash: what was thrown away last is on top, however old the file is.
+    for (code, age, gone) in [("old", 300, 1), ("new", 2, 9), ("middle", 20, 5)] {
+        let id = upload(db, "u1", code, 1, None, None).await;
+        sqlx::query(
+            r#"update "uploads" set "created_at" = now() - make_interval(days => $2), "deleted_at" = now() - make_interval(hours => $3) where "id" = $1"#,
+        )
+        .bind(id)
+        .bind(age)
+        .bind(gone)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+    let trash = list_uploads(db, &list(SORT_DELETED, 1.0, true)).await.unwrap();
+    assert_eq!(trash.items.iter().map(|u| u.code.as_str()).collect::<Vec<_>>(), ["old", "middle", "new"]);
     t.drop().await;
 }
 
@@ -401,6 +516,47 @@ async fn the_trash_sweep_refunds_only_what_it_deleted() {
     // 1000 - 100 (refunded by whoever purged `a`) - 200 (the sweep's own `b`).
     assert_eq!(used, 700, "a row purged by somebody else was refunded again");
     assert_eq!((swept.deleted, swept.bytes), (1, 200));
+    db.drop().await;
+}
+
+/// Files uploaded before storage keys were unique may share an object (one code used
+/// twice). The sweep deleted it with the first of them, and the other file, still in its
+/// owner's library, opened as nothing.
+#[tokio::test]
+async fn the_trash_sweep_keeps_an_object_another_file_has() {
+    let db = db_or_skip!();
+    user(&db.pool, "twin", "twin").await;
+    let old = upload(&db.pool, "twin", "a", 100, None, None).await;
+    let live = upload(&db.pool, "twin", "b", 100, None, None).await;
+    let trash = async |id: Uuid| {
+        sqlx::query(
+            r#"update "uploads" set "deleted_at" = now() - interval '40 days', "storage_key" = 'twin/shared.png'
+               where "id" = $1"#,
+        )
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    };
+    sqlx::query(r#"update "uploads" set "storage_key" = 'twin/shared.png' where "id" = $1"#)
+        .bind(live)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("twin")).unwrap();
+    let object = dir.path().join("twin/shared.png");
+    std::fs::write(&object, b"both of them").unwrap();
+    let storage = LocalDriver::new(dir.path().to_str().unwrap());
+    let sweep =
+        async || modlight_server::maintenance::trash::purge_expired_trash_with(&db.pool, &storage, JsDate::now()).await;
+
+    trash(old).await;
+    assert_eq!(sweep().await.unwrap().deleted, 1);
+    assert!(object.exists(), "the other file lost its bytes");
+    trash(live).await;
+    assert_eq!(sweep().await.unwrap().deleted, 1);
+    assert!(!object.exists());
     db.drop().await;
 }
 

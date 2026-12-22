@@ -223,6 +223,7 @@ export default function DashboardPage({ props }: { props: DashboardPageProps }) 
         <EmptyState
           mode={filtering ? "filtered" : currentFolder ? "folder" : "empty"}
           folderName={currentFolder?.name}
+          folderId={currentFolder?.id}
           clearHref={currentFolder ? `/dashboard?folder=${currentFolder.id}` : "/dashboard?all=1"}
         />
       )}

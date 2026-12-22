@@ -75,6 +75,8 @@ pub const NAMESPACES: &[&str] = &[
     // Not upstream: ShareX as a client (docs/SHAREX.md): the generator on the
     // Integrations page.
     "sharex",
+    // Not upstream: "Undo" on the message that files were moved to the trash.
+    "library",
 ];
 
 /// The resolution rule itself, on plain values.

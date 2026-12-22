@@ -69,6 +69,9 @@ export function RegisterForm({
       const res = await resendVerification(address);
       if (res.ok) toast.success(t("register.verifyResent"));
       else toast.error(t(`register.resendError.${res.reason}`));
+    } catch {
+      // No answer
+      toast.error(tc("error"));
     } finally {
       setResending(false);
     }
@@ -134,8 +137,11 @@ export function RegisterForm({
       (data as { token?: unknown }).token
     );
     if (!signedIn) {
-      const { data: sess } = await authClient.getSession();
-      signedIn = !!sess?.session;
+      // No answer: the account exists either way; the e-mail screen says what is next.
+      signedIn = await authClient.getSession().then(
+        ({ data: sess }) => !!sess?.session,
+        () => false,
+      );
     }
 
     if (signedIn) {

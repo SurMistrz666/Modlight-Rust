@@ -212,6 +212,30 @@ fn invalid(code: ErrorCode) -> EndpointError {
     ApiError::from("UNAUTHORIZED", code).into()
 }
 
+/// Codes one account's waiting sign-ins may try in [`CODE_WINDOW_MS`].
+const CODES_PER_ACCOUNT: u32 = 10;
+const CODE_WINDOW_MS: i64 = 15 * 60 * 1000;
+
+fn code_bucket(user_id: &str) -> String {
+    format!("two-factor|{user_id}")
+}
+
+/// Count one code tried for a sign-in that waits for it.
+///
+/// Not upstream, which counts requests per address and nothing per account: whoever had
+/// the password could go on trying codes from every address they had, and at any moment
+/// three of a million are right. A device that is trusted asks for no code, so an account
+/// somebody is guessing at stays open to its owner there.
+fn admit_code(subject: &TwoFactorSubject) -> Result<(), EndpointError> {
+    let TwoFactorSubject::Pending { user, .. } = subject else {
+        return Ok(());
+    };
+    if crate::password::check_rate_limit(&code_bucket(&user.id), CODES_PER_ACCOUNT, CODE_WINDOW_MS).allowed {
+        return Ok(());
+    }
+    Err(ApiError::with_message("TOO_MANY_REQUESTS", "TOO_MANY_ATTEMPTS", "Too many attempts. Try again later.").into())
+}
+
 async fn verify_two_factor(ctx: &mut EndpointCtx) -> Result<TwoFactorSubject, EndpointError> {
     if let Some(session) = ctx.session_from_ctx().await {
         return Ok(TwoFactorSubject::Session(session));
@@ -248,6 +272,7 @@ async fn valid(ctx: &mut EndpointCtx, subject: TwoFactorSubject) -> HandlerResul
                 Err(CreateSessionError::Db(e)) => return Err(e.into()),
             };
             adapter::delete_verification_by_identifier(ctx.db(), &verification_identifier).await?;
+            crate::password::reset_rate_limit(&code_bucket(&user.id));
             let token = session.token.clone();
             set_session_cookie(ctx, AuthSession { session, user: user.clone() }, None, None);
             let two_factor_cookie = auth_cookie(ctx, TWO_FACTOR_COOKIE_NAME, None);
@@ -384,6 +409,7 @@ fn get_totp_uri(ctx: &mut EndpointCtx) -> BoxFuture<'_, HandlerResult> {
 fn verify_totp_endpoint(ctx: &mut EndpointCtx) -> BoxFuture<'_, HandlerResult> {
     Box::pin(async move {
         let subject = verify_two_factor(ctx).await?;
+        admit_code(&subject)?;
         let is_sign_in = matches!(subject, TwoFactorSubject::Pending { .. });
         let user = subject.user().clone();
         let Some(row) = adapter::find_two_factor(ctx.db(), &user.id).await? else {
@@ -462,6 +488,7 @@ fn verify_otp(ctx: &mut EndpointCtx) -> BoxFuture<'_, HandlerResult> {
 fn verify_backup_code(ctx: &mut EndpointCtx) -> BoxFuture<'_, HandlerResult> {
     Box::pin(async move {
         let subject = verify_two_factor(ctx).await?;
+        admit_code(&subject)?;
         let user = subject.user().clone();
         let Some(row) = adapter::find_two_factor(ctx.db(), &user.id).await? else {
             return Err(ApiError::from("BAD_REQUEST", codes::BACKUP_CODES_NOT_ENABLED).into());

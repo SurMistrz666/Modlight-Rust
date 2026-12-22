@@ -659,10 +659,10 @@ impl SettingsWindow {
     }
 
     /// The same window holding one hotkey's overrides (`SettingsWindow(TaskSettings)`).
-    pub fn for_hotkey(index: usize, title: String, skin: &str) -> SettingsWindow {
+    pub fn for_hotkey(serial: u64, title: String, skin: &str) -> SettingsWindow {
         let mut window = SettingsWindow::new("task.task", skin);
         window.groups = &OVERRIDE_GROUPS;
-        window.target = crate::task_pages::TaskTarget::Hotkey(index);
+        window.target = crate::task_pages::TaskTarget::Hotkey(serial);
         window.title = title;
         window.expanded = vec![false; OVERRIDE_GROUPS.len()];
         window.reveal("task.task");
@@ -1569,8 +1569,8 @@ fn task_page(
                     .config
                     .set("DefaultTaskSettings", serde_json::Value::Object(object));
             }
-            TaskTarget::Hotkey(index) => {
-                if let Some(hotkey) = state.captures.hotkeys.hotkeys.get_mut(index) {
+            TaskTarget::Hotkey(serial) => {
+                if let Some(hotkey) = state.hotkey_mut(serial) {
                     hotkey.task = serde_json::Value::Object(object);
                 }
                 state.save_hotkeys();

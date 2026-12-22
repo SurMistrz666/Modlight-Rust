@@ -1,7 +1,139 @@
 //! `Core/ImageEffects/Helpers`: `ProceduralEffectHelper`, `AnalogEffectHelper` and
 //! `DistortionEffectHelper`.
 
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicI32, Ordering};
+
 use crate::sk::{Bitmap, C, Canvas, Paint, Sampling, Tile, round};
+
+// ---------- Rows on every core ----------
+
+/// The pixels of an effect's own loop that are worth a thread, and those of a plain pass
+/// over a layer: starting one takes as long as working out so many. (Effects also draw
+/// thousands of small glowing shapes, each with a layer of its own.)
+const WORTH_A_THREAD: usize = 1 << 12;
+const LAYER_WORTH_A_THREAD: usize = 1 << 16;
+
+/// Rows a thread takes at a time: few enough that no thread is left with the slow part of
+/// a picture alone.
+pub const BAND: i32 = 8;
+
+/// How many threads work together on `rows` rows with work for `worth` threads in them.
+fn threads(worth: usize, rows: i32) -> i32 {
+    if worth < 2 {
+        return 1;
+    }
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let bands = (rows + BAND - 1) / BAND;
+    bands.min(cores.min(worth) as i32).max(1)
+}
+
+/// Upstream's `for y in 0..rows { for x in .. { pixels.push(..) } }`, with the rows shared
+/// out to every core and put together in their order: `row(y, pixels)` pushes the pixels of
+/// row `y`. It cannot change anything outside, so what it gives does not depend on who
+/// works out which row when. (An effect runs on the UI thread at every step of a slider: on
+/// one core the window stood still for up to four seconds on a 2560 x 1600 picture.)
+pub fn rows<T: Send>(pixels: &mut Vec<T>, rows: i32, row: impl Fn(i32, &mut Vec<T>) + Sync) {
+    let rows = rows.max(0);
+    // Every caller makes room for the whole picture first.
+    let size = pixels.capacity() - pixels.len();
+    let threads = threads(size / WORTH_A_THREAD, rows);
+    if threads == 1 {
+        for y in 0..rows {
+            row(y, pixels);
+        }
+        return;
+    }
+    let next = AtomicI32::new(0);
+    let work = || {
+        let mut bands = Vec::new();
+        loop {
+            let first = next.fetch_add(BAND, Ordering::Relaxed);
+            if first >= rows {
+                return bands;
+            }
+            let mut band = Vec::with_capacity(size / rows as usize * BAND as usize);
+            for y in first..(first + BAND).min(rows) {
+                row(y, &mut band);
+            }
+            bands.push((first, band));
+        }
+    };
+    let mut bands = std::thread::scope(|scope| {
+        let others: Vec<_> = (1..threads).map(|_| scope.spawn(work)).collect();
+        let mut bands = work();
+        for other in others {
+            match other.join() {
+                Ok(theirs) => bands.extend(theirs),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        bands
+    });
+    bands.sort_unstable_by_key(|(first, _)| *first);
+    for (_, mut band) in bands {
+        pixels.append(&mut band);
+    }
+}
+
+/// `source.Select((c, i) => ..)` on every core: a pixel for each one of `source`.
+pub fn map_pixels(source: &[C], pixel: impl Fn(usize, &C) -> C + Sync) -> Vec<C> {
+    const RUN: usize = 1 << 10;
+    let mut pixels = Vec::with_capacity(source.len());
+    let runs = source.len().div_ceil(RUN) as i32;
+    rows(&mut pixels, runs, |run, pixels| {
+        let first = run as usize * RUN;
+        let run = source[first..].iter().take(RUN).enumerate();
+        pixels.extend(run.map(|(i, c)| pixel(first + i, c)));
+    });
+    pixels
+}
+
+/// The same for a picture that is there already: `row(y, line)` changes the pixels of row
+/// `y` of `pixels`, which has `width` in a row.
+pub fn change_rows<T: Send>(pixels: &mut [T], width: i32, row: impl Fn(i32, &mut [T]) + Sync) {
+    let nothing = || ();
+    change_bands(pixels, width, nothing, |(), first, lines| {
+        let lines = lines.chunks_exact_mut(width.max(1) as usize);
+        for (y, line) in (first..).zip(lines) {
+            row(y, line);
+        }
+    });
+}
+
+/// [`change_rows`] by several rows: `band(own, first, lines)` changes up to [`BAND`] of
+/// them from row `first` on. Each thread has an `own` to itself (buffers it uses again).
+pub fn change_bands<T: Send, Own>(
+    pixels: &mut [T],
+    width: i32,
+    own: impl Fn() -> Own + Sync,
+    band: impl Fn(&mut Own, i32, &mut [T]) + Sync,
+) {
+    let width = width.max(1) as usize;
+    let rows = (pixels.len() / width) as i32;
+    let threads = threads(size_of_val(pixels) / 4 / LAYER_WORTH_A_THREAD, rows);
+    let bands = Mutex::new(pixels.chunks_mut(width * BAND as usize).enumerate());
+    let work = || {
+        let mut own = own();
+        loop {
+            // Taken before the work, so the others do not wait for it.
+            let next = bands.lock().unwrap_or_else(|e| e.into_inner()).next();
+            let Some((i, lines)) = next else {
+                return;
+            };
+            band(&mut own, i as i32 * BAND, lines);
+        }
+    };
+    if threads == 1 {
+        return work();
+    }
+    std::thread::scope(|scope| {
+        for _ in 1..threads {
+            scope.spawn(work);
+        }
+        work();
+    });
+}
 
 // ---------- ProceduralEffectHelper ----------
 
@@ -284,5 +416,74 @@ pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
         3 => (p, q, v),
         4 => (t, p, v),
         _ => (v, p, q),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sizes under and over what is worth threads, also with rows that make no whole band.
+    const SIZES: [(i32, i32); 5] = [(1, 1), (7, 3), (5, 4001), (613, 409), (1024, 1000)];
+
+    #[test]
+    fn rows_come_back_in_their_order() {
+        for (w, h) in SIZES {
+            let mut pixels = Vec::with_capacity((w * h) as usize);
+            rows(&mut pixels, h, |y, row| {
+                for x in 0..w {
+                    row.push((x, y));
+                }
+            });
+            let one_by_one: Vec<_> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).collect();
+            assert!(pixels == one_by_one, "{w} x {h}");
+        }
+    }
+
+    #[test]
+    fn every_row_is_changed_once() {
+        for (w, h) in SIZES {
+            let mut pixels = vec![[0i32; 4]; (w * h) as usize];
+            change_rows(&mut pixels, w, |y, line| {
+                assert_eq!(line.len(), w as usize);
+                for (x, p) in line.iter_mut().enumerate() {
+                    *p = [p[0] + 1, x as i32, y, 0];
+                }
+            });
+            for (i, p) in pixels.iter().enumerate() {
+                assert_eq!(*p, [1, i as i32 % w, i as i32 / w, 0], "{w} x {h}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_pixel_is_mapped_with_its_own_index() {
+        for (w, h) in SIZES {
+            let source: Vec<C> = (0..w * h).map(|i| C::rgb(i as u8, 7, 9)).collect();
+            let mapped = map_pixels(&source, |i, c| C::new(c.r, (i >> 8) as u8, i as u8, 1));
+            assert_eq!(mapped.len(), source.len());
+            for (i, c) in mapped.iter().enumerate() {
+                assert_eq!(*c, C::new(i as u8, (i >> 8) as u8, i as u8, 1), "{w} x {h}");
+            }
+        }
+    }
+
+    /// A panic of any thread is the caller's: the editor takes it for a failed effect and
+    /// keeps the picture, half of which would otherwise be missing.
+    #[test]
+    fn a_panic_in_a_row_comes_through() {
+        let boom = std::panic::catch_unwind(|| {
+            let mut pixels = Vec::with_capacity(1024 * 1024);
+            rows(&mut pixels, 1024, |y, row| {
+                assert!(y != 700, "row 700");
+                row.extend([0u8; 1024]);
+            });
+        });
+        assert!(boom.is_err());
+        let boom = std::panic::catch_unwind(|| {
+            let mut pixels = vec![0u32; 1024 * 1024];
+            change_rows(&mut pixels, 1024, |y, _| assert!(y != 700, "row 700"));
+        });
+        assert!(boom.is_err());
     }
 }

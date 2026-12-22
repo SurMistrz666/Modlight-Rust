@@ -233,6 +233,11 @@ impl ActionCtx {
         crate::password::client_ip(&self.headers, self.peer, self.state.config.trust_proxy)
     }
 
+    /// [`Self::client_ip`] as a throttle counts it ([`crate::password::throttle_ip`]).
+    pub fn throttle_ip(&self) -> String {
+        crate::password::throttle_ip(&self.client_ip())
+    }
+
     /// The request's locale (i18n/request.ts).
     pub fn locale(&self) -> Locale {
         crate::i18n::request::request_locale(&self.headers)

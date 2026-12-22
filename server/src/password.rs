@@ -43,7 +43,29 @@ pub fn client_ip(headers: &HeaderMap, peer: Option<SocketAddr>, trust_proxy: boo
     }
 }
 
+/// The part of a [`client_ip`] a throttle counts: an IPv6 address is one of the 2^64 its
+/// network hands to one customer, so its /64 stands for all of them (as Better Auth's own
+/// limiter, `crate::auth::ip`, has it).
+///
+/// Not upstream, which counted full addresses: a client of an IPv6 network had a fresh
+/// budget for every password it tried.
+pub fn throttle_ip(client_ip: &str) -> String {
+    crate::auth::ip::normalize_ip(client_ip)
+}
+
 // ── Hashing: `scrypt$<saltB64url>$<dkB64url>` ───────────────────────────────
+
+/// How many password hashes run at once: the size of Node's libuv pool, which is where
+/// upstream's `crypto.scrypt` waited its turn.
+const SCRYPT_CONCURRENCY: usize = 4;
+
+/// The turn of one scrypt run (accounts, files and short links alike), held while it runs.
+/// Each takes 16 to 32 MiB, and tokio's blocking pool would run hundreds at once: an
+/// unauthenticated burst of sign-ins took all the memory the container has.
+pub async fn scrypt_slot() -> Option<tokio::sync::SemaphorePermit<'static>> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(SCRYPT_CONCURRENCY);
+    SLOTS.acquire().await.ok()
+}
 
 /// Node's `crypto.scrypt` defaults: N=16384, r=8, p=1.
 fn scrypt_node(password: &[u8], salt: &[u8], len: usize) -> Option<Vec<u8>> {
@@ -60,6 +82,7 @@ fn scrypt_node(password: &[u8], salt: &[u8], len: usize) -> Option<Vec<u8>> {
 /// expensive; here it runs on the blocking pool.
 pub async fn hash_password(password: &str) -> anyhow::Result<String> {
     let password = password.to_string();
+    let _slot = scrypt_slot().await;
     tokio::task::spawn_blocking(move || {
         let mut salt = [0u8; 16];
         OsRng.fill_bytes(&mut salt);
@@ -86,6 +109,7 @@ pub async fn verify_password(password: &str, stored: Option<&str>) -> bool {
     }
     let password = password.to_string();
     let len = expected.len();
+    let _slot = scrypt_slot().await;
     let Ok(Some(dk)) = tokio::task::spawn_blocking(move || scrypt_node(password.as_bytes(), &salt, len)).await else {
         return false;
     };
@@ -289,6 +313,8 @@ const WINDOW_MS: i64 = 15 * 60 * 1000;
 struct Bucket {
     count: u32,
     reset_at: i64,
+    /// It refuses: the last thing to forget ([`maintain`]).
+    spent: bool,
 }
 
 /// A per-process map in insertion order, like the upstream `Map`: eviction
@@ -302,7 +328,7 @@ static BUCKETS: Mutex<Option<Buckets>> = Mutex::new(None);
 
 /// Above this many buckets, expired ones are swept (at most every 30 s).
 const BUCKET_SOFT_LIMIT: usize = 5_000;
-/// Above this, the oldest buckets are evicted.
+/// Above this, the oldest buckets are evicted, a twentieth of them at a time.
 const BUCKET_HARD_LIMIT: usize = 20_000;
 const SWEEP_INTERVAL_MS: i64 = 30_000;
 
@@ -322,8 +348,21 @@ fn maintain(b: &mut Buckets, now: i64) {
         b.last_sweep = now;
     }
     if b.map.len() > BUCKET_HARD_LIMIT {
-        let over = b.map.len() - BUCKET_HARD_LIMIT;
-        b.map.drain(..over);
+        // Not upstream, which dropped the oldest whatever they said: keys carry what a
+        // caller names (a file, a code, an address), so 20,000 cheap requests made
+        // everybody's budget new, their own included. The ones that refuse go last, but
+        // keep half of the room at most: were it all theirs, every other bucket would be
+        // dropped at each call, and nobody else would ever be refused.
+        let spent = b.map.values().filter(|bucket| bucket.spent).count();
+        let mut spent_over = spent.saturating_sub(BUCKET_HARD_LIMIT / 2);
+        let room = BUCKET_HARD_LIMIT - BUCKET_HARD_LIMIT / 20;
+        let mut fresh_over = (b.map.len() - spent_over).saturating_sub(room);
+        b.map.retain(|_, bucket| {
+            let over = if bucket.spent { &mut spent_over } else { &mut fresh_over };
+            let drop = *over > 0;
+            *over -= usize::from(drop);
+            !drop
+        });
     }
 }
 
@@ -357,14 +396,17 @@ fn bucket_key(key: &str) -> std::borrow::Cow<'_, str> {
 }
 
 pub fn check_rate_limit_at(key: &str, max: u32, window_ms: i64, now: i64) -> RateLimitResult {
-    let key = bucket_key(key);
-    let key = key.as_ref();
     let mut guard = BUCKETS.lock().unwrap_or_else(|e| e.into_inner());
     let b = guard.get_or_insert_with(|| Buckets { map: IndexMap::new(), last_sweep: 0 });
+    count_attempt(b, bucket_key(key).as_ref(), max, window_ms, now)
+}
+
+fn count_attempt(b: &mut Buckets, key: &str, max: u32, window_ms: i64, now: i64) -> RateLimitResult {
     maintain(b, now);
     match b.map.get_mut(key) {
         Some(bucket) if bucket.reset_at > now => {
-            bucket.count += 1;
+            bucket.count = bucket.count.saturating_add(1);
+            bucket.spent = bucket.count >= max;
             if bucket.count > max {
                 RateLimitResult { allowed: false, retry_after_ms: bucket.reset_at - now }
             } else {
@@ -373,11 +415,11 @@ pub fn check_rate_limit_at(key: &str, max: u32, window_ms: i64, now: i64) -> Rat
         }
         // `Map#set` on an existing key keeps its position.
         Some(bucket) => {
-            *bucket = Bucket { count: 1, reset_at: now + window_ms };
+            *bucket = Bucket { count: 1, reset_at: now + window_ms, spent: max <= 1 };
             RateLimitResult { allowed: true, retry_after_ms: 0 }
         }
         None => {
-            b.map.insert(key.to_string(), Bucket { count: 1, reset_at: now + window_ms });
+            b.map.insert(key.to_string(), Bucket { count: 1, reset_at: now + window_ms, spent: max <= 1 });
             RateLimitResult { allowed: true, retry_after_ms: 0 }
         }
     }
@@ -530,6 +572,61 @@ mod tests {
         reset_rate_limit(key);
         assert!(check_rate_limit_at(key, 1, 1000, t0 + 1001).allowed);
         assert!(!check_rate_limit_at(key, 1, 1000, t0 + 1002).allowed);
+    }
+
+    /// One customer of an IPv6 network has 2^64 addresses, and had as many budgets.
+    #[test]
+    fn an_ipv6_network_is_one_caller() {
+        assert_eq!(throttle_ip("2001:db8:1:2:aaaa::1"), throttle_ip("2001:db8:1:2:bbbb::9"));
+        assert_ne!(throttle_ip("2001:db8:1:2::1"), throttle_ip("2001:db8:1:3::1"));
+        assert_eq!(throttle_ip("203.0.113.9"), "203.0.113.9");
+        // An IPv4 address in IPv6 clothes is still one of its own.
+        assert_eq!(throttle_ip("::ffff:cb00:7109"), "203.0.113.9");
+        assert_ne!(throttle_ip("::ffff:203.0.113.9"), throttle_ip("::ffff:203.0.113.10"));
+        assert_eq!(throttle_ip("unknown"), "unknown");
+    }
+
+    /// A caller names part of a key (the code of a file that need not exist), so 20,000
+    /// cheap requests used to push out the bucket that was refusing them.
+    #[test]
+    fn a_flood_of_new_keys_does_not_forget_who_is_refused() {
+        let now = 1_000;
+        let bucket = |spent| Bucket { count: 5, reset_at: now + 60_000, spent };
+        let mut b = Buckets { map: IndexMap::new(), last_sweep: now };
+        b.map.insert("guesser".into(), bucket(true));
+        for i in 0..=BUCKET_HARD_LIMIT {
+            b.map.insert(format!("made-up-{i}"), bucket(false));
+        }
+        maintain(&mut b, now);
+        assert!(b.map.contains_key("guesser"));
+        assert!(!b.map.contains_key("made-up-0") && b.map.contains_key(&format!("made-up-{BUCKET_HARD_LIMIT}")));
+        // A twentieth at a time, not one for every request that follows.
+        assert_eq!(b.map.len(), BUCKET_HARD_LIMIT - BUCKET_HARD_LIMIT / 20);
+    }
+
+    /// Five requests for each of 20,000 made-up files leave 20,000 buckets that refuse.
+    /// They took the whole room, so every other bucket was dropped at each call and
+    /// counted to one again: nobody was refused anywhere until their windows were over.
+    #[test]
+    fn a_flood_of_refusals_does_not_switch_the_limits_off() {
+        let now = 1_000;
+        let mut b = Buckets { map: IndexMap::new(), last_sweep: now };
+        for i in 0..BUCKET_HARD_LIMIT + 10 {
+            for _ in 0..MAX_ATTEMPTS {
+                count_attempt(&mut b, &format!("made-up-{i}"), MAX_ATTEMPTS, WINDOW_MS, now);
+            }
+        }
+        // Two guessers taking turns, among more made-up files.
+        for attempt in 0..3 * MAX_ATTEMPTS {
+            for guesser in ["one", "two"] {
+                let answer = count_attempt(&mut b, guesser, MAX_ATTEMPTS, WINDOW_MS, now);
+                assert_eq!(answer.allowed, attempt < MAX_ATTEMPTS, "{guesser}, attempt {attempt}");
+                for i in 0..20 {
+                    count_attempt(&mut b, &format!("more-{guesser}-{attempt}-{i}"), 1, WINDOW_MS, now);
+                }
+            }
+        }
+        assert!(b.map.len() <= BUCKET_HARD_LIMIT, "{}", b.map.len());
     }
 
     /// A key carrying what a caller typed (`verify-resend:<address>`, an RPC

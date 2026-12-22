@@ -225,7 +225,7 @@ async fn dispatch(
     let (found, spent) = match lookup_media(&state.db, user_code, media_code).await? {
         Lookup::Live(found) => (found, false),
         Lookup::Spent(found) => (found, true),
-        Lookup::Missing => return Ok(not_found()),
+        Lookup::Missing => return trashed_tile(state, session, user_code, media_code, action, ask).await,
     };
     let media = &found.media;
     let secret = &state.config.auth.secret;
@@ -475,8 +475,8 @@ async fn raw_action(gate: &Gate<'_>, ask: &Ask, range: Option<&str>) -> AppResul
         };
         if let Some(thumb) = thumb {
             if !hit && let Some(key) = kept_as {
-                let (state, thumb) = (state.clone(), thumb.clone());
-                tokio::spawn(async move { part_a::write_derived(&state, &key, thumb).await });
+                let (state, thumb, id) = (state.clone(), thumb.clone(), media.id);
+                tokio::spawn(async move { part_a::keep_derived(&state, id, &key, thumb).await });
             }
             // A resized still is the picture, at up to 1200 px; for anything
             // smaller than that it is the whole of it (security fix 1).
@@ -508,6 +508,78 @@ async fn raw_action(gate: &Gate<'_>, ask: &Ask, range: Option<&str>) -> AppResul
         return Ok(not_found());
     }
     Ok(stream_media(state, media, range, false).await)
+}
+
+/// Not upstream, whose trash asks for the same tiles as the library and got a 404 for each:
+/// twenty files named `image.png` were twenty blurs, one of them to be restored and the
+/// others destroyed. A file in the trash is on the web for nobody, but its owner (and an
+/// administrator) sees the small picture of it. Never the file, nor a larger picture.
+async fn trashed_tile(
+    state: &AppState,
+    session: &RequestSession,
+    user_code: &str,
+    media_code: &str,
+    action: &str,
+    ask: &Ask,
+) -> AppResult<Response> {
+    const LARGEST: u32 = 480;
+    let size = |name| snap_thumb_size(ask.query.get(name)).filter(|s| *s <= LARGEST);
+    let (width, height) = (size("w"), size("h"));
+    if action_kind(action) != ActionKind::Raw || width.is_none() || height.is_none() || wants_motion(&ask.query.0) {
+        return Ok(not_found());
+    }
+    let Some(code) = code_from_media_code(media_code) else { return Ok(not_found()) };
+    let sql = format!(
+        r#"select {} from {} where ("uploads"."code" = $1 and "uploads"."deleted_at" is not null) limit 1"#,
+        Upload::COLUMNS,
+        Upload::TABLE
+    );
+    let Some(media) = sqlx::query_as::<_, Upload>(&sql).bind(&code).fetch_optional(&state.db).await? else {
+        return Ok(not_found());
+    };
+    let Some(owner_id) = media.owner_id.clone() else { return Ok(not_found()) };
+    let picture = media_kind(Some(&media.mime_type), Some(&media.ext)) == MediaKind::Image;
+    if !picture
+        || media.size as u64 > MAX_TRANSFORM_BYTES
+        || !is_privileged_viewer(&state.db, &ask.headers, session, &owner_id).await?
+        || !tag_belongs_to_owner(state, user_code, Some(&owner_id)).await?
+    {
+        return Ok(not_found());
+    }
+    let vault: Option<String> =
+        sqlx::query_scalar(r#"select "state" from "file_vaults" where "file_vaults"."user_id" = $1"#)
+            .bind(&owner_id)
+            .fetch_optional(&state.db)
+            .await?;
+    let Some(keyed) =
+        crate::vault::access::open_files(state, &ask.headers, &owner_id, vault.as_deref(), &[&media]).await?
+    else {
+        return Ok(not_found());
+    };
+    let limits = RunOptions {
+        weight: Some(THUMBNAIL_WEIGHT),
+        timeout_ms: Some(THUMBNAIL_TIMEOUT_MS),
+        signal: Some(ask.signal.clone()),
+    };
+    let run = image_transforms()
+        .run(
+            move |signal| async move {
+                Ok(render_thumbnail(&keyed, &media, width, height, ThumbnailFit::Cover, signal).await)
+            },
+            limits,
+        )
+        .await;
+    let thumb = match run {
+        Ok(Some(thumb)) => thumb,
+        Ok(None) => return Ok(not_found()),
+        Err(err) => return Ok(transform_refusal(&err).unwrap_or_else(not_found)),
+    };
+    let mut res = Response::new(Body::from(thumb));
+    put_headers(
+        &mut res,
+        [("Content-Type", "image/webp".to_string()), ("X-Content-Type-Options", "nosniff".to_string()), no_store()],
+    );
+    Ok(res)
 }
 
 /// Where a still thumbnail of this file is kept, or None when it must not be (a file that
@@ -1002,7 +1074,7 @@ async fn convert_action(state: &AppState, media: &Upload, privileged: bool, ask:
                     part_a::convert_image_buffer(probe.input, to, budget.animated, CONVERT_TIMEOUT_MS, signal).await?;
                 if cacheable {
                     let key = derived_key(&media_id, &hash, &variant, &converted.ext);
-                    part_a::write_derived(&state, &key, Bytes::from(converted.buffer.clone())).await;
+                    part_a::keep_derived(&state, media.id, &key, Bytes::from(converted.buffer.clone())).await;
                 }
                 Ok(converted_response(converted.buffer, &converted.mime, &converted.ext, &base))
             },

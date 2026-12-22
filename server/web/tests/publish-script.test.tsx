@@ -18,6 +18,7 @@ import { routes } from "../src/routes/tree";
 import { setLoaderRoutes, setPageSource } from "../src/routes/loader";
 import { installRouter } from "../src/runtime/navigation";
 import { expandFixture, FIXTURES } from "../src/fixtures/source";
+import { settled } from "./settled";
 
 let dir = "";
 let script = "";
@@ -28,9 +29,7 @@ beforeAll(async () => {
   const router = createMemoryRouter(routes, { initialEntries: ["/dashboard/downloads"] });
   installRouter(router, routes);
   const view = render(<RouterProvider router={router} />);
-  for (let i = 0; i < 200 && (!router.state.initialized || router.state.navigation.state !== "idle"); i++) {
-    await act(() => new Promise((r) => setTimeout(r, 10)));
-  }
+  await settled(router);
   script = view.container.querySelector('pre[aria-label="The same as a shell script (curl):"]')?.textContent ?? "";
   view.unmount();
 

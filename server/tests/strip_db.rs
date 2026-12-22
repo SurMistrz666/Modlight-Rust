@@ -404,12 +404,12 @@ async fn with_the_switch_off_an_upload_is_stored_byte_for_byte() {
     assert_eq!(row.size, photo.len() as i64);
     assert_eq!(row.checksum.as_deref(), Some(sha256(&photo).as_str()));
     assert_eq!(row.metadata_kept, None);
-    // The same through tus: adopted as it is, never hashed (as upstream).
+    // The same through tus, and compared with other files like any (not upstream).
     let tus = w.tus(("x-api-key", &token), "IMG_0002.jpg", "image/jpeg", &photo).await;
     assert_eq!(tus.status, StatusCode::OK, "{}", tus.text());
     let row = w.newest(&owner).await;
     assert_eq!(w.stored(&row.storage_key), photo);
-    assert_eq!((row.checksum, row.metadata_kept), (None, None));
+    assert_eq!((row.checksum, row.metadata_kept), (Some(sha256(&photo)), None));
     w.drop().await;
 }
 

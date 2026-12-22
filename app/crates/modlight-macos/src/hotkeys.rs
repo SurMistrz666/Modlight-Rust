@@ -95,6 +95,32 @@ pub fn hotkey_for(info: HotkeyInfo) -> Option<HotKey> {
     Some(HotKey::new(Some(mods), code))
 }
 
+/// The presses the app has not taken yet ([`MacHotkeys::pressed`]).
+#[cfg(target_os = "macos")]
+static PRESSED: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(target_os = "macos")]
+fn presses() -> std::sync::MutexGuard<'static, Vec<u32>> {
+    PRESSED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Call `wake` at every press, from now on. The app takes the presses in a frame, and an
+/// idle app draws none: with another app in front a hotkey did nothing until the mouse
+/// happened to cross one of the app's windows.
+pub fn wake_with(wake: impl Fn() + Send + Sync + 'static) {
+    #[cfg(target_os = "macos")]
+    global_hotkey::GlobalHotKeyEvent::set_event_handler(Some(
+        move |event: global_hotkey::GlobalHotKeyEvent| {
+            if event.state == global_hotkey::HotKeyState::Pressed {
+                presses().push(event.id);
+                wake();
+            }
+        },
+    ));
+    #[cfg(not(target_os = "macos"))]
+    let _ = wake;
+}
+
 /// The name the app uses on every system (`platform::hotkeys::SystemHotkeys`).
 pub type SystemHotkeys = MacHotkeys;
 
@@ -133,13 +159,7 @@ impl MacHotkeys {
     pub fn pressed() -> Vec<u32> {
         #[cfg(target_os = "macos")]
         {
-            let mut ids = Vec::new();
-            while let Ok(event) = global_hotkey::GlobalHotKeyEvent::receiver().try_recv() {
-                if event.state == global_hotkey::HotKeyState::Pressed {
-                    ids.push(event.id);
-                }
-            }
-            ids
+            std::mem::take(&mut *presses())
         }
         #[cfg(not(target_os = "macos"))]
         Vec::new()

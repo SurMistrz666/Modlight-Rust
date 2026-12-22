@@ -54,8 +54,11 @@ pub struct AvMeta {
 /// on a missing struct.
 pub const NO_AV_META: AvMeta = AvMeta { width: None, height: None, frames: None, duration_seconds: None, fps: None };
 
+/// A number the row's `integer` column can hold. Not upstream: a larger one (a file
+/// whose header claims billions of frames) is as good as none; there, the insert
+/// failed on it and with it the whole upload.
 fn whole(v: Option<f64>) -> Option<u32> {
-    v.filter(|n| n.fract() == 0.0 && *n >= 0.0 && *n <= u32::MAX as f64).map(|n| n as u32)
+    v.filter(|n| n.fract() == 0.0 && *n >= 0.0 && *n <= f64::from(i32::MAX)).map(|n| n as u32)
 }
 
 /// Project a probe onto the row's columns.
@@ -236,6 +239,20 @@ mod tests {
                          "disposition": {"attached_pic": 0}}],
             "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2", "duration": "41.666667"}
         })
+    }
+
+    /// A header that claims more than the row's `integer` columns hold: the number is
+    /// unknown, and the rest is kept. It failed the insert, and the upload with it.
+    #[test]
+    fn a_number_too_large_for_the_row_is_unknown() {
+        let mut probe = stuttering_capture();
+        probe["streams"][0]["nb_frames"] = json!("4294967295");
+        probe["streams"][0]["height"] = json!(i64::from(i32::MAX) + 1);
+        let meta = av_meta_from(&parse_av_probe(&probe).unwrap());
+        assert_eq!((meta.width, meta.height, meta.frames), (Some(5056), None, None));
+        assert_eq!((meta.duration_seconds, meta.fps), (Some(13.434), Some(30.0)));
+        probe["streams"][0]["nb_frames"] = json!(i32::MAX.to_string());
+        assert_eq!(av_meta_from(&parse_av_probe(&probe).unwrap()).frames, Some(i32::MAX as u32));
     }
 
     /// A plain MP3, and the same MP3 with cover art bolted on.

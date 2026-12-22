@@ -292,6 +292,30 @@ async fn termination_and_expiration() {
 /// Hunt round 2 (SRVF-N4): a complete upload whose finish failed goes whole
 /// (object, record, a parked part), with no multipart upload left to abort,
 /// also from a store that never saw it and when it is already gone.
+/// A server that stopped between completing the object and storing the file
+/// (an update, a crash) left an upload that is complete and not finished. A
+/// client that comes back finds that nothing is left to send and says so with
+/// an empty PATCH, which failed with 500 every time: listing the parts of a
+/// completed multipart upload is an error.
+#[tokio::test]
+async fn a_completed_upload_takes_the_empty_patch_that_finishes_it() {
+    with_bucket!(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let id = new_id();
+        let before = modlight_store(&b.config, tmp.path());
+        before.create(Upload::new(id.clone(), Some(10), 0, None)).await.unwrap();
+        before.write(body(0, 10), &id, 0).await.unwrap();
+
+        let after = modlight_store(&b.config, tmp.path());
+        let found = after.get_upload(&id).await.unwrap();
+        assert_eq!((found.offset, found.size), (10, Some(10)));
+        assert_eq!(after.write(body(10, 0), &id, 10).await.unwrap(), 10);
+        check_pattern(after.read(&id).await.unwrap(), 0, 10).await;
+        // Anywhere else it is an error as before.
+        assert!(after.write(body(4, 6), &id, 4).await.is_err());
+    });
+}
+
 #[tokio::test]
 async fn a_finished_upload_that_nothing_adopted_is_discarded() {
     with_bucket!(|b| {

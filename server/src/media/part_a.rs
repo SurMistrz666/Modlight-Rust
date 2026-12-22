@@ -15,7 +15,7 @@
 //! | [`can_timeline_preview`], `TIMELINE_*_ACTION`, [`TimelineRefusal`] | `media::timeline_preview` |
 //! | [`diagnose_playback`], [`playback_source`] | `media::playback_health` |
 //! | [`conversion_budget`], [`convert_image_buffer`] | `media::convert` |
-//! | [`read_derived`], [`write_derived`] | `media::derived_cache` |
+//! | [`read_derived`], [`keep_derived`] | `media::derived_cache` |
 //! | [`video_poster`] | `media::poster` |
 //! | [`motion_preview`], [`MotionRefusal`] | `media::motion`, `media::motion_preview` |
 //! | [`timeline_track`], [`timeline_sheet`] | `media::timeline` |
@@ -123,9 +123,9 @@ pub async fn read_derived(state: &AppState, key: &str) -> Option<Bytes> {
     crate::media::derived_cache::read_derived(&state.storage, key).await
 }
 
-/// `writeDerived(key, body)`
-pub async fn write_derived(state: &AppState, key: &str, body: Bytes) {
-    crate::media::derived_cache::write_derived(&state.storage, key, body).await
+/// `writeDerived(key, body)`, for as long as the file may have it.
+pub async fn keep_derived(state: &AppState, upload_id: uuid::Uuid, key: &str, body: Bytes) {
+    crate::media::derived_cache::keep_derived(state, upload_id, key, body).await
 }
 
 // ── poster.ts ───────────────────────────────────────────────────────────────

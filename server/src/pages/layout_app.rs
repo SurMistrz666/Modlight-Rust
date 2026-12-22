@@ -67,14 +67,16 @@ pub fn to_tree_nodes(nodes: &[FolderNode]) -> Vec<FolderTreeNode> {
 pub struct TransferFolder {
     pub id: Uuid,
     pub name: String,
+    /// Not upstream: 0 at the top, for the upload page's choice of a folder.
+    pub depth: usize,
 }
 
 /// Flatten the tree to (id, name) pairs, all the drop target needs to label
 /// itself: pre-order, depth first.
-pub fn flatten_folders(nodes: &[FolderNode], out: &mut Vec<TransferFolder>) {
+pub fn flatten_folders(nodes: &[FolderNode], depth: usize, out: &mut Vec<TransferFolder>) {
     for node in nodes {
-        out.push(TransferFolder { id: node.id, name: node.name.clone() });
-        flatten_folders(&node.children, out);
+        out.push(TransferFolder { id: node.id, name: node.name.clone(), depth });
+        flatten_folders(&node.children, depth + 1, out);
     }
 }
 
@@ -167,7 +169,7 @@ pub async fn load(ctx: PageCtx) -> LayoutResult {
     );
 
     let mut transfer_folders = Vec::new();
-    flatten_folders(&tree, &mut transfer_folders);
+    flatten_folders(&tree, 0, &mut transfer_folders);
 
     let user = ShellUser {
         name: session.user.name.clone(),
@@ -258,12 +260,13 @@ mod tests {
         assert_eq!(v[0]["children"][0]["children"][0]["name"], "c");
 
         let mut flat = Vec::new();
-        flatten_folders(&tree, &mut flat);
+        flatten_folders(&tree, 0, &mut flat);
         let names: Vec<&str> = flat.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, vec!["a", "b", "c", "d"]);
+        assert_eq!(flat.iter().map(|f| f.depth).collect::<Vec<_>>(), vec![0, 1, 2, 0]);
         assert_eq!(
             serde_json::to_value(&flat[0]).unwrap(),
-            serde_json::json!({ "id": Uuid::from_u128(1), "name": "a" })
+            serde_json::json!({ "id": Uuid::from_u128(1), "name": "a", "depth": 0 })
         );
     }
 

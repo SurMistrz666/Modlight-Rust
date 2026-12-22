@@ -62,14 +62,95 @@ pub struct ModlightApp {
     /// Windows: the taskbar button's progress (`TaskbarManager`).
     #[cfg(windows)]
     taskbar: Option<crate::win32::TaskbarProgress>,
-    /// When the main window's bounds last changed and are not on disk yet (UI seconds).
-    bounds_changed_at: Option<f64>,
+    /// When to look next whether the settings have changes no save has written (UI
+    /// seconds).
+    settings_look_at: f64,
     /// The GPU every window draws with, waited on before the region overlay is revealed.
     pub(crate) gpu: Option<eframe::wgpu::Device>,
+    /// When the last frame ended ([`ModlightApp::rest_unseen`]).
+    last_frame: std::time::Instant,
 }
 
-/// How long the main window's bounds must stay put before they are written to disk.
-const BOUNDS_SAVE_DELAY: f64 = 1.0;
+/// The least time between two frames while no window of the app can be seen.
+const UNSEEN_FRAME: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The window that is never shown ([`keep_running_unseen`]).
+fn unseen_window() -> ViewportId {
+    ViewportId::from_hash_of("modlight-unseen")
+}
+
+/// Go on drawing frames while the main window cannot be seen. eframe skips them then: a
+/// minimised window's, and on a Mac a hidden or wholly covered one's. But this app is out
+/// of sight most of the time, and all it does is done in those frames: a hotkey's capture,
+/// the steps after it, uploads and their notices, the tray's entries. Even a capture
+/// started in the window hides that window first, and on a Mac it was never taken then.
+///
+/// eframe does draw them when a child window may be seen, and it goes by what the system
+/// said about that window: nothing at all when it was never shown. So one such window is
+/// always there. It has no title, by which the platform's `show_app_windows` knows to
+/// leave it alone.
+fn keep_running_unseen(ctx: &egui::Context) {
+    let builder = ViewportBuilder::default()
+        .with_title("")
+        .with_visible(false)
+        .with_active(false)
+        .with_decorations(false)
+        .with_taskbar(false)
+        .with_inner_size(vec2(1.0, 1.0));
+    ctx.show_viewport_deferred(unseen_window(), builder, |_, _| {});
+}
+
+/// Whether the system says of every window that nobody can see it.
+fn all_unseen<'a>(
+    mut windows: impl Iterator<Item = (&'a ViewportId, &'a egui::ViewportInfo)>,
+) -> bool {
+    windows.all(|(id, info)| *id == unseen_window() || info.visible() == Some(false))
+}
+
+/// Hands the GPU the texture changes of the frames nobody can see. eframe does so only as
+/// it paints a frame, which it does not with these: the pictures of every closed region
+/// overlay, as large as the screens, stayed on the GPU for as long as the app sat in the
+/// tray.
+struct UnseenTextures {
+    gpu: eframe::egui_wgpu::RenderState,
+    /// The passes under way (a child window's is inside its parent's), and whether nobody
+    /// can see their window.
+    passes: Vec<bool>,
+}
+
+impl egui::Plugin for UnseenTextures {
+    fn debug_name(&self) -> &'static str {
+        "unseen-textures"
+    }
+
+    fn input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        let window = input.viewports.get_key_value(&input.viewport_id);
+        self.passes
+            .push(window.is_some() && all_unseen(window.into_iter()));
+    }
+
+    fn output_hook(&mut self, _: &egui::Context, output: &mut egui::FullOutput) {
+        let changes = &mut output.textures_delta;
+        if self.passes.pop() != Some(true) || changes.is_empty() {
+            return;
+        }
+        let mut renderer = self.gpu.renderer.write();
+        for (id, images) in changes.set.drain() {
+            for image in images {
+                renderer.update_texture(&self.gpu.device, &self.gpu.queue, id, &image);
+            }
+        }
+        for id in changes.free.drain() {
+            renderer.free_texture(&id);
+        }
+        // What was written waits for the next submission, and here none may come.
+        self.gpu.queue.submit([]);
+    }
+}
+
+/// How often the settings are looked at for unsaved changes, and how long the main
+/// window's bounds must stay put before they are written to disk.
+const SETTINGS_LOOK: f64 = 1.0;
 
 /// What a frame says about the main window (`WindowState`, `Position`, `ClientSize`).
 pub fn window_snapshot(info: &egui::ViewportInfo) -> modlight_core::config::WindowSnapshot {
@@ -131,6 +212,12 @@ impl ModlightApp {
         let ctx = &cc.egui_ctx;
         state.mode = mode;
         prepare_context(ctx);
+        if let Some(gpu) = &cc.wgpu_render_state {
+            ctx.add_plugin(UnseenTextures {
+                gpu: gpu.clone(),
+                passes: Vec::new(),
+            });
+        }
         ctx.set_fonts(crate::theme::fonts());
         state.rt.attach(ctx);
         crate::theme::apply_style(ctx, &state.colors);
@@ -158,9 +245,14 @@ impl ModlightApp {
             start_hidden: false,
             #[cfg(windows)]
             taskbar: None,
-            bounds_changed_at: None,
+            settings_look_at: 0.0,
             gpu: cc.wgpu_render_state.as_ref().map(|gpu| gpu.device.clone()),
+            last_frame: std::time::Instant::now(),
         };
+        if mode == Mode::Normal {
+            let wake = ctx.clone();
+            crate::platform::hotkeys::wake_with(move || crate::main_loop::prompt(&wake));
+        }
         if mode != Mode::Shot {
             app.start(ctx);
         }
@@ -172,16 +264,25 @@ impl ModlightApp {
         }
         if mode == Mode::Normal {
             crate::platform::integration::install_services_provider();
+            let wake = ctx.clone();
             #[cfg(not(windows))]
-            {
-                let wake = ctx.clone();
-                crate::platform::quit::install(move || wake.request_repaint());
+            crate::platform::quit::install(move || crate::main_loop::prompt(&wake));
+            #[cfg(windows)]
+            if let Some(window) = crate::win32::window_handle(cc) {
+                use modlight_core::recording::session::finish_active;
+                let hooks = crate::platform::quit::Hooks {
+                    reason: Box::new(|| t(modlight_core::l10n::port::QuitWaitsForWork).to_string()),
+                    wake: Box::new(move || crate::main_loop::prompt(&wake)),
+                    // Windows ends a program that takes five seconds.
+                    last: Box::new(|| finish_active(std::time::Duration::from_secs(4))),
+                };
+                crate::platform::quit::install(window, hooks);
             }
             // Windows: files and requests from later starts wake the window.
             #[cfg(windows)]
             {
                 let wake = ctx.clone();
-                crate::platform::integration::set_waker(move || wake.request_repaint());
+                crate::platform::integration::set_waker(move || crate::main_loop::prompt(&wake));
             }
             crate::editor_window::install_system_services();
         }
@@ -191,7 +292,6 @@ impl ModlightApp {
         #[cfg(windows)]
         if mode == Mode::Normal {
             app.taskbar = crate::win32::window_handle(cc).map(crate::win32::TaskbarProgress::new);
-            crate::win32::wake_for_hotkeys(ctx.clone());
         }
         app
     }
@@ -207,6 +307,7 @@ impl ModlightApp {
         state.start_uploads();
         state.start_hotkeys();
         crate::media_windows::on_start(state);
+        state.bring_in_recordings();
         // There is no installer to open the first-time configuration: the first launch
         // of the app bundle (on Windows, of an installed copy) does.
         if state.first_launch
@@ -349,19 +450,15 @@ impl ModlightApp {
         }
     }
 
-    /// Windows, before every frame, and alone while the window is minimised (eframe then
-    /// draws nothing and runs no frame): the tray's commands (Exit closes the app; an
-    /// entry that opens a window shows the main one too); a later start asked for the
-    /// window (`ForceActivate`); and what the tray icon, the hotkeys and Explorer asked for
-    /// while the window was minimised brings it back so it runs now, as upstream's
-    /// `ForceActivate` does for the command line, instead of at the next restore.
+    /// Windows, before every frame: the tray's commands (Exit closes the app; an entry that
+    /// opens a window shows the main one too), and a later start that asked for the window
+    /// (`ForceActivate`).
     #[cfg(windows)]
     fn windows_logic(&mut self, ctx: &egui::Context) {
         if self.mode != Mode::Normal {
             return;
         }
         let mut show = crate::platform::integration::take_activation_request();
-        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         if let Some(tray) = &mut self.tray {
             let commands = tray.commands(&self.state);
             let exit = tray.take_exit();
@@ -376,18 +473,9 @@ impl ModlightApp {
             }
             // The menu's handler showed the windows through Win32 (`show_app_windows`):
             // winit hears it here too, or it would ignore the next hide (a capture's).
-            show |= tray.take_showed() || (minimized && !commands.is_empty());
+            show |= tray.take_showed();
             for command in commands {
                 self.state.push(command);
-            }
-        }
-        if minimized {
-            show |= self.state.pump_hotkeys();
-            let files = crate::platform::integration::take_service_files();
-            if !files.is_empty() {
-                let settings = self.state.default_task_settings();
-                self.state.upload_files_with(files, settings);
-                show = true;
             }
         }
         if show {
@@ -437,12 +525,11 @@ impl ModlightApp {
         for effect in std::mem::take(&mut self.state.effects) {
             self.perform(effect);
         }
-        #[cfg(not(windows))]
         if self.mode == Mode::Normal && crate::platform::quit::take_asked() {
             self.state.quit_requested = true;
         }
         let asked = std::mem::take(&mut self.state.quit_requested);
-        if self.state.quit_step(asked, ctx) {
+        if self.state.quit_step(asked, ctx) && crate::update_window::start_helper(&mut self.state) {
             self.state.commit_custom_draft();
             self.state.save_config();
             self.allow_close = true;
@@ -453,9 +540,15 @@ impl ModlightApp {
                 crate::tray::leave_soon();
             }
         }
-        #[cfg(not(windows))]
         if self.mode == Mode::Normal {
             crate::platform::quit::set_busy(self.state.quit_has_to_wait());
+            let state = &self.state;
+            let working = state.uploads.tasks.is_busy()
+                || !state.queue_snapshot.is_empty()
+                || state.captures.auto_capture.running
+                || !state.captures.scheduled.is_empty()
+                || state.downloads.queue.items.iter().any(|d| d.is_active());
+            crate::platform::system::set_working(working, state.captures.recording.is_some());
         }
     }
 
@@ -973,6 +1066,7 @@ impl ModlightApp {
             .with_title(t(s::DragDropUploadWindow_DropHere))
             .with_decorations(false)
             .with_transparent(true)
+            .with_has_shadow(false)
             .with_resizable(false)
             .with_always_on_top()
             .with_taskbar(false)
@@ -1016,7 +1110,6 @@ impl ModlightApp {
             state.windows.notification = None;
             return;
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(16));
         // The corner of the screen it opened on (see `builder`).
         let area = *notice.area.get_or_insert_with(screen_area);
         let size = notice.window_size();
@@ -1025,6 +1118,8 @@ impl ModlightApp {
             .with_title("Modlight")
             .with_decorations(false)
             .with_transparent(true)
+            // The card draws its own.
+            .with_has_shadow(false)
             .with_resizable(false)
             .with_always_on_top()
             .with_taskbar(false)
@@ -1063,34 +1158,66 @@ impl ModlightApp {
             }
             None => {}
         }
+        // After drawing it: only then is it known whether the pointer is on it.
+        let notice = state.windows.notification.as_ref();
+        if let Some(wait) = notice.and_then(|notice| notice.next_frame(state.time)) {
+            // Smooth also with the main window hidden, as it is when most notices come.
+            crate::main_loop::hurry();
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        }
     }
 
-    /// `QueueWindowBoundsSave`: the main window's bounds go into the settings as they
-    /// change, and to disk once they have stayed put for a moment (a drag changes them
-    /// every frame), so an exit that never reaches `on_exit` (the menu bar's Exit on a
-    /// Mac) keeps them too. Only a window a person sees.
-    fn track_window_bounds(&mut self, ctx: &egui::Context) {
+    /// `QueueWindowBoundsSave`, for every setting: what no save has written yet goes to
+    /// disk within a second. The main window's bounds go into the settings as they change,
+    /// and to disk once they have stayed put for a moment (a drag changes them every
+    /// frame). The name counter, the recent items and the last save folder upstream
+    /// writes only as it closes, and a crash, a power cut or a sign-out of Windows took
+    /// them back to the app's start: the counter then gave out names it had already
+    /// given. Only a window a person sees.
+    fn save_what_changed(&mut self, ctx: &egui::Context) {
         if !matches!(self.mode, Mode::Normal | Mode::Qa) {
             return;
         }
         let (snapshot, now) = ctx.input(|i| (window_snapshot(i.viewport()), i.time));
         if self.state.config.record_main_window(&snapshot) {
-            self.bounds_changed_at = Some(now);
+            self.settings_look_at = now + SETTINGS_LOOK;
         }
-        let Some(changed_at) = self.bounds_changed_at else {
-            return;
-        };
-        let waited = now - changed_at;
-        if waited >= BOUNDS_SAVE_DELAY {
-            self.bounds_changed_at = None;
-            if let Err(error) = self.state.config.save() {
-                log::warn!("Modlight: settings could not be saved: {error}");
-            }
-        } else {
+        if now < self.settings_look_at {
+            // This may be the last frame for a long while.
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(
-                BOUNDS_SAVE_DELAY - waited,
+                self.settings_look_at - now,
             ));
+            return;
         }
+        self.settings_look_at = now + SETTINGS_LOOK;
+        if self.state.config.unsaved()
+            && let Err(error) = self.state.config.save()
+        {
+            log::warn!("Modlight: settings could not be saved: {error}");
+            // A full disk is not asked again every second.
+            self.settings_look_at = now + 60.0;
+        }
+    }
+
+    /// While no window can be seen there is no display to wait for: anything that asks for
+    /// the next frame at once (a spinner, a preview in motion) drew a thousand of them a
+    /// second behind another app's window. Not during a capture, whose steps take a frame
+    /// each.
+    fn rest_unseen(&mut self, ctx: &egui::Context) {
+        let (captures, tools) = (&self.state.captures, &self.state.tools);
+        let capturing = captures.busy
+            || captures.overlay.is_some()
+            || !captures.scheduled.is_empty()
+            || tools.pending_pick.is_some()
+            || tools.screen_pick_busy
+            || tools.screen_picker.is_some();
+        if capturing {
+            // The main window is hidden as a rule, and the next step need not wait for it.
+            crate::main_loop::hurry();
+        } else if ctx.input(|i| all_unseen(i.raw.viewports.iter())) {
+            std::thread::sleep(UNSEEN_FRAME.saturating_sub(self.last_frame.elapsed()));
+        }
+        self.last_frame = std::time::Instant::now();
     }
 
     /// One frame of the whole app, drawn into `ui` (the main window).
@@ -1099,7 +1226,7 @@ impl ModlightApp {
         if std::mem::take(&mut self.start_hidden) && self.tray.is_some() {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         }
-        self.track_window_bounds(&ctx);
+        self.save_what_changed(&ctx);
         self.before(&ctx);
         self.handle_close(&ctx);
         let graphite = self.state.colors.graphite;
@@ -1113,7 +1240,9 @@ impl ModlightApp {
             crate::shell::block_input(&ctx, ui.max_rect());
         }
         if matches!(self.mode, Mode::Normal | Mode::Qa) {
+            keep_running_unseen(&ctx);
             self.viewports(&ctx);
+            crate::platform::windows::show_srgb();
             // `UpdateMainWindowTitle`: the system's title follows the progress too.
             let title = self.state.uploads.tasks.title();
             if title != self.window_title {
@@ -1133,6 +1262,7 @@ impl eframe::App for ModlightApp {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
+        self.rest_unseen(ui.ctx());
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -1141,6 +1271,10 @@ impl eframe::App for ModlightApp {
 
     fn on_exit(&mut self) {
         self.state.downloads_shutdown();
+        self.state.uploads.stop_watching();
+        // An open settings window closes as its own button would close it: a personal
+        // folder typed there is written then (Windows).
+        self.state.close_settings();
         self.state.commit_custom_draft();
         self.state.save_config();
     }
@@ -1283,6 +1417,137 @@ pub(crate) fn dialog_resizable<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Frames rest between two of them only while no window can be seen, and what the
+    /// system has said nothing about may be seen. The window that is never shown is what
+    /// keeps the frames coming, not one somebody looks at.
+    #[test]
+    fn frames_rest_when_no_window_can_be_seen() {
+        let window = |minimized, occluded| egui::ViewportInfo {
+            minimized,
+            occluded,
+            ..Default::default()
+        };
+        let editor = ViewportId::from_hash_of("editor");
+        let unseen = |windows: &[(ViewportId, egui::ViewportInfo)]| {
+            all_unseen(windows.iter().map(|(id, info)| (id, info)))
+        };
+        let never_shown = (unseen_window(), window(Some(false), None));
+        let covered = window(Some(false), Some(true));
+        let minimised = window(Some(true), None);
+        for main in [covered.clone(), minimised] {
+            assert!(unseen(&[(ViewportId::ROOT, main), never_shown.clone()]));
+        }
+        for main in [window(Some(false), Some(false)), window(Some(false), None)] {
+            assert!(!unseen(&[(ViewportId::ROOT, main), never_shown.clone()]));
+        }
+        let main = (ViewportId::ROOT, covered.clone());
+        let shown = (editor, window(Some(false), Some(false)));
+        assert!(!unseen(&[main.clone(), shown, never_shown.clone()]));
+        assert!(unseen(&[main, (editor, covered), never_shown]));
+    }
+
+    /// The texture changes of a frame of the hidden main window reach the GPU at once.
+    /// eframe keeps them until it paints that window again: each region capture from the
+    /// tray left its overlay's pictures of the screens on the GPU. A frame that is painted,
+    /// a child window's inside a hidden one's too, stays eframe's, which frees a texture
+    /// only after drawing with it.
+    #[test]
+    fn texture_changes_of_unseen_frames_reach_the_gpu() {
+        use eframe::egui_wgpu::RendererOptions;
+        use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+        use std::{cell::RefCell, rc::Rc};
+        let gpu = create_render_state(default_wgpu_setup(), RendererOptions::PREDICTABLE);
+        let mut cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        cc.wgpu_render_state = Some(gpu.clone());
+        let state = crate::qa::state(&crate::qa::Look::default(), false);
+        let _app = ModlightApp::new(&cc, state, Mode::Shot);
+        let ctx = &cc.egui_ctx;
+        let raw = |viewport_id: ViewportId, occluded: bool| egui::RawInput {
+            viewport_id,
+            viewports: [(
+                viewport_id,
+                egui::ViewportInfo {
+                    minimized: Some(false),
+                    occluded: Some(occluded),
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        let picture = |name: &str| {
+            let image = egui::ColorImage::filled([8, 8], egui::Color32::RED);
+            ctx.load_texture(name, image, Default::default())
+        };
+        let on_gpu = |id: egui::TextureId| gpu.renderer.read().texture(&id).is_some();
+        // What eframe is left to do for a frame, and does when it paints it.
+        let paint = |mut output: egui::FullOutput| {
+            let changes = &mut output.textures_delta;
+            let left = (changes.set.len(), changes.free.len());
+            let mut renderer = gpu.renderer.write();
+            for (id, images) in changes.set.drain() {
+                for image in images {
+                    renderer.update_texture(&gpu.device, &gpu.queue, id, &image);
+                }
+            }
+            for id in changes.free.drain() {
+                renderer.free_texture(&id);
+            }
+            left
+        };
+
+        // The window is on screen: eframe's.
+        let overlay = picture("overlay");
+        let output = ctx.run_ui(raw(ViewportId::ROOT, false), |_| {});
+        assert!(!on_gpu(overlay.id()), "taken from a frame that is painted");
+        assert!(paint(output).0 > 0);
+        assert!(on_gpu(overlay.id()));
+
+        // Hidden: the closed overlay's picture goes, a new one and new letters come.
+        let (closed, atlas) = (overlay.id(), egui::TextureId::default());
+        drop(overlay);
+        let mut notice = None;
+        let mut output = ctx.run_ui(raw(ViewportId::ROOT, true), |ui| {
+            notice.get_or_insert_with(|| picture("notice"));
+            ui.label("Zażółć gęślą jaźń");
+        });
+        let left = !output.textures_delta.is_empty();
+        output.textures_delta.clear();
+        assert!(!on_gpu(closed), "the overlay's picture stays on the GPU");
+        assert!(on_gpu(notice.as_ref().unwrap().id()) && on_gpu(atlas));
+        assert!(!left, "eframe would do them again");
+
+        // A child window on screen inside the hidden window's frame: eframe's again, and
+        // what is left for the hidden one after it is not.
+        ctx.set_embed_viewports(false);
+        let child = Rc::new(RefCell::new(None));
+        let ended = child.clone();
+        egui::Context::set_immediate_viewport_renderer(move |ctx, mut window| {
+            let input = egui::RawInput {
+                viewport_id: window.ids.this,
+                viewports: [(window.ids.this, Default::default())]
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            };
+            *ended.borrow_mut() = Some(ctx.run_ui(input, |ui| (window.viewport_ui_cb)(ui)));
+        });
+        let closed = notice.take().unwrap().id();
+        let mut after = None;
+        let mut output = ctx.run_ui(raw(ViewportId::ROOT, true), |ui| {
+            let id = ViewportId::from_hash_of("notification");
+            ui.ctx()
+                .show_viewport_immediate(id, ViewportBuilder::default(), |_, _| {});
+            after.get_or_insert_with(|| picture("after"));
+        });
+        output.textures_delta.clear();
+        assert!(on_gpu(closed), "freed before the child window was painted");
+        assert!(paint(child.take().expect("the child window's frame")).1 > 0);
+        assert!(!on_gpu(closed));
+        assert!(on_gpu(after.unwrap().id()));
+    }
 
     /// Cmd+Plus, Cmd+Minus and Cmd+0 are the app's own keys (a pinned picture's opacity,
     /// the editor's shortcuts): egui's default zooms the WHOLE interface on them, every

@@ -30,6 +30,7 @@ chrono.workspace = true
 image.workspace = true
 eframe.workspace = true
 egui.workspace = true
+winit.workspace = true
 egui_kittest = { workspace = true, features = ["eframe"] }
 arboard.workspace = true
 rfd.workspace = true

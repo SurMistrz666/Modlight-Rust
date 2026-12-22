@@ -181,12 +181,14 @@ async fn change_file_password(ctx: ActionCtx) -> ActionResult {
     if next != confirm {
         return refusal("mismatch");
     }
-    if let Some(problem) = check_new_password(&ctx.state, &user_id, &next).await? {
-        return refusal(problem.as_str());
-    }
+    // Throttled before the new password is looked at: whether it is the sign-in
+    // password is an answer too.
     let ip = ctx.client_ip();
     if let Err(e) = unlock::admit_attempt(&user_id, Asker::Owner, &ip) {
         return unlock_refusal(e);
+    }
+    if let Some(problem) = check_new_password(&ctx.state, &user_id, &next).await? {
+        return refusal(problem.as_str());
     }
     let secret = match unlock::open_with_password(&vault, &current).await? {
         Ok(s) => s,
@@ -228,7 +230,9 @@ async fn disable_encryption(ctx: ActionCtx) -> ActionResult {
             return unlock_refusal(e);
         }
     };
-    unlock::start_decrypting(&ctx.state, &vault, &secret).await?;
+    if !unlock::start_decrypting(&ctx.state, &vault, &secret).await? {
+        return refusal("busy");
+    }
     ctx.set_cookie(clear_cookie(&ctx.state, &user_id));
     record_audit(&ctx.state.db, &user_id, "vault.disabled", json!({}), &ip).await;
     Ok(json!({ "ok": true }))

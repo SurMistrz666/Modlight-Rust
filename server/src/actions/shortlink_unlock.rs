@@ -29,7 +29,7 @@ async fn verify_shortlink_password(ctx: ActionCtx) -> ActionResult {
         return Ok(json!({ "ok": false }));
     };
 
-    let key = format!("{}|shortlink:{}", ctx.client_ip(), js_string(code));
+    let key = format!("{}|shortlink:{}", ctx.throttle_ip(), js_string(code));
     if !check_rate_limit_default(&key).allowed {
         return Ok(json!({ "ok": false, "error": "rate-limited" }));
     }

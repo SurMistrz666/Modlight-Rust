@@ -24,6 +24,18 @@ pub enum RegionKind {
     Transparent,
 }
 
+impl RegionKind {
+    pub const ALL: [RegionKind; 3] = [Self::Default, Self::Light, Self::Transparent];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            RegionKind::Default => "Default",
+            RegionKind::Light => "Light",
+            RegionKind::Transparent => "Transparent",
+        }
+    }
+}
+
 /// What a region capture starts from (`AvaloniaRegionCaptureRequest`).
 #[derive(Clone)]
 pub struct RegionRequest {

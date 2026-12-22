@@ -74,6 +74,8 @@ pub struct TaskState {
     pub account: Option<QueueAccount>,
     /// The folder My space was showing when the task was made, not when its turn came.
     pub shown_folder: Option<String>,
+    /// The app is about to close ([`WorkerTask::leave`]).
+    pub leaving: bool,
 }
 
 /// One task, as the task list holds it.
@@ -110,6 +112,7 @@ impl WorkerTask {
                 live_session: None,
                 account: None,
                 shown_folder: crate::upload::target::current(),
+                leaving: false,
             })),
             upload_cancel: CancellationToken::new(),
         }
@@ -417,6 +420,21 @@ impl WorkerTask {
                 ctx.channel.event(self.id, TaskEvent::StatusChanged);
             }
             _ => {}
+        }
+    }
+
+    /// The app is about to close: what this task was sending goes to the offline queue,
+    /// which carries on with it the next time the app runs. Not upstream, where an upload
+    /// that was under way was gone with the app. A task still waiting for its turn does
+    /// what comes before the upload, a capture is saved by that, and queues the rest.
+    pub fn leave(&self, ctx: &TaskContext) {
+        let waiting = self.with(|s| {
+            s.leaving = true;
+            s.status == TaskStatus::InQueue
+        });
+        self.upload_cancel.cancel();
+        if waiting {
+            self.start(ctx);
         }
     }
 
@@ -830,12 +848,16 @@ impl WorkerTask {
         let path = self
             .handle_exists_file(&folder.join(name), settings, ctx)
             .await?;
-        let bytes = crate::tasks::image::thumbnail_jpeg(
+        let written = crate::tasks::image::thumbnail_jpeg(
             image,
             images.thumbnail_width,
             images.thumbnail_height,
-        )?;
-        write_file(&path, &bytes).ok()?;
+        )
+        .is_some_and(|bytes| write_file(&path, &bytes).is_ok());
+        if !written {
+            drop_empty(&path);
+            return None;
+        }
         Some(path)
     }
 
@@ -941,6 +963,10 @@ impl WorkerTask {
     }
 
     /// `TaskHelpers.HandleExistsFile`: the path to write, or `None` to not write.
+    ///
+    /// Not upstream: a new name is taken at once, with an empty file. Two captures of one
+    /// second (auto capture, two hotkeys) whose names have no more than the time in them
+    /// both found the name free, and the second was written over the first.
     async fn handle_exists_file(
         &self,
         path: &Path,
@@ -948,8 +974,17 @@ impl WorkerTask {
         ctx: &TaskContext,
     ) -> Option<PathBuf> {
         use crate::tasks::settings::FileExistAction;
-        if !path.exists() {
-            return Some(path.to_path_buf());
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            // Made, or a folder that cannot be written to: the write says so.
+            _ => return Some(path.to_path_buf()),
         }
         match settings.image_settings.file_exist_action {
             FileExistAction::Ask => match ctx
@@ -966,7 +1001,9 @@ impl WorkerTask {
                 _ => None,
             },
             FileExistAction::Overwrite => Some(path.to_path_buf()),
-            FileExistAction::UniqueName => Some(naming::unique_file_path(path)),
+            FileExistAction::UniqueName => Some(
+                naming::claim_file_path(path).unwrap_or_else(|_| naming::unique_file_path(path)),
+            ),
             FileExistAction::Cancel => None,
         }
     }
@@ -1005,6 +1042,7 @@ impl WorkerTask {
                 true
             }
             Err(error) => {
+                drop_empty(&path);
                 ctx.channel.effect(TaskEffect::MessageBox {
                     text: format(
                         t(s::UploadManager_DownloadAndUploadFile_Download_failed),
@@ -1022,6 +1060,23 @@ impl WorkerTask {
     /// error and with a link, not stopped, cancelled or handed to the queue.
     async fn do_upload_job(&self, ctx: &TaskContext) -> bool {
         let app = ctx.app_settings();
+        if self.with(|s| s.leaving) {
+            // Nobody is there to answer what would be asked first.
+            let asks = self.with(|s| {
+                let size = s.data.as_ref().map_or(0, TaskData::len);
+                let settings = &s.info.settings;
+                s.account = ctx.signed_in_account();
+                (app.show_large_file_size_warning > 0 && size > app.large_file_bytes())
+                    || settings
+                        .after_capture_job
+                        .has(AfterCaptureTasks::ShowBeforeUploadWindow)
+            });
+            if asks || !self.hand_over_to_queue(ctx) {
+                self.keep_what_failed(ctx);
+                self.with(|s| s.info.result.is_url_expected = false);
+            }
+            return false;
+        }
         if app.show_large_file_size_warning > 0 {
             let (size, name) = self.with(|s| {
                 (
@@ -1127,7 +1182,12 @@ impl WorkerTask {
         let (mut is_error, mut may_retry) = self.do_upload(ctx, 0).await;
         let retries = app.max_upload_fail_retry.max(0);
         let mut retry = 1;
-        while !self.stop_requested() && is_error && may_retry && retry <= retries {
+        while !self.stop_requested()
+            && !self.with(|s| s.leaving)
+            && is_error
+            && may_retry
+            && retry <= retries
+        {
             log::info!("Upload failed. Retrying upload.");
             (is_error, may_retry) = self.do_upload(ctx, retry).await;
             retry += 1;
@@ -1183,10 +1243,11 @@ impl WorkerTask {
             return;
         }
         let name = naming::sanitize_file_name(&naming::name_for_queue(&info));
-        let path = naming::unique_file_path(
-            &ctx.screenshots_folder(&info.settings, Some(&info.metadata))
-                .join(name),
-        );
+        let folder = ctx.screenshots_folder(&info.settings, Some(&info.metadata));
+        let _ = std::fs::create_dir_all(&folder);
+        let path = folder.join(name);
+        let path =
+            naming::claim_file_path(&path).unwrap_or_else(|_| naming::unique_file_path(&path));
         match write_file(&path, &bytes) {
             Ok(()) => {
                 log::info!("The upload failed; its content is kept: {}", path.display());
@@ -1315,6 +1376,11 @@ impl WorkerTask {
         self.with(|s| {
             s.last_answer = outcome.answer;
             s.info.upload_duration = Some(elapsed);
+            if outcome.stopped && s.leaving && !s.stop_requested {
+                // Cut off by the closing app, not by a person: as a link that died.
+                s.info.result = UploadResult::default();
+                return (true, false);
+            }
             if outcome.stopped {
                 s.stop_requested = true;
             }
@@ -1501,11 +1567,28 @@ impl WorkerTask {
     }
 }
 
+/// Writes a file of the task's. A disk that fills up leaves no part of it behind, which
+/// would open as a broken picture.
 fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, bytes)
+    let mut file = std::fs::File::create(path)?;
+    let written = file.write_all(bytes);
+    drop(file);
+    if written.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    written
+}
+
+/// A name that was taken ([`WorkerTask::handle_exists_file`]) for something that did not
+/// come is given back.
+fn drop_empty(path: &Path) {
+    if std::fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() == 0) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[cfg(test)]
@@ -1751,6 +1834,88 @@ mod tests {
         }
     }
 
+    /// The app closes with uploads under way: one being sent, one waiting for its turn and
+    /// a capture that was not even saved yet. All three were gone with the app; now they
+    /// are in the offline queue, and end as soon as they are told, not when the server
+    /// answers. What has to be asked about first is only kept.
+    #[test]
+    fn a_closing_app_leaves_its_uploads_to_the_queue() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        // A server that takes the connection and never answers.
+        let silent = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let host = format!("http://127.0.0.1:{}", silent.local_addr().unwrap().port());
+        let profile = tempfile::tempdir().unwrap();
+        let (ctx, receiver) = context_at(&runtime, profile.path(), Some(&host));
+        let settings = |job: AfterCaptureTasks| TaskSettings {
+            after_capture_job: job,
+            ..TaskSettings::default()
+        };
+        let path = profile.path().join("a.bin");
+        std::fs::write(&path, b"mine").unwrap();
+        let upload = AfterCaptureTasks::UploadImageToHost;
+        let sending = WorkerTask::file_upload(&path, settings(upload), &ctx).unwrap();
+        let waiting = WorkerTask::text_upload("later", settings(upload), &ctx);
+        let picture = || TaskMetadata {
+            image: Some(Arc::new(image::RgbaImage::new(16, 8))),
+            ..TaskMetadata::default()
+        };
+        let capture = WorkerTask::image_upload(picture(), settings(upload), Some("shot"), &ctx);
+        let asks = upload.with(AfterCaptureTasks::ShowBeforeUploadWindow);
+        let asked = WorkerTask::image_upload(picture(), settings(asks), Some("asked"), &ctx);
+        sending.start(&ctx);
+        loop {
+            match receiver.recv_timeout(Duration::from_secs(10)).unwrap() {
+                TaskMessage::Event {
+                    event: TaskEvent::UploadStarted,
+                    ..
+                } => break,
+                _ => continue,
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(sending.status(), TaskStatus::Working);
+
+        let told = Instant::now();
+        for task in [&sending, &waiting, &capture, &asked] {
+            task.leave(&ctx);
+        }
+        while [&sending, &waiting, &capture, &asked]
+            .iter()
+            .any(|t| t.is_busy())
+        {
+            assert!(
+                told.elapsed() < Duration::from_secs(5),
+                "a task did not end"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut queued = ctx.queue.snapshot();
+        queued.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+        let names: Vec<&str> = queued.iter().map(|i| i.file_name.as_str()).collect();
+        assert_eq!(names.len(), 3, "{names:?}");
+        let sent = |ending: &str| {
+            let item = queued.iter().find(|i| i.file_name.ends_with(ending));
+            let item = item.unwrap_or_else(|| panic!("no {ending}: {names:?}"));
+            assert_eq!(item.host, host);
+            std::fs::read(&item.source_path).unwrap()
+        };
+        assert_eq!(sent("a.bin"), b"mine");
+        assert_eq!(sent(".txt"), b"later");
+        assert_eq!(&sent("shot.png")[1..4], b"PNG");
+        for task in [&sending, &waiting, &capture] {
+            assert_eq!(task.status(), TaskStatus::Stopped);
+        }
+        // Nobody said yes to this one: its picture is in the screenshots folder.
+        let kept = asked.info().file_path().to_string();
+        assert!(Path::new(&kept).is_file(), "lost: {kept:?}");
+        // The queue has them on the disk, for the next run.
+        assert!(runtime.block_on(async { ctx.queue.count() }) == 3);
+    }
+
     /// Somebody else signs in between the first attempt and the retry: the upload, and
     /// the queue after it, stay with the account it began with, and with the folder My
     /// space showed when it was made. Both went to whoever was signed in at that moment.
@@ -1792,6 +1957,57 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].host, gone);
         assert_eq!(items[0].folder_id.as_deref(), Some("cv"));
+    }
+
+    /// Captures of one second whose names say no more than that: each was written where the
+    /// one before was, as long as they were saved at the same moment.
+    #[test]
+    fn captures_with_one_name_are_all_saved() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let (ctx, receiver) = context(&runtime, profile.path());
+        let mut settings = TaskSettings {
+            after_capture_job: AfterCaptureTasks::SaveImageToFile,
+            ..TaskSettings::default()
+        };
+        settings.upload_settings.name_format_pattern = "shot".into();
+        settings.image_settings.file_exist_action =
+            crate::tasks::settings::FileExistAction::UniqueName;
+        let tasks: Vec<WorkerTask> = (0..8u8)
+            .map(|n| {
+                let mut picture = image::RgbaImage::new(320, 200);
+                picture.put_pixel(0, 0, image::Rgba([n, 0, 0, 255]));
+                let metadata = TaskMetadata {
+                    image: Some(Arc::new(picture)),
+                    ..TaskMetadata::default()
+                };
+                WorkerTask::image_upload(metadata, settings.clone(), None, &ctx)
+            })
+            .collect();
+        for task in &tasks {
+            task.start(&ctx);
+        }
+        for task in &tasks {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while task.info().file_path().is_empty() || task.with(|s| s.data.is_some()) {
+                assert!(Instant::now() < deadline, "a task did not end");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        drop(receiver);
+        let mut reds: Vec<u8> = tasks
+            .iter()
+            .map(|task| {
+                let picture = image::open(task.info().file_path()).unwrap().to_rgba8();
+                picture.get_pixel(0, 0).0[0]
+            })
+            .collect();
+        reds.sort();
+        assert_eq!(reds, (0..8).collect::<Vec<u8>>());
     }
 
     /// A finished task stays on the task list for the rest of the session, so it must

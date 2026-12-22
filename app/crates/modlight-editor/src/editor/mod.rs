@@ -236,6 +236,10 @@ pub struct Editor {
     pub notification: Option<Notification>,
     pub image_file_path: Option<String>,
     pub is_dirty: bool,
+    /// An edit was made and the pointer or key that made it may still be down.
+    edit_unsettled: bool,
+    /// The options are being read from the selected annotation.
+    pub(crate) reading_selection: bool,
     pub task_result: TaskResult,
     pub zoom: f64,
     /// Pixels per point of the window (`DpiScale`); 100 % shows one image pixel per
@@ -285,6 +289,8 @@ impl Editor {
             notification: None,
             image_file_path: None,
             is_dirty: false,
+            edit_unsettled: false,
+            reading_selection: false,
             task_result: TaskResult::None,
             zoom: 1.0,
             dpi_scale: 1.0,
@@ -374,6 +380,7 @@ impl Editor {
     /// opened it and the edits (and their undo steps) were gone.
     pub fn request(&mut self, request: Request) {
         if request.replaces_picture() && self.asks_about_changes() {
+            input::commit_text_edit(self);
             self.confirming = Some((request, self.modal.take()));
             self.modal = Some(Modal::Confirmation);
             return;
@@ -393,7 +400,24 @@ impl Editor {
 
     /// Whether losing the picture as it is has to be confirmed.
     pub fn asks_about_changes(&self) -> bool {
-        self.options.show_exit_confirmation && self.is_dirty
+        self.options.show_exit_confirmation && (self.is_dirty || self.has_typed_text())
+    }
+
+    /// The open text box has something the picture does not have yet.
+    fn has_typed_text(&self) -> bool {
+        let Some(edit) = &self.text_editing else {
+            return false;
+        };
+        let text = self.annotation(edit.id).and_then(|a| a.text_data());
+        text.is_some_and(|t| t.text != edit.text) && !(edit.creating && edit.text.trim().is_empty())
+    }
+
+    /// The host wrote the picture to its file as [`Self::snapshot`] gave it.
+    pub fn saved(&mut self) {
+        self.is_dirty = false;
+        if let Some(preview) = &mut self.preview {
+            preview.saved = preview.latest.is_some();
+        }
     }
 
     pub fn has_annotations(&self) -> bool {
@@ -409,17 +433,56 @@ impl Editor {
         self.input.sel.selected
     }
 
-    /// Applies a change to the selected annotation (the view's `Apply*`). It leaves no
-    /// undo step, but it is an unsaved change (upstream did not mark it).
-    pub(crate) fn with_selected(&mut self, f: impl FnOnce(&mut Annotation)) {
+    /// Applies a change of the setting `what` to the selected annotation (the view's
+    /// `Apply*`).
+    pub(crate) fn with_selected(&mut self, what: &'static str, f: impl FnOnce(&mut Annotation)) {
+        if self.reading_selection {
+            return;
+        }
         if let Some(id) = self.input.sel.selected {
-            if let Some(a) = self.core.annotation_mut(id) {
-                f(a);
-                self.is_dirty = true;
+            if let Some(a) = self.core.annotation(id) {
+                let mut changed = a.clone();
+                f(&mut changed);
+                self.edit_annotation(what, changed);
             } else if let Some(p) = self.input.pending.as_mut().filter(|p| p.id == id) {
                 f(p);
             }
             self.invalidate();
+        }
+    }
+
+    /// Puts a changed annotation in the place of the one it was made from: an undo step
+    /// (not upstream, see [`crate::history`]) and an unsaved change (upstream did not mark
+    /// it). False when nothing about it is different.
+    pub(crate) fn edit_annotation(&mut self, what: &'static str, changed: Annotation) -> bool {
+        let id = changed.id;
+        if self.core.annotation(id).is_none_or(|a| *a == changed) {
+            return false;
+        }
+        self.record_edit(id, what);
+        if let Some(slot) = self.core.annotation_mut(id) {
+            *slot = changed;
+        }
+        true
+    }
+
+    /// Call it before changing an annotation in place.
+    pub(crate) fn record_edit(&mut self, id: AnnotationId, what: &'static str) {
+        self.core.record_edit(crate::history::EditKey {
+            annotation: id,
+            what,
+        });
+        self.is_dirty = true;
+        self.edit_unsettled = true;
+    }
+
+    /// Whatever made the last edit was let go (the view calls this in every frame without
+    /// a pointer button or an arrow key down): the picture is copied now, not once for
+    /// every pixel of a drag.
+    pub fn settle_edit(&mut self) {
+        self.core.release_edit();
+        if std::mem::take(&mut self.edit_unsettled) {
+            self.queue_auto_copy();
         }
     }
 
@@ -496,6 +559,13 @@ impl Editor {
                     .ensure_smart_padding(&source, self.is_settings_panel_open);
             }
         }
+        if events.image_changed && self.preview.is_some() {
+            // The picture changed under an open effect (undo, a turn, flatten): the
+            // effect goes on with the one there is now. Its Apply brought back the
+            // picture from before, without the annotations just flattened into it.
+            self.start_effect_preview();
+            self.preview_effect_dialog();
+        }
         if events.annotations_restored {
             // `OnAnnotationsRestored`: the canvas is rebuilt and the selection cleared.
             input::clear_selection(self);
@@ -547,6 +617,10 @@ impl Editor {
     /// `UpdatePreview`: a new image from the host (clears annotations and history).
     pub fn load_image(&mut self, image: RgbaImage, path: Option<String>) {
         self.cancel_effect_preview();
+        // The dialog was about the picture before this one: its Apply did nothing.
+        if matches!(self.effects_panel, Some(SidePanel::Effect(_))) {
+            self.close_effects_panel();
+        }
         input::clear_selection(self);
         input::cancel_crop(self);
         self.input.pending = None;
@@ -596,17 +670,20 @@ impl Editor {
         );
     }
 
-    /// `GetSnapshot`: the image as the frame shows it, annotations flattened.
+    /// `GetSnapshot`: the image as the frame shows it, annotations flattened, and with an
+    /// effect that is only previewed so far (upstream renders the view itself).
     pub fn snapshot(&mut self) -> Option<RgbaImage> {
-        let source = self.core.source()?.clone();
-        let blur = self.spotlight_blur_source();
+        let shown = self.display_image()?;
+        Some(self.flattened(&shown))
+    }
+
+    /// `image` with the annotations on it, in its frame.
+    fn flattened(&mut self, image: &RgbaImage) -> RgbaImage {
+        let blur = self
+            .spotlight_blur_source()
+            .filter(|blur| blur.dimensions() == image.dimensions());
         let state = self.background_state();
-        Some(frame::snapshot(
-            &state,
-            &source,
-            self.core.annotations(),
-            blur.as_deref(),
-        ))
+        frame::snapshot(&state, image, self.core.annotations(), blur.as_deref())
     }
 
     /// What the canvas shows: the annotations with the one being drawn in its place, and
@@ -656,15 +733,32 @@ impl Editor {
 
     pub fn undo(&mut self) {
         if self.core.can_undo() {
+            let edit = self.core.history().undoes_an_edit();
+            let selected = self.selected().filter(|_| edit);
             self.core.undo();
             self.pump();
+            self.keep_selected(selected);
+            self.follow_step_type();
         }
     }
 
     pub fn redo(&mut self) {
         if self.core.can_redo() {
+            let edit = self.core.history().redoes_an_edit();
+            let selected = self.selected().filter(|_| edit);
             self.core.redo();
             self.pump();
+            self.keep_selected(selected);
+            self.follow_step_type();
+        }
+    }
+
+    /// An undone move or colour leaves the annotation selected, to go on with it; the
+    /// other steps clear the selection, as upstream does.
+    fn keep_selected(&mut self, selected: Option<AnnotationId>) {
+        if let Some(id) = selected.filter(|id| self.core.annotation(*id).is_some()) {
+            input::select_quietly(self, id);
+            self.invalidate();
         }
     }
 
@@ -698,9 +792,10 @@ impl Editor {
         if !self.has_annotations() {
             return;
         }
-        let Some(snapshot) = self.snapshot() else {
+        let Some(source) = self.core.source().cloned() else {
             return;
         };
+        let snapshot = self.flattened(&source);
         if self.core.flatten_image(snapshot) {
             input::clear_selection(self);
         }
@@ -874,18 +969,20 @@ impl Editor {
         match target {
             EmojiTarget::Insert => self.insert_emoji(unicode, name, None),
             EmojiTarget::Replace(id) => {
-                if let Some(a) = self.core.annotation_mut(id)
+                if let Some(mut a) = self.core.annotation(id).cloned()
                     && let Kind::Emoji {
                         unicode: u,
                         display_name,
                         bitmap,
                     } = &mut a.kind
+                    && *u != unicode
                 {
                     *u = unicode.to_string();
                     *display_name = name.to_string();
                     *bitmap = None;
+                    self.core.close_edit();
+                    self.edit_annotation("emoji", a);
                 }
-                self.is_dirty = true;
                 self.invalidate();
             }
         }
@@ -1001,7 +1098,7 @@ impl Editor {
 
     /// `ReplaceImageAnnotationFromFilePickerAsync`'s result: same centre, new size.
     pub fn replace_image(&mut self, id: AnnotationId, image: RgbaImage, path: Option<String>) {
-        if let Some(a) = self.core.annotation_mut(id) {
+        if let Some(mut a) = self.core.annotation(id).cloned() {
             let b = a.bounds();
             let (cx, cy) = (b.mid_x(), b.mid_y());
             let (w, h) = (image.width() as f32, image.height() as f32);
@@ -1011,7 +1108,8 @@ impl Editor {
                 *p = path.unwrap_or_default();
             }
             a.set_image(Some(Arc::new(image)));
-            self.is_dirty = true;
+            self.core.close_edit();
+            self.edit_annotation("picture", a);
             self.invalidate();
         }
     }
@@ -1145,6 +1243,7 @@ impl Editor {
 
     /// `ContinueCommand`.
     pub fn continue_task(&mut self) {
+        input::commit_text_edit(self);
         self.task_result = TaskResult::Continue;
         self.requests.push(Request::Close);
     }
@@ -1157,6 +1256,9 @@ impl Editor {
         if self.modal.is_some() && ignore_modal {
             self.modal = None;
         }
+        // Not upstream: closing takes no focus from an open text box, and what was typed in
+        // it was lost unasked.
+        input::commit_text_edit(self);
         self.task_result = TaskResult::Cancel;
         self.confirming = None;
         if self.asks_about_changes() {

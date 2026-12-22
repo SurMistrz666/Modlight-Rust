@@ -142,6 +142,7 @@ fn draw_select_move_resize_undo_redo() {
             "{r:?}"
         );
     }
+    let drawn = h.state().editor.core.annotations()[0].bounds();
     // Select, then move it by dragging its border.
     key(&mut h, egui::Key::V, Modifiers::NONE);
     let (from, to) = (at(&h, 100.0, 100.0), at(&h, 140.0, 140.0));
@@ -162,11 +163,22 @@ fn draw_select_move_resize_undo_redo() {
         "{resized:?}"
     );
     golden(&export(&mut h), "rectangle-moved-resized");
-    // Undo removes the rectangle (moves are not history steps), redo brings it back.
+    // Undo takes back the resize, the move and the rectangle, in that order. The move and
+    // the resize were no steps of their own: one undo took the whole rectangle away.
+    let bounds = |h: &Harness<'static, App>| {
+        let list = h.state().editor.core.annotations().to_vec();
+        list.first().map(|a| a.bounds())
+    };
     key(&mut h, egui::Key::Z, Modifiers::COMMAND);
-    assert!(h.state().editor.core.annotations().is_empty());
-    key(&mut h, egui::Key::Y, Modifiers::COMMAND);
-    assert_eq!(h.state().editor.core.annotations().len(), 1);
+    assert_eq!(bounds(&h), Some(moved));
+    key(&mut h, egui::Key::Z, Modifiers::COMMAND);
+    assert_eq!(bounds(&h), Some(drawn));
+    key(&mut h, egui::Key::Z, Modifiers::COMMAND);
+    assert_eq!(bounds(&h), None);
+    for step in [drawn, moved, resized] {
+        key(&mut h, egui::Key::Y, Modifiers::COMMAND);
+        assert_eq!(bounds(&h), Some(step));
+    }
     // Backspace deletes the selection.
     let p = at(&h, 140.0, 140.0);
     click(&mut h, p);

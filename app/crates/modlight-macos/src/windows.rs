@@ -14,8 +14,9 @@ pub fn show_app_windows() {
     let app = NSApplication::sharedApplication(mtm);
     app.unhide(None);
     for window in app.windows().iter() {
-        // Only what the tray hid: a window already on screen stays where it is.
-        if !window.isVisible() {
+        // Only what the tray hid: a window already on screen stays where it is, and one
+        // without a title is not for a person (the app's own that is never shown).
+        if !window.isVisible() && !window.title().is_empty() {
             window.makeKeyAndOrderFront(None);
         }
     }
@@ -25,6 +26,33 @@ pub fn show_app_windows() {
 
 #[cfg(not(target_os = "macos"))]
 pub fn show_app_windows() {}
+
+/// Have the app's windows show the sRGB colours they are drawn in. A window draws in the
+/// display's own numbers otherwise, and on a display wider than sRGB (every newer Mac's)
+/// everything in it is too vivid: a picture in the editor looked other than in a browser,
+/// and the frozen desktop of the region capture other than the desktop under it. Called
+/// after every frame, for the windows it opened; main thread only.
+#[cfg(target_os = "macos")]
+pub fn show_srgb() {
+    use objc2_app_kit::{NSApplication, NSColorSpace};
+    use objc2_foundation::MainThreadMarker;
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let srgb = NSColorSpace::sRGBColorSpace();
+    for window in NSApplication::sharedApplication(mtm).windows().iter() {
+        // The windows the app draws itself; AppKit's own (menus, panels) manage theirs.
+        if window.class().name() == c"WinitWindow"
+            && window.colorSpace().is_none_or(|space| space != srgb)
+        {
+            window.setColorSpace(Some(&srgb));
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn show_srgb() {}
 
 /// A rectangle as Cocoa gives it: x, y (up from the bottom of the primary display),
 /// width, height.

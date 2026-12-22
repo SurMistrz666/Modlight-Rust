@@ -371,7 +371,7 @@ pub fn apply_app_options(state: &AppState) {
 }
 
 /// Every frame: background results the tools wait for.
-pub fn tick(state: &mut AppState, _ctx: &egui::Context) {
+pub fn tick(state: &mut AppState, ctx: &egui::Context) {
     static INDEXER: std::sync::Once = std::sync::Once::new();
     INDEXER.call_once(|| modlight_core::tasks::upload_manager::set_folder_indexer(folder_indexer));
     apply_app_options(state);
@@ -386,7 +386,7 @@ pub fn tick(state: &mut AppState, _ctx: &egui::Context) {
         PANIC_HOOK.call_once(super::boxes::install_panic_hook);
         state.tick_panics();
     }
-    state.tick_screen_pick();
+    state.tick_screen_pick(ctx);
 }
 
 #[cfg(test)]

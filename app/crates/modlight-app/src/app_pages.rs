@@ -2059,6 +2059,8 @@ impl crate::state::AppState {
         self.update_watch_folders();
         self.captures.hotkeys.unregister_all(false);
         self.start_hotkeys();
+        // Its hotkey is another one now, even if it looks the same.
+        self.hotkey_window_follows();
     }
 
     /// `SettingManager.LoadAllSettings` after an import, or after a reset, which loads

@@ -281,25 +281,20 @@ fn add_noise(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     }
     let seed = 1337u32.wrapping_mul(747796405);
     let cb = |v: i32| v.clamp(0, 255) as u8;
-    let px = src
-        .px
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let mut hh = hash(i as u32 ^ seed);
-            let nr = ((hh & 0xFF) as i32 - 128) * amp / 128;
-            hh = hash(hh ^ 0x9E3779B9);
-            let ng = ((hh & 0xFF) as i32 - 128) * amp / 128;
-            hh = hash(hh ^ 0x85EBCA6B);
-            let nb = ((hh & 0xFF) as i32 - 128) * amp / 128;
-            C::new(
-                cb(c.r as i32 + nr),
-                cb(c.g as i32 + ng),
-                cb(c.b as i32 + nb),
-                c.a,
-            )
-        })
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |i, c| {
+        let mut hh = hash(i as u32 ^ seed);
+        let nr = ((hh & 0xFF) as i32 - 128) * amp / 128;
+        hh = hash(hh ^ 0x9E3779B9);
+        let ng = ((hh & 0xFF) as i32 - 128) * amp / 128;
+        hh = hash(hh ^ 0x85EBCA6B);
+        let nb = ((hh & 0xFF) as i32 - 128) * amp / 128;
+        C::new(
+            cb(c.r as i32 + nr),
+            cb(c.g as i32 + ng),
+            cb(c.b as i32 + nb),
+            c.a,
+        )
+    });
     Ok(Bitmap::from_pixels(src.w, src.h, px))
 }
 
@@ -314,7 +309,7 @@ fn anaglyph(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let mode = p.e("mode");
     let lum = |c: C| (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) / 255.0;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let left = bilinear_sample(&src.px, w, h, x as f32 - hx, y as f32 - hy);
             let right = bilinear_sample(&src.px, w, h, x as f32 + hx, y as f32 + hy);
@@ -343,7 +338,7 @@ fn anaglyph(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 ((left.a as i32 + right.a as i32) / 2) as u8,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -372,7 +367,7 @@ fn anamorphic_flare(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         1.0 - (1.0 - s) * (1.0 - o)
     };
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let yn = (y as f32 - cy) / 1f32.max((h - 1) as f32);
         let profile = 0.62 + 0.38 * (-(yn * yn) * sigma_inv).exp();
         for x in 0..w {
@@ -409,7 +404,7 @@ fn anamorphic_flare(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -430,7 +425,7 @@ fn speed_lines(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let freq = 40.0 + density * 180.0;
     let seed = 9911;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let s = src.get(x, y);
             let (mut r, mut g, mut b, a) = (s.r as f32, s.g as f32, s.b as f32, s.a as f32);
@@ -465,7 +460,7 @@ fn speed_lines(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 clamp_to_byte(a),
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -637,7 +632,7 @@ fn bevel(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         lerp(a0, a1, ty) / 255.0
     };
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let (tws, bws) = (tw[y as usize], bw[y as usize]);
         for x in 0..w {
             let o = src.get(x, y);
@@ -689,7 +684,7 @@ fn bevel(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 o.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -773,7 +768,7 @@ fn blood_splash(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let drip_cell = 16.0 + (1.0 - spread) * 18.0;
     let drip_prob = 0.08 + amount * 0.26;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let s = src.get(x, y);
             let (mut r, mut g, mut b, a) = (s.r as f32, s.g as f32, s.b as f32, s.a as f32);
@@ -821,7 +816,7 @@ fn blood_splash(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 clamp_to_byte(a),
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 

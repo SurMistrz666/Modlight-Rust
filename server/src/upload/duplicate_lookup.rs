@@ -113,3 +113,17 @@ pub async fn count_unchecksummed(db: &PgPool, user_id: &str) -> sqlx::Result<i64
     .await?;
     Ok(i64::from(n))
 }
+
+/// Those a scan for duplicates misses. Not upstream, which counts every file without a
+/// checksum: one whose size no other live file has cannot be a duplicate.
+pub async fn count_unseen(db: &PgPool, user_id: &str) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        r#"select count(*) from "uploads"
+           where "owner_id" = $1 and "deleted_at" is null and ("checksum" is null or "checksum" = '')
+             and "size" in (select "size" from "uploads" where "owner_id" = $1 and "deleted_at" is null
+                            group by "size" having count(*) > 1)"#,
+    )
+    .bind(user_id)
+    .fetch_one(db)
+    .await
+}

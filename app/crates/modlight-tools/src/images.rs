@@ -78,6 +78,9 @@ pub fn format_for(path: &Path) -> ImageFormat {
 
 /// Encode for a file name's format (JPEG and BMP lose the alpha channel, as GDI+'s do).
 pub fn encode(image: &RgbaImage, format: ImageFormat) -> anyhow::Result<Vec<u8>> {
+    if format == ImageFormat::Png {
+        return modlight_core::png::encode(image, true).context("The image is empty.");
+    }
     let mut bytes = Vec::new();
     let dynamic = DynamicImage::ImageRgba8(image.clone());
     match format {

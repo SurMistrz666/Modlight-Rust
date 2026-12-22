@@ -1,7 +1,9 @@
 //! Quitting with something unfinished. Not upstream, which closed over it: an edited
 //! picture was gone without a question, and a recording that was still running or being
 //! encoded was lost. The editors ask first (their own exit confirmation), then a
-//! recording is finished, then the app closes. "Cancel" in an editor cancels the quit.
+//! recording is finished, then a watched file that is on its way to the screenshots folder
+//! gets there, then uploads have a moment to end and the rest of them is left to the offline
+//! queue, then the app closes. "Cancel" in an editor cancels the quit.
 
 use std::time::{Duration, Instant};
 
@@ -10,8 +12,14 @@ use modlight_core::recording::session::{RecorderControl, RecordingStatus};
 
 use crate::state::AppState;
 
-/// After this long, asking to quit again closes the app over a recording that does not end.
+/// After this long, asking to quit again closes the app over a recording that does not end,
+/// or a file that takes too long to move.
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// How long captures and uploads have to end by themselves (most take a moment, and their
+/// link is wanted), and how long the others then have to reach the offline queue.
+const UPLOADS_END: Duration = Duration::from_secs(3);
+const UPLOADS_LEAVE: Duration = Duration::from_secs(3);
 
 /// A quit that waits for something.
 #[derive(Clone, Copy, Debug)]
@@ -19,21 +27,34 @@ pub struct Quitting {
     since: Instant,
     /// The recording was told to finish.
     finishing: bool,
+    /// The file being moved that is waited for ([`crate::uploads::Uploads::moving`]).
+    moving: Option<u64>,
+    /// Since when uploads are waited for, and whether they were told to leave.
+    uploads: Option<Instant>,
+    left: bool,
 }
 
-/// End a recording so that what it has is kept; one that has not begun has nothing.
+/// End a recording so that what it has is kept; one that has not begun has nothing (its
+/// Stop is an abort until the first part runs).
 fn finish_recording(control: &RecorderControl) {
     match control.status() {
-        RecordingStatus::Recording | RecordingStatus::Paused => control.start_stop(),
-        RecordingStatus::Waiting | RecordingStatus::Working => control.abort(),
+        RecordingStatus::Recording | RecordingStatus::Paused | RecordingStatus::Working => {
+            control.start_stop()
+        }
+        RecordingStatus::Waiting => control.abort(),
         _ => {}
     }
 }
 
 impl AppState {
-    /// Whether closing now would lose an edited picture or a recording.
+    /// Whether closing now would lose an edited picture, a recording or an upload, or cut
+    /// off a file that is being moved.
     pub fn quit_has_to_wait(&self) -> bool {
-        self.quitting.is_some() || self.records_now() || self.editors_ask()
+        self.quitting.is_some()
+            || self.records_now()
+            || self.editors_ask()
+            || self.uploads.moving().is_some()
+            || self.uploads_now()
     }
 
     fn editors_ask(&self) -> bool {
@@ -44,6 +65,31 @@ impl AppState {
     fn records_now(&self) -> bool {
         // A QA screen's recording has no session behind it that would ever end.
         !self.env.qa && self.captures.recording.is_some()
+    }
+
+    /// Whether a task is at work. One that waits for an answer does not end by itself, and
+    /// a QA screen's are drawings.
+    fn uploads_now(&self) -> bool {
+        let asks = |id: u64| self.uploads.asks.iter().any(|ask| ask.task == id);
+        let mut tasks = self.uploads.tasks.tasks.iter();
+        !self.env.qa && tasks.any(|task| task.is_busy() && !asks(task.id))
+    }
+
+    /// Whether the quit still waits for uploads ([`UPLOADS_END`]).
+    fn uploads_hold(&mut self, quitting: &mut Quitting) -> bool {
+        if !self.uploads_now() {
+            return false;
+        }
+        let Some(since) = quitting.uploads else {
+            quitting.uploads = Some(Instant::now());
+            self.show_notification_tip(t(port::QuitFinishesTask), "Modlight", Some(8000.0));
+            return true;
+        };
+        if since.elapsed() > UPLOADS_END && !quitting.left {
+            quitting.left = true;
+            self.uploads.tasks.leave_all(&self.uploads.ctx);
+        }
+        since.elapsed() <= UPLOADS_END + UPLOADS_LEAVE
     }
 
     /// One frame of quitting; `asked`: it was asked for in this one. Whether the app
@@ -76,11 +122,16 @@ impl AppState {
                     self.quitting = Some(Quitting {
                         since: Instant::now(),
                         finishing: false,
+                        moving: None,
+                        uploads: None,
+                        left: false,
                     })
                 }
             }
         }
         let Some(mut quitting) = self.quitting else {
+            // Cancelled in an editor or by a recording's error: no update either.
+            self.updates.keep_this_version();
             return false;
         };
         let mut waiting = false;
@@ -91,6 +142,7 @@ impl AppState {
             if !session.editor.confirms_closing() {
                 // The person chose Cancel, or the picture could not be saved.
                 self.quitting = None;
+                self.updates.keep_this_version();
                 return false;
             }
             waiting = true;
@@ -104,6 +156,9 @@ impl AppState {
             {
                 finish_recording(&recording.control);
                 quitting.finishing = true;
+                // The recording has its own time to end: what an editor's question took
+                // before does not count, or the next Exit would cut it off.
+                quitting.since = Instant::now();
                 self.quitting = Some(quitting);
                 self.show_notification_tip(
                     t(port::QuitFinishesRecording),
@@ -113,7 +168,23 @@ impl AppState {
             }
             return false;
         }
-        // The editors with nothing to save: closing keeps their options.
+        // One file: those behind it stay in their folder, as those that come later do.
+        let moving = self.uploads.moving();
+        if moving.is_some() && (quitting.moving.is_none() || quitting.moving == moving) {
+            if quitting.moving.is_none() {
+                quitting.moving = moving;
+                quitting.since = Instant::now();
+                self.quitting = Some(quitting);
+                self.show_notification_tip(t(port::QuitFinishesMove), "Modlight", Some(8000.0));
+            }
+            return false;
+        }
+        if quitting.moving.is_some() {
+            // It is there: now, not in the next frame, it becomes an upload to wait for.
+            self.pump_watch_folders();
+        }
+        // The editors with nothing to save: closing keeps their options, and ends the tasks
+        // that wait for them.
         let keys: Vec<u64> = self
             .windows
             .editors
@@ -124,6 +195,11 @@ impl AppState {
         for key in keys {
             self.close_editor(key);
         }
+        if self.uploads_hold(&mut quitting) {
+            self.quitting = Some(quitting);
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return false;
+        }
         self.quitting = None;
         true
     }
@@ -132,6 +208,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::update_window::InstallState;
     use modlight_core::capture::geometry::IRect;
 
     fn edited() -> (AppState, u64) {
@@ -180,6 +257,126 @@ mod tests {
         assert!(!state.quit_has_to_wait());
         assert!(!state.quit_step(false, &egui::Context::default()));
         assert!(state.quit_step(true, &egui::Context::default()));
+    }
+
+    /// A watched file is on its way to the screenshots folder on another drive: the quit
+    /// waits for that one, not for those behind it, and closes over it when it is asked for
+    /// again and long enough has passed. The app closed at once and left half of the file.
+    #[test]
+    fn quitting_waits_for_the_file_that_is_being_moved() {
+        let ctx = egui::Context::default();
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        state.uploads.now_moving(1);
+        assert!(state.quit_has_to_wait());
+        assert!(!state.quit_step(true, &ctx), "closed over the file");
+        assert!(!state.quit_step(true, &ctx), "asked again too soon");
+        assert!(!state.quit_step(false, &ctx));
+        state.uploads.now_moving(2);
+        assert!(state.quit_step(false, &ctx), "waits for the next one too");
+
+        assert!(!state.quit_step(true, &ctx));
+        state.quitting.as_mut().unwrap().since -= PATIENCE * 2;
+        assert!(!state.quit_step(false, &ctx), "nobody asked again");
+        assert!(state.quit_step(true, &ctx));
+        state.uploads.now_moving(0);
+        assert!(!state.quit_has_to_wait());
+    }
+
+    /// An upload is under way: the quit gives it a moment to end, and then the offline
+    /// queue has it, for the next time the app runs. It was gone with the app.
+    #[test]
+    fn quitting_leaves_an_upload_to_the_queue() {
+        use modlight_core::tasks::settings::TaskSettings;
+        use modlight_core::tasks::worker::WorkerTask;
+        let ctx = egui::Context::default();
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        // A server that takes the connection and never answers.
+        let silent = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let account = modlight_core::upload::queue::QueueAccount {
+            host: format!("http://127.0.0.1:{}", silent.local_addr().unwrap().port()),
+            token: "test".into(),
+            tag: "test".into(),
+            display_name: "Test".into(),
+        };
+        *state.uploads.ctx.account.write().unwrap() = Some(account);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.bin");
+        std::fs::write(&path, b"mine").unwrap();
+        let tasks = state.uploads.ctx.clone();
+        let queued = tasks.queue.count();
+        let task = WorkerTask::file_upload(&path, TaskSettings::default(), &tasks).unwrap();
+        state.uploads.tasks.start(task.clone(), &tasks);
+        assert!(
+            !state.quit_has_to_wait(),
+            "a QA screen's uploads are drawings"
+        );
+        state.env.qa = false;
+        assert!(state.quit_has_to_wait());
+        assert!(!state.quit_step(true, &ctx), "closed over the upload");
+        assert!(!state.quit_step(false, &ctx));
+        assert!(task.is_busy(), "it has a moment to end");
+        let later = |state: &mut AppState| {
+            let since = &mut state.quitting.as_mut().unwrap().uploads;
+            *since.as_mut().unwrap() -= UPLOADS_END;
+        };
+        later(&mut state);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !state.quit_step(false, &ctx) {
+            assert!(Instant::now() < deadline, "the upload holds the app");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!task.is_busy());
+        assert_eq!(tasks.queue.count(), queued + 1, "the upload is lost");
+
+        // One that does not even leave is not waited for much longer.
+        let stuck = WorkerTask::file_upload(&path, TaskSettings::default(), &tasks).unwrap();
+        stuck.with(|s| s.status = modlight_core::tasks::info::TaskStatus::Preparing);
+        state.uploads.tasks.tasks.push(stuck);
+        assert!(!state.quit_step(true, &ctx));
+        later(&mut state);
+        assert!(!state.quit_step(false, &ctx));
+        *state.quitting.as_mut().unwrap().uploads.as_mut().unwrap() -= UPLOADS_LEAVE;
+        assert!(state.quit_step(false, &ctx));
+    }
+
+    /// An update starts its helper as the app closes, not at the button: the helper waits
+    /// two minutes, and a question about a picture may stay open longer. It then gave up,
+    /// and the app closed with nothing to open it again. Cancel puts the update off.
+    #[test]
+    fn an_update_starts_when_the_app_really_closes() {
+        let ctx = egui::Context::default();
+        let folder = tempfile::tempdir().unwrap();
+        let log = folder.path().join("helper.log");
+        let prepared = modlight_core::update::install::Prepared {
+            program: std::env::current_exe().unwrap().into(),
+            args: vec!["--list".into()],
+            stage: folder.path().into(),
+            log: log.clone(),
+        };
+        let install = |state: &AppState| state.updates.downloader.as_ref().unwrap().install.clone();
+        let (mut state, key) = edited();
+        let release = crate::update_window::tests::release("https://files.example.com");
+        state.updates.downloader = Some(crate::update_window::qa_downloader(release, true));
+        for answer in [None, Some(false)] {
+            crate::update_window::prepared_done(&mut state, Ok(prepared.clone()));
+            assert_eq!(install(&state), InstallState::Restarting);
+            assert!(std::mem::take(&mut state.quit_requested));
+            assert!(!state.quit_step(true, &ctx));
+            assert!(!state.quit_step(false, &ctx), "waits for the answer");
+            assert!(!log.exists(), "the helper's two minutes already run");
+            let editor = &mut state.windows.editors.sessions[0].editor;
+            editor.confirmation_answer(answer);
+            state.editor_requests(key);
+            let closes = state.quit_step(false, &ctx);
+            assert_eq!(closes, answer.is_some());
+            if !closes {
+                assert_eq!(install(&state), InstallState::Idle, "its button is back");
+                assert!(crate::update_window::start_helper(&mut state));
+                assert!(!log.exists(), "put off, and started all the same");
+            }
+        }
+        assert!(crate::update_window::start_helper(&mut state));
+        assert!(log.exists());
     }
 
     /// A recording that has not begun must not be started by the quit.

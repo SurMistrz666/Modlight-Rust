@@ -149,7 +149,16 @@ async fn purge_one(
         tx.rollback().await?;
         return Ok(Purged::NotDue);
     };
-    if let Err(err) = storage.delete(&row.storage_key).await
+    // Uploads stored before keys were unique may share one: the object stays as long as
+    // another file has it (as every other permanent delete has it, `shared_objects`).
+    let shared: bool =
+        sqlx::query_scalar(r#"select exists (select 1 from "uploads" where "storage_key" = $1 and "id" <> $2)"#)
+            .bind(&row.storage_key)
+            .bind(row.id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if !shared
+        && let Err(err) = storage.delete(&row.storage_key).await
         && !is_missing_object_error(&err)
     {
         tx.rollback().await?;
@@ -173,6 +182,7 @@ async fn purge_one(
         .await?;
     }
     tx.commit().await?;
+    crate::media::actions::clear_late_derivatives(storage, [row.id]).await;
     Ok(Purged::Gone { size: row.size })
 }
 

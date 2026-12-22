@@ -120,7 +120,7 @@ pub fn register_render(
     if !check_rate_limit_at(&format!("authorize-register:{user_id}"), REGISTERS_PER_USER, REGISTER_WINDOW_MS, now)
         .allowed
         || !check_rate_limit_at(
-            &format!("authorize-register-ip:{client_ip}"),
+            &format!("authorize-register-ip:{}", crate::password::throttle_ip(client_ip)),
             REGISTERS_PER_IP,
             REGISTER_WINDOW_MS,
             now,

@@ -11,7 +11,7 @@
 //! regEnabled, keyState, mail, stats, disk, diskInsights, defaultQuota,
 //! turnstile }` (`turnstile` is not upstream: the optional Cloudflare
 //! Turnstile card's `TurnstileStatus`, read through like `mail`).
-//! Metadata `{ title: "Admin" }` (not translated). No database writes; the
+//! Metadata `{ title: "Admin" }`, translated here (not upstream). No database writes; the
 //! process-wide mail snapshot is refreshed (read through, not from the 30 s
 //! snapshot: an operator who has just saved SMTP settings must not be shown
 //! the previous ones).
@@ -147,7 +147,7 @@ pub async fn load(ctx: PageCtx) -> PageResult {
         default_quota,
         turnstile: to_status(&turnstile, config),
     };
-    PageData::new(&props, PageMeta::titled("Admin"))
+    PageData::new(&props, PageMeta::titled(ctx.t("nav").t("admin")))
 }
 
 #[cfg(test)]

@@ -658,7 +658,7 @@ Gate: `requireUser()` (`app/(app)/layout.tsx:40`) -> `{redirect:"/login",status:
 |---|---|---|
 | `theme` | `string \| null` | `session.user.theme`, raw (`:67`) |
 | `background` | `{url: string; dim: number} \| null` | `backgroundStyle(prefs?.userCode, prefs?.backgroundKey, prefs?.backgroundDim)` (`:68`, `lib/background.ts:115-123`) |
-| `transferFolders` | `{id: string; name: string}[]` | `flattenFolders(tree)` (`:31-37,76`): pre-order depth-first walk of `tree` |
+| `transferFolders` | `{id: string; name: string; depth: number}[]` | `flattenFolders(tree)` (`:31-37,76`): pre-order depth-first walk of `tree`; `depth` (0 at the top) is not upstream |
 | `defaultFolderId` | `string \| null` | `prefs?.defaultFolderId ?? null` (`:77`) |
 | `user` | `ShellUser` | `{name: session.user.name, email: session.user.email, image: avatarUrl(prefs?.userCode ?? session.user.userCode, session.user.image), role: session.user.role, userCode: session.user.userCode}` (`:80-89`); type `components/app-shell.tsx:72-85` (`name?`, `image?`, `role?`, `userCode?` are `string \| null`) |
 | `sidebar` | `ShellSidebarData` | `{folders: toTreeNodes(tree), counts, totalFiles: stats.count, unsortedCount: Math.max(0, stats.count - inFolders), storage: {used: stats.totalSize, max: session.user.maxQuota ?? -1}}` (`:54-62`); type `components/app-shell.tsx:91-98` |
@@ -1434,7 +1434,7 @@ with `owner_id = uid AND deleted_at IS NULL AND folder_id IS NULL`, both `Number
 ### 6.13 `/dashboard/trash`
 
 1. URL `/dashboard/trash`; page `requireUser()` (`app/(app)/dashboard/trash/page.tsx:15`).
-2. Inputs: none.
+2. Inputs: `page`, `per` (not upstream; parsed as on `/dashboard`).
 3. No redirect, no notFound. `trashTotalsFor` throws (error payload) when no `user`
    row has `user_code = tag` or that row is not the viewer (`lib/uploads.ts:472-485`).
 4. Props (`port:pages/(app)/dashboard/trash/page.tsx:16-25`):
@@ -1444,7 +1444,8 @@ with `owner_id = uid AND deleted_at IS NULL AND folder_id IS NULL`, both `Number
    | `tag` | string | `session.user.userCode ?? ""` (`:22`) |
    | `linkBase` | string | `userBaseUrl(prefs?.preferredDomain ?? null)` (`:39`) |
    | `totals` | `{files: number; bytes: number} \| null` | `tag ? trashTotalsFor({userId, email}, tag) : null` (`:34`; `lib/uploads.ts:510-527`): owner = `SELECT id FROM "user" WHERE user_code = tag LIMIT 1` (must be the viewer), then `count(*)`, `coalesce(sum(size),0)` of `uploads WHERE owner_id = id AND deleted_at IS NOT NULL`, both `Number` (the whole trash) |
-   | `items` | `TrashItem[]` | `listUploads({userId, trashed: true, perPage: 120, sort: "newest"})` (`:25-30`): newest by `created_at` (upload time, not deletion time), first 120; mapping M with `folderId = u.folder_id`, `folderName = null`, plus `daysLeft = trashDaysLeft(u.deleted_at, now)` (`:43-69`) |
+   | `total`, `page`, `perPage` | number | not upstream: the listing's totals, for `Pagination` |
+   | `items` | `TrashItem[]` | `listUploads({userId, trashed: true})` (`:25-30`), by `deleted_at`, the last first, one page of it (upstream: the 120 newest by `created_at`; SKELETON section 9, item 50); mapping M with `folderId = u.folder_id`, `folderName = null`, plus `daysLeft = trashDaysLeft(u.deleted_at, now)` (`:43-69`) |
 
    `TrashItem` = FileItem + `daysLeft: number | null`
    (`components/dashboard/TrashList.tsx:36-38`). `trashDaysLeft`

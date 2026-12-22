@@ -90,7 +90,13 @@ fn app_on(db: &TempDb, extra: &[(&str, &str)]) -> App {
         vars.insert(k.to_string(), v.to_string());
     }
     let config = Config::from_env_map(&vars).expect("config");
-    App::new(AppState::new(config, Paths::crate_dir(), db.pool.clone()).expect("state"))
+    let mut state = AppState::new(config, Paths::crate_dir(), db.pool.clone()).expect("state");
+    // The driver reads the process' environment, not the config: uploads were left in the
+    // repository (`data/storage`).
+    state.storage = modlight_server::storage::Storage::with_driver(std::sync::Arc::new(
+        modlight_server::storage::local::LocalDriver::new(storage.to_str().unwrap()),
+    ));
+    App::new(state)
 }
 
 /// A user row the way Better Auth writes one; `id` doubles as the tag.
@@ -195,6 +201,70 @@ fn with(mut r: Request<Body>, name: &'static str, value: &str) -> Request<Body> 
 
 fn sha(n: u32) -> String {
     format!("{n:064x}")
+}
+
+// ── A client that hangs up ──────────────────────────────────────────────────
+
+/// Hyper drops the request of a client that is gone, wherever it stands; the
+/// reference server never stops a handler. Whoever closed the tab (or whose
+/// proxy gave up after its 100 seconds) in the middle of a delete of many files
+/// was left with files whose bytes were gone and whose rows were not: shown in
+/// the library, counted in the quota, and nothing to open. A server that is
+/// told to stop meanwhile waits for it.
+#[tokio::test]
+async fn a_change_is_finished_when_its_client_hangs_up() {
+    use tokio::io::AsyncWriteExt;
+    let t = db_or_skip!();
+    let db = &t.pool;
+    let app = app_on(&t, &[]);
+    user(db, "me", Some("me"), "user").await;
+    let key = token(db, "me", TokenScope::Full).await;
+    let first = upload(db, "me", "one", Upload::default()).await;
+    let second = upload(db, "me", "two", Upload::default()).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let served = tokio::spawn(modlight_server::http::serve(listener, app, async move {
+        let _ = stopped.await;
+    }));
+
+    // Somebody else holds the second file, so the delete stops half way.
+    let mut held = db.begin().await.unwrap();
+    sqlx::query(r#"select 1 from "uploads" where "id" = $1 for update"#)
+        .bind(second)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let body = json!({ "ids": [first, second], "mode": "permanent" }).to_string();
+    let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+    let request = format!(
+        "DELETE /api/uploads HTTP/1.1\r\nhost: host.example.com\r\nx-api-key: {key}\r\n\
+         content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    client.write_all(request.as_bytes()).await.unwrap();
+    let within = |what: &'static str, sql: &'static str| async move {
+        for _ in 0..200 {
+            if sqlx::query_scalar::<_, bool>(sql).fetch_one(db).await.unwrap() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("{what}");
+    };
+    within(
+        "the delete never came to the file that is held",
+        "select count(*) = 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
+    )
+    .await;
+    drop(client);
+    stop.send(()).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!served.is_finished(), "the server left a change half done");
+    held.rollback().await.unwrap();
+    within("the delete stopped where its client left it", r#"select count(*) = 0 from "uploads""#).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), served).await.unwrap().unwrap().unwrap();
+    t.drop().await;
 }
 
 // ── /api/folders (tests/unit/folders-api.test.ts) ───────────────────────────
@@ -590,7 +660,9 @@ async fn duplicates_scan_carries_the_reminder_and_its_thresholds() {
     for i in 0..11 {
         upload(db, "du1", &format!("d{i}"), Upload { checksum: Some(&set), size: 10, ..Default::default() }).await;
     }
-    upload(db, "du1", "loose", Upload::default()).await;
+    // Without a checksum: one that may be a copy, and one of a size no other file has.
+    upload(db, "du1", "loose", Upload { size: 10, ..Default::default() }).await;
+    upload(db, "du1", "alone", Upload { size: 11, ..Default::default() }).await;
     // Another account's copies of the same bytes are not in this scan.
     upload(db, "du2", "x1", Upload { checksum: Some(&set), size: 10, ..Default::default() }).await;
     upload(db, "du2", "x2", Upload { checksum: Some(&set), size: 10, ..Default::default() }).await;

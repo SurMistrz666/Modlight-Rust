@@ -10,11 +10,15 @@ use std::time::Duration;
 
 use image::{Rgba, RgbaImage};
 use modlight_core::capture::geometry::IRect;
+use modlight_core::recording::args::FrameFormat;
+use modlight_core::recording::ffmpeg::is_recent;
 use modlight_core::recording::options::{FFmpegOptions, FFmpegPaletteUseDither, FFmpegVideoCodec};
 use modlight_core::recording::session::{
     FrameSource, FrameSourceFactory, RecorderControl, RecordingStatus, SessionParams, StillFrames,
     run_session,
 };
+#[cfg(unix)]
+use modlight_core::recording::{mp4, recovery};
 
 #[cfg(not(windows))]
 fn ffmpeg() -> Option<PathBuf> {
@@ -61,6 +65,8 @@ fn params_with(
     };
     let extension = ffmpeg_options.extension();
     SessionParams {
+        // (Not asked of the scripts that stand in for it.)
+        recent_ffmpeg: ffmpeg().is_some_and(|real| real == ffmpeg_path && is_recent(&real)),
         ffmpeg_path,
         ffmpeg: ffmpeg_options,
         fps: 15,
@@ -76,6 +82,7 @@ fn params_with(
         }),
         two_pass_output: dir.join(format!("clip.{extension}")),
         frames: frames(),
+        notes: None,
     }
 }
 
@@ -260,11 +267,12 @@ fn a_camera_recording_is_given_the_time_to_finish_its_file() {
     assert_eq!(std::fs::read(path).unwrap(), b"finished");
 }
 
-/// An ffmpeg that does not answer `q` is killed on the third request to stop, as
-/// upstream's `FFmpegCLIManager.Close` does, and never before.
+/// An ffmpeg that does not answer `q` is not killed by it: it may be busy finishing the
+/// file. An abort kills it at once: nothing of it is kept. (Upstream waited for a third
+/// request there too.)
 #[cfg(unix)]
 #[test]
-fn a_camera_recording_that_will_not_stop_is_killed_on_the_third_request() {
+fn a_camera_recording_that_will_not_stop_is_killed_by_an_abort() {
     let dir = tempfile::tempdir().unwrap();
     let tools = tempfile::tempdir().unwrap();
     // `exec`: the process that is killed is the one holding the output pipe.
@@ -287,12 +295,9 @@ fn a_camera_recording_that_will_not_stop_is_killed_on_the_third_request() {
     std::thread::sleep(Duration::from_millis(400));
     assert!(!worker.is_finished(), "killed after one request to stop");
     control.abort();
-    std::thread::sleep(Duration::from_millis(400));
-    assert!(!worker.is_finished(), "killed after two requests to stop");
-    control.abort();
     let outcome = worker.join().unwrap();
     assert!(outcome.aborted);
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(started.elapsed() < Duration::from_secs(5));
 }
 
 /// A second pass that fails says why, in the output box, as upstream's
@@ -314,6 +319,42 @@ fn a_second_pass_that_fails_says_why() {
     assert!(error.contains("bayer_scale"), "{error}");
     assert_eq!(outcome.path, None);
     assert!(!outcome.aborted);
+    // The recording itself is still there, and the message says where. Upstream deleted it.
+    let kept = dir.path().join("clip-original.mp4");
+    assert!(error.contains("clip-original.mp4"), "{error}");
+    assert!(length(&kept) >= 0.5, "{} s long", length(&kept));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+/// The kept first pass is all there is of its recording. With a name pattern that repeats,
+/// the next recording has the same name again: its own second pass failing took that one's
+/// place, and aborting it deleted it.
+#[test]
+fn a_kept_first_pass_outlives_the_recordings_after_it() {
+    if ffmpeg().is_none() {
+        eprintln!("no ffmpeg on this computer: skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = params(dir.path(), FFmpegVideoCodec::gif, true);
+    p.duration = 0.4;
+    p.ffmpeg.GIFDither = FFmpegPaletteUseDither::bayer;
+    p.ffmpeg.GIFBayerScale = 99;
+    let control = || RecorderControl::new(IRect::new(0, 0, 40, 30), 0.4);
+    run_session(p.clone(), control()).error.expect("no GIF");
+    let kept = dir.path().join("clip-original.mp4");
+    let first = std::fs::read(&kept).unwrap();
+
+    let error = run_session(p.clone(), control()).error.expect("no GIF");
+    assert!(std::fs::read(&kept).unwrap() == first, "replaced");
+    assert!(error.contains("clip-original (2).mp4"), "{error}");
+    assert!(length(&dir.path().join("clip-original (2).mp4")) > 0.2);
+
+    let aborted = control();
+    aborted.abort();
+    assert!(run_session(p, aborted).aborted);
+    assert!(std::fs::read(&kept).unwrap() == first, "deleted");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }
 
 /// With a name pattern that gives the same name twice (no random part) and a codec whose
@@ -639,6 +680,103 @@ fn a_part_that_fails_after_a_pause_keeps_what_came_before() {
     }
 }
 
+/// A screen whose first frame takes a while to arrive.
+#[cfg(unix)]
+struct LateScreen {
+    inner: StillFrames,
+    from: std::time::Instant,
+}
+
+#[cfg(unix)]
+impl FrameSource for LateScreen {
+    fn size(&self) -> (u32, u32) {
+        self.inner.size()
+    }
+    fn start(&mut self) -> Result<(), String> {
+        self.inner.start()
+    }
+    fn latest(&mut self) -> Option<Arc<Vec<u8>>> {
+        (std::time::Instant::now() >= self.from)
+            .then(|| self.inner.latest())
+            .flatten()
+    }
+    fn stop(&mut self) {
+        self.inner.stop()
+    }
+}
+
+/// Stop (or Exit) pressed right after Resume, before the next part has begun, ends the
+/// recording and keeps it. It counted as an abort, which deleted all that was recorded
+/// before the pause. After Restart there is nothing to keep, and it is an abort again.
+#[cfg(unix)]
+#[test]
+fn stopping_right_after_a_pause_keeps_the_recording() {
+    if ffmpeg().is_none() {
+        eprintln!("no ffmpeg on this computer: skipped");
+        return;
+    }
+    for restart in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = params(dir.path(), FFmpegVideoCodec::libx264, false);
+        p.duration = 0.0;
+        let late = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let slow = late.clone();
+        p.frames = Arc::new(move |rect: IRect, _cursor: bool| {
+            let picture =
+                RgbaImage::from_pixel(rect.width as u32, rect.height as u32, Rgba([9, 9, 9, 255]));
+            let wait = u64::from(slow.load(std::sync::atomic::Ordering::SeqCst)) * 700;
+            Ok(Box::new(LateScreen {
+                inner: StillFrames::new(&picture),
+                from: std::time::Instant::now() + Duration::from_millis(wait),
+            }) as Box<dyn FrameSource>)
+        });
+        let (control, worker) = paused(p, IRect::new(0, 0, 32, 32));
+        late.store(true, std::sync::atomic::Ordering::SeqCst);
+        if restart {
+            control.restart();
+        } else {
+            control.pause_resume();
+        }
+        wait_for(&control, RecordingStatus::Working);
+        control.start_stop();
+        let outcome = worker.join().unwrap();
+        assert_eq!(outcome.error, None);
+        assert_eq!(outcome.aborted, restart);
+        assert_eq!(outcome.path.is_some(), !restart);
+        if let Some(path) = outcome.path {
+            assert!(length(&path) >= 0.3, "{} s long", length(&path));
+        }
+        let left = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(left, usize::from(!restart));
+    }
+}
+
+/// Windows ends the session over a recording: it is stopped, and its file is whole when
+/// the wait for it is over. One that will not end in time is not waited for any longer.
+#[cfg(unix)]
+#[test]
+fn a_recording_is_finished_before_the_session_ends() {
+    if ffmpeg().is_none() {
+        eprintln!("no ffmpeg on this computer: skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = params(dir.path(), FFmpegVideoCodec::libx264, false);
+    p.duration = 0.0;
+    let (control, worker) = paused(p, IRect::new(0, 0, 32, 32));
+    control.pause_resume();
+    wait_for(&control, RecordingStatus::Recording);
+    assert!(control.finish_within(Duration::from_secs(5)));
+    let file = dir.path().join("clip.mp4");
+    assert!(length(&file) >= 0.3, "{} s long", length(&file));
+    assert_eq!(worker.join().unwrap().path, Some(file));
+
+    let waiting = RecorderControl::new(IRect::new(0, 0, 32, 32), 0.0);
+    let from = std::time::Instant::now();
+    assert!(!waiting.finish_within(Duration::from_millis(100)));
+    assert!(from.elapsed() < Duration::from_secs(1));
+}
+
 /// Parts that cannot be joined are both kept and the error names them. Upstream handed
 /// over the last one as the whole recording.
 #[cfg(unix)]
@@ -674,6 +812,86 @@ fn parts_that_cannot_be_joined_are_both_kept() {
         assert!(error.contains(part), "{error}");
         assert!(std::fs::metadata(dir.path().join(part)).unwrap().len() > 100);
     }
+}
+
+/// The joined file cannot take its place (another program has the last part open; here it
+/// is locked itself): the parts are both there. They were deleted before that was known, and
+/// then the joined file was too.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_joined_file_that_cannot_take_its_place_costs_no_part() {
+    let Some(real) = ffmpeg() else {
+        eprintln!("no ffmpeg on this computer: skipped");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    let tool = script(
+        tools.path(),
+        "ffmpeg",
+        &format!(
+            "case \"$*\" in *\"-f concat\"*)\n\
+             \"{0}\" \"$@\" || exit 1\n\
+             for last; do :; done; exec chflags uchg \"$last\";; esac\n\
+             exec \"{0}\" \"$@\"\n",
+            real.display()
+        ),
+    );
+    let mut p = params_with(dir.path(), tool, FFmpegVideoCodec::libx264, false);
+    p.duration = 0.0;
+    let (control, worker) = paused(p, IRect::new(0, 0, 32, 32));
+    control.pause_resume();
+    wait_for(&control, RecordingStatus::Recording);
+    std::thread::sleep(Duration::from_millis(400));
+    control.start_stop();
+    let outcome = worker.join().unwrap();
+    let unlocked = std::process::Command::new("chflags")
+        .args(["-R", "nouchg"])
+        .arg(dir.path())
+        .status();
+    assert!(unlocked.unwrap().success());
+    assert_eq!(outcome.path, None);
+    let error = outcome.error.expect("why");
+    for part in ["clip-part1.mp4", "clip-part2.mp4"] {
+        assert!(error.contains(part), "{error}");
+        assert!(length(&dir.path().join(part)) > 0.1);
+    }
+}
+
+/// A second Modlight (`-multi`) starts during a recording that had a pause. It has the same
+/// profile, and took the recording for one a crash had left behind: it joined what there was
+/// and deleted the part before the pause, which was then missing from the recording.
+#[cfg(unix)]
+#[test]
+fn a_running_recording_is_not_one_left_behind() {
+    let Some(real) = ffmpeg() else {
+        eprintln!("no ffmpeg on this computer: skipped");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let notes = tempfile::tempdir().unwrap();
+    let mut p = params(dir.path(), FFmpegVideoCodec::libx264, false);
+    p.duration = 0.0;
+    p.notes = Some(notes.path().to_path_buf());
+    let (control, worker) = paused(p, IRect::new(0, 0, 32, 32));
+    std::thread::sleep(Duration::from_millis(1000));
+    control.pause_resume();
+    wait_for(&control, RecordingStatus::Recording);
+    let before = dir.path().join("clip-concat.mp4");
+    let first = length(&before);
+    let found = recovery::recover(Some(&real), &recovery::left_behind(notes.path()));
+    assert_eq!(found, Vec::<PathBuf>::new());
+    assert!(before.exists());
+    std::thread::sleep(Duration::from_millis(500));
+    control.start_stop();
+    let outcome = worker.join().unwrap();
+    assert_eq!(outcome.error, None);
+    let whole = length(&outcome.path.expect("the recording"));
+    assert!(whole > first + 0.3, "{whole} s, of which {first} s before");
+    // It is let go with the recording: the next start may follow what is left of it.
+    assert_eq!(recovery::left_behind(notes.path()), [outcome.note.unwrap()]);
+    let found = recovery::recover(Some(&real), &recovery::left_behind(notes.path()));
+    assert_eq!(found, [dir.path().join("clip.mp4")]);
 }
 
 /// The area moves to a screen of another scale during a pause: the next part keeps the
@@ -736,4 +954,608 @@ fn a_part_from_a_screen_of_another_scale_keeps_the_frame_size() {
         check.status.success() && check.stderr.is_empty(),
         "{check:?}"
     );
+}
+
+/// A screen that is slow to read: how long each frame takes, by its number.
+struct SlowScreen {
+    inner: StillFrames,
+    frames: u32,
+    pause: fn(u32) -> Duration,
+}
+
+impl FrameSource for SlowScreen {
+    fn size(&self) -> (u32, u32) {
+        self.inner.size()
+    }
+    fn start(&mut self) -> Result<(), String> {
+        self.inner.start()
+    }
+    fn latest(&mut self) -> Option<Arc<Vec<u8>>> {
+        self.frames += 1;
+        std::thread::sleep((self.pause)(self.frames));
+        self.inner.latest()
+    }
+    fn stop(&mut self) {
+        self.inner.stop()
+    }
+}
+
+/// A screen of one colour, as whichever kind of frame is asked for.
+struct PlainScreen {
+    size: (u32, u32),
+    format: FrameFormat,
+    offers_nv12: bool,
+}
+
+/// Orange, and what the graphics card makes of it: BT.709, video range.
+const ORANGE: [u8; 3] = [255, 102, 0];
+const ORANGE_YUV: [u8; 3] = [125, 68, 199];
+
+impl FrameSource for PlainScreen {
+    fn size(&self) -> (u32, u32) {
+        self.size
+    }
+    fn prefer(&mut self, format: FrameFormat) {
+        if self.offers_nv12 {
+            self.format = format;
+        }
+    }
+    fn format(&self) -> FrameFormat {
+        self.format
+    }
+    fn start(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn latest(&mut self) -> Option<Arc<Vec<u8>>> {
+        let pixels = (self.size.0 * self.size.1) as usize;
+        let ([r, g, b], [y, u, v]) = (ORANGE, ORANGE_YUV);
+        Some(Arc::new(match self.format {
+            FrameFormat::Bgra => [b, g, r, 255].repeat(pixels),
+            FrameFormat::Nv12 => [vec![y; pixels], [u, v].repeat(pixels / 4)].concat(),
+        }))
+    }
+    fn stop(&mut self) {}
+}
+
+/// A recording plays in the colours of the screen, whichever way the frames come, in one
+/// pass or two. ffmpeg counted an HD video by the rule for SD and did not say so: orange
+/// (255, 102, 0) played as (255, 111, 0), pure green as (0, 216, 0).
+#[test]
+fn a_recording_has_the_colours_of_the_screen() {
+    if ffmpeg().is_none() {
+        eprintln!("no ffmpeg on this computer: skipped");
+        return;
+    }
+    let (h264, animation) = (FFmpegVideoCodec::libx264, FFmpegVideoCodec::gif);
+    for (offers_nv12, codec, two_pass) in [
+        (false, h264, false),
+        (true, h264, false),
+        (false, h264, true),
+        (true, h264, true),
+        (true, animation, true),
+    ] {
+        let what = format!("nv12 {offers_nv12}, {codec:?}, two passes {two_pass}");
+        let dir = tempfile::tempdir().unwrap();
+        let mut params = params(dir.path(), codec, two_pass);
+        params.ffmpeg.x264_CRF = 10;
+        params.duration = 0.4;
+        params.frames = Arc::new(move |rect: IRect, _cursor: bool| {
+            Ok(Box::new(PlainScreen {
+                size: (rect.width as u32, rect.height as u32),
+                format: FrameFormat::Bgra,
+                offers_nv12,
+            }) as Box<dyn FrameSource>)
+        });
+        let control = RecorderControl::new(IRect::new(0, 0, 1280, 720), 0.4);
+        let outcome = run_session(params, control);
+        assert_eq!(outcome.error, None, "{what}");
+        let path = outcome.path.expect("a file");
+        // As a player shows an HD video.
+        let output = std::process::Command::new(ffmpeg().unwrap())
+            .arg("-i")
+            .arg(&path)
+            .args(["-frames:v", "1", "-vf", "scale=in_color_matrix=bt709"])
+            .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .output()
+            .unwrap();
+        let about = String::from_utf8_lossy(&output.stderr);
+        let says = about.contains("(tv, bt709/bt709/iec61966-2-1");
+        assert!(says || codec == animation, "{what}: {about}");
+        let middle = (360 * 1280 + 640) * 3;
+        let shown = &output.stdout[middle..middle + 3];
+        let off = shown.iter().zip(ORANGE).map(|(a, b)| a.abs_diff(b)).max();
+        assert!(off.unwrap() <= 2, "{what}: {shown:?}");
+    }
+}
+
+/// The length ffmpeg reads in a file, in seconds.
+fn length(path: &std::path::Path) -> f64 {
+    let output = std::process::Command::new(ffmpeg().unwrap())
+        .args(["-hide_banner", "-i"])
+        .arg(path)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stderr);
+    let rest = text.split("Duration: ").nth(1).expect(&text);
+    let time = modlight_core::recording::ffmpeg::parse_time(rest.split(',').next().unwrap());
+    time.expect(&text).as_secs_f64()
+}
+
+/// A computer that cannot take every frame in time leaves some out; the video is as long
+/// as the recording was. Its frames were counted instead, so it was shorter, played too
+/// fast and ran ahead of the sound. A set length is kept as well: it used to go on until
+/// it had all its frames.
+#[test]
+fn a_recording_that_falls_behind_is_as_long_as_it_took() {
+    if ffmpeg().is_none() {
+        eprintln!("no ffmpeg on this computer: skipped");
+        return;
+    }
+    for duration in [0.0, 2.0] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut params = params(dir.path(), FFmpegVideoCodec::libx264, false);
+        params.fps = 30;
+        params.duration = duration;
+        // A third of the frames it should take.
+        params.frames = Arc::new(|rect: IRect, _cursor: bool| {
+            let picture = RgbaImage::from_pixel(
+                rect.width as u32,
+                rect.height as u32,
+                Rgba([90, 120, 160, 255]),
+            );
+            Ok(Box::new(SlowScreen {
+                inner: StillFrames::new(&picture),
+                frames: 0,
+                pause: |_| Duration::from_millis(100),
+            }) as Box<dyn FrameSource>)
+        });
+        let control = RecorderControl::new(IRect::new(0, 0, 64, 48), duration);
+        let running = {
+            let control = control.clone();
+            std::thread::spawn(move || run_session(params, control))
+        };
+        wait_for(&control, RecordingStatus::Recording);
+        let started = std::time::Instant::now();
+        if duration == 0.0 {
+            std::thread::sleep(Duration::from_secs(2));
+            control.start_stop();
+        }
+        let outcome = running.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(4));
+        let seconds = length(&outcome.path.expect("a file"));
+        assert!((1.7..2.5).contains(&seconds), "{seconds} s long");
+    }
+}
+
+/// The computer slept while it recorded, and the video goes on where it was: every frame
+/// carries the time it came at, and ffmpeg filled the hours of a closed lid with the last
+/// picture before them. (The script makes the longest gap one second; a minute is too long
+/// for a test.)
+#[cfg(unix)]
+#[test]
+fn a_computer_that_slept_leaves_no_still_picture() {
+    let Some(real) = ffmpeg() else {
+        eprintln!("no ffmpeg on this computer: skipped");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let ffmpeg = script(
+        dir.path(),
+        "ffmpeg",
+        &format!(
+            "for arg do\n  shift\n  [ \"$last\" = -dts_error_threshold ] && arg=1\n  \
+             last=$arg\n  set -- \"$@\" \"$arg\"\ndone\nexec '{}' \"$@\"\n",
+            real.display()
+        ),
+    );
+    let mut params = params_with(dir.path(), ffmpeg, FFmpegVideoCodec::libx264, false);
+    params.duration = 0.0;
+    params.frames = Arc::new(|rect: IRect, _cursor: bool| {
+        let size = (rect.width as u32, rect.height as u32);
+        let picture = RgbaImage::from_pixel(size.0, size.1, Rgba([90, 120, 160, 255]));
+        Ok(Box::new(SlowScreen {
+            inner: StillFrames::new(&picture),
+            frames: 0,
+            pause: |frame| Duration::from_secs(if frame == 15 { 3 } else { 0 }),
+        }) as Box<dyn FrameSource>)
+    });
+    let control = RecorderControl::new(IRect::new(0, 0, 64, 48), 0.0);
+    let running = {
+        let control = control.clone();
+        std::thread::spawn(move || run_session(params, control))
+    };
+    wait_for(&control, RecordingStatus::Recording);
+    std::thread::sleep(Duration::from_secs(5));
+    control.start_stop();
+    let outcome = running.join().unwrap();
+    assert_eq!(outcome.error, None);
+    let seconds = length(&outcome.path.expect("a file"));
+    assert!((1.5..3.0).contains(&seconds), "{seconds} s long");
+}
+
+/// The real ffmpeg behind a script that puts something else in the place of the
+/// microphone called "Test microphone": `microphone` is shell that sets `$input` to
+/// arguments of ffmpeg (without spaces in them).
+#[cfg(unix)]
+fn ffmpeg_with_a_microphone(dir: &std::path::Path, microphone: &str) -> PathBuf {
+    script(
+        dir,
+        "ffmpeg",
+        &format!(
+            "input=''\n\
+             case \"$*\" in *':Test microphone'*)\n{microphone}\n;; esac\n\
+             left=$#\n\
+             while [ $left -gt 0 ]; do\n\
+               arg=$1; shift; left=$((left - 1))\n\
+               case \"$arg\" in\n\
+                 -f) if [ \"$1\" = avfoundation ] || [ \"$1\" = dshow ]; then\n\
+                       shift 4; left=$((left - 4)); set -- \"$@\" $input\n\
+                     else set -- \"$@\" \"$arg\"; fi ;;\n\
+                 ':Test microphone') ;;\n\
+                 *) set -- \"$@\" \"$arg\" ;;\n\
+               esac\n\
+             done\n\
+             exec '{}' \"$@\"\n",
+            ffmpeg().unwrap().display()
+        ),
+    )
+}
+
+/// What kinds of streams a file has, by ffprobe.
+#[cfg(unix)]
+fn streams(path: &std::path::Path) -> Vec<String> {
+    let probe = ffmpeg().unwrap().with_file_name("ffprobe");
+    let output = std::process::Command::new(probe)
+        .args(["-v", "error", "-show_entries", "stream=codec_type"])
+        .args(["-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.lines().map(str::to_owned).collect()
+}
+
+/// Stop ends a recording of the screen with a microphone, and both are in it, equally
+/// long. The microphone never ends, and ffmpeg waited for that: the recording was never
+/// finished, and with the app closed ffmpeg went on listening.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_recording_with_a_microphone_ends_when_it_is_stopped() {
+    if ffmpeg().is_none() {
+        eprintln!("no ffmpeg on this computer: skipped");
+        return;
+    }
+    for recent in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = tempfile::tempdir().unwrap();
+        let tool = ffmpeg_with_a_microphone(tools.path(), "input='-f lavfi -re -i sine=440'");
+        let mut p = params_with(dir.path(), tool, FFmpegVideoCodec::libx264, false);
+        p.recent_ffmpeg = recent && is_recent(&ffmpeg().unwrap());
+        p.ffmpeg.AudioSource = "Test microphone".into();
+        p.duration = 0.0;
+        let control = RecorderControl::new(IRect::new(0, 0, 32, 32), 0.0);
+        let worker = {
+            let control = control.clone();
+            std::thread::spawn(move || run_session(p, control))
+        };
+        wait_for(&control, RecordingStatus::Recording);
+        std::thread::sleep(Duration::from_millis(1500));
+        let asked = std::time::Instant::now();
+        control.start_stop();
+        let outcome = worker.join().unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(4), "{asked:?}");
+        assert_eq!(outcome.error, None);
+        let path = outcome.path.expect("the recording");
+        assert_eq!(streams(&path), ["video", "audio"]);
+        assert!(length(&path) >= 1.0, "{} s long", length(&path));
+        assert!(mp4::layout(&path).unwrap().is_in_order());
+        assert!(!control.snapshot().microphone_gone);
+    }
+}
+
+/// Headphones go back into their case during a recording: the picture goes on without
+/// the sound, and all of it is one file. ffmpeg waits for a silent microphone with the
+/// picture as well: whatever came after was lost, and Stop did nothing.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_recording_goes_on_without_a_microphone_that_is_gone() {
+    if !ffmpeg().is_some_and(|ffmpeg| is_recent(&ffmpeg)) {
+        eprintln!("no recent ffmpeg on this computer: skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    // A second of sound and then nothing more, though it stays open; the second time there
+    // is no such device.
+    let once = tools.path().join("once");
+    let sound = tools.path().join("sound");
+    let tool = ffmpeg_with_a_microphone(
+        tools.path(),
+        &format!(
+            "if [ -e '{once}' ]; then echo 'Audio device not found' >&2; exit 1; fi\n\
+             touch '{once}'; mkfifo '{sound}'\n\
+             (head -c 96000 /dev/zero; exec sleep 20) > '{sound}' 2> /dev/null &\n\
+             input='-f s16le -ar 48000 -ac 1 -i {sound}'",
+            once = once.display(),
+            sound = sound.display(),
+        ),
+    );
+    let mut p = params_with(dir.path(), tool, FFmpegVideoCodec::libx264, false);
+    p.recent_ffmpeg = true;
+    p.ffmpeg.AudioSource = "Test microphone".into();
+    p.duration = 0.0;
+    let control = RecorderControl::new(IRect::new(0, 0, 32, 32), 0.0);
+    let worker = {
+        let control = control.clone();
+        std::thread::spawn(move || run_session(p, control))
+    };
+    wait_for(&control, RecordingStatus::Recording);
+    for _ in 0..600 {
+        let now = control.snapshot();
+        if now.microphone_gone && now.status == RecordingStatus::Recording {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(control.snapshot().microphone_gone);
+    assert_eq!(control.status(), RecordingStatus::Recording);
+    std::thread::sleep(Duration::from_millis(2500));
+    control.start_stop();
+    let outcome = worker.join().unwrap();
+    assert_eq!(outcome.error, None);
+    let path = outcome.path.expect("the recording");
+    // The second that had its sound (less what was not on the disk yet), and the rest.
+    assert!(length(&path) >= 2.5, "{} s long", length(&path));
+    assert_eq!(streams(&path)[0], "video");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert_eq!(
+        control.parts_ended(),
+        1,
+        "one recording, however many files"
+    );
+}
+
+/// ffmpeg dies in the middle of a recording (killed here; a full disk does the same): what
+/// had been recorded plays, and is delivered with the reason. Upstream deleted it, and
+/// could not have played it.
+#[cfg(unix)]
+#[test]
+fn a_recording_that_breaks_off_is_kept() {
+    if !ffmpeg().is_some_and(|ffmpeg| is_recent(&ffmpeg)) {
+        eprintln!("no recent ffmpeg on this computer: skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    let pid = tools.path().join("pid");
+    let tool = script(
+        tools.path(),
+        "ffmpeg",
+        &format!(
+            "case \"$*\" in *pipe:0*) echo $$ > '{}' ;; esac\nexec '{}' \"$@\"\n",
+            pid.display(),
+            ffmpeg().unwrap().display()
+        ),
+    );
+    let mut p = params_with(dir.path(), tool, FFmpegVideoCodec::libx264, false);
+    p.recent_ffmpeg = true;
+    p.duration = 0.0;
+    let (control, worker) = paused(p, IRect::new(0, 0, 32, 32));
+    control.pause_resume();
+    wait_for(&control, RecordingStatus::Recording);
+    std::thread::sleep(Duration::from_millis(3200));
+    let pid = std::fs::read_to_string(&pid).unwrap();
+    let killed = std::process::Command::new("kill")
+        .args(["-9", pid.trim()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let outcome = worker.join().unwrap();
+    assert!(outcome.error.is_some());
+    assert!(!outcome.aborted);
+    let path = outcome.path.expect("what was recorded");
+    // The part before the pause and the one that broke off, less its last second.
+    assert!(length(&path) >= 1.8, "{} s long", length(&path));
+    assert!(mp4::layout(&path).unwrap().is_in_order());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+/// The disk fills up under a WebM, or sound alone: what is there plays as far as it goes and
+/// is kept, with the reason. Only an MP4 was; an hour of the others was deleted. With nothing
+/// but the head of a file there is no recording.
+#[cfg(unix)]
+#[test]
+fn what_needs_no_index_is_kept_when_it_breaks_off() {
+    for (size, kept) in [(5000, true), (400, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = tempfile::tempdir().unwrap();
+        let tool = script(
+            tools.path(),
+            "ffmpeg",
+            &format!(
+                "for last; do :; done\nhead -c 9000 > /dev/null\n\
+                 head -c {size} /dev/zero > \"$last\"\n\
+                 echo 'No space left on device' >&2\nexit 1\n"
+            ),
+        );
+        let mut p = params_with(dir.path(), tool, FFmpegVideoCodec::libvpx_vp9, false);
+        p.duration = 0.0;
+        let control = RecorderControl::new(IRect::new(0, 0, 32, 32), 0.0);
+        let outcome = run_session(p, control);
+        let error = outcome.error.expect("why it ended");
+        assert!(error.contains("No space left on device"), "{error}");
+        let file = dir.path().join("clip.webm");
+        assert_eq!(outcome.path, kept.then(|| file.clone()));
+        assert_eq!(file.exists(), kept);
+    }
+}
+
+/// ffmpeg fails over the end of the file, after Stop. What plays is made sound and is the
+/// recording. What does not is no recording to upload: the reason is shown, and the file
+/// stays where it is. Both were handed on as they lay there, and nothing was said.
+#[cfg(unix)]
+#[test]
+fn a_recording_that_fails_at_its_end_is_repaired_or_reported() {
+    let Some(real) = ffmpeg() else {
+        eprintln!("no ffmpeg on this computer: skipped");
+        return;
+    };
+    let tools = tempfile::tempdir().unwrap();
+    let sample = tools.path().join("sample.mp4");
+    let made = std::process::Command::new(&real)
+        .args(["-v", "error", "-f", "lavfi", "-i", "color=red:s=32x32:r=15"])
+        .args(["-t", "3", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        .args(["-movflags", "+frag_keyframe+delay_moov", "-frag_duration"])
+        .args(["1000000", "-y"])
+        .arg(&sample)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let bytes = std::fs::read(&sample).unwrap();
+    let last = bytes.windows(4).rposition(|w| w == b"moof").unwrap();
+    let index = bytes.windows(4).position(|w| w == b"moov").unwrap();
+    for (cut, plays) in [(last + 60, true), (index + 60, false)] {
+        std::fs::write(&sample, &bytes[..cut]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let tool = script(
+            tools.path(),
+            "ffmpeg",
+            &format!(
+                "for last; do :; done\ncat > /dev/null\ncp '{}' \"$last\"\n\
+                 echo 'No space left on device' >&2\nexit 1\n",
+                sample.display()
+            ),
+        );
+        let mut p = params_with(dir.path(), tool, FFmpegVideoCodec::libx264, false);
+        p.duration = 0.0;
+        let control = RecorderControl::new(IRect::new(0, 0, 32, 32), 0.0);
+        let worker = {
+            let control = control.clone();
+            std::thread::spawn(move || run_session(p, control))
+        };
+        wait_for(&control, RecordingStatus::Recording);
+        control.start_stop();
+        let outcome = worker.join().unwrap();
+        let file = dir.path().join("clip.mp4");
+        assert!(!outcome.aborted);
+        if plays {
+            assert_eq!(outcome.error, None);
+            assert_eq!(outcome.path, Some(file.clone()));
+            assert!(length(&file) > 1.0, "{} s long", length(&file));
+        } else {
+            let error = outcome.error.expect("why there is no recording");
+            assert!(error.contains("No space left on device"), "{error}");
+            assert!(error.contains(&file.display().to_string()), "{error}");
+            assert_eq!(outcome.path, None);
+            assert_eq!(std::fs::metadata(&file).unwrap().len(), cut as u64);
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
+/// What an ffmpeg that got to its end leaves of a second pass is taken for finished, in every
+/// format there is an encoder for here; the same file with its end missing is not.
+#[cfg(unix)]
+#[test]
+fn a_second_pass_finished_without_the_app_is_the_recording() {
+    let Some(real) = ffmpeg() else {
+        eprintln!("no ffmpeg on this computer: skipped");
+        return;
+    };
+    let make = |to: &std::path::Path| {
+        std::process::Command::new(&real)
+            .args(["-v", "quiet", "-f", "lavfi"])
+            .args(["-i", "testsrc2=s=64x48:r=15:d=0.5", "-y"])
+            .arg(to)
+            .status()
+            .unwrap()
+            .success()
+    };
+    for extension in ["gif", "mp4", "webm", "avi", "apng", "webp"] {
+        for finished in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let notes = tempfile::tempdir().unwrap();
+            let first = dir.path().join("first.mp4");
+            let second = dir.path().join(format!("second.{extension}"));
+            if !(make(&first) && make(&second)) {
+                eprintln!("no encoder for {extension}: skipped");
+                continue;
+            }
+            if !finished {
+                // A length that is not known yet, where the format begins with it.
+                let mut bytes = std::fs::read(&second).unwrap();
+                match bytes.windows(4).position(|w| w == [0x18, 0x53, 0x80, 0x67]) {
+                    Some(segment) => bytes[segment + 5..segment + 12].fill(0xff),
+                    None => bytes.truncate(bytes.len() - 6),
+                }
+                std::fs::write(&second, bytes).unwrap();
+            }
+            // As after a restart: nobody waits for whoever may still write them.
+            for file in [&first, &second] {
+                let before = std::time::SystemTime::now() - Duration::from_secs(3600);
+                let file = std::fs::File::options().write(true).open(file).unwrap();
+                file.set_modified(before).unwrap();
+            }
+            recovery::note(notes.path(), &first, Some(&second)).unwrap();
+            let found = recovery::recover(None, &recovery::left_behind(notes.path()));
+            let kept = if finished { &second } else { &first };
+            assert_eq!(found, std::slice::from_ref(kept), "finished: {finished}");
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+}
+
+/// The power goes in the middle of a recording that had a pause: ffmpeg is killed, and so is
+/// whatever would have put its files together. The next start finds them by the note, and
+/// makes one file of them that needs nothing more. A recording that ends well takes
+/// its note along.
+#[cfg(unix)]
+#[test]
+fn a_recording_a_power_cut_broke_off_is_brought_in() {
+    let Some(real) = ffmpeg().filter(|ffmpeg| is_recent(ffmpeg)) else {
+        eprintln!("no recent ffmpeg on this computer: skipped");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let notes = tempfile::tempdir().unwrap();
+    let mut p = params(dir.path(), FFmpegVideoCodec::libx264, false);
+    p.notes = Some(notes.path().to_path_buf());
+    let control = RecorderControl::new(IRect::new(0, 0, 32, 32), 1.0);
+    let outcome = run_session(p, control);
+    let whole = outcome.path.expect("a recording");
+    assert_eq!(recovery::left_behind(notes.path()), [outcome.note.unwrap()]);
+    // As they lie there after the cut: the part before the pause, whole, and the one after
+    // it with its last box half written.
+    let first = dir.path().join("clip-concat.mp4");
+    std::fs::rename(&whole, &first).unwrap();
+    let broken = std::process::Command::new(&real)
+        .args(["-v", "error", "-f", "lavfi", "-i", "color=red:s=32x32:r=15"])
+        .args(["-t", "4", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        .args(["-movflags", "+frag_keyframe+delay_moov", "-frag_duration"])
+        .args(["1000000", "-y"])
+        .arg(&whole)
+        .status()
+        .unwrap();
+    assert!(broken.success());
+    let bytes = std::fs::read(&whole).unwrap();
+    let last = bytes.windows(4).rposition(|w| w == b"moof").unwrap();
+    std::fs::write(&whole, &bytes[..last + 100]).unwrap();
+    assert!(mp4::layout(&whole).unwrap().unfinished);
+    std::fs::write(dir.path().join("clip-temp.mp4"), b"half of something").unwrap();
+
+    let found = recovery::recover(Some(&real), &recovery::left_behind(notes.path()));
+    assert_eq!(found, std::slice::from_ref(&whole));
+    assert!(mp4::layout(&whole).unwrap().is_in_order());
+    assert!(length(&whole) >= 3.5, "{} s long", length(&whole));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert_eq!(recovery::left_behind(notes.path()), Vec::<PathBuf>::new());
+
+    // An aborted recording leaves no note either.
+    let mut p = params(dir.path(), FFmpegVideoCodec::libx264, false);
+    p.notes = Some(notes.path().to_path_buf());
+    p.start_delay = 5.0;
+    let control = RecorderControl::new(IRect::new(0, 0, 32, 32), 1.0);
+    control.abort();
+    assert!(run_session(p, control).aborted);
+    assert_eq!(recovery::left_behind(notes.path()), Vec::<PathBuf>::new());
 }

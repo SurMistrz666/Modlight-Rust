@@ -63,6 +63,7 @@ pub enum UnlockError {
 
 /// Check the buckets of one attempt (every attempt counts, refused ones too).
 pub fn admit_attempt(user_id: &str, asker: Asker, ip: &str) -> Result<(), UnlockError> {
+    let ip = crate::password::throttle_ip(ip);
     let mut wait = 0i64;
     let mut check = |key: String, max: u32| {
         let r = check_rate_limit(&key, max, WINDOW_MS);
@@ -82,6 +83,7 @@ pub fn admit_attempt(user_id: &str, asker: Asker, ip: &str) -> Result<(), Unlock
 }
 
 fn forgive(user_id: &str, asker: Asker, ip: &str) {
+    let ip = crate::password::throttle_ip(ip);
     match asker {
         Asker::Owner => reset_rate_limit(&format!("vault-owner|{user_id}")),
         Asker::App => reset_rate_limit(&format!("vault-app|{user_id}")),
@@ -323,7 +325,7 @@ pub async fn change_password(
     let changed = sqlx::query(
         r#"update "file_vaults" set "wrapped_key" = $1, "kdf_salt" = $2, "kdf_memory_kib" = $3, "kdf_iterations" = $4,
              "kdf_parallelism" = $5, "generation" = "generation" + 1, "updated_at" = now()
-           where "user_id" = $6 and "generation" = $7"#,
+           where "user_id" = $6 and "generation" = $7 and "public_key" = $8"#,
     )
     .bind(&wrapped)
     .bind(&salt)
@@ -332,6 +334,9 @@ pub async fn change_password(
     .bind(params.parallelism as i32)
     .bind(&vault.user_id)
     .bind(vault.generation)
+    // A vault switched off and on again starts at the same generation with a key of its
+    // own: the old key wrapped into it would open none of its files.
+    .bind(&vault.public_key)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -345,22 +350,31 @@ pub async fn change_password(
 }
 
 /// Switch encryption off: the pass decrypts every file back with the private
-/// key kept in the secret box meanwhile, then deletes the vault.
-pub async fn start_decrypting(state: &AppState, vault: &FileVault, secret: &AccountSecret) -> anyhow::Result<()> {
+/// key kept in the secret box meanwhile, then deletes the vault. False when the vault
+/// is no longer the one `secret` opens (another browser switched it off, and perhaps on
+/// again with a key of its own, while this one was checking the password): the old key
+/// would then be kept for files it does not open.
+pub async fn start_decrypting(state: &AppState, vault: &FileVault, secret: &AccountSecret) -> anyhow::Result<bool> {
     let boxed = box_for_job(secret, &state.config.auth.secret)?;
     let mut tx = state.db.begin().await?;
-    sqlx::query(
+    let started = sqlx::query(
         r#"update "file_vaults" set "state" = 'decrypting', "job_key" = $1, "job_error" = null, "updated_at" = now()
-           where "user_id" = $2"#,
+           where "user_id" = $2 and "public_key" = $3 and "state" in ('encrypting', 'on')"#,
     )
     .bind(&boxed)
     .bind(&vault.user_id)
+    .bind(&vault.public_key)
     .execute(&mut *tx)
-    .await?;
+    .await?
+    .rows_affected();
+    if started == 0 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
     store::delete_all_grants(&mut *tx, &vault.user_id).await?;
     tx.commit().await?;
     super::pass::kick();
-    Ok(())
+    Ok(true)
 }
 
 impl KdfParams {

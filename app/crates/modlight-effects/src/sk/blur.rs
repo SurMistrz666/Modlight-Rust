@@ -7,6 +7,8 @@
 //! - `SKMaskFilter.CreateBlur(Normal, sigma)`: `SkMaskBlurFilter`, the same Gauss plan for
 //!   sigma >= 2 and Lindeberg's discrete Gaussian (Bessel functions) below.
 
+use crate::helpers::{BAND, change_bands};
+
 /// `calculate_window`: the box size of the SVG approximation.
 pub fn calculate_window(sigma: f64) -> i32 {
     let possible = (sigma * 3.0 * (2.0 * std::f64::consts::PI).sqrt() / 4.0 + 0.5).floor() as i32;
@@ -20,6 +22,7 @@ enum PassKind {
 }
 
 /// One-dimensional blur pass with its circular buffers.
+#[derive(Clone)]
 struct Pass {
     kind: PassKind,
     window: i32,
@@ -292,8 +295,8 @@ pub fn blur_premul(
     }
     let sigma_x = (sigma_x.max(0.0) as f64).min(532.0);
     let sigma_y = (sigma_y.max(0.0) as f64).min(532.0);
-    let mut px = Pass::new(sigma_x);
-    let mut py = Pass::new(sigma_y);
+    let px = Pass::new(sigma_x);
+    let py = Pass::new(sigma_y);
     if px.window <= 1 && py.window <= 1 {
         for y in 0..sh {
             let ty = y + sy;
@@ -313,60 +316,58 @@ pub fn blur_premul(
     // Horizontal pass into an intermediate of `sh` rows the width of the destination.
     let (inter, iw, ix): (std::borrow::Cow<[[u8; 4]]>, i32, i32) = if px.window > 1 {
         let mut tmp = vec![[0u8; 4]; (dw * sh) as usize];
-        for y in 0..sh {
-            px.blur(
-                sx,
-                sx + sw,
-                dw,
-                src,
-                (y * sw) as usize,
-                1,
-                &mut tmp,
-                (y * dw) as usize,
-                1,
-            );
-        }
+        let own = || px.clone();
+        change_bands(&mut tmp, dw, own, |px, first, lines| {
+            for (y, line) in (first..).zip(lines.chunks_exact_mut(dw as usize)) {
+                let from = (y * sw) as usize;
+                px.blur(sx, sx + sw, dw, src, from, 1, line, 0, 1);
+            }
+        });
         (std::borrow::Cow::Owned(tmp), dw, 0)
     } else {
         (std::borrow::Cow::Borrowed(src), sw, sx)
     };
 
     if py.window > 1 {
-        // Several columns in one sweep down the image: read one at a time, every pixel of
-        // a tall image is a cache miss.
-        const COLUMNS: usize = 16;
-        let (sh_, dh_, iw_, dw_) = (sh as usize, dh as usize, iw as usize, dw as usize);
+        // The blurred columns lie on their side until all of them are there: rows are what
+        // the threads can share. A band of them in one sweep down the image: read one at
+        // a time, every pixel of a tall image is a cache miss.
+        let (sh_, dh_) = (sh as usize, dh as usize);
+        let (iw_, dw_) = (iw as usize, dw as usize);
         let first = (-ix).max(0) as usize;
         let last = (dw - ix).clamp(0, iw) as usize;
-        let mut gathered = vec![[0u8; 4]; COLUMNS * sh_];
-        let mut blurred = vec![[0u8; 4]; COLUMNS * dh_];
-        for x in (first..last).step_by(COLUMNS) {
-            let n = COLUMNS.min(last - x);
-            for y in 0..sh_ {
-                for (i, pixel) in inter[y * iw_ + x..][..n].iter().enumerate() {
+        let count = last.saturating_sub(first);
+        if count == 0 {
+            return dst;
+        }
+        let mut columns = vec![[0u8; 4]; count * dh_];
+        let own = || (py.clone(), vec![[0u8; 4]; BAND as usize * sh_]);
+        change_bands(&mut columns, dh, own, |(py, gathered), x, columns| {
+            let from = first + x as usize;
+            let n = columns.len() / dh_;
+            for (y, line) in inter.chunks_exact(iw_).enumerate() {
+                for (i, pixel) in line[from..][..n].iter().enumerate() {
                     gathered[i * sh_ + y] = *pixel;
                 }
             }
-            for i in 0..n {
-                py.blur(
-                    sy,
-                    sy + sh,
-                    dh,
-                    &gathered,
-                    i * sh_,
-                    1,
-                    &mut blurred,
-                    i * dh_,
-                    1,
-                );
+            for (i, column) in columns.chunks_exact_mut(dh_).enumerate() {
+                py.blur(sy, sy + sh, dh, gathered, i * sh_, 1, column, 0, 1);
             }
-            let tx = (x as i32 + ix) as usize;
-            for y in 0..dh_ {
-                for (i, pixel) in dst[y * dw_ + tx..][..n].iter_mut().enumerate() {
-                    *pixel = blurred[i * dh_ + y];
+        });
+        let tx = (first as i32 + ix) as usize;
+        change_bands(
+            &mut dst,
+            dw,
+            || (),
+            |(), y, lines| {
+                let n = lines.len() / dw_;
+                for (x, column) in columns.chunks_exact(dh_).enumerate() {
+                    for (i, pixel) in column[y as usize..][..n].iter().enumerate() {
+                        lines[i * dw_ + tx + x] = *pixel;
+                    }
                 }
-            }
-        }
+            },
+        );
     } else {
         for y in 0..sh {
             let ty = y + sy;

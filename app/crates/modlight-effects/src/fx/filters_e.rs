@@ -240,7 +240,7 @@ fn double_exposure(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     };
     let gp = ghost_bmp.as_ref().map_or(&src.px, |b| &b.px);
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let s = src.get(x, y);
             let g = bilinear_sample(gp, w, h, (x - ox) as f32, (y - oy) as f32);
@@ -263,7 +263,7 @@ fn double_exposure(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -318,29 +318,21 @@ fn edge_feather(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     if radius <= 0.01 {
         return Ok(src.clone());
     }
-    let mask: Vec<C> = src
-        .px
-        .iter()
-        .map(|c| {
-            let a = if c.a > 16 { 255 } else { 0 };
-            C::new(a, a, a, a)
-        })
-        .collect();
+    let mask: Vec<C> = crate::helpers::map_pixels(&src.px, |_, c| {
+        let a = if c.a > 16 { 255 } else { 0 };
+        C::new(a, a, a, a)
+    });
     let mask = Bitmap::from_pixels(w, h, mask);
     let fm = transparent_blur(&mask, radius);
-    let px = src
-        .px
-        .iter()
-        .zip(&fm.px)
-        .map(|(s, m)| {
-            C::new(
-                s.r,
-                s.g,
-                s.b,
-                clamp_to_byte(s.a as f32 * (m.a as f32 / 255.0)),
-            )
-        })
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |i, s| {
+        let m = &fm.px[i];
+        C::new(
+            s.r,
+            s.g,
+            s.b,
+            clamp_to_byte(s.a as f32 * (m.a as f32 / 255.0)),
+        )
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -471,7 +463,7 @@ fn etched_glass(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let rp = 0.6 + refraction * 5.4;
     let lum = |c: C| 0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let s = src.get(x, y);
             let nx = (hash01(x / 3, y / 3, 2011) * 2.0 - 1.0) * rp;
@@ -527,7 +519,7 @@ fn etched_glass(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -723,7 +715,7 @@ fn frost_ice(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     );
     let seed = 4519;
     let mut px = vec![C::ZERO; (nw * nh) as usize];
-    for y in 0..nh {
+    crate::helpers::change_rows(&mut px, nw, |y, px| {
         let top = y < border;
         let bottom = y >= border + src.h;
         for x in 0..nw {
@@ -752,14 +744,14 @@ fn frost_ice(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             let mut a = lerp(1.0 - transp, 1.0, thick);
             a *= 0.85 + cz * 0.15;
             a = a.clamp(0.0, 1.0);
-            px[(y * nw + x) as usize] = C::new(
+            px[x as usize] = C::new(
                 clamp_to_byte(r * 255.0),
                 clamp_to_byte(g * 255.0),
                 clamp_to_byte(b * 255.0),
                 clamp_to_byte(a * 255.0),
             );
         }
-    }
+    });
     let base = Bitmap::from_pixels(nw, nh, px);
     let mut canvas = Canvas::from_bitmap(&base);
     canvas.draw_bitmap(src, border as f32, border as f32, &Paint::default());

@@ -3,6 +3,9 @@
 //! blended here in floats as Skia's highp pipeline does (nearest, linear and the cubic
 //! resamplers with their B and C), so `SKSamplingOptions` behave as upstream asks.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use tiny_skia::{
     FillRule, GradientStop, LineCap, LineJoin, Mask, Path, PathBuilder, Pixmap, Point, Rect,
     SpreadMode, Stroke, StrokeDash, Transform,
@@ -15,6 +18,7 @@ use super::color::C;
 use super::filters::{F4, Tile, unorm};
 use super::raster;
 use super::rect_aa;
+use crate::helpers::change_rows;
 
 /// `SKPaintStyle`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -257,7 +261,9 @@ pub fn rect_xywh(x: f32, y: f32, w: f32, h: f32) -> Rect {
 #[derive(Clone)]
 struct State {
     matrix: Transform,
-    clip: Option<Mask>,
+    /// Shared: every shape drawn through it and every `save` hold it too, and it is as
+    /// large as the canvas (a chain-link border copied it for each of its links).
+    clip: Option<Arc<Mask>>,
 }
 
 /// `SKCanvas` over an 8888 premultiplied surface.
@@ -411,7 +417,7 @@ impl Canvas {
                 *m = ((*m as u32 * *o as u32 + 127) / 255) as u8;
             }
         }
-        self.state.clip = Some(mask);
+        self.state.clip = Some(Arc::new(mask));
     }
 
     pub fn clip_rect(&mut self, r: Rect, aa: bool) {
@@ -468,7 +474,7 @@ impl Canvas {
             if let Some(cov) = cov {
                 if let Some(ts_paint) = self.ts_paint(paint, m, m) {
                     let clip = self.state.clip.clone();
-                    self.fill_coverage(&cov, &ts_paint, m, clip.as_ref());
+                    self.fill_coverage(&cov, &ts_paint, m, clip.as_deref());
                 }
                 return;
             }
@@ -651,7 +657,7 @@ impl Canvas {
         if !needs_layer {
             let clip = self.state.clip.clone();
             for o in &outlines {
-                self.fill_outline(o, &ts_paint, matrix, clip.as_ref(), paint.aa);
+                self.fill_outline(o, &ts_paint, matrix, clip.as_deref(), paint.aa);
             }
             if hairline {
                 stroke_hairline(
@@ -660,7 +666,7 @@ impl Canvas {
                     &ts_paint,
                     &stroke,
                     matrix,
-                    clip.as_ref(),
+                    clip.as_deref(),
                 );
             }
             return;
@@ -807,13 +813,10 @@ impl Canvas {
         let mut m = Mask::new(bw, bh).unwrap();
         {
             let src = cov.mask.data();
-            let data = m.data_mut();
-            for y in 0..bh as i32 {
-                for x in 0..bw as i32 {
-                    let sx = (bx + x - cov.x) as usize;
-                    let sy = (by + y - cov.y) as usize;
-                    data[(y as u32 * bw + x as u32) as usize] = src[sy * mw as usize + sx];
-                }
+            let sx = (bx - cov.x) as usize;
+            for (y, line) in m.data_mut().chunks_exact_mut(bw as usize).enumerate() {
+                let sy = (by - cov.y) as usize + y;
+                line.copy_from_slice(&src[sy * mw as usize + sx..][..bw as usize]);
             }
         }
         if let Some(c) = clip {
@@ -826,6 +829,10 @@ impl Canvas {
                     *v = ((*v as u32 * k + 127) / 255) as u8;
                 }
             }
+        }
+        if matches!(ts_paint.shader, tiny_skia::Shader::SolidColor(_)) {
+            self.fill_covered(&m, (bx, by), ts_paint);
+            return;
         }
         let mut sub = Pixmap::new(bw, bh).unwrap();
         {
@@ -849,6 +856,36 @@ impl Canvas {
             let d0 = ((by as usize + y) * cw as usize + bx as usize) * 4;
             let s0 = y * bw as usize * 4;
             dst[d0..d0 + bw as usize * 4].copy_from_slice(&src[s0..s0 + bw as usize * 4]);
+        }
+    }
+
+    /// [`Canvas::fill_coverage`] with one colour: a band of rows at a time, and of those
+    /// only the columns the shape reaches. A stripe across the picture has all of it for
+    /// its box and fills next to nothing of it.
+    fn fill_covered(&mut self, mask: &Mask, at: (i32, i32), paint: &tiny_skia::Paint<'static>) {
+        const ROWS: usize = 64;
+        let (mw, cw) = (mask.width() as usize, self.pm.width() as usize);
+        for (band, lines) in mask.data().chunks(mw * ROWS).enumerate() {
+            let reach = lines.chunks_exact(mw).filter_map(covered);
+            let Some((left, right)) = reach.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) else {
+                continue;
+            };
+            let (w, h) = (right - left, lines.len() / mw);
+            let mut part = Mask::new(w as u32, h as u32).unwrap();
+            let mut sub = Pixmap::new(w as u32, h as u32).unwrap();
+            let first = ((at.1 as usize + band * ROWS) * cw + at.0 as usize + left) * 4;
+            for y in 0..h {
+                part.data_mut()[y * w..][..w].copy_from_slice(&lines[y * mw + left..][..w]);
+                let there = &self.pm.data()[first + y * cw * 4..][..w * 4];
+                sub.data_mut()[y * w * 4..][..w * 4].copy_from_slice(there);
+            }
+            if let Some(whole) = Rect::from_xywh(0.0, 0.0, w as f32, h as f32) {
+                sub.fill_rect(whole, paint, Transform::identity(), Some(&part));
+            }
+            for y in 0..h {
+                let there = &mut self.pm.data_mut()[first + y * cw * 4..][..w * 4];
+                there.copy_from_slice(&sub.data()[y * w * 4..][..w * 4]);
+            }
         }
     }
 
@@ -899,10 +936,9 @@ impl Canvas {
             .collect();
         let alpha = paint.color.a as f32 / 255.0;
         let mut layer = vec![[0u8; 4]; (w * h) as usize];
-        for y in 0..h {
+        change_rows(&mut layer, w, |y, layer| {
             for x in 0..w {
-                let i = (y * w + x) as usize;
-                let cov = cover.data()[i];
+                let cov = cover.data()[(y * w + x) as usize];
                 if cov == 0 {
                     continue;
                 }
@@ -912,14 +948,14 @@ impl Canvas {
                     &src, bitmap.w, bitmap.h, pt.x, pt.y, sampling, tile_x, tile_y,
                 );
                 let k = alpha * cov as f32 / 255.0;
-                layer[i] = [
+                layer[x as usize] = [
                     unorm(s.r * k),
                     unorm(s.g * k),
                     unorm(s.b * k),
                     unorm(s.a * k),
                 ];
             }
-        }
+        });
         let mut layer_px = layer;
         if let Some(sigma) = paint.mask_blur {
             layer_px = blur::mask_blur_layer(&layer_px, w, h, sigma);
@@ -1002,36 +1038,41 @@ impl Canvas {
     ) {
         let (x0, y0, sw) = (at.0 as usize, at.1 as usize, at.2.max(1) as usize);
         let cw = self.pm.width() as usize;
-        let clip = self.state.clip.as_ref();
-        let data = self.pm.data_mut();
-        for (k, s) in src.iter().enumerate() {
-            let i = (y0 + k / sw) * cw + x0 + k % sw;
-            let cov = clip.map_or(1.0, |m| m.data()[i] as f32 / 255.0);
-            if cov == 0.0 {
-                continue;
-            }
-            let mut sp = F4 {
-                r: s[0] as f32 / 255.0,
-                g: s[1] as f32 / 255.0,
-                b: s[2] as f32 / 255.0,
-                a: s[3] as f32 / 255.0,
-            };
-            if alpha != 1.0 {
-                sp = F4 {
-                    r: sp.r * alpha,
-                    g: sp.g * alpha,
-                    b: sp.b * alpha,
-                    a: sp.a * alpha,
+        let clip = self.state.clip.as_deref();
+        let rows = src.len().div_ceil(sw);
+        let data = &mut self.pm.data_mut()[y0 * cw * 4..][..rows * cw * 4];
+        change_rows(data, cw as i32 * 4, |row, line| {
+            let row = row as usize;
+            let src = &src[row * sw..];
+            for (x, s) in src[..sw.min(src.len())].iter().enumerate() {
+                let x = x0 + x;
+                let cov = clip.map_or(1.0, |m| m.data()[(y0 + row) * cw + x] as f32 / 255.0);
+                if cov == 0.0 {
+                    continue;
+                }
+                let mut sp = F4 {
+                    r: s[0] as f32 / 255.0,
+                    g: s[1] as f32 / 255.0,
+                    b: s[2] as f32 / 255.0,
+                    a: s[3] as f32 / 255.0,
                 };
+                if alpha != 1.0 {
+                    sp = F4 {
+                        r: sp.r * alpha,
+                        g: sp.g * alpha,
+                        b: sp.b * alpha,
+                        a: sp.a * alpha,
+                    };
+                }
+                if let Some(f) = filter {
+                    sp = f.apply(sp);
+                }
+                if sp.a == 0.0 && matches!(mode, Blend::SrcOver | Blend::Plus | Blend::Screen) {
+                    continue;
+                }
+                blend_into(&mut line[x * 4..x * 4 + 4], sp, mode, cov);
             }
-            if let Some(f) = filter {
-                sp = f.apply(sp);
-            }
-            if sp.a == 0.0 && matches!(mode, Blend::SrcOver | Blend::Plus | Blend::Screen) {
-                continue;
-            }
-            blend_into(&mut data[i * 4..i * 4 + 4], sp, mode, cov);
-        }
+        });
     }
 
     /// `DrawText(text, x, y, font, paint)`: `y` is the baseline.
@@ -1133,11 +1174,10 @@ impl Canvas {
         let (w, h) = (self.pm.width() as i32, self.pm.height() as i32);
         let a256 = paint.color.a as u32 + 1;
         let clip = self.state.clip.clone();
-        let data = self.pm.data_mut();
-        for sy in 0..bitmap.h {
-            let y = sy + iy;
-            if y < 0 || y >= h {
-                continue;
+        change_rows(self.pm.data_mut(), w * 4, |y, data| {
+            let sy = y - iy;
+            if y >= h || sy < 0 || sy >= bitmap.h {
+                return;
             }
             for sx in 0..bitmap.w {
                 let x = sx + ix;
@@ -1148,6 +1188,7 @@ impl Canvas {
                 if clip.as_ref().is_some_and(|m| m.data()[i] == 0) {
                     continue;
                 }
+                let i = x as usize;
                 let sp = premul(bitmap.px[(sy * bitmap.w + sx) as usize]);
                 // SkAlphaMulInv256(srcA, alpha256).
                 let prod = 0xFFFF - sp.a as u32 * a256;
@@ -1158,7 +1199,7 @@ impl Canvas {
                     d[k] = ((s4[k] as u32 * a256 + d[k] as u32 * ds) >> 8) as u8;
                 }
             }
-        }
+        });
         true
     }
 
@@ -1235,11 +1276,15 @@ impl Canvas {
             layer_f = vec![F4::default(); (w * h) as usize];
         }
         let alpha = paint.color.a as f32 / 255.0;
-        let mut any = false;
-        for y in y0..y1 {
+        let any = AtomicBool::new(false);
+        // The image's pixels of row `y`, each given to `put` with its column.
+        let pixels = |y: i32, put: &mut dyn FnMut(usize, F4)| {
+            if !(y0..y1).contains(&y) {
+                return;
+            }
+            let mut found = false;
             for x in x0..x1 {
-                let i = (y * w + x) as usize;
-                let cov = cover.data()[i];
+                let cov = cover.data()[(y * w + x) as usize];
                 if cov == 0 {
                     continue;
                 }
@@ -1269,30 +1314,44 @@ impl Canvas {
                         a: s.a * c,
                     };
                 }
-                any = true;
-                if filtered {
-                    layer_f[i] = s;
-                } else {
-                    layer[i] = [unorm(s.r), unorm(s.g), unorm(s.b), unorm(s.a)];
-                }
+                found = true;
+                put(x as usize, s);
             }
+            if found {
+                any.store(true, Ordering::Relaxed);
+            }
+        };
+        if filtered {
+            change_rows(&mut layer_f, w, |y, line| {
+                pixels(y, &mut |x, s| line[x] = s);
+            });
+        } else {
+            change_rows(&mut layer, w, |y, line| {
+                pixels(y, &mut |x, s| {
+                    line[x] = [unorm(s.r), unorm(s.g), unorm(s.b), unorm(s.a)];
+                });
+            });
         }
-        if !any {
+        if !any.into_inner() {
             return;
         }
         if let Some((sx, sy)) = paint.image_blur {
             if filtered {
-                for (d, s) in layer.iter_mut().zip(&layer_f) {
-                    *d = [unorm(s.r), unorm(s.g), unorm(s.b), unorm(s.a)];
-                }
+                change_rows(&mut layer, w, |y, line| {
+                    for (d, s) in line.iter_mut().zip(&layer_f[(y * w) as usize..]) {
+                        *d = [unorm(s.r), unorm(s.g), unorm(s.b), unorm(s.a)];
+                    }
+                });
             }
             let blurred = blur::blur_premul(&layer, w, h, 0, 0, w, h, sx, sy);
             self.composite(&blurred, paint.blend, None, 1.0);
             return;
         }
         let clip = self.state.clip.clone();
-        let data = self.pm.data_mut();
-        for y in y0..y1 {
+        change_rows(self.pm.data_mut(), w * 4, |y, data| {
+            if !(y0..y1).contains(&y) {
+                return;
+            }
             for x in x0..x1 {
                 let i = (y * w + x) as usize;
                 if cover.data()[i] == 0 {
@@ -1316,10 +1375,22 @@ impl Canvas {
                         a: p[3] as f32 / 255.0,
                     }
                 };
-                blend_into(&mut data[i * 4..i * 4 + 4], s, paint.blend, ccov);
+                let i = x as usize * 4;
+                blend_into(&mut data[i..i + 4], s, paint.blend, ccov);
             }
-        }
+        });
     }
+}
+
+/// The first column of a mask's line that is covered, and the one after the last.
+fn covered(line: &[u8]) -> Option<(usize, usize)> {
+    // Eight at a time: most of a large mask is empty.
+    let empty = |eight: &[u8]| eight.iter().fold(0, |any, v| any | v) == 0;
+    let skipped = line.chunks_exact(8).take_while(|c| empty(c)).count() * 8;
+    let first = skipped + line[skipped..].iter().position(|v| *v != 0)?;
+    let after = line.rchunks_exact(8).take_while(|c| empty(c)).count() * 8;
+    let last = line[..line.len() - after].iter().rposition(|v| *v != 0)?;
+    Some((first, last + 1))
 }
 
 /// Blends a premultiplied float source into one stored pixel with clip coverage.

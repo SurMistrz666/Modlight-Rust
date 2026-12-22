@@ -1,5 +1,12 @@
 "use client";
 
+// Port of upstream components/duplicates/DuplicatesScreen.tsx. Everything is
+// upstream's, line for line, except that a new scan keeps the choices already
+// made (`carryOver`): every action on this screen ends in one. The clean-up can be
+// undone (src/library/undo-trash.ts). And "Scan again" asks for a scan that also reads
+// the files without a checksum, instead of only loading the page once more.
+// @upstream components/duplicates/DuplicatesScreen.tsx
+
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { CopyCheck, Loader2, RotateCcw, ScanSearch, ShieldCheck, ShieldOff, Trash2, TriangleAlert } from "lucide-react";
@@ -8,6 +15,7 @@ import { useTranslations } from "next-intl";
 import { Button } from "@/components/ui/button";
 import { humanFileSize } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { useUndoTrash } from "../../../library/undo-trash";
 import {
   defaultSelection,
   selectedIds,
@@ -17,10 +25,11 @@ import {
 import {
   countDuplicateSetsAgain,
   keepDuplicateSets,
+  scanMyDuplicates,
   trashDuplicates,
 } from "@/app/actions/duplicates";
-import { DuplicateGroupCard } from "./DuplicateGroupCard";
-import { dismissalsFor, keepEverything, keepOnly, splitByDismissed } from "./selection";
+import { DuplicateGroupCard } from "@/components/duplicates/DuplicateGroupCard";
+import { dismissalsFor, keepEverything, keepOnly, splitByDismissed } from "@/components/duplicates/selection";
 import type { DuplicateGroup, DuplicateScan } from "@/lib/data/duplicates";
 
 /**
@@ -53,6 +62,7 @@ export function DuplicatesScreen({
 }) {
   const t = useTranslations("profile.duplicates");
   const router = useRouter();
+  const undoTrash = useUndoTrash();
 
   const [scan, setScan] = useState(initial);
   const [selected, setSelected] = useState<ReadonlySet<string>>(() =>
@@ -72,9 +82,10 @@ export function DuplicatesScreen({
   useEffect(() => {
     if (seededAt.current === initial.scannedAt) return;
     seededAt.current = initial.scannedAt;
+    // Not upstream, which went back to "keep the oldest" in every set.
+    setSelected((prev) => carryOver(prev, scan.groups, initial.groups));
     setScan(initial);
-    setSelected(proposalFor(initial.groups));
-  }, [initial]);
+  }, [initial, scan.groups]);
 
   const { counted, kept } = useMemo(() => splitByDismissed(scan.groups), [scan.groups]);
   const totals = useMemo(() => selectionTotals(scan.groups, selected), [scan.groups, selected]);
@@ -84,7 +95,11 @@ export function DuplicatesScreen({
   const excludedBytes = Math.max(0, scan.reclaimable - scan.active.reclaimable);
 
   function refresh() {
-    startRefresh(() => router.refresh());
+    startRefresh(async () => {
+      // Its failure is not worth a word: the page that follows scans too.
+      await scanMyDuplicates().catch(() => null);
+      router.refresh();
+    });
   }
 
   function remove() {
@@ -97,7 +112,10 @@ export function DuplicatesScreen({
         toast.error(t(`error.${result.error}`));
         return;
       }
-      toast.success(t("trashed", { count: result.trashed, size: humanFileSize(result.bytes) }));
+      toast.success(
+        t("trashed", { count: result.trashed, size: humanFileSize(result.bytes) }),
+        undoTrash(ids),
+      );
       router.refresh();
     });
   }
@@ -311,6 +329,34 @@ export function DuplicatesScreen({
  */
 function proposalFor(groups: readonly DuplicateGroup[]): Set<string> {
   return defaultSelection(splitByDismissed(groups).counted);
+}
+
+/**
+ * What is ticked after a new scan: files the owner has already seen as they left them, new
+ * ones as the screen proposes. Marking one set as kept used to put the copy chosen in
+ * another set back under the trash button.
+ */
+export function carryOver(
+  selected: ReadonlySet<string>,
+  before: readonly DuplicateGroup[],
+  after: readonly DuplicateGroup[],
+): Set<string> {
+  const seen = new Set(before.flatMap((group) => group.files.map((file) => file.id)));
+  const wasDismissed = new Set(before.filter((group) => group.dismissed).map((group) => group.checksum));
+  const proposal = proposalFor(after);
+  const next = new Set<string>();
+  for (const group of after) {
+    // Counted again, or kept since: the screen's own answer for that set.
+    const asked = !group.dismissed && !wasDismissed.has(group.checksum);
+    const ticked = group.files.filter((file) =>
+      asked && seen.has(file.id) ? selected.has(file.id) : proposal.has(file.id),
+    );
+    // The copy that was to stay is gone: never all that is left.
+    const emptied = ticked.length === group.files.length && group.copies === group.files.length;
+    const wanted = emptied ? group.files.filter((file) => proposal.has(file.id)) : ticked;
+    for (const file of wanted) next.add(file.id);
+  }
+  return next;
 }
 
 function Figure({ label, value, accent }: { label: string; value: string; accent?: boolean }) {

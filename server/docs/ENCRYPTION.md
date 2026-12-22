@@ -127,8 +127,9 @@ in one statement.
   the owner's own browsers and apps: a visitor's address is not kept),
   `created_at`, `expires_at`, `last_used_at`.
 - `vault_cleanup`: storage keys to delete (an encryption pass's own temporary
-  object, or the plaintext object a pass replaced), so a crash between "the row
-  points at the new object" and "the old one is gone" is finished later.
+  object, or the plaintext object a pass replaced; `derived/<id>/` stands for all
+  cached conversions of that file), so a crash between "the row points at the new
+  object" and "the old one is gone" is finished later.
 
 ### 3.4 Grants (what "remember for 30 days" is)
 
@@ -307,7 +308,9 @@ is retried on the next tick and the error is shown on the card.
 
 Uploads that race with switching on or off are handled where the row is
 written: the writer re-reads the vault inside its transaction; a plaintext row
-written into a vault that is already `on` puts it back to `encrypting`.
+written into a vault that is already `on` puts it back to `encrypting`, and an
+object sealed for a vault that is gone, or was replaced by one with another key
+pair, is refused (the client uploads it again).
 
 ## 8. Panel
 

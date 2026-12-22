@@ -48,7 +48,7 @@ async fn verify_media_password(ctx: ActionCtx) -> ActionResult {
     };
     let remember = !ctx.args.is_undefined(2) && truthy(ctx.args.raw(2));
 
-    let key = format!("{}|media:{media_id}", ctx.client_ip());
+    let key = format!("{}|media:{media_id}", ctx.throttle_ip());
     if !check_rate_limit_default(&key).allowed {
         return Ok(json!({ "ok": false, "error": "rate-limited" }));
     }

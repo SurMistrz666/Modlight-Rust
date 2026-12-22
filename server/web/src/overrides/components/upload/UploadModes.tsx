@@ -1,11 +1,18 @@
 "use client";
 
+// Port of upstream components/upload/UploadModes.tsx. Everything is upstream's,
+// line for line, except that the page opens on the encrypted uploader while that
+// one has something to show, and turns to it when the notice about finished uploads
+// asks for them (src/encrypted-uploads/store.ts).
+// @upstream components/upload/UploadModes.tsx
+
 import * as React from "react";
 import { useTranslations } from "next-intl";
 import { Lock, UploadCloud } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Uploader } from "@/components/upload/Uploader";
 import { EncryptedUploader } from "@/components/upload/EncryptedUploader";
+import { hasEncryptedUploads, useEncryptedUploads } from "../../../encrypted-uploads/store";
 
 type Mode = "standard" | "encrypted";
 
@@ -27,7 +34,16 @@ type Mode = "standard" | "encrypted";
  */
 export function UploadModes() {
   const t = useTranslations("upload.modes");
-  const [mode, setMode] = React.useState<Mode>("standard");
+  const [mode, setMode] = React.useState<Mode>(() =>
+    hasEncryptedUploads() ? "encrypted" : "standard",
+  );
+  const { asked } = useEncryptedUploads();
+  const answered = React.useRef(asked);
+  React.useEffect(() => {
+    if (asked === answered.current) return;
+    answered.current = asked;
+    setMode("encrypted");
+  }, [asked]);
 
   return (
     <div className="space-y-5">

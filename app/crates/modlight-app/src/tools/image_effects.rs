@@ -2327,26 +2327,22 @@ impl AppState {
         if settings.use_default_image_settings {
             return TaskTarget::Defaults;
         }
-        let hotkeys = &self.captures.hotkeys.hotkeys;
+        // Another hotkey with the same job has presets of its own. One that is gone by now
+        // is still the one meant: what is changed then goes nowhere.
+        if let Some(serial) = settings.hotkey {
+            return TaskTarget::Hotkey(serial);
+        }
         let overrides = |h: &modlight_core::hotkeys::HotkeySettings| {
             h.task
                 .get("UseDefaultImageSettings")
                 .and_then(|v| v.as_bool())
                 == Some(false)
         };
-        // Another hotkey with the same job has presets of its own.
-        let own = settings.hotkey.and_then(|serial| {
-            hotkeys
-                .iter()
-                .position(|h| h.serial == serial && overrides(h))
-        });
-        own.or_else(|| {
-            hotkeys
-                .iter()
-                .position(|h| h.job() == settings.job && overrides(h))
-        })
-        .map(TaskTarget::Hotkey)
-        .unwrap_or(TaskTarget::Defaults)
+        let mut hotkeys = self.captures.hotkeys.hotkeys.iter();
+        hotkeys
+            .find(|h| h.job() == settings.job && overrides(h))
+            .map(|h| TaskTarget::Hotkey(h.serial))
+            .unwrap_or(TaskTarget::Defaults)
     }
 
     /// `ClipboardHelpers.GetImage`: a picture, or a picture file, on the clipboard.
@@ -3019,14 +3015,17 @@ mod tests {
             .cloned()
             .unwrap_or_default();
         let settings = state.captures.hotkeys.hotkeys[1].task_settings(&defaults);
+        let serials: Vec<u64> = (state.captures.hotkeys.hotkeys.iter())
+            .map(|h| h.serial)
+            .collect();
         let home = state.image_settings_target(&settings);
-        assert_eq!(home, TaskTarget::Hotkey(1));
+        assert_eq!(home, TaskTarget::Hotkey(serials[1]));
         let presets = vec![Preset {
             name: "Second's own".into(),
             effects: Vec::new(),
         }];
         state.save_image_effect_presets(home, &presets);
-        assert_eq!(state.image_effect_presets(TaskTarget::Hotkey(1)), presets);
+        assert_eq!(state.image_effect_presets(home), presets);
         assert!(
             state.captures.hotkeys.hotkeys[0].task["ImageSettings"]
                 .get("ImageEffectPresets")
@@ -3038,7 +3037,21 @@ mod tests {
             hotkey: None,
             ..settings
         };
-        assert_eq!(state.image_settings_target(&unnamed), TaskTarget::Hotkey(0));
+        assert_eq!(
+            state.image_settings_target(&unnamed),
+            TaskTarget::Hotkey(serials[0])
+        );
+        // The first hotkey goes while the window is open: what it changes stays with the
+        // second one, and once that is gone too, goes nowhere.
+        state.captures.hotkeys.remove(0);
+        state.save_image_effect_presets(home, &[]);
+        assert_eq!(state.image_effect_presets(home), Vec::<Preset>::new());
+        state.save_image_effect_presets(home, &presets);
+        state.captures.hotkeys.remove(0);
+        let other = HotkeySettings::new(HotkeyType::PrintScreen, 0);
+        state.captures.hotkeys.add(other.clone());
+        state.save_image_effect_presets(home, &presets);
+        assert_eq!(state.captures.hotkeys.hotkeys, vec![other]);
     }
 
     #[test]

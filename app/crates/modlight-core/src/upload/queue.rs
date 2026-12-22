@@ -240,8 +240,9 @@ pub struct LiveSession {
     pub session: TusSession,
 }
 
-/// Whether a failure is one the queue should take: no answer at all, or the four codes
-/// that mean the request never reached the application (408, 429, 502, 503, 504).
+/// Whether a failure is one the queue should take: no answer at all, or the codes that
+/// mean the request never reached the application (408, 429, 502, 503, 504, and not
+/// upstream: Cloudflare's 520 to 526 and 530).
 pub fn is_worth_queuing(answer: Option<u16>) -> bool {
     modlight_api::is_worth_queuing(answer)
 }

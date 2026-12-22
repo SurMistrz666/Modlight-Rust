@@ -23,7 +23,10 @@ pub mod l10n;
 pub mod library;
 pub mod messages;
 pub mod names;
+pub mod png;
 pub mod recording;
+// Not upstream: pictures without their metadata, for custom uploaders.
+pub mod strip;
 pub mod sync;
 pub mod tasks;
 pub mod theme;

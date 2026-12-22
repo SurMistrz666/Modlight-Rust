@@ -9,6 +9,7 @@
 import { useMemo } from "react";
 import { useLocation, useParams as useRouterParams } from "react-router";
 import * as nav from "../../runtime/navigation";
+import { pageIsFresh } from "../../runtime/rpc";
 import { makeNotFoundError, makeRedirectError, type RedirectType as RedirectKind } from "../../runtime/errors";
 
 export interface NavigateOptions {
@@ -33,7 +34,8 @@ const appRouter: AppRouterInstance = {
   back: () => nav.back(),
   forward: () => nav.forward(),
   refresh: () => {
-    void nav.refresh();
+    // Right after an action its page is here already (src/runtime/rpc.ts).
+    if (!pageIsFresh()) void nav.refresh();
   },
   push: (href, options) => nav.navigate(href, { replace: false, scroll: options?.scroll }),
   replace: (href, options) => nav.navigate(href, { replace: true, scroll: options?.scroll }),

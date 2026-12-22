@@ -182,30 +182,26 @@ fn bloom(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let half = knee * 0.5;
     let low = (threshold - half).clamp(0.0, 1.0);
     let high = (threshold + half).clamp(0.0, 1.0);
-    let bright: Vec<C> = src
-        .px
-        .iter()
-        .map(|c| {
-            let lum = lum01(*c);
-            let mask = if knee > 0.0 {
-                smooth_step(low, high, lum)
-            } else if lum >= threshold {
-                1.0
-            } else {
-                0.0
-            };
-            if mask <= 0.0 {
-                return C::ZERO;
-            }
-            let gain = mask * (0.35 + 0.65 * lum);
-            C::new(
-                clamp_to_byte(c.r as f32 * gain),
-                clamp_to_byte(c.g as f32 * gain),
-                clamp_to_byte(c.b as f32 * gain),
-                clamp_to_byte(c.a as f32 * gain),
-            )
-        })
-        .collect();
+    let bright: Vec<C> = crate::helpers::map_pixels(&src.px, |_, c| {
+        let lum = lum01(*c);
+        let mask = if knee > 0.0 {
+            smooth_step(low, high, lum)
+        } else if lum >= threshold {
+            1.0
+        } else {
+            0.0
+        };
+        if mask <= 0.0 {
+            return C::ZERO;
+        }
+        let gain = mask * (0.35 + 0.65 * lum);
+        C::new(
+            clamp_to_byte(c.r as f32 * gain),
+            clamp_to_byte(c.g as f32 * gain),
+            clamp_to_byte(c.b as f32 * gain),
+            clamp_to_byte(c.a as f32 * gain),
+        )
+    });
     let bright = Bitmap::from_pixels(src.w, src.h, bright);
     let blurred = blurred_clamp(&bright, radius);
     let ch = |s: u8, b: u8| {
@@ -217,12 +213,10 @@ fn bloom(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         }
         clamp_to_byte(screened * 255.0)
     };
-    let px = src
-        .px
-        .iter()
-        .zip(&blurred.px)
-        .map(|(s, b)| C::new(ch(s.r, b.r), ch(s.g, b.g), ch(s.b, b.b), s.a))
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |i, s| {
+        let b = &blurred.px[i];
+        C::new(ch(s.r, b.r), ch(s.g, b.g), ch(s.b, b.b), s.a)
+    });
     Ok(Bitmap::from_pixels(src.w, src.h, px))
 }
 
@@ -240,7 +234,7 @@ fn blueprint(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let inv_spacing = 1.0 / (10.0 + (1.0 - detail) * 20.0);
     let lum: Vec<f32> = src.px.iter().map(|c| lum01(*c)).collect();
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let row = y * w;
         let yu = if y > 0 { y - 1 } else { 0 };
         let yd = if y < bottom { y + 1 } else { bottom };
@@ -288,7 +282,7 @@ fn blueprint(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 src.px[i].a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -458,7 +452,7 @@ fn crt(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let seed = 1337u32.wrapping_mul(747796405);
     let cb = |v: i32| v.clamp(0, 255) as u8;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let row = y * w;
         let line = if scan > 0.0 {
             1.0 - scan * if y & 1 == 0 { 0.62 } else { 0.18 }
@@ -498,7 +492,7 @@ fn crt(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             let b = round(sb.b as f32 * mb * br) as i32 + nb;
             px.push(C::new(cb(r), cb(g), cb(b), sg.a));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -525,7 +519,7 @@ fn candy_cane(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let ir = (bw + src.w - 1) as f32;
     let ib = (bw + src.h - 1) as f32;
     let (iw, ih) = (src.w as f32, src.h as f32);
-    for y in 0..nh {
+    crate::helpers::change_rows(&mut px, nw, |y, px| {
         let in_top = y < bw;
         let in_bottom = y >= bw + src.h;
         for x in 0..nw {
@@ -556,7 +550,6 @@ fn candy_cane(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             } else {
                 0.0
             };
-            let i = (y * nw + x) as usize;
             if rounded && corner > 0.0 {
                 let icx = xf < corner || xf > (nw - 1) as f32 - corner;
                 let icy = yf < corner || yf > (nh - 1) as f32 - corner;
@@ -573,7 +566,7 @@ fn candy_cane(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                     };
                     let dd = ((xf - ocx) * (xf - ocx) + (yf - ocy) * (yf - ocy)).sqrt();
                     if dd > corner {
-                        px[i] = C::TRANSPARENT;
+                        px[x as usize] = C::TRANSPARENT;
                         continue;
                     }
                 }
@@ -597,14 +590,14 @@ fn candy_cane(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 g = (g * comb).clamp(0.0, 1.0);
                 b = (b * comb).clamp(0.0, 1.0);
             }
-            px[i] = C::new(
+            px[x as usize] = C::new(
                 round(r * 255.0) as u8,
                 round(g * 255.0) as u8,
                 round(b * 255.0) as u8,
                 255,
             );
         }
-    }
+    });
     let base = Bitmap::from_pixels(nw, nh, px);
     let mut canvas = Canvas::from_bitmap(&base);
     canvas.draw_bitmap(src, bw as f32, bw as f32, &Paint::default());
@@ -621,13 +614,10 @@ fn cartoon(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let (right, bottom) = (w - 1, h - 1);
     let step = 255.0 / (levels - 1) as f32;
     let q = |v: u8| clamp_to_byte(round(v as f32 / step) * step);
-    let quant: Vec<C> = src
-        .px
-        .iter()
-        .map(|c| C::new(q(c.r), q(c.g), q(c.b), c.a))
-        .collect();
+    let quant: Vec<C> =
+        crate::helpers::map_pixels(&src.px, |_, c| C::new(q(c.r), q(c.g), q(c.b), c.a));
     let mut edge = vec![0u8; quant.len()];
-    for y in 0..h {
+    crate::helpers::change_rows(&mut edge, w, |y, edge| {
         let row = y * w;
         let yu = if y > 0 { y - 1 } else { 0 };
         let yd = if y < bottom { y + 1 } else { bottom };
@@ -646,13 +636,13 @@ fn cartoon(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 + (d.b as i32 - u.b as i32).abs();
             let e = (gx + gy) / 6;
             let n = (e - thr) * 255 / 1.max(255 - thr);
-            edge[(row + x) as usize] = if n <= 0 { 0 } else { 255.min(n) as u8 };
+            edge[x as usize] = if n <= 0 { 0 } else { 255.min(n) as u8 };
         }
-    }
+    });
     let border = if br > 0 && bs > 0.001 {
         let r2 = br * br;
         let mut m = vec![0u8; edge.len()];
-        for y in 0..h {
+        crate::helpers::change_rows(&mut m, w, |y, m| {
             for x in 0..w {
                 let mut max = 0u8;
                 'outer: for ky in -br..=br {
@@ -671,9 +661,9 @@ fn cartoon(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                         }
                     }
                 }
-                m[(y * w + x) as usize] = max;
+                m[x as usize] = max;
             }
-        }
+        });
         Some(m)
     } else {
         None

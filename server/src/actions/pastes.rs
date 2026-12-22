@@ -211,8 +211,7 @@ async fn create_paste(ctx: ActionCtx) -> ActionResult {
             .unwrap_or_else(|| "text/plain; charset=utf-8".into());
         let published = !session.user.hide_uploads.unwrap_or(false);
         let mut tx = ctx.state.db.begin().await?;
-        if let Err(err) =
-            crate::vault::write::confirm_vault_for_write(&mut tx, &session.user.id, encryption.is_some()).await
+        if let Err(err) = crate::vault::write::confirm_vault_for_write(&mut tx, &session.user.id, sealer.as_ref()).await
         {
             let _ = storage.delete(&key).await;
             return Err(err.into());

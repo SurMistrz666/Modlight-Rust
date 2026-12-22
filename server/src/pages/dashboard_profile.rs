@@ -145,7 +145,8 @@ pub async fn load(ctx: PageCtx) -> PageResult {
         encryption,
         strip_metadata,
     };
-    PageData::new(&props, PageMeta::titled("Profile"))
+    // Not upstream: in the reader's language, as every other page's title.
+    PageData::new(&props, PageMeta::titled(ctx.t("nav").t("profile")))
 }
 
 #[cfg(test)]

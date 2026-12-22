@@ -451,6 +451,30 @@ pub fn reduce_motion() -> bool {
     read != 0 && enabled == 0
 }
 
+/// Tell the system what goes on out of sight; called in every frame, on the main thread
+/// (the state belongs to the thread that set it). While the screen is being recorded the
+/// computer and its display do not go to sleep for want of a key press. Uploads need
+/// nothing: Windows does not put a hidden app to rest as macOS does.
+pub fn set_working(_working: bool, recording: bool) {
+    use std::cell::Cell;
+    use windows_sys::Win32::System::Power::{
+        ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+    };
+    thread_local! {
+        static RECORDING: Cell<bool> = const { Cell::new(false) };
+    }
+    if RECORDING.replace(recording) == recording {
+        return;
+    }
+    let state = if recording {
+        ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+    } else {
+        ES_CONTINUOUS
+    };
+    // SAFETY: plain flags.
+    unsafe { SetThreadExecutionState(state) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

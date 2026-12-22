@@ -16,6 +16,7 @@ use modlight_core::capture::geometry::IRect;
 use modlight_core::capture::source::{
     CaptureError, CaptureSource, ScreenInfo, WindowCapture, WindowInfo,
 };
+use modlight_core::recording::args::FrameFormat;
 use modlight_core::recording::session::FrameSource;
 
 #[cfg(target_os = "macos")]
@@ -273,6 +274,16 @@ fn error_of(error: *mut NSError) -> CaptureError {
     }
 }
 
+/// Ask for the colours as sRGB numbers, which is what a PNG without a profile, the
+/// clipboard, a web page and ffmpeg take them for. Left to itself ScreenCaptureKit gives the
+/// display's own numbers, and every newer Mac has a display wider than sRGB: #FF0000 on
+/// the screen was #EE3C1B in the picture and in the screen colour picker.
+#[cfg(target_os = "macos")]
+fn in_srgb(config: &SCStreamConfiguration) {
+    // SAFETY: a plain setter; the name is a constant that is never freed.
+    unsafe { config.setColorSpaceName(objc2_core_graphics::kCGColorSpaceSRGB) };
+}
+
 #[cfg(target_os = "macos")]
 fn capture_image(
     filter: &SCContentFilter,
@@ -305,17 +316,54 @@ fn capture_image(
 /// `target` is to be written again.
 fn opaque_bgra_to_rgba(line: &[u8], target: &mut [u8], has_alpha: bool) -> bool {
     let mut alpha = 255;
-    for (to, from) in target.chunks_exact_mut(4).zip(line.chunks_exact(4)) {
+    let (to, from) = (target.as_chunks_mut::<4>().0, line.as_chunks::<4>().0);
+    for (to, from) in to.iter_mut().zip(from) {
         alpha &= from[3];
-        to.copy_from_slice(&[from[2], from[1], from[0], 255]);
+        *to = [from[2], from[1], from[0], 255];
     }
     alpha == 255 || !has_alpha
 }
 
-/// A CGImage's pixels as straight RGBA. ScreenCaptureKit's SDR pictures are 32-bit BGRA
-/// (premultiplied alpha first, little endian); other 32-bit layouts are read too.
+/// `image` drawn in sRGB, when its colours are the numbers of another space; `None` when
+/// they are sRGB already (what [`in_srgb`] asks for) or do not say what they are.
+#[cfg(target_os = "macos")]
+fn drawn_in_srgb(image: &CGImage) -> Option<objc2_core_foundation::CFRetained<CGImage>> {
+    use objc2_core_graphics::{
+        CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext,
+        CGImageAlphaInfo, CGImageByteOrderInfo, kCGColorSpaceSRGB,
+    };
+    let space = CGImage::color_space(Some(image))?;
+    // SAFETY: a constant of the system's.
+    let srgb = unsafe { kCGColorSpaceSRGB };
+    if CGColorSpace::name(Some(&space)).is_some_and(|name| *name == *srgb) {
+        return None;
+    }
+    let srgb = CGColorSpace::with_name(Some(srgb))?;
+    let (width, height) = (CGImage::width(Some(image)), CGImage::height(Some(image)));
+    let layout = CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0;
+    // SAFETY: the context allocates its own memory for the size and layout given.
+    let context = unsafe {
+        CGBitmapContextCreate(
+            std::ptr::null_mut(),
+            width,
+            height,
+            8,
+            0,
+            Some(&srgb),
+            layout,
+        )
+    }?;
+    let whole = cg_rect(0.0, 0.0, width as f64, height as f64);
+    CGContext::draw_image(Some(&context), whole, Some(image));
+    CGBitmapContextCreateImage(Some(&context))
+}
+
+/// A CGImage's pixels as straight RGBA, sRGB. ScreenCaptureKit's SDR pictures are 32-bit
+/// BGRA (premultiplied alpha first, little endian); other 32-bit layouts are read too.
 #[cfg(target_os = "macos")]
 fn to_rgba(image: &CGImage) -> Result<RgbaImage, CaptureError> {
+    let drawn = drawn_in_srgb(image);
+    let image = drawn.as_deref().unwrap_or(image);
     use objc2_core_graphics::{CGBitmapInfo, CGDataProvider, CGImageAlphaInfo};
     let width = CGImage::width(Some(image));
     let height = CGImage::height(Some(image));
@@ -420,6 +468,7 @@ impl MacSource {
         let config = unsafe { SCStreamConfiguration::new() };
         let width = (part.width as f64 * scale).round().max(1.0) as usize;
         let height = (part.height as f64 * scale).round().max(1.0) as usize;
+        in_srgb(&config);
         unsafe {
             config.setWidth(width);
             config.setHeight(height);
@@ -561,6 +610,7 @@ impl CaptureSource for MacSource {
             // SAFETY: plain reads and setters.
             let (rect, scale) = unsafe { (filter.contentRect(), filter.pointPixelScale() as f64) };
             let config = unsafe { SCStreamConfiguration::new() };
+            in_srgb(&config);
             unsafe {
                 config.setWidth((rect.size.width * scale).round().max(1.0) as usize);
                 config.setHeight((rect.size.height * scale).round().max(1.0) as usize);
@@ -602,6 +652,7 @@ impl CaptureSource for MacSource {
 struct OutputIvars {
     latest: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
     size: (u32, u32),
+    format: FrameFormat,
     /// The frame before the last one, written over once the recorder has let go of it.
     spare: Mutex<Option<Arc<Vec<u8>>>>,
 }
@@ -636,7 +687,7 @@ define_class!(
             let room = spare
                 .and_then(|frame| Arc::try_unwrap(frame).ok())
                 .unwrap_or_default();
-            if let Some(frame) = copy_frame(&buffer, ivars.size, room) {
+            if let Some(frame) = copy_frame(&buffer, ivars.size, ivars.format, room) {
                 let before = ivars.latest.lock().unwrap().replace(Arc::new(frame));
                 *ivars.spare.lock().unwrap() = before;
             }
@@ -646,10 +697,15 @@ define_class!(
 
 #[cfg(target_os = "macos")]
 impl StreamOutput {
-    fn new(latest: Arc<Mutex<Option<Arc<Vec<u8>>>>>, size: (u32, u32)) -> Retained<StreamOutput> {
+    fn new(
+        latest: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
+        size: (u32, u32),
+        format: FrameFormat,
+    ) -> Retained<StreamOutput> {
         let this = StreamOutput::alloc().set_ivars(OutputIvars {
             latest,
             size,
+            format,
             spare: Mutex::new(None),
         });
         // SAFETY: NSObject's init on a freshly allocated object.
@@ -657,18 +713,20 @@ impl StreamOutput {
     }
 }
 
-/// The pixels of a frame, tightly packed BGRA of the expected size, in `room` (tens of
+/// The pixels of a frame, tightly packed and of the expected size, in `room` (tens of
 /// megabytes for a large screen, thirty times a second: not a new buffer each time).
 #[cfg(target_os = "macos")]
 fn copy_frame(
     buffer: &objc2_core_video::CVImageBuffer,
     size: (u32, u32),
+    format: FrameFormat,
     room: Vec<u8>,
 ) -> Option<Vec<u8>> {
     use objc2_core_video::{
-        CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight,
-        CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
-        CVPixelBufferUnlockBaseAddress,
+        CVPixelBufferGetBaseAddress, CVPixelBufferGetBaseAddressOfPlane,
+        CVPixelBufferGetBytesPerRow, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight,
+        CVPixelBufferGetPlaneCount, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
+        CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
     };
     let (w, h) = (size.0 as usize, size.1 as usize);
     // SAFETY: the buffer is locked for reading while its bytes are copied.
@@ -676,17 +734,42 @@ fn copy_frame(
         if CVPixelBufferLockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly) != 0 {
             return None;
         }
-        let width = CVPixelBufferGetWidth(buffer);
-        let height = CVPixelBufferGetHeight(buffer);
-        let row = CVPixelBufferGetBytesPerRow(buffer);
-        let base = CVPixelBufferGetBaseAddress(buffer) as *const u8;
+        // Where each part of the frame begins, how far apart its lines are, how long the
+        // wanted piece of a line is and how many there are.
+        let parts = match format {
+            FrameFormat::Bgra => vec![(
+                CVPixelBufferGetBaseAddress(buffer) as *const u8,
+                CVPixelBufferGetBytesPerRow(buffer),
+                w * 4,
+                h,
+            )],
+            FrameFormat::Nv12 if CVPixelBufferGetPlaneCount(buffer) == 2 => {
+                let plane = |index, lines| {
+                    (
+                        CVPixelBufferGetBaseAddressOfPlane(buffer, index) as *const u8,
+                        CVPixelBufferGetBytesPerRowOfPlane(buffer, index),
+                        w,
+                        lines,
+                    )
+                };
+                vec![plane(0, h), plane(1, h / 2)]
+            }
+            // Not what was asked for.
+            FrameFormat::Nv12 => Vec::new(),
+        };
+        let whole = CVPixelBufferGetWidth(buffer) >= w && CVPixelBufferGetHeight(buffer) >= h;
+        let there = !parts.is_empty() && parts.iter().all(|(base, ..)| !base.is_null());
         let mut out = None;
-        if !base.is_null() && width >= w && height >= h {
+        if whole && there {
             let mut frame = room;
-            frame.resize(w * h * 4, 0);
-            for y in 0..h {
-                let source = std::slice::from_raw_parts(base.add(y * row), w * 4);
-                frame[y * w * 4..(y + 1) * w * 4].copy_from_slice(source);
+            frame.resize(format.bytes(size), 0);
+            let mut lines = frame.as_mut_slice();
+            for (base, row, length, count) in parts {
+                for y in 0..count {
+                    let (line, rest) = lines.split_at_mut(length);
+                    line.copy_from_slice(std::slice::from_raw_parts(base.add(y * row), length));
+                    lines = rest;
+                }
             }
             out = Some(frame);
         }
@@ -702,6 +785,7 @@ pub struct MacFrames {
     cursor: bool,
     fps: i64,
     size: (u32, u32),
+    format: FrameFormat,
     latest: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
     #[cfg(target_os = "macos")]
     stream: Option<(Retained<SCStream>, Retained<StreamOutput>)>,
@@ -751,6 +835,7 @@ impl MacFrames {
                 even(region.width as f64 * scale),
                 even(region.height as f64 * scale),
             ),
+            format: FrameFormat::Bgra,
             latest: Arc::new(Mutex::new(None)),
             #[cfg(target_os = "macos")]
             stream: None,
@@ -768,6 +853,14 @@ impl FrameSource for MacFrames {
 
     fn size(&self) -> (u32, u32) {
         self.size
+    }
+
+    fn prefer(&mut self, format: FrameFormat) {
+        self.format = format;
+    }
+
+    fn format(&self) -> FrameFormat {
+        self.format
     }
 
     fn start(&mut self) -> Result<(), String> {
@@ -801,6 +894,7 @@ impl FrameSource for MacFrames {
                 )
             };
             let config = unsafe { SCStreamConfiguration::new() };
+            in_srgb(&config);
             unsafe {
                 config.setWidth(self.size.0 as usize);
                 config.setHeight(self.size.1 as usize);
@@ -812,7 +906,19 @@ impl FrameSource for MacFrames {
                 ));
                 config.setShowsCursor(self.cursor);
                 config.setScalesToFit(true);
-                config.setPixelFormat(objc2_core_video::kCVPixelFormatType_32BGRA);
+                match self.format {
+                    FrameFormat::Bgra => {
+                        config.setPixelFormat(objc2_core_video::kCVPixelFormatType_32BGRA);
+                    }
+                    FrameFormat::Nv12 => {
+                        config.setPixelFormat(
+                            objc2_core_video::kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                        );
+                        config.setColorMatrix(
+                            objc2_core_video::kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+                        );
+                    }
+                }
                 config.setQueueDepth(5);
                 config.setMinimumFrameInterval(objc2_core_media::CMTime::with_seconds(
                     1.0 / self.fps.max(1) as f64,
@@ -828,7 +934,7 @@ impl FrameSource for MacFrames {
                     None,
                 )
             };
-            let output = StreamOutput::new(self.latest.clone(), self.size);
+            let output = StreamOutput::new(self.latest.clone(), self.size, self.format);
             let queue = dispatch2::DispatchQueue::new("org.modlight.recorder", None);
             // SAFETY: the output object outlives the stream (both kept in self).
             unsafe {
@@ -891,6 +997,119 @@ mod tests {
             "partly on it"
         );
         assert_eq!(area(5000, -300), IRect::new(800, 0, 200, 100));
+    }
+
+    /// A picture of 2 x 1 pixels of one colour, whose numbers are those of `space`.
+    #[cfg(target_os = "macos")]
+    fn picture_in(space: &objc2_core_foundation::CFString, bgra: [u8; 4]) -> CFRetained<CGImage> {
+        use objc2_core_foundation::CFData;
+        use objc2_core_graphics::{
+            CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImageAlphaInfo,
+            CGImageByteOrderInfo,
+        };
+        let space = CGColorSpace::with_name(Some(space)).unwrap();
+        let data = CFData::from_bytes(&bgra.repeat(2));
+        let provider = CGDataProvider::with_cf_data(Some(&data)).unwrap();
+        let layout = CGBitmapInfo(
+            CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0,
+        );
+        // SAFETY: the layout describes the data given, and there is no decode array.
+        unsafe {
+            CGImage::new(
+                2,
+                1,
+                8,
+                32,
+                8,
+                Some(&space),
+                layout,
+                Some(&provider),
+                std::ptr::null(),
+                false,
+                CGColorRenderingIntent::RenderingIntentDefault,
+            )
+        }
+        .unwrap()
+    }
+
+    /// The red of a web page, #FF0000, is (234, 51, 35) in the numbers of a MacBook's
+    /// display. Those numbers were the picture, which has no way to say whose they are.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_picture_in_the_displays_numbers_becomes_srgb() {
+        use objc2_core_graphics::{kCGColorSpaceDisplayP3, kCGColorSpaceSRGB};
+        // SAFETY: constants of the system's.
+        let (wide, srgb) = unsafe { (kCGColorSpaceDisplayP3, kCGColorSpaceSRGB) };
+        let picture = to_rgba(&picture_in(wide, [35, 51, 234, 255])).unwrap();
+        let [r, g, b, a] = picture.get_pixel(1, 0).0;
+        assert!(r >= 253 && g <= 3 && b <= 3 && a == 255, "{r} {g} {b} {a}");
+        // What is sRGB already, as asked of ScreenCaptureKit, stays as it is.
+        let picture = to_rgba(&picture_in(srgb, [35, 51, 234, 255])).unwrap();
+        assert_eq!(picture.get_pixel(0, 0).0, [234, 51, 35, 255]);
+    }
+
+    /// A frame's lines are longer in memory than the picture is wide; both kinds are
+    /// packed tight, and the room of an earlier frame is used again.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_frame_is_copied_line_by_line() {
+        use objc2_core_video::{
+            CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddress,
+            CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRow,
+            CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferLockBaseAddress,
+            CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress, kCVPixelFormatType_32BGRA,
+            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        };
+        let (w, h) = (6usize, 4usize);
+        let made = |kind| {
+            let mut buffer: *mut CVPixelBuffer = std::ptr::null_mut();
+            // SAFETY: CoreVideo writes one new buffer to `buffer`.
+            unsafe {
+                let to = std::ptr::NonNull::from(&mut buffer);
+                assert_eq!(CVPixelBufferCreate(None, w, h, kind, None, to), 0);
+                CFRetained::from_raw(std::ptr::NonNull::new(buffer).unwrap())
+            }
+        };
+        // Every byte of the picture tells its place; what lies between the lines is 255.
+        let fill = |base: *mut u8, row: usize, length: usize, lines: usize, first: u8| {
+            for y in 0..lines {
+                for x in 0..row {
+                    let byte = if x < length {
+                        first + (y * length + x) as u8
+                    } else {
+                        255
+                    };
+                    // SAFETY: inside the locked plane.
+                    unsafe { *base.add(y * row + x) = byte };
+                }
+            }
+        };
+        let none = CVPixelBufferLockFlags(0);
+        let bgra = made(kCVPixelFormatType_32BGRA);
+        let nv12 = made(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+        // SAFETY: both buffers are locked while they are written.
+        unsafe {
+            CVPixelBufferLockBaseAddress(&bgra, none);
+            let base = CVPixelBufferGetBaseAddress(&bgra) as *mut u8;
+            let row = CVPixelBufferGetBytesPerRow(&bgra);
+            fill(base, row, w * 4, h, 0);
+            CVPixelBufferUnlockBaseAddress(&bgra, none);
+            CVPixelBufferLockBaseAddress(&nv12, none);
+            for (plane, lines, first) in [(0, h, 0), (1, h / 2, 24)] {
+                let base = CVPixelBufferGetBaseAddressOfPlane(&nv12, plane) as *mut u8;
+                let row = CVPixelBufferGetBytesPerRowOfPlane(&nv12, plane);
+                assert!(row > w, "nothing between the lines to leave out");
+                fill(base, row, w, lines, first);
+            }
+            CVPixelBufferUnlockBaseAddress(&nv12, none);
+        }
+        let size = (w as u32, h as u32);
+        let frame = copy_frame(&bgra, size, FrameFormat::Bgra, vec![9; 500]).unwrap();
+        assert_eq!(frame, (0..96).collect::<Vec<u8>>());
+        let frame = copy_frame(&nv12, size, FrameFormat::Nv12, frame).unwrap();
+        assert_eq!(frame, (0..36).collect::<Vec<u8>>());
+        // A frame of the other kind is not taken for one.
+        assert!(copy_frame(&bgra, size, FrameFormat::Nv12, Vec::new()).is_none());
     }
 
     #[test]

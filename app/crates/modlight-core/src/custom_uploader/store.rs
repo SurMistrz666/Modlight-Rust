@@ -40,6 +40,8 @@ pub struct CustomUploaders {
     pub text: Choice,
     pub file: Choice,
     pub url_shortener: Choice,
+    /// Pictures are sent without their metadata ([`crate::strip`]).
+    pub strip_metadata: bool,
     /// Members this version does not know, written back as they were.
     pub extra: Map<String, Value>,
 }
@@ -57,6 +59,7 @@ impl Default for CustomUploaders {
             text: choice,
             file: choice,
             url_shortener: choice,
+            strip_metadata: false,
             extra: Map::new(),
         }
     }
@@ -120,6 +123,7 @@ impl UploaderKind {
 }
 
 const ENABLED: &str = "Enabled";
+const STRIP_METADATA: &str = "StripMetadata";
 const LIST: &str = "CustomUploadersList";
 
 impl CustomUploaders {
@@ -301,6 +305,8 @@ impl CustomUploaders {
             let is = |known: &str| name.eq_ignore_ascii_case(known);
             if is(ENABLED) {
                 config.enabled = value == &Json::Bool(true);
+            } else if is(STRIP_METADATA) {
+                config.strip_metadata = value == &Json::Bool(true);
             } else if is(LIST) {
                 match value {
                     Json::Array(items) => {
@@ -350,6 +356,7 @@ impl CustomUploaders {
                 Value::Bool(self.choice(kind).used),
             );
         }
+        out.insert(STRIP_METADATA.into(), Value::Bool(self.strip_metadata));
         for (name, value) in &self.extra {
             out.entry(name.clone()).or_insert_with(|| value.clone());
         }

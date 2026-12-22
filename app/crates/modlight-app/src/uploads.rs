@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64};
 use std::sync::{Arc, RwLock};
 
 use modlight_core::custom_uploader::{CustomUploaderStore, CustomUploaders};
@@ -106,6 +106,12 @@ pub struct UploadWindows {
     pub custom_outputs: VecDeque<UploaderQuestion>,
 }
 
+/// A file that appeared, and the id of the watched folder it appeared in.
+type WatchedFile = (PathBuf, u64);
+
+/// The id of a watched folder, and its watch or the folder that is not there.
+type StartedWatch = (u64, Result<modlight_core::watch::WatchFolder, PathBuf>);
+
 /// Everything uploading needs, held by the app state.
 pub struct Uploads {
     pub tasks: TaskManager,
@@ -119,14 +125,37 @@ pub struct Uploads {
     /// The watched folders, and the channel their files arrive on, each with its folder's id.
     watched: Vec<WatchedFolder>,
     watch_channel: (
-        std::sync::mpsc::Sender<(PathBuf, u64)>,
-        std::sync::mpsc::Receiver<(PathBuf, u64)>,
+        std::sync::mpsc::Sender<WatchedFile>,
+        std::sync::mpsc::Receiver<WatchedFile>,
     ),
     next_watch_id: u64,
+    /// What [`Uploads::watch`] was last asked for, and what looks after it: a folder on a
+    /// drive that is not there comes back with it.
+    watch_entries: Vec<(modlight_core::watch::WatchFolderSettings, WatchSource)>,
+    watch_keeper: Option<modlight_core::watch::Keeper>,
+    watch_changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The watches that were started, and the folders that are not there.
+    watch_started: (
+        std::sync::mpsc::Sender<StartedWatch>,
+        std::sync::mpsc::Receiver<StartedWatch>,
+    ),
+    watch_missing: Vec<PathBuf>,
+    /// The thread that moves watched files to the screenshots folder, one after another
+    /// (from another drive that is a copy, which stopped the windows until it was done).
+    watch_mover: Option<std::sync::mpsc::Sender<WatchedMove>>,
+    /// The number of the file it is moving now; zero, none.
+    moving: Arc<AtomicU64>,
+    moved_channel: (
+        std::sync::mpsc::Sender<MovedFile>,
+        std::sync::mpsc::Receiver<MovedFile>,
+    ),
     /// `CustomUploaders.json`. Change it through [`AppState::change_custom_uploaders`], so
     /// that the tasks hear of it.
     pub custom_uploaders: CustomUploaderStore,
 }
+
+/// Where a watched file is now, and the settings it is to be uploaded with.
+type MovedFile = (PathBuf, TaskSettings);
 
 /// Whose task settings a watched folder uploads with (`WatchFolder.TaskSettings`).
 #[derive(Clone, Debug, PartialEq)]
@@ -144,8 +173,19 @@ struct WatchedFolder {
     id: u64,
     folder: modlight_core::watch::WatchFolderSettings,
     source: WatchSource,
-    _watcher: modlight_core::watch::WatchFolder,
+    /// None while it is being started.
+    watcher: Option<modlight_core::watch::WatchFolder>,
 }
+
+/// A watched file on its way to the screenshots folder, and what it is uploaded with.
+struct WatchedMove {
+    path: PathBuf,
+    target: PathBuf,
+    settings: TaskSettings,
+}
+
+/// How often the watched folders are looked after.
+const WATCH_KEEPER: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn is_custom_question(question: &TaskQuestion) -> bool {
     matches!(
@@ -202,6 +242,14 @@ impl Uploads {
             watched: Vec::new(),
             watch_channel: std::sync::mpsc::channel(),
             next_watch_id: 0,
+            watch_entries: Vec::new(),
+            watch_keeper: None,
+            watch_changed: Default::default(),
+            watch_started: std::sync::mpsc::channel(),
+            watch_missing: Vec::new(),
+            watch_mover: None,
+            moving: Default::default(),
+            moved_channel: std::sync::mpsc::channel(),
             custom_uploaders: CustomUploaderStore::default(),
         }
     }
@@ -349,6 +397,28 @@ impl AppState {
         }
         self.load_upload_history();
         self.update_watch_folders();
+        self.delete_unfinished_moves();
+    }
+
+    /// What a move of a watched file left in the screenshots folder when the app was closed
+    /// over it, or the computer went down.
+    fn delete_unfinished_moves(&self) {
+        if self.env.qa || self.mode != crate::app::Mode::Normal {
+            return;
+        }
+        let mut folders: Vec<PathBuf> = self
+            .watch_folder_entries()
+            .iter()
+            .filter(|(folder, _)| folder.move_files_to_screenshots_folder)
+            .map(|(_, source)| self.watch_task_settings(source))
+            .map(|settings| self.uploads.ctx.screenshots_folder(&settings, None))
+            .collect();
+        folders.dedup();
+        self.uploads.ctx.runtime.spawn_blocking(move || {
+            for folder in folders {
+                modlight_core::tasks::naming::delete_unfinished_copies(&folder);
+            }
+        });
     }
 
     /// Hand the settings file's upload members to the tasks.
@@ -1744,9 +1814,18 @@ impl AppState {
 impl Uploads {
     /// Watch exactly `entries`. A folder watched already goes on as it is, with the
     /// settings it has now: upstream started every watch again, and a file that was still
-    /// being written, or had arrived and was not taken yet, was forgotten.
+    /// being written, or had arrived and was not taken yet, was forgotten. No folder is asked
+    /// for here, nor a watch waited for: one on a server that does not answer stopped the
+    /// windows until the system gave it up.
     fn watch(&mut self, entries: Vec<(modlight_core::watch::WatchFolderSettings, WatchSource)>) {
+        self.watch_entries = entries.clone();
+        self.watch_missing.clear();
+        let is_lost = |w: &mut WatchedFolder| {
+            let watcher = w.watcher.as_ref();
+            watcher.is_some_and(|watcher| watcher.state().was_lost())
+        };
         let mut before = std::mem::take(&mut self.watched);
+        let mut unwanted: Vec<WatchedFolder> = before.extract_if(.., is_lost).collect();
         for (folder, source) in entries {
             let same = |w: &WatchedFolder| {
                 w.folder.folder_path == folder.folder_path
@@ -1769,33 +1848,161 @@ impl Uploads {
             }
             self.next_watch_id += 1;
             let id = self.next_watch_id;
-            let sender = self.watch_channel.0.clone();
-            let waker = self.ctx.channel.clone();
-            let path = modlight_core::tasks::naming::expand_folder_variables(
-                folder.folder_path.as_deref().unwrap_or_default(),
-            );
-            match modlight_core::watch::WatchFolder::start(
-                Path::new(&path),
-                &folder,
-                move |path: PathBuf| {
+            self.start_watching(id, folder.clone());
+            self.watched.push(WatchedFolder {
+                id,
+                folder,
+                source,
+                watcher: None,
+            });
+        }
+        unwanted.append(&mut before);
+        let_go(unwanted.into_iter().filter_map(|w| w.watcher).collect());
+        self.look_after_watches();
+    }
+
+    fn start_watching(&self, id: u64, folder: modlight_core::watch::WatchFolderSettings) {
+        let (sender, waker) = (self.watch_channel.0.clone(), self.ctx.channel.clone());
+        let started = self.watch_started.0.clone();
+        let path = PathBuf::from(modlight_core::tasks::naming::expand_folder_variables(
+            folder.folder_path.as_deref().unwrap_or_default(),
+        ));
+        let missing = path.clone();
+        let thread = std::thread::Builder::new()
+            .name("modlight-watch-start".to_string())
+            .spawn(move || {
+                let wake = waker.clone();
+                let on_file = move |path: PathBuf| {
                     let _ = sender.send((path, id));
-                    waker.wake();
-                },
-            ) {
-                Ok(watcher) => self.watched.push(WatchedFolder {
-                    id,
-                    folder,
-                    source,
-                    _watcher: watcher,
-                }),
-                Err(error) => log::warn!("Modlight: a watch folder could not be started: {error}"),
+                    wake.wake();
+                };
+                let watcher = modlight_core::watch::WatchFolder::start(&path, &folder, on_file);
+                let watcher = watcher.map_err(|error| {
+                    log::warn!("Modlight: a watch folder could not be started: {error}");
+                    path
+                });
+                let _ = started.send((id, watcher));
+                waker.wake();
+            });
+        if let Err(error) = thread {
+            log::warn!("Modlight: a watch folder could not be started: {error}");
+            let _ = self.watch_started.0.send((id, Err(missing)));
+        }
+    }
+
+    /// Takes the watches that were started since the last frame.
+    fn take_started_watches(&mut self) {
+        let started: Vec<StartedWatch> = self.watch_started.1.try_iter().collect();
+        if started.is_empty() {
+            return;
+        }
+        for (id, result) in started {
+            let index = self.watched.iter().position(|w| w.id == id);
+            match (index, result) {
+                (Some(index), Ok(watcher)) => self.watched[index].watcher = Some(watcher),
+                (Some(index), Err(folder)) => {
+                    self.watched.remove(index);
+                    self.watch_missing.push(folder);
+                }
+                // Not wanted any more by the time it was there.
+                (None, Ok(watcher)) => let_go(vec![watcher]),
+                (None, Err(_)) => {}
             }
+        }
+        self.look_after_watches();
+    }
+
+    fn look_after_watches(&mut self) {
+        let watchers = self.watched.iter().filter_map(|w| w.watcher.as_ref());
+        let watched = watchers.map(|watcher| watcher.state()).collect();
+        let missing = self.watch_missing.clone();
+        let (changed, waker) = (self.watch_changed.clone(), self.ctx.channel.clone());
+        self.watch_keeper =
+            modlight_core::watch::Keeper::start(watched, missing, WATCH_KEEPER, move || {
+                changed.store(true, std::sync::atomic::Ordering::SeqCst);
+                waker.wake();
+            });
+    }
+
+    /// Ends every watch as the app closes, which waits for none of them.
+    pub fn stop_watching(&mut self) {
+        let_go(self.watched.drain(..).filter_map(|w| w.watcher).collect());
+    }
+
+    /// The number of the watched file that is being moved now, if there is one.
+    pub fn moving(&self) -> Option<u64> {
+        let number = self.moving.load(std::sync::atomic::Ordering::SeqCst);
+        (number > 0).then_some(number)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn now_moving(&self, number: u64) {
+        let order = std::sync::atomic::Ordering::SeqCst;
+        self.moving.store(number, order);
+    }
+
+    /// `File.Move` to the screenshots folder, on its own thread; the file is uploaded once
+    /// it is there ([`AppState::pump_watch_folders`]).
+    fn move_watched(&mut self, job: WatchedMove) {
+        let mover = self.watch_mover.get_or_insert_with(|| {
+            let (sender, jobs) = std::sync::mpsc::channel::<WatchedMove>();
+            let (done, waker) = (self.moved_channel.0.clone(), self.ctx.channel.clone());
+            let moving = self.moving.clone();
+            let started = std::thread::Builder::new()
+                .name("modlight-watch-mover".to_string())
+                .spawn(move || {
+                    for (number, job) in (1..).zip(jobs) {
+                        moving.store(number, std::sync::atomic::Ordering::SeqCst);
+                        // For the frame that tells the system the app is busy.
+                        waker.wake();
+                        let moved =
+                            modlight_core::tasks::naming::move_to_free_path(&job.path, &job.target);
+                        let path = moved.unwrap_or_else(|error| {
+                            log::warn!(
+                                "Modlight: {} could not be moved to the screenshots folder: {error}",
+                                job.path.display()
+                            );
+                            job.path
+                        });
+                        let _ = done.send((path, job.settings));
+                        moving.store(0, std::sync::atomic::Ordering::SeqCst);
+                        waker.wake();
+                    }
+                });
+            if let Err(error) = started {
+                log::warn!("Modlight: watched files cannot be moved: {error}");
+            }
+            sender
+        });
+        if let Err(std::sync::mpsc::SendError(job)) = mover.send(job) {
+            // No thread to move it: it is uploaded from where it is.
+            self.watch_mover = None;
+            let _ = self.moved_channel.0.send((job.path, job.settings));
         }
     }
 }
 
+/// Ends watches. That waits for what they are doing, which on a server that does not answer
+/// takes its time.
+fn let_go(watchers: Vec<modlight_core::watch::WatchFolder>) {
+    if !watchers.is_empty() {
+        let _ = std::thread::Builder::new()
+            .name("modlight-watch-stop".to_string())
+            .spawn(move || drop(watchers));
+    }
+}
+
 impl AppState {
-    fn pump_watch_folders(&mut self) {
+    /// The files that arrived in watched folders, or were moved from there, since the last
+    /// time.
+    pub(crate) fn pump_watch_folders(&mut self) {
+        self.uploads.take_started_watches();
+        let changed = &self.uploads.watch_changed;
+        if changed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let entries = self.uploads.watch_entries.clone();
+            self.uploads.watch(entries);
+        }
+        let ctx = self.uploads.ctx.clone();
         let arrived: Vec<(PathBuf, u64)> = self.uploads.watch_channel.1.try_iter().collect();
         for (path, id) in arrived {
             // Not watched any more: nobody wants it.
@@ -1810,37 +2017,24 @@ impl AppState {
             };
             let mut settings = self.watch_task_settings(&source);
             settings.unattended = true;
-            let mut destination = path.clone();
             if folder.move_files_to_screenshots_folder {
-                let ctx = self.uploads.ctx.clone();
+                // `HandleExistsFile` without a window: a watched folder runs unattended,
+                // so an existing name takes a unique one rather than asking.
                 let target = ctx
                     .screenshots_folder(&settings, None)
                     .join(path.file_name().unwrap_or_default());
-                // `HandleExistsFile` without a window: a watched folder runs unattended,
-                // so an existing name takes a unique one rather than asking.
-                let target = if target.exists() {
-                    modlight_core::tasks::naming::unique_file_path(&target)
-                } else {
-                    target
-                };
-                if let Some(parent) = target.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                // `File.Move` also moves between volumes, by copying and deleting.
-                let moved = std::fs::rename(&path, &target).is_ok()
-                    || (std::fs::copy(&path, &target).is_ok()
-                        && std::fs::remove_file(&path).is_ok());
-                if moved {
-                    destination = target;
-                } else {
-                    log::warn!(
-                        "Modlight: {} could not be moved to the screenshots folder.",
-                        path.display()
-                    );
-                }
+                self.uploads.move_watched(WatchedMove {
+                    path,
+                    target,
+                    settings,
+                });
+                continue;
             }
-            let ctx = self.uploads.ctx.clone();
-            upload_manager::upload_file(&mut self.uploads.tasks, &destination, &settings, &ctx);
+            upload_manager::upload_file(&mut self.uploads.tasks, &path, &settings, &ctx);
+        }
+        let moved: Vec<(PathBuf, TaskSettings)> = self.uploads.moved_channel.1.try_iter().collect();
+        for (path, settings) in moved {
+            upload_manager::upload_file(&mut self.uploads.tasks, &path, &settings, &ctx);
         }
     }
 }
@@ -2649,9 +2843,11 @@ mod tests {
             (folder, WatchSource::Hotkey(json!({"Pattern": pattern})))
         };
         state.uploads.watch(vec![entry(&a, "old")]);
+        watches_started(&mut state);
         let first = state.watched_ids();
         assert_eq!(first.len(), 1);
         state.uploads.watch(vec![entry(&b, "b"), entry(&a, "new")]);
+        watches_started(&mut state);
         let ids = state.watched_ids();
         assert_eq!(ids[1], first[0], "watched all over again");
         assert_ne!(ids[0], first[0]);
@@ -2661,6 +2857,125 @@ mod tests {
         );
         state.uploads.watch(vec![entry(&b, "b")]);
         assert_eq!(state.watched_ids(), [ids[0]]);
+
+        // A folder on a drive that is not there is watched once it is.
+        let later = a.path().join("drive");
+        let folder = modlight_core::watch::WatchFolderSettings {
+            folder_path: Some(later.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        state
+            .uploads
+            .watch(vec![entry(&b, "b"), (folder, WatchSource::Defaults)]);
+        watches_started(&mut state);
+        assert_eq!(state.watched_ids(), [ids[0]]);
+        std::fs::create_dir(&later).unwrap();
+        let changed = &state.uploads.watch_changed;
+        changed.store(true, std::sync::atomic::Ordering::SeqCst);
+        state.pump_watch_folders();
+        watches_started(&mut state);
+        assert_eq!(state.watched_ids().len(), 2);
+        assert_eq!(state.watched_ids()[0], ids[0]);
+    }
+
+    /// Frames until every watch has started, or is known to have nothing to watch.
+    fn watches_started(state: &mut AppState) {
+        let from = std::time::Instant::now();
+        while state.uploads.watched.iter().any(|w| w.watcher.is_none()) {
+            assert!(from.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            state.pump_watch_folders();
+        }
+    }
+
+    /// The quit waits for a watched file on its way to the screenshots folder, which gets
+    /// there while a frame is being drawn: the app closed at the end of that frame, and the
+    /// file was neither in its folder any more nor uploaded.
+    #[test]
+    fn a_file_that_was_moved_as_the_app_quits_is_taken() {
+        let ctx = egui::Context::default();
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        let folder = tempfile::tempdir().unwrap();
+        state.uploads.now_moving(1);
+        assert!(!state.quit_step(true, &ctx));
+        let moved = (folder.path().join("film.mov"), TaskSettings::default());
+        state.uploads.moved_channel.0.send(moved).unwrap();
+        state.uploads.now_moving(0);
+        assert!(state.quit_step(false, &ctx));
+        let left = state.uploads.moved_channel.1.try_recv();
+        assert!(left.is_err(), "nobody took it");
+    }
+
+    /// A watched folder on a server that does not answer: whoever asks for it waits for as
+    /// long as the system does, so the thread that draws never asks. It did for every folder
+    /// at each change of a hotkey or the settings, and when one of them was lost. What the
+    /// keeper found on its thread is what counts.
+    #[test]
+    fn the_windows_never_wait_for_a_watched_folder() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        let folder = tempfile::tempdir().unwrap();
+        let share = folder.path().join("share");
+        std::fs::create_dir(&share).unwrap();
+        let settings = modlight_core::watch::WatchFolderSettings {
+            folder_path: Some(share.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let entries = vec![(settings, WatchSource::Defaults)];
+        state.uploads.watch(entries.clone());
+        assert!(state.uploads.watched[0].watcher.is_none(), "started here");
+        watches_started(&mut state);
+        let id = state.watched_ids();
+        std::fs::remove_dir(&share).unwrap();
+        // It is gone, and nobody has noticed yet: a change of the settings does not either.
+        state.uploads.watch(entries);
+        assert_eq!(state.watched_ids(), id, "the folder was asked for");
+        assert!(state.uploads.watched[0].watcher.is_some());
+
+        // The keeper looks, and the next frame starts it again: it is one that is missing.
+        let watcher = state.uploads.watched[0].watcher.as_ref().unwrap();
+        assert!(watcher.state().is_lost());
+        let changed = &state.uploads.watch_changed;
+        changed.store(true, std::sync::atomic::Ordering::SeqCst);
+        state.pump_watch_folders();
+        assert_ne!(state.watched_ids(), id);
+        watches_started(&mut state);
+        assert!(state.watched_ids().is_empty());
+        assert_eq!(state.uploads.watch_missing, [share]);
+    }
+
+    /// A watched file goes to the screenshots folder without costing a file that is there,
+    /// away from the thread that draws, and in the order the files came.
+    #[test]
+    fn watched_files_are_moved_and_replace_nothing() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(to.path().join("a.png"), "there").unwrap();
+        for name in ["a.png", "b.png"] {
+            std::fs::write(from.path().join(name), "new").unwrap();
+            state.uploads.move_watched(WatchedMove {
+                path: from.path().join(name),
+                target: to.path().join(name),
+                settings: TaskSettings::default(),
+            });
+        }
+        // One that is gone by now is still handed on, and fails where the person sees it.
+        state.uploads.move_watched(WatchedMove {
+            path: from.path().join("gone.png"),
+            target: to.path().join("gone.png"),
+            settings: TaskSettings::default(),
+        });
+        let wait = std::time::Duration::from_secs(20);
+        let next = || state.uploads.moved_channel.1.recv_timeout(wait).unwrap().0;
+        let first = next();
+        assert_ne!(first, to.path().join("a.png"));
+        assert_eq!(first.parent(), Some(to.path()));
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "new");
+        assert_eq!(next(), to.path().join("b.png"));
+        assert_eq!(next(), from.path().join("gone.png"));
+        let there = std::fs::read_to_string(to.path().join("a.png")).unwrap();
+        assert_eq!(there, "there");
+        assert_eq!(std::fs::read_dir(from.path()).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(to.path()).unwrap().count(), 3);
     }
 
     /// Cmd+V on My space is for it, through the viewer and without; the tile and the menus

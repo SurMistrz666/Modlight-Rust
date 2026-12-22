@@ -191,6 +191,7 @@ pub async fn load(ctx: PageCtx) -> PageResult {
         min_size: min_size.map(|n| n as f64),
         after,
         before,
+        within_last_page: true,
         ..Default::default()
     };
     let (counts, result, breadcrumb, prefs) = tokio::try_join!(

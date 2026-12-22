@@ -210,7 +210,7 @@ fn flash_burn(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let sigma = 0.06 + radius * 0.38;
     let sigma_inv = 1.0 / 0.0001f32.max(2.0 * sigma * sigma);
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let s = src.get(x, y);
             let (mut r, mut g, mut b) = (s.r as f32, s.g as f32, s.b as f32);
@@ -252,7 +252,7 @@ fn flash_burn(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 clamp_to_byte(s.a as f32),
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -436,11 +436,7 @@ fn palette_map(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         let i = (round(v as f32 / step) as i32).clamp(0, levels - 1);
         ((i as f32 * step) as i32).clamp(0, 255) as u8
     };
-    let px = src
-        .px
-        .iter()
-        .map(|c| C::new(q(c.r), q(c.g), q(c.b), c.a))
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |_, c| C::new(q(c.r), q(c.g), q(c.b), c.a));
     Ok(Bitmap::from_pixels(src.w, src.h, px))
 }
 
@@ -468,7 +464,7 @@ fn paper_stencil(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     }
     let seed = 1337;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let s = src.get(x, y);
             let lum = (0.2126 * s.r as f32 + 0.7152 * s.g as f32 + 0.0722 * s.b as f32) / 255.0;
@@ -488,7 +484,7 @@ fn paper_stencil(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -542,7 +538,7 @@ fn pencil_sketch(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let inverse: Vec<f32> = gray.iter().map(|g| 1.0 - g).collect();
     let blurred = box_blur_f(&inverse, w, h, radius);
     let mut edges = vec![0f32; gray.len()];
-    for y in 0..h {
+    crate::helpers::change_rows(&mut edges, w, |y, edges| {
         let y0 = if y > 0 { y - 1 } else { 0 };
         let y2 = if y < h - 1 { y + 1 } else { h - 1 };
         for x in 0..w {
@@ -554,9 +550,9 @@ fn pencil_sketch(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             let (bl, bc, br) = (g(x0, y2), g(x, y2), g(x2, y2));
             let gx = (-tl + tr) + (-2.0 * ml + 2.0 * mr) + (-bl + br);
             let gy = (-tl - 2.0 * tc - tr) + (bl + 2.0 * bc + br);
-            edges[(y * w + x) as usize] = ((gx * gx + gy * gy).sqrt() / 4.0).clamp(0.0, 1.0);
+            edges[x as usize] = ((gx * gx + gy * gy).sqrt() / 4.0).clamp(0.0, 1.0);
         }
-    }
+    });
     let gamma = 1.0 + darkness * 1.75;
     let px = (0..gray.len())
         .map(|i| {
@@ -641,7 +637,7 @@ fn perlin(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     }
     let inv = 1.0 / scale;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let s = src.get(x, y);
             let (fx, fy) = (x as f32 * inv, y as f32 * inv);
@@ -662,7 +658,7 @@ fn perlin(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -816,7 +812,7 @@ fn plasma_arcs(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let l01 = |c: C| (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) / 255.0;
     let scr = |s: f32, o: f32| 1.0 - (1.0 - s) * (1.0 - clamp01(o));
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let v = y as f32 * ih;
         for x in 0..w {
             let s = src.get(x, y);
@@ -853,6 +849,6 @@ fn plasma_arcs(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }

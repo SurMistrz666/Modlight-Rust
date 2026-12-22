@@ -30,8 +30,8 @@ both directions. The only intended differences are security and bug fixes, liste
 
 ### Server
 
-- Web panel: library, folders, trash, duplicate finder, short links, pastes, profile, API
-  tokens, administration (accounts, quotas, disk, mail, registration).
+- Web panel: library, folders, trash (with an undo), duplicate finder, short links, pastes,
+  profile, API tokens, administration (accounts, quotas, disk, mail, registration).
 - Uploads: ShareX-compatible `POST /upload` streamed with constant memory, and resumable
   uploads over tus 1.0 (`/api/files`) for the panel (Uppy) and the desktop app.
 - Works with the real ShareX too, as an option: the panel generates its configurations for
@@ -55,20 +55,22 @@ both directions. The only intended differences are security and bug fixes, liste
 - Sign-in through the browser (loopback, RFC 8252); the token is stored in the Keychain.
 - Your library as tiles: thumbnails, animated previews, a details drawer with every link
   format, drag and drop between folders and from Finder, trash.
-- Uploads with live progress, speed and time left; an offline queue; large files resume where
-  they stopped.
+- Uploads with live progress, speed and time left; an offline queue, which also takes what is
+  under way when the app is closed; large files resume where they stopped.
 - Screen capture: full screen, monitor, window, region (with on-the-spot annotation), last
   region, auto capture, scrolling capture; global hotkeys.
-- Screen recording to video and GIF (ScreenCaptureKit + FFmpeg).
+- Screen recording to video and GIF (ScreenCaptureKit + FFmpeg). A recording survives a
+  crash, a full disk and a microphone that is unplugged.
 - Video downloads with yt-dlp (YouTube, TikTok, X); components are downloaded on demand and
   verified against pinned SHA-256 digests.
 - The ShareX image editor: arrows, shapes, text, speech balloons, step numbers, blur,
-  pixelate, highlight, magnify, spotlight, emoji, crop, cut-out, undo/redo.
+  pixelate, highlight, magnify, spotlight, emoji, crop, cut-out, undo/redo (of moves, sizes
+  and colours too).
 - 230 image effects from the editor library plus the 51 classic ShareX effects with presets.
 - ShareX tools: colour picker and screen colour picker, pin to screen, image viewer, print,
-  image combiner, video converter, metadata viewer and stripper, directory indexer, QR codes,
-  OCR (Apple Vision), image analysis with your own OpenAI, Gemini or OpenRouter key,
-  background removal (ONNX, Core ML), upload history.
+  image combiner, video converter with trimming, metadata viewer and stripper, directory
+  indexer, QR codes, OCR (Apple Vision), image analysis with your own OpenAI, Gemini or
+  OpenRouter key, background removal (ONNX, Core ML), upload history.
 - Settings and theme synchronised with the server, in the same format as the Windows app.
 - Tray menu, notifications, Finder service "Upload with Modlight", start at login.
 
@@ -162,7 +164,7 @@ as on the Mac; updates and publishing work as there (`app/docs/WINDOWS.md`).
 ## Development
 
 ```sh
-cd server && cargo test                          # ~1250 tests; DB tests need a Postgres URL
+cd server && cargo test                          # ~1550 tests; DB tests need a Postgres URL
 cd server/web && npm run verify                  # SPA: typecheck, tests, build, bundle audit
 cd app && cargo test --workspace                 # macOS or Windows; headless snapshots included
 app/scripts/showcase/make-media.sh               # README screenshots and demo video (docs/media)
@@ -190,13 +192,22 @@ fixes what the audits found:
 - oEmbed described files that have a view limit;
 - on S3, a finished tus upload stayed downloadable at its upload URL regardless of privacy;
 - replaced avatars and wallpapers were never deleted;
+- a profile picture could name any file in local storage, which showed it to an account that
+  does not own it, and deleted it with the picture;
+- sign-in requests sent side by side passed the rate limit, and codes of a second factor were
+  limited per address only;
+- with the panel's end-to-end encrypted uploader open, a file dropped beside its window was
+  sent unencrypted;
+- whoever took the code of a renamed or deleted release had their file offered as an update
+  to every installed app;
 - album ZIP downloads always failed (HTTP 500) in the original;
 - in the app: a restricted sign-in loopback (no wildcard CORS), downloads that must match a
   known size and digest, a backup import that cannot redirect the account token or delete
   files, programs from imported settings arriving disabled, and decoding limits for images.
 
-Reviews of this code: [`docs/audit/rust-server.md`](docs/audit/rust-server.md) and
-[`docs/audit/rust-app.md`](docs/audit/rust-app.md). Neither component sends data
+Reviews of this code: [`docs/audit/rust-server.md`](docs/audit/rust-server.md),
+[`docs/audit/rust-app.md`](docs/audit/rust-app.md) and the bug hunts after them
+([`docs/audit/README.md`](docs/audit/README.md)). Neither component sends data
 anywhere except the account's own server, the mail and S3 services an administrator
 configures, Cloudflare Turnstile when enabled, and GitHub for verified app components.
 

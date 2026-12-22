@@ -5,6 +5,7 @@
 //! `history.rs`. The date fields of the advanced filters are text in the culture's short
 //! date (Avalonia's date pickers have no egui counterpart).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use chrono::NaiveDate;
@@ -298,13 +299,9 @@ impl HistoryWindow {
             return;
         }
         // The window's order, first row first.
-        let order: Vec<i64> = self
-            .filtered
-            .iter()
-            .filter_map(|i| self.data.items.get(*i).map(|item| item.id))
-            .filter(|id| self.selected.contains(id))
-            .collect();
-        self.selected = order;
+        let chosen: HashSet<i64> = self.selected.drain(..).collect();
+        self.selected = self.listed_ids();
+        self.selected.retain(|id| chosen.contains(id));
         self.update_preview(state);
     }
 
@@ -568,12 +565,9 @@ impl HistoryHost for HistoryWindow {
         self.hosts = hosts;
         self.filtered = self.filter().apply(&self.data.items);
         // Kept rows stay selected; else the first row (`SelectedIndex = 0`).
-        let listed: Vec<i64> = self
-            .filtered
-            .iter()
-            .filter_map(|i| self.data.items.get(*i).map(|item| item.id))
-            .collect();
-        self.selected.retain(|id| listed.contains(id));
+        let listed = self.listed_ids();
+        let still: HashSet<i64> = listed.iter().copied().collect();
+        self.selected.retain(|id| still.contains(id));
         if self.selected.is_empty()
             && let Some(first) = listed.first()
         {
@@ -1044,17 +1038,12 @@ impl HistoryWindow {
                 if response.secondary_clicked() && !selected {
                     clicked = Some((row, egui::Modifiers::NONE));
                 }
-                let selection: Vec<HistoryItem> = if selected {
-                    self.selected
-                        .iter()
-                        .filter_map(|id| self.data.find(*id).cloned())
-                        .collect()
-                } else {
-                    vec![item.clone()]
-                };
                 if let Some(act) = shared::context_menu(&colors, &response, || {
-                    let refs: Vec<&HistoryItem> = selection.iter().collect();
-                    shared::list_menu(&refs, true)
+                    if selected {
+                        shared::list_menu(&self.data.find_all(&self.selected), true)
+                    } else {
+                        shared::list_menu(&[&item], true)
+                    }
                 }) {
                     menu = Some(act);
                 }
@@ -1102,6 +1091,51 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Everything selected in a long history: a frame, the menu, a click and a filter
+    /// stay quick. Each selected row looked for all the selected ones from the start of
+    /// the list, in every frame: the window stood still for seconds.
+    #[test]
+    fn a_long_selection_stays_quick() {
+        const ROWS: usize = 20_000;
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let mut window = HistoryWindow::new(1, None, HistorySettings::default());
+        let item = |id| HistoryItem {
+            id,
+            file_name: format!("{id}.png"),
+            ..HistoryItem::default()
+        };
+        window.qa_load(&mut state, (1..=ROWS as i64).map(item).collect());
+        window.selected = window.listed_ids();
+        let mut fonts_set = false;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(
+                move |ui, (window, state): &mut (HistoryWindow, AppState)| {
+                    // The app's fonts take effect from the next pass on.
+                    if !std::mem::replace(&mut fonts_set, true) {
+                        ui.ctx().set_fonts(crate::theme::fonts());
+                        return;
+                    }
+                    window.ui(ui, state);
+                },
+                (window, state),
+            );
+        harness.run_steps(2);
+        let began = std::time::Instant::now();
+        harness.run_steps(1);
+        let (window, state) = harness.state_mut();
+        assert_eq!(window.selected.len(), ROWS);
+        window.click_row(state, 1, egui::Modifiers::COMMAND);
+        assert_eq!(window.selected.len(), ROWS - 1);
+        assert!(!window.selected.contains(&(ROWS as i64 - 1)));
+        assert!(window.selected.is_sorted_by(|a, b| a > b), "newest first");
+        window.refilter(state);
+        assert_eq!(window.selected.len(), ROWS - 1);
+        shared::run(window, state, Act::Copy(logic::CopyFormat::FileName));
+        // About 30 ms in a debug build; it took a good 20 s.
+        assert!(began.elapsed() < std::time::Duration::from_secs(3));
+    }
 
     #[test]
     fn short_dates() {

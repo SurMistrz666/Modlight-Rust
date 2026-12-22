@@ -26,7 +26,8 @@
 //! The server itself (`serve`): HTTP/1.1 on BIND_ADDR:PORT, no header, request
 //! or idle timeouts (multi-hour uploads, `server.ts` sets them to 0), a
 //! malformed request is answered 400 by hyper and only closes its connection,
-//! and shutdown stops accepting, then waits briefly for in-flight requests.
+//! a change is finished when its client hangs up ([`answer`]), and shutdown
+//! stops accepting, then waits briefly for in-flight requests.
 
 pub mod compression;
 pub mod cookies;
@@ -53,6 +54,7 @@ use tokio::net::TcpListener;
 use tower::ServiceExt;
 
 use crate::http::set_cookie::ResponseCookies;
+use crate::media::abort::{AbortController, ClientGone};
 use crate::state::AppState;
 
 /// The complete application: what one accepted connection serves.
@@ -288,6 +290,31 @@ impl App {
     }
 }
 
+/// The answer to one request, on a task of its own when it changes something.
+///
+/// Hyper drops the request of a client that is gone, wherever it stands: a
+/// closed tab, a page left, a proxy that waits 100 seconds (Cloudflare). For a
+/// read that is right, and several count on it. A change was left half done: a
+/// delete that had removed the bytes and not the rows, the rest of a selection
+/// not converted, an upload locked for good. Node never stops a handler, so a
+/// change is seen through here as well; `at_work` tells [`serve`] that it is
+/// under way. Work that upstream does stop then (`req.signal`) hears of it by
+/// [`ClientGone`].
+async fn answer(app: App, mut req: Request<Body>, at_work: tokio::sync::mpsc::Sender<()>) -> Response {
+    if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        return app.handle(req).await;
+    }
+    let client = AbortController::new();
+    let _gone = client.abort_on_drop();
+    req.extensions_mut().insert(ClientGone(client.signal()));
+    let change = tokio::spawn(async move {
+        let _at_work = at_work;
+        app.handle(req).await
+    });
+    // `handle` answers a panic itself: only a runtime that stops ends this one.
+    change.await.unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())
+}
+
 /// Serve `app` on `listener` until `shutdown` resolves.
 pub async fn serve(
     listener: TcpListener,
@@ -295,6 +322,9 @@ pub async fn serve(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     let graceful = hyper_util::server::graceful::GracefulShutdown::new();
+    // Each connection and each change under way holds the sender; the channel
+    // closes with the last of them.
+    let (at_work, mut all_done) = tokio::sync::mpsc::channel::<()>(1);
     let mut shutdown = std::pin::pin!(shutdown);
     loop {
         tokio::select! {
@@ -310,8 +340,10 @@ pub async fn serve(
                 };
                 let _ = stream.set_nodelay(true);
                 let app = app.clone();
+                let at_work = at_work.clone();
                 let service = hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
                     let app = app.clone();
+                    let at_work = at_work.clone();
                     async move {
                         let mut req = if linger::applies(req.method(), &whatwg_pathname(req.uri())) {
                             let (mut parts, body) = req.into_parts();
@@ -324,7 +356,7 @@ pub async fn serve(
                             req.map(Body::new)
                         };
                         req.extensions_mut().insert(ConnectInfo(peer));
-                        Ok::<_, Infallible>(app.handle(req).await)
+                        Ok::<_, Infallible>(answer(app, req, at_work).await)
                     }
                 });
                 // No timer: no header-read, request or keep-alive timeouts.
@@ -341,8 +373,13 @@ pub async fn serve(
         }
     }
     drop(listener);
+    let finished = async {
+        graceful.shutdown().await;
+        drop(at_work);
+        while all_done.recv().await.is_some() {}
+    };
     tokio::select! {
-        _ = graceful.shutdown() => {}
+        _ = finished => {}
         _ = tokio::time::sleep(Duration::from_secs(10)) => {
             tracing::warn!("closing with requests still in flight");
         }

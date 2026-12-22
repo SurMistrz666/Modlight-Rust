@@ -608,4 +608,73 @@ Would you like to save them before another picture takes the place of this one?<
   <data name="QuitFinishesRecording" xml:space="preserve">
     <value>The recording is being finished. Modlight closes right after.</value>
   </data>
+  <data name="QuitFinishesMove" xml:space="preserve">
+    <value>A file is being moved to the screenshots folder. Modlight closes right after.</value>
+  </data>
+  <data name="QuitWaitsForWork" xml:space="preserve">
+    <value>A picture has unsaved changes, a recording is still running, or a file is being moved or uploaded.</value>
+  </data>
+  <data name="TrimButton" xml:space="preserve">
+    <value>Trim...</value>
+  </data>
+  <data name="TrimTitle" xml:space="preserve">
+    <value>Modlight - Trim video</value>
+  </data>
+  <data name="TrimFrom" xml:space="preserve">
+    <value>Start</value>
+  </data>
+  <data name="TrimTo" xml:space="preserve">
+    <value>End</value>
+  </data>
+  <data name="TrimLength" xml:space="preserve">
+    <value>Length: {0}</value>
+  </data>
+  <data name="TrimWhole" xml:space="preserve">
+    <value>Whole video</value>
+  </data>
+  <data name="TrimUse" xml:space="preserve">
+    <value>Use this part</value>
+  </data>
+  <data name="TrimReading" xml:space="preserve">
+    <value>Reading the video...</value>
+  </data>
+  <data name="TrimUnreadable" xml:space="preserve">
+    <value>ffmpeg cannot read this file: {0}</value>
+  </data>
+  <data name="TrimKeys" xml:space="preserve">
+    <value>The arrow keys move the chosen end by 0.1 s, with Shift by 1 s.</value>
+  </data>
+  <data name="CustomUploaderStripMetadata" xml:space="preserve">
+    <value>Remove metadata from pictures before sending</value>
+  </data>
+  <data name="CustomUploaderStripMetadataHint" xml:space="preserve">
+    <value>Location (GPS), camera or phone model, author and dates are left out of JPEG, PNG, WebP, GIF, HEIC and AVIF pictures. The picture itself and your file on disk stay as they are. Videos, documents and other files are sent unchanged.</value>
+  </data>
+  <data name="CustomUploaderStripMetadataFailed" xml:space="preserve">
+    <value>The metadata of this picture could not be removed, so it was not sent. To send it as it is, turn off "{0}" in Settings &gt; {1}.</value>
+  </data>
+  <data name="RecordingNoPicture" xml:space="preserve">
+    <value>The screen delivered no picture for 5 seconds, so nothing was recorded. Try again; if it keeps happening, restart the computer.</value>
+  </data>
+  <data name="RecordingMicrophoneGoneTitle" xml:space="preserve">
+    <value>Recording without sound</value>
+  </data>
+  <data name="RecordingMicrophoneGone" xml:space="preserve">
+    <value>The microphone stopped delivering sound. The recording goes on without it.</value>
+  </data>
+  <data name="RecordingNotFinished" xml:space="preserve">
+    <value>The recording could not be finished and cannot be played. The file was kept:
+{0}</value>
+  </data>
+  <data name="RecordingFirstPassKept" xml:space="preserve">
+    <value>The recording could not be converted. It is kept as it was recorded:
+{0}</value>
+  </data>
+  <data name="RecordingRecovered" xml:space="preserve">
+    <value>The recording that was running when Modlight closed is in the history:
+{0}</value>
+  </data>
+  <data name="QuitFinishesTask" xml:space="preserve">
+    <value>A task is being finished. Modlight closes in a moment.</value>
+  </data>
 </root>

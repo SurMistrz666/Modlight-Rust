@@ -35,6 +35,8 @@ pub mod pasteboard;
 #[cfg(windows)]
 pub mod print;
 #[cfg(windows)]
+pub mod quit;
+#[cfg(windows)]
 pub mod sound;
 #[cfg(windows)]
 pub mod system;

@@ -13,6 +13,7 @@ import { installRouter } from "../src/runtime/navigation";
 import { httpTransport, setActionTransport } from "../src/runtime/rpc";
 import { expandFixture, FIXTURES } from "../src/fixtures/source";
 import { safeNext } from "../src/pages/_lib/safe-next";
+import { settled } from "./settled";
 
 afterEach(() => setActionTransport(httpTransport));
 
@@ -57,9 +58,7 @@ describe("signing in with a crafted next", () => {
     const router = createMemoryRouter(routes, { initialEntries: ["/login?next=%2F%5Cevil.example%2Fphish"] });
     installRouter(router, routes);
     const view = render(<RouterProvider router={router} />);
-    for (let i = 0; i < 200 && (!router.state.initialized || router.state.navigation.state !== "idle"); i++) {
-      await act(() => new Promise((r) => setTimeout(r, 10)));
-    }
+    await settled(router);
 
     fireEvent.change(view.container.querySelector("#identifier")!, { target: { value: "alicja" } });
     fireEvent.change(view.container.querySelector("#password")!, { target: { value: "correct horse" } });

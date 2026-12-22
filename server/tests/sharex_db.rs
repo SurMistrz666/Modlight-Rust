@@ -762,6 +762,177 @@ async fn long_names_and_extensions_are_stored() {
     db.drop().await;
 }
 
+/// The answer to the last PATCH is the one most likely to be lost: it comes when
+/// the file is cleaned, sealed and stored. The desktop app then asks where the
+/// upload stands (HEAD) and sends what is left. It was told 404 and sent the
+/// whole file again, and the library had it twice.
+#[tokio::test]
+async fn a_file_whose_last_answer_was_lost_is_not_stored_twice() {
+    let db = db_or_skip!(true);
+    let root = tempfile::tempdir().unwrap();
+    let app = app_on(&db, root.path());
+    user(&db.pool, "lost", "user").await;
+    let key = token(&db.pool, "lost", TokenScope::Upload).await;
+    let server = modlight_server::upload::tus::create_tus_server(&app.state);
+    let request = |method: &str, path: &str| {
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "host.example.com")
+            .header("x-api-key", &key)
+            .header("tus-resumable", "1.0.0")
+    };
+    let name = base64::engine::general_purpose::STANDARD.encode("shot.png");
+    let create = request("POST", "/api/files")
+        .header("upload-length", PNG.len().to_string())
+        .header("upload-metadata", format!("filename {name}"));
+    let created = server.handle(create.body(Body::empty()).unwrap()).await;
+    let location = created.headers()["location"].to_str().unwrap().to_string();
+    let path = &location[location.find("/api/files").unwrap()..];
+    let send = |offset: usize, bytes: &'static [u8]| {
+        request("PATCH", path)
+            .header("upload-offset", offset.to_string())
+            .header("content-type", "application/offset+octet-stream")
+            .body(Body::from(bytes))
+            .unwrap()
+    };
+    // Stored, and nobody hears of it.
+    let lost = server.handle(send(0, PNG)).await;
+    assert_eq!(lost.status(), StatusCode::OK);
+
+    let asked = server.handle(request("HEAD", path).body(Body::empty()).unwrap()).await;
+    assert_eq!(asked.status(), StatusCode::OK, "the client starts over");
+    assert_eq!(asked.headers()["upload-offset"].to_str().unwrap(), PNG.len().to_string());
+    let answered = server.handle(send(PNG.len(), b"")).await;
+    assert_eq!(answered.status(), StatusCode::OK);
+    for link in ["x-media-url", "x-media-raw-url", "x-media-copy-url"] {
+        assert_eq!(answered.headers()[link], lost.headers()[link], "{link}");
+    }
+    let stored: i64 = sqlx::query_scalar(r#"select count(*) from "uploads""#).fetch_one(&db.pool).await.unwrap();
+    assert_eq!(stored, 1);
+
+    // Not for somebody else, nor for nobody: they would take it for their own file.
+    user(&db.pool, "other", "user").await;
+    let others = token(&db.pool, "other", TokenScope::Upload).await;
+    for key in [Some(&others), None] {
+        let mut head = Request::head(path).header("tus-resumable", "1.0.0");
+        if let Some(key) = key {
+            head = head.header("x-api-key", key);
+        }
+        let asked = server.handle(head.body(Body::empty()).unwrap()).await;
+        assert_eq!(asked.status(), StatusCode::NOT_FOUND);
+        assert!(asked.headers().get("x-media-url").is_none());
+    }
+    // Nor when the file is gone: picked again, it was "uploaded" at once and not stored.
+    sqlx::query(r#"update "uploads" set "deleted_at" = now()"#).execute(&db.pool).await.unwrap();
+    let asked = server.handle(request("HEAD", path).body(Body::empty()).unwrap()).await;
+    assert_eq!(asked.status(), StatusCode::NOT_FOUND);
+    db.drop().await;
+}
+
+/// An upload that stopped half-way is remembered by the browser for a day, by the file's
+/// name, size and date. Somebody else who signed in there and picked the same file went on
+/// with it, and the file was the first account's.
+#[tokio::test]
+async fn an_unfinished_upload_is_not_gone_on_with_by_another_account() {
+    let db = db_or_skip!(true);
+    let root = tempfile::tempdir().unwrap();
+    let app = app_on(&db, root.path());
+    user(&db.pool, "first", "user").await;
+    user(&db.pool, "second", "user").await;
+    let first = token(&db.pool, "first", TokenScope::Full).await;
+    let second = token(&db.pool, "second", TokenScope::Full).await;
+    let server = modlight_server::upload::tus::create_tus_server(&app.state);
+    let request = |method: &str, path: &str, key: Option<&str>| {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "host.example.com")
+            .header("tus-resumable", "1.0.0");
+        match key {
+            Some(key) => request.header("x-api-key", key),
+            None => request,
+        }
+    };
+    let create = request("POST", "/api/files", Some(&first)).header("upload-length", "10");
+    let created = server.handle(create.body(Body::empty()).unwrap()).await;
+    let location = created.headers()["location"].to_str().unwrap().to_string();
+    let path = &location[location.find("/api/files").unwrap()..];
+    let half = request("PATCH", path, Some(&first))
+        .header("upload-offset", "0")
+        .header("content-type", "application/offset+octet-stream");
+    let half = server.handle(half.body(Body::from("12345")).unwrap()).await;
+    assert_eq!(half.headers()["upload-offset"], "5");
+    // The second account is told there is no such upload, and its client begins one. A
+    // session that ran out during the upload does not stop it, as before.
+    for (key, status) in
+        [(Some(&first), StatusCode::OK), (Some(&second), StatusCode::NOT_FOUND), (None, StatusCode::OK)]
+    {
+        let head = request("HEAD", path, key.map(String::as_str)).body(Body::empty()).unwrap();
+        assert_eq!(server.handle(head).await.status(), status);
+    }
+    db.drop().await;
+}
+
+/// Only what ShareX itself sent had a checksum: the files of the panel and of the
+/// desktop app were in no search for duplicates, however many copies there were.
+#[tokio::test]
+async fn copies_are_found_whatever_sent_them() {
+    let db = db_or_skip!(true);
+    let root = tempfile::tempdir().unwrap();
+    let app = app_on(&db, root.path());
+    user(&db.pool, "twins", "user").await;
+    let key = token(&db.pool, "twins", TokenScope::Full).await;
+    let server = modlight_server::upload::tus::create_tus_server(&app.state);
+    let other = b"a text of its own".as_slice();
+    let mut longer = PNG.to_vec();
+    longer.push(0);
+    for (name, bytes) in [("one.png", PNG), ("two.png", PNG), ("other.txt", other), ("longer.png", &longer)] {
+        let request = |method: &str, path: &str| {
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header("host", "host.example.com")
+                .header("x-api-key", &key)
+                .header("tus-resumable", "1.0.0")
+        };
+        let encoded = base64::engine::general_purpose::STANDARD.encode(name);
+        let create = request("POST", "/api/files")
+            .header("upload-length", bytes.len().to_string())
+            .header("upload-metadata", format!("filename {encoded}"));
+        let created = server.handle(create.body(Body::empty()).unwrap()).await;
+        let location = created.headers()["location"].to_str().unwrap().to_string();
+        let send = request("PATCH", &location[location.find("/api/files").unwrap()..])
+            .header("upload-offset", "0")
+            .header("content-type", "application/offset+octet-stream");
+        assert_eq!(server.handle(send.body(Body::from(bytes.to_vec())).unwrap()).await.status(), StatusCode::OK);
+    }
+    assert_eq!(sharex(&app, &key, &[], "three.png", "image/png", PNG).await.status, StatusCode::CREATED);
+
+    let scan = || async {
+        let get = Request::get("/api/duplicates").header("host", "host.example.com").header("x-api-key", &key);
+        call(&app, get.body(Body::empty()).unwrap()).await.json()
+    };
+    let found = scan().await;
+    assert_eq!((&found["totalGroups"], &found["totalFiles"]), (&json!(1), &json!(3)), "{found}");
+    assert_eq!(found["groups"][0]["checksum"], hex::encode(<sha2::Sha256 as sha2::Digest>::digest(PNG)));
+
+    // Files from before: a scan reads those that may be copies, and no others. Not those it
+    // has no time for either.
+    sqlx::query(r#"update "uploads" set "checksum" = null"#).execute(&db.pool).await.unwrap();
+    let fill = |patience| modlight_server::upload::checksums::fill_missing(&app.state, "twins", patience);
+    assert_eq!(fill(std::time::Duration::from_millis(900)).await, 0);
+    let found = scan().await;
+    assert_eq!((&found["totalFiles"], &found["unchecksummed"]), (&json!(3), &json!(0)), "{found}");
+    let without: Vec<String> =
+        sqlx::query_scalar(r#"select "filename" from "uploads" where "checksum" is null order by "filename""#)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(without, ["longer.png", "other.txt"]);
+    db.drop().await;
+}
+
 /// With `Expect: 100-continue` a refused client is never told to send, so a
 /// bad token costs no transfer at all.
 #[tokio::test]

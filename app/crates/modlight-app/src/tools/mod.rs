@@ -36,6 +36,7 @@ pub mod qa;
 pub mod qr;
 pub mod region;
 pub mod screen_picker;
+pub mod trim;
 pub mod video;
 
 /// How a tool window opens.

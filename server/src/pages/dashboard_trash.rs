@@ -1,13 +1,19 @@
 //! Loader of `app/(app)/dashboard/trash/page.tsx` (CONTRACT 6.13): the
-//! newest 120 trashed files with their purge countdown, and the totals of
-//! the WHOLE trash (the list stops at 120).
+//! trashed files with their purge countdown, last thrown away first, and the
+//! totals of the WHOLE trash.
+//!
+//! Not upstream: the pages (`?page=`, `?per=`, as in the library) and that order.
+//! Upstream lists the 120 newest by upload time and nothing says where the rest
+//! is: an old file thrown away by mistake could not be restored while 120 newer
+//! ones were in there.
 
 use serde::Serialize;
 
-use crate::data::uploads::{FileItem, ListParams, file_item, list_uploads};
+use crate::data::uploads::{FileItem, ListParams, SORT_DELETED, file_item, list_uploads};
 use crate::db::types::JsDate;
 use crate::maintenance::trash::trash_days_left;
 use crate::media::urls::user_base_url;
+use crate::pages::dashboard::{page_param, per_page_param};
 use crate::pages::meta::PageMeta;
 use crate::pages::{PageCtx, PageData, PageResult};
 use crate::uploads::{TrashTotals, UploadActor, trash_totals_for};
@@ -28,6 +34,9 @@ struct TrashProps {
     link_base: String,
     totals: Option<TrashTotals>,
     items: Vec<TrashItem>,
+    total: i64,
+    page: i64,
+    per_page: i64,
 }
 
 pub async fn load(ctx: PageCtx) -> PageResult {
@@ -45,8 +54,10 @@ pub async fn load(ctx: PageCtx) -> PageResult {
                 &ListParams {
                     user_id: user.id.clone(),
                     trashed: true,
-                    per_page: Some(120),
-                    sort: Some("newest".into()),
+                    page: Some(page_param(ctx.search.get("page"))),
+                    per_page: Some(per_page_param(ctx.search.get("per"))),
+                    sort: Some(SORT_DELETED.into()),
+                    within_last_page: true,
                     ..Default::default()
                 },
             )
@@ -70,5 +81,6 @@ pub async fn load(ctx: PageCtx) -> PageResult {
         .iter()
         .map(|u| TrashItem { item: file_item(u, None), days_left: trash_days_left(u.deleted_at, now) })
         .collect();
-    PageData::new(&TrashProps { tag, link_base, totals, items }, PageMeta::default())
+    let (total, page, per_page) = (result.total, result.page, result.per_page);
+    PageData::new(&TrashProps { tag, link_base, totals, items, total, page, per_page }, PageMeta::default())
 }

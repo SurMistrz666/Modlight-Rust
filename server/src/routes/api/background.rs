@@ -21,7 +21,7 @@ use crate::background::{
 };
 use crate::db::types::JsDate;
 use crate::error::{AppError, AppResult};
-use crate::media::abort::AbortController;
+use crate::media::abort::{AbortSignal, ClientGone};
 use crate::media::transform_cost::{THUMBNAIL_TIMEOUT_MS, THUMBNAIL_WEIGHT};
 use crate::media::transform_queue::{AbortedError, BusyError, RunOptions, TimeoutError, image_transforms};
 use crate::media::vips::{Fit, Resize, Sharp, WebpOptions};
@@ -37,7 +37,7 @@ pub fn routes() -> Router<AppState> {
 
 /// `sharp(input, { limitInputPixels, animated: false }).timeout().rotate()
 /// .resize(2560, 2560, inside, withoutEnlargement).webp({ quality: 82 })`
-pub async fn encode_background(input: Bytes, controller: &AbortController) -> anyhow::Result<Vec<u8>> {
+pub async fn encode_background(input: Bytes, signal: Option<AbortSignal>) -> anyhow::Result<Vec<u8>> {
     image_transforms()
         .run(
             move |_signal| async move {
@@ -56,11 +56,7 @@ pub async fn encode_background(input: Bytes, controller: &AbortController) -> an
                     .to_buffer()
                     .await?)
             },
-            RunOptions {
-                weight: Some(THUMBNAIL_WEIGHT),
-                timeout_ms: Some(THUMBNAIL_TIMEOUT_MS),
-                signal: Some(controller.signal()),
-            },
+            RunOptions { weight: Some(THUMBNAIL_WEIGHT), timeout_ms: Some(THUMBNAIL_TIMEOUT_MS), signal },
         )
         .await
 }
@@ -82,9 +78,9 @@ async fn set(State(state): State<AppState>, MaybeUser(session): MaybeUser, req: 
             Err(res) => return Ok(*res),
         };
 
-    let controller = AbortController::default();
-    let _guard = controller.abort_on_drop();
-    let output = match encode_background(input, &controller).await {
+    // `req.signal`: the client went away.
+    let signal = parts.extensions.get::<ClientGone>().map(|gone| gone.0.clone());
+    let output = match encode_background(input, signal).await {
         Ok(out) => out,
         Err(err) if err.is::<BusyError>() || err.is::<TimeoutError>() => {
             return Ok(error(StatusCode::SERVICE_UNAVAILABLE, "busy"));

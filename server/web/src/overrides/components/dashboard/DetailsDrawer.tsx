@@ -1,5 +1,9 @@
 "use client";
 
+// Port of upstream components/dashboard/DetailsDrawer.tsx. Everything is upstream's,
+// line for line, except that "Moved to trash" can be undone (src/library/undo-trash.ts).
+// @upstream components/dashboard/DetailsDrawer.tsx
+
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { useFormatter, useLocale, useTranslations } from "next-intl";
@@ -39,8 +43,8 @@ import { buildLinkFormats, type LinkFormats } from "@/lib/media/link-formats";
 import { diagnosePlayback } from "@/lib/media/playback-health";
 import { PlaybackNote } from "@/components/viewer/PlaybackNote";
 import { togglePublish, trashUpload } from "@/app/actions/uploads";
-import { MoveToFolderDialog } from "./FileMenu";
-import { LinkSettingsDialog } from "./LinkSettingsDialog";
+import { MoveToFolderDialog } from "@/components/dashboard/FileMenu";
+import { LinkSettingsDialog } from "@/components/dashboard/LinkSettingsDialog";
 import {
   buildDownloadUrl,
   buildOpenUrl,
@@ -52,8 +56,9 @@ import {
   isVideo,
   KindIcon,
   kindTint,
-} from "./media";
-import type { FileItem, FileViewMode } from "./types";
+} from "@/components/dashboard/media";
+import type { FileItem, FileViewMode } from "@/components/dashboard/types";
+import { useUndoTrash } from "../../../library/undo-trash";
 
 const LINK_KEYS: (keyof LinkFormats)[] = ["direct", "raw", "markdown", "bbcode", "html"];
 
@@ -98,6 +103,7 @@ export function DetailsDrawer({
   // this is; without it a Polish reader gets English ages.
   const locale = useLocale();
   const router = useRouter();
+  const undoTrash = useUndoTrash();
   const [pending, startTransition] = useTransition();
   const [moveOpen, setMoveOpen] = useState(false);
   const [linkSettingsOpen, setLinkSettingsOpen] = useState(false);
@@ -172,7 +178,7 @@ export function DetailsDrawer({
     startTransition(async () => {
       try {
         await trashUpload(id);
-        toast.success(t("toast.movedToTrash", { count: 1 }));
+        toast.success(t("toast.movedToTrash", { count: 1 }), undoTrash([id]));
       } catch {
         toast.error(t("toast.couldntMoveToTrash", { count: 1 }));
       }

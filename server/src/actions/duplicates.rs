@@ -39,6 +39,8 @@ async fn scan_my_duplicates(ctx: ActionCtx) -> ActionResult {
     let Some(session) = ctx.get_session().await? else {
         return refusal("unauthorized");
     };
+    // Not upstream: somebody asked for a scan, so this one reads files too.
+    crate::upload::checksums::fill_missing(&ctx.state, &session.user.id, std::time::Duration::from_secs(20)).await;
     match scan_duplicates(&ctx.state.db, &ctx.state.config, &session.user.id).await {
         Ok(scan) => Ok(json!({ "ok": true, "scan": serde_json::to_value(&scan)? })),
         Err(err) => {

@@ -65,6 +65,7 @@ impl TempDb {
 /// The app, a storage directory of its own, and a few helpers around both.
 struct World {
     db: TempDb,
+    state: AppState,
     app: App,
     storage: std::path::PathBuf,
 }
@@ -92,8 +93,8 @@ impl World {
         state.storage = modlight_server::storage::Storage::with_driver(std::sync::Arc::new(
             modlight_server::storage::LocalDriver::new(storage.to_str().unwrap()),
         ));
-        let app = App::new(state);
-        Some(World { db, app, storage })
+        let app = App::new(state.clone());
+        Some(World { db, state, app, storage })
     }
 
     fn pool(&self) -> &PgPool {
@@ -400,6 +401,101 @@ async fn a_public_thumbnail_is_kept_and_a_private_one_never() {
     // Hidden again, the kept one opens to nobody.
     w.set(id, r#""published" = false"#).await;
     assert!(!w.get(url, &[]).await.status.is_success());
+    w.drop().await;
+}
+
+/// The trash asks for the small picture of each of its files and got a 404 for every one:
+/// what was about to be destroyed could only be told by its name.
+#[tokio::test]
+async fn a_file_in_the_trash_shows_its_owner_a_small_picture_and_nobody_anything() {
+    let Some(w) = World::new().await else { return eprintln!("skipped") };
+    for (id, role) in [("tr", "user"), ("other", "user"), ("boss", "admin")] {
+        w.user(id, role).await;
+    }
+    let png = std::fs::read(Paths::crate_dir().public.join("apple-icon.png")).unwrap();
+    let id = w.file("tr", "gone", "p.png", "image/png", &png).await;
+    let text = w.file("tr", "note", "n.txt", "text/plain", b"secret").await;
+    let (owner, other, boss) =
+        (w.session_cookie("tr").await, w.session_cookie("other").await, w.session_cookie("boss").await);
+    let get = async |uri: &str, cookie: &str| w.get(uri, &[("cookie", cookie)]).await;
+    for id in [id, text] {
+        w.set(id, r#""deleted_at" = now()"#).await;
+    }
+
+    let tile = "/tr/gone/raw.png?w=120&h=120";
+    for cookie in [&owner, &boss] {
+        let a = get(tile, cookie).await;
+        assert_eq!(a.status, StatusCode::OK, "{}", a.text());
+        assert_eq!(a.header("content-type").as_deref(), Some("image/webp"));
+        assert_eq!(a.header("cache-control").as_deref(), Some("no-store"));
+        assert!(a.body.len() < png.len());
+    }
+    // Nobody else, and not by a tag that is not the owner's.
+    for (uri, cookie) in [(tile, &other), (tile, &String::new()), ("/other/gone/raw.png?w=120&h=120", &owner)] {
+        assert_eq!(get(uri, cookie).await.status, StatusCode::NOT_FOUND, "{uri}");
+    }
+    // Not the file itself in any form, not a large picture, and nothing that is no picture.
+    for uri in [
+        "/tr/gone",
+        "/tr/gone/raw.png",
+        "/tr/gone/raw.png?w=120",
+        "/tr/gone/raw.png?w=1200&h=1200",
+        "/tr/gone/raw.png?w=120&h=120&motion=1",
+        "/tr/gone/download",
+        "/tr/gone/download?w=120&h=120",
+        "/tr/gone/convert?to=jpg",
+        "/tr/note/raw.txt?w=120&h=120",
+    ] {
+        let a = get(uri, &owner).await;
+        assert_eq!(a.status, StatusCode::NOT_FOUND, "{uri}: {}", a.text());
+    }
+    assert_eq!(w.views(id).await, (0, 0));
+    // Looking at it kept nothing new, and it is a file again once restored.
+    assert!(!w.storage.join(format!("derived/{id}")).exists());
+    w.set(id, r#""deleted_at" = null"#).await;
+    assert_eq!(get("/tr/gone/raw.png", "").await.body, png);
+    w.drop().await;
+}
+
+/// A conversion asked whether its result may be kept before it started and wrote it when
+/// it was done, minutes later for a video: a file encrypted, deleted or hidden meanwhile had
+/// a plain copy written after its cache had been cleared, and nothing cleared it again.
+#[tokio::test]
+async fn a_conversion_that_ends_late_keeps_nothing_it_may_not() {
+    use modlight_server::media::derived_cache::{keep_derived, keep_derived_file};
+    let Some(w) = World::new().await else { return eprintln!("skipped") };
+    w.user("late", "user").await;
+    let id = w.file("late", "doc", "d.docx", "application/octet-stream", b"docx").await;
+    let finished = w.storage.join("finished.pdf");
+    std::fs::write(&finished, b"plain").unwrap();
+    let kept = async || {
+        let mut found = Vec::new();
+        for (n, key) in [format!("derived/{id}/late.pdf"), format!("derived/{id}/late-file.pdf")].iter().enumerate() {
+            if n == 0 {
+                keep_derived(&w.state, id, key, bytes::Bytes::from_static(b"plain")).await;
+            } else {
+                keep_derived_file(&w.state, id, key, &finished).await;
+            }
+            found.push(w.storage.join(key).exists());
+            let _ = std::fs::remove_file(w.storage.join(key));
+        }
+        found
+    };
+    assert_eq!(kept().await, [true, true]);
+    for (now, before) in [
+        (r#""password_hash" = 'scrypt$x$y'"#, r#""password_hash" = null"#),
+        (r#""published" = false"#, r#""published" = true"#),
+        (r#""max_views" = 3"#, r#""max_views" = null"#),
+        (r#""encryption" = 'v1'"#, r#""encryption" = null"#),
+        (r#""deleted_at" = now()"#, r#""deleted_at" = null"#),
+    ] {
+        w.set(id, now).await;
+        assert_eq!(kept().await, [false, false], "{now}");
+        w.set(id, before).await;
+        assert_eq!(kept().await, [true, true], "{before}");
+    }
+    sqlx::query(r#"delete from "uploads" where "id" = $1"#).bind(id).execute(w.pool()).await.unwrap();
+    assert_eq!(kept().await, [false, false], "a file that is gone");
     w.drop().await;
 }
 

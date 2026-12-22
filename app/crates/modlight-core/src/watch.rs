@@ -30,8 +30,16 @@
 //!   with no old name was moved in from outside, which is `Created` too.
 //! * "Locked" on Windows means another process opened the file without sharing it,
 //!   which macOS has no equivalent of. The closest honest check is that the file can be
-//!   opened for reading. What really waits for a writer to finish, upstream and here, is
-//!   the size test: bigger than zero and unchanged since the previous check, four times.
+//!   opened for reading. What waits for a writer to finish is the size test: bigger than
+//!   zero and unchanged since the previous check, four times.
+//!
+//! Not upstream: a file is waited for as long as it takes. Upstream gave up five seconds
+//! after its first check, so whatever took longer to write (a film being exported, a large
+//! file from a network drive) was never uploaded and nobody was told. Here the five
+//! seconds start again whenever the file grows, or while a program has it open for writing
+//! ([`Probe::is_written`]); that a program has it open also outweighs a size that has not
+//! moved for a second, which is an ordinary pause of an encoder or a slow network. And a
+//! folder that goes away with its drive is watched again when it is back ([`Keeper`]).
 //!
 //! On Windows `notify` reads `ReadDirectoryChangesW`, the source of upstream's
 //! FileSystemWatcher; the same rules run on its events (it neither repeats flags nor
@@ -65,6 +73,17 @@ const WAIT_TIMEOUT: Duration = Duration::from_millis(5000);
 
 /// Checks that must find the size unchanged (`successCount < 4`).
 const UNCHANGED_CHECKS: u32 = 4;
+
+/// The checks of a file that a program has open: what it writes comes in its own time.
+const WAIT_INTERVAL_HELD: Duration = Duration::from_millis(1000);
+
+/// A file that has not changed for this long is taken as finished although a program still
+/// has it open for writing: some keep their document open for as long as it is on screen.
+const HELD_LIMIT: Duration = Duration::from_secs(120);
+
+/// How long one look at the open files of all programs serves for.
+#[cfg(target_os = "macos")]
+const WRITERS_FOR: Duration = Duration::from_millis(250);
 
 /// The two halves of one rename arrive in the same FSEvents callback, microseconds apart;
 /// a move out followed by an unrelated move in comes much later than this.
@@ -205,6 +224,7 @@ enum Message {
 #[derive(Debug)]
 pub struct WatchFolder {
     folder: PathBuf,
+    state: Arc<WatchState>,
     watcher: Option<notify::RecommendedWatcher>,
     control: Sender<Message>,
     stop: Arc<AtomicBool>,
@@ -236,6 +256,12 @@ impl WatchFolder {
         // a file that was already there.
         let started = SystemTime::now();
         let tracker = Tracker::new(folder.to_path_buf(), real_folder.clone(), settings);
+        let state = Arc::new(WatchState {
+            folder: folder.to_path_buf(),
+            id: folder_id(folder),
+            broken: AtomicBool::new(false),
+            lost: AtomicBool::new(false),
+        });
 
         let (control, receiver) = mpsc::channel();
         let events = control.clone();
@@ -257,12 +283,13 @@ impl WatchFolder {
         let worker = thread::Builder::new()
             .name("modlight-watch-folder".to_string())
             .spawn({
-                let stop = stop.clone();
-                move || run(receiver, tracker, started, &stop, on_file)
+                let (stop, state) = (stop.clone(), state.clone());
+                move || run(receiver, tracker, started, &stop, &state, on_file)
             })
             .map_err(WatchError::Thread)?;
         Ok(WatchFolder {
             folder: folder.to_path_buf(),
+            state,
             watcher: Some(watcher),
             control,
             stop,
@@ -273,6 +300,88 @@ impl WatchFolder {
     /// The folder as it was given to [`WatchFolder::start`].
     pub fn folder(&self) -> &Path {
         &self.folder
+    }
+
+    /// Whether the folder is still the one being watched, for a [`Keeper`].
+    pub fn state(&self) -> Arc<WatchState> {
+        self.state.clone()
+    }
+}
+
+/// What tells whether a watch still sees its folder.
+#[derive(Debug)]
+pub struct WatchState {
+    folder: PathBuf,
+    id: Option<FileId>,
+    /// The system ended the watch.
+    broken: AtomicBool,
+    /// What [`WatchState::is_lost`] last found.
+    lost: AtomicBool,
+}
+
+impl WatchState {
+    /// The folder is gone, or another one is in its place (a drive that was unplugged and
+    /// is back), or the system ended the watch: it has to be started again. Asks the disk.
+    pub fn is_lost(&self) -> bool {
+        let lost = self.broken.load(Ordering::SeqCst) || folder_id(&self.folder) != self.id;
+        self.lost.store(lost, Ordering::SeqCst);
+        lost
+    }
+
+    /// Whether it was lost when somebody last looked ([`Keeper`]). Does not ask the disk, so
+    /// a server that does not answer holds up nobody.
+    pub fn was_lost(&self) -> bool {
+        self.broken.load(Ordering::SeqCst) || self.lost.load(Ordering::SeqCst)
+    }
+}
+
+fn folder_id(folder: &Path) -> Option<FileId> {
+    let metadata = std::fs::metadata(folder).ok()?;
+    metadata.is_dir().then(|| file_id(folder, &metadata))
+}
+
+/// Not upstream: looks after watched folders that come and go with a drive or a network
+/// share. A folder that was not there when Modlight started, or went away since, stayed
+/// unwatched until the settings were next opened, and nothing said so.
+#[derive(Debug)]
+pub struct Keeper {
+    /// Gone with the keeper, which ends the thread.
+    _stop: Sender<()>,
+}
+
+impl Keeper {
+    /// Look every `every` whether one of `watched` is lost or one of `missing` is there;
+    /// then `on_change` is called, once, on the keeper's thread, and the watches should be
+    /// started again (with a new keeper). A share that does not answer holds up only that
+    /// thread. `None` when there is nothing to look after.
+    pub fn start(
+        watched: Vec<Arc<WatchState>>,
+        missing: Vec<PathBuf>,
+        every: Duration,
+        on_change: impl FnOnce() + Send + 'static,
+    ) -> Option<Keeper> {
+        if watched.is_empty() && missing.is_empty() {
+            return None;
+        }
+        let (stop, stopped) = mpsc::channel::<()>();
+        let started = thread::Builder::new()
+            .name("modlight-watch-keeper".to_string())
+            .spawn(move || {
+                while stopped.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
+                    // Every one of them is asked, for `was_lost` to know.
+                    let lost = watched.iter().filter(|state| state.is_lost()).count();
+                    let changed = lost > 0 || missing.iter().any(|folder| folder.is_dir());
+                    if changed {
+                        on_change();
+                        return;
+                    }
+                }
+            });
+        if let Err(error) = started {
+            log::warn!("Modlight: nothing looks after the watch folders: {error}");
+            return None;
+        }
+        Some(Keeper { _stop: stop })
     }
 }
 
@@ -298,8 +407,10 @@ fn run(
     mut tracker: Tracker,
     started: SystemTime,
     stop: &AtomicBool,
+    state: &WatchState,
     mut on_file: impl FnMut(PathBuf),
 ) {
+    let disk = Disk::default();
     tracker.remember_existing(started, Instant::now());
     while !stop.load(Ordering::SeqCst) {
         let message = match tracker.next_due() {
@@ -310,14 +421,17 @@ fn run(
             Ok(Message::Event(at, Ok(event))) => {
                 let change = Change::of(&event.kind);
                 for path in &event.paths {
-                    tracker.observe(at, change, path, &Disk);
+                    tracker.observe(at, change, path, &disk);
                 }
             }
-            Ok(Message::Event(_, Err(error))) => log::debug!("watch folder: {error}"),
+            Ok(Message::Event(_, Err(error))) => {
+                log::debug!("watch folder: {error}");
+                state.broken.store(true, Ordering::SeqCst);
+            }
             Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {}
         }
-        for path in tracker.poll(Instant::now(), &Disk) {
+        for path in tracker.poll(Instant::now(), &disk) {
             if stop.load(Ordering::SeqCst) {
                 return;
             }
@@ -452,9 +566,21 @@ trait Probe {
     fn can_read(&self, path: &Path) -> bool;
     /// `FileHelpers.GetFileSize(path)`: -1 when there is no file to measure.
     fn size(&self, path: &Path) -> i64;
+    /// Whether a program has the file open to write to it (on Windows: open at all, which
+    /// is what [`Probe::can_read`] cannot tell from a file that must not be read).
+    fn is_written(&self, path: &Path) -> bool;
 }
 
-struct Disk;
+/// Files as the kernel tells them apart: the disk's number and the file's on it.
+#[cfg(target_os = "macos")]
+type FileIds = std::collections::HashSet<(u32, u64)>;
+
+#[derive(Default)]
+struct Disk {
+    /// The files programs have open for writing, and when that was looked up.
+    #[cfg(target_os = "macos")]
+    writers: std::cell::RefCell<Option<(Instant, FileIds)>>,
+}
 
 impl Probe for Disk {
     fn entry(&self, path: &Path) -> Entry {
@@ -489,6 +615,123 @@ impl Probe for Disk {
             _ => -1,
         }
     }
+
+    #[cfg(target_os = "macos")]
+    fn is_written(&self, path: &Path) -> bool {
+        let Ok(metadata) = std::fs::symlink_metadata(path) else {
+            return false;
+        };
+        let mut writers = self.writers.borrow_mut();
+        if writers
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed() >= WRITERS_FOR)
+        {
+            *writers = Some((Instant::now(), files_open_for_writing()));
+        }
+        writers
+            .as_ref()
+            .is_some_and(|(_, files)| files.contains(&(metadata.dev() as u32, metadata.ino())))
+    }
+
+    #[cfg(windows)]
+    fn is_written(&self, path: &Path) -> bool {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .err()
+            .and_then(|error| error.raw_os_error())
+            .is_some_and(|code| {
+                code as u32 == ERROR_SHARING_VIOLATION || code as u32 == ERROR_LOCK_VIOLATION
+            })
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn is_written(&self, _path: &Path) -> bool {
+        false
+    }
+}
+
+/// Whether a program has a file open to write to it ([`Probe::is_written`]).
+pub(crate) fn is_written(path: &Path) -> bool {
+    Disk::default().is_written(path)
+}
+
+/// The files (device, inode) this person's programs have open for writing, from the
+/// system's own list of processes (`libproc`): 7 ms with a thousand of them. What other
+/// accounts have open cannot be asked.
+#[cfg(target_os = "macos")]
+fn files_open_for_writing() -> FileIds {
+    use libc::{c_int, c_void, proc_fdinfo, proc_listallpids, proc_pidfdinfo, proc_pidinfo};
+    /// `struct proc_fileinfo` and `struct vnode_fdinfo` of `<sys/proc_info.h>`.
+    #[repr(C)]
+    struct FileInfo {
+        openflags: u32,
+        status: u32,
+        offset: i64,
+        kind: i32,
+        guardflags: u32,
+    }
+    #[repr(C)]
+    struct VnodeFdInfo {
+        file: FileInfo,
+        vnode: libc::vnode_info,
+    }
+    const PROC_PIDFDVNODEINFO: c_int = 1;
+    /// `FWRITE` of `<sys/fcntl.h>`.
+    const FWRITE: u32 = 2;
+
+    let mut found = std::collections::HashSet::new();
+    let bytes = |len: usize, one: usize| c_int::try_from(len * one).unwrap_or(c_int::MAX);
+    // SAFETY: every call is given the length of the buffer it may fill, in bytes, and only
+    // what it says it wrote is read. `VnodeFdInfo` is plain numbers, so zeroes are a value.
+    unsafe {
+        let count = proc_listallpids(std::ptr::null_mut(), 0).max(0) as usize;
+        // Some may start in between.
+        let mut pids = vec![0 as c_int; count + 64];
+        let room = bytes(pids.len(), size_of::<c_int>());
+        let count = proc_listallpids(pids.as_mut_ptr().cast::<c_void>(), room).max(0) as usize;
+        pids.truncate(count);
+        let mut open: Vec<proc_fdinfo> = Vec::new();
+        for pid in pids {
+            let size = proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0);
+            let Ok(size) = usize::try_from(size) else {
+                continue;
+            };
+            open.clear();
+            open.reserve(size / size_of::<proc_fdinfo>() + 16);
+            let filled = proc_pidinfo(
+                pid,
+                libc::PROC_PIDLISTFDS,
+                0,
+                open.as_mut_ptr().cast::<c_void>(),
+                bytes(open.capacity(), size_of::<proc_fdinfo>()),
+            );
+            let filled = filled.max(0) as usize / size_of::<proc_fdinfo>();
+            open.set_len(filled.min(open.capacity()));
+            for descriptor in &open {
+                if descriptor.proc_fdtype != libc::PROX_FDTYPE_VNODE as u32 {
+                    continue;
+                }
+                let mut info: VnodeFdInfo = std::mem::zeroed();
+                let size = bytes(1, size_of::<VnodeFdInfo>());
+                let filled = proc_pidfdinfo(
+                    pid,
+                    descriptor.proc_fd,
+                    PROC_PIDFDVNODEINFO,
+                    (&raw mut info).cast::<c_void>(),
+                    size,
+                );
+                if filled == size && info.file.openflags & FWRITE != 0 {
+                    let stat = &info.vnode.vi_stat;
+                    found.insert((stat.vst_dev, stat.vst_ino));
+                }
+            }
+        }
+    }
+    found
 }
 
 /// `WatchFolderDuplicateEventTimer`: an event for the same path within a second of the
@@ -524,48 +767,76 @@ enum Step {
 /// worker steps, rather than a sleeping thread per file.
 struct FileWait {
     due: Instant,
-    /// When the checks began (`WaitWhile`'s stopwatch), after the first second.
-    checks_since: Option<Instant>,
-    /// `successCount`: checks that found the size unchanged. Upstream never resets it,
-    /// so the four need not be in a row.
+    /// `WaitWhile`'s stopwatch, which starts with the first check, a second in. Not
+    /// upstream: it starts again whenever the file changes size.
+    quiet_since: Option<Instant>,
+    /// `successCount`: checks that found the size unchanged. Not upstream, which never
+    /// reset it: the four are in a row, or a file written in small steps was finished as
+    /// soon as four of its pauses had been seen.
     unchanged: u32,
+    /// The size at the last check that could read the file, -1 for none.
     previous_size: i64,
+    /// The size at the last check, readable or not.
+    last_size: Option<i64>,
 }
 
 impl FileWait {
     fn new(at: Instant) -> FileWait {
         FileWait {
             due: at + WAIT_START,
-            checks_since: None,
+            quiet_since: None,
             unchanged: 0,
             previous_size: -1,
+            last_size: None,
         }
     }
 
     /// One turn of `Helpers.WaitWhile`: the check, then the timeout, then the next check
     /// a quarter of a second later. A file that settles at the last check is ready.
     fn check(&mut self, now: Instant, path: &Path, probe: &impl Probe) -> Step {
-        let since = *self.checks_since.get_or_insert(now);
-        let waiting = if probe.can_read(path) {
-            let size = probe.size(path);
+        let size = probe.size(path);
+        let changed = self.last_size.is_some_and(|last| last != size);
+        self.last_size = Some(size);
+        if changed || self.quiet_since.is_none() {
+            self.quiet_since = Some(now);
+            self.unchanged = 0;
+        }
+        let quiet = now.saturating_duration_since(self.quiet_since.unwrap_or(now));
+        let readable = probe.can_read(path);
+        if !readable {
+            self.previous_size = -1;
+        } else {
             if size > 0 && size == self.previous_size {
                 self.unchanged += 1;
             }
             self.previous_size = size;
-            self.unchanged < UNCHANGED_CHECKS
-        } else {
-            self.previous_size = -1;
-            true
-        };
-        if !waiting {
-            Step::Ready
-        } else if now.saturating_duration_since(since) >= WAIT_TIMEOUT {
-            Step::GaveUp
-        } else {
+        }
+        let settled = readable && self.unchanged >= UNCHANGED_CHECKS;
+        if !settled && quiet < WAIT_TIMEOUT {
             self.due = now + WAIT_INTERVAL;
+            return Step::Waiting;
+        }
+        // One way or the other its time has come: is somebody still at it?
+        let written = probe.is_written(path);
+        if settled && (!written || quiet >= HELD_LIMIT) {
+            Step::Ready
+        } else if written {
+            self.due = now + WAIT_INTERVAL_HELD;
             Step::Waiting
+        } else {
+            Step::GaveUp
         }
     }
+}
+
+/// A file handled at a path.
+#[derive(Clone, Copy, Debug)]
+struct Known {
+    id: FileId,
+    at: Instant,
+    /// It was not reported: nothing was in it, or it could not be read. A change to it is
+    /// another chance (an exporter makes the file first and fills it much later).
+    given_up: bool,
 }
 
 /// Everything the worker knows: upstream's duplicate timers and pending waits, and what
@@ -580,7 +851,7 @@ struct Tracker {
     timers: Vec<DuplicateEventTimer>,
     waits: HashMap<PathBuf, FileWait>,
     /// The files handled at each path, and when; see the module documentation.
-    known: HashMap<PathBuf, (FileId, Instant)>,
+    known: HashMap<PathBuf, Known>,
     sweep_at: usize,
     /// The old name of a rename whose new name may come next, and when it came.
     rename_source: Option<(PathBuf, Instant)>,
@@ -615,8 +886,11 @@ impl Tracker {
     }
 
     fn matches(&self, path: &Path) -> bool {
-        path.file_name()
-            .is_some_and(|name| matches_filter(&self.filter, &name.to_string_lossy()))
+        // (Not upstream: the app's own copies on their way to a screenshots folder.)
+        !crate::tasks::naming::is_unfinished_copy(path)
+            && path
+                .file_name()
+                .is_some_and(|name| matches_filter(&self.filter, &name.to_string_lossy()))
     }
 
     fn next_due(&self) -> Option<Instant> {
@@ -651,7 +925,12 @@ impl Tracker {
                     self.known.remove(&path);
                 }
             }
-            Change::Other => {}
+            Change::Other => {
+                let given_up = self.known.get(&path).is_some_and(|known| known.given_up);
+                if given_up && let entry @ Entry::File(_) = probe.entry(&path) {
+                    self.created(at, path, entry);
+                }
+            }
         }
     }
 
@@ -673,7 +952,7 @@ impl Tracker {
                 if let Entry::File(id) = entry
                     && self.matches(&path)
                 {
-                    self.remember(path, id, at);
+                    self.remember(path, id, at, false);
                 }
             }
             // Moved in from outside, or from another folder of the watched tree.
@@ -708,7 +987,10 @@ impl Tracker {
             return;
         }
         if let Entry::File(id) = entry
-            && self.known.get(&path).is_some_and(|(known, _)| *known == id)
+            && self
+                .known
+                .get(&path)
+                .is_some_and(|known| known.id == id && !known.given_up)
         {
             return;
         }
@@ -737,7 +1019,7 @@ impl Tracker {
             }
             self.waits.remove(&path);
             match probe.entry(&path) {
-                Entry::File(id) => self.remember(path.clone(), id, now),
+                Entry::File(id) => self.remember(path.clone(), id, now, step == Step::GaveUp),
                 _ => {
                     self.known.remove(&path);
                 }
@@ -751,11 +1033,16 @@ impl Tracker {
         ready
     }
 
-    fn remember(&mut self, path: PathBuf, id: FileId, now: Instant) {
-        self.known.insert(path, (id, now));
+    fn remember(&mut self, path: PathBuf, id: FileId, now: Instant, given_up: bool) {
+        let known = Known {
+            id,
+            at: now,
+            given_up,
+        };
+        self.known.insert(path, known);
         if self.known.len() > self.sweep_at {
             self.known
-                .retain(|_, (_, since)| now.saturating_duration_since(*since) < REMEMBER_FOR);
+                .retain(|_, known| now.saturating_duration_since(known.at) < REMEMBER_FOR);
             self.sweep_at = (self.known.len() * 2).max(REMEMBER_SWEEP_MIN);
         }
     }
@@ -791,7 +1078,7 @@ impl Tracker {
                     .is_some_and(|age| age < REMEMBER_FOR);
                 if recent {
                     let id = file_id(&path, &metadata);
-                    self.remember(path, id, now);
+                    self.remember(path, id, now, false);
                 }
             }
         }
@@ -868,6 +1155,7 @@ mod tests {
         inode: u64,
         size: i64,
         readable: bool,
+        written: bool,
         folder: bool,
     }
 
@@ -877,6 +1165,7 @@ mod tests {
                 inode,
                 size,
                 readable: true,
+                written: false,
                 folder: false,
             };
             self.files.insert(PathBuf::from(path), file);
@@ -914,6 +1203,10 @@ mod tests {
                 Some(file) if !file.folder => file.size,
                 _ => -1,
             }
+        }
+
+        fn is_written(&self, path: &Path) -> bool {
+            self.files.get(path).is_some_and(|file| file.written)
         }
     }
 
@@ -1000,7 +1293,7 @@ mod tests {
     }
 
     #[test]
-    fn unchanged_checks_add_up_and_need_a_size() {
+    fn unchanged_checks_are_in_a_row_and_need_a_size() {
         let mut run = Run::new(tracker("", false));
         run.disk.put("/w/a.bin", 1, 0);
         run.event(0, Change::Created, "a.bin");
@@ -1012,8 +1305,18 @@ mod tests {
                 _ => 9,
             };
         });
-        // 2000 counts one, 2250 sees a new size, 2500/2750/3000 count three more.
-        assert_eq!(run.reports(), [(3000, "/w/a.bin")]);
+        // 2000 counts one, 2250 sees a new size and starts over, 2500 to 3250 count four.
+        assert_eq!(run.reports(), [(3250, "/w/a.bin")]);
+
+        // Written in small steps, one every half a second. Upstream counted the pauses
+        // together: the fourth, two seconds in, passed for the end of the file.
+        let mut run = Run::new(tracker("", false));
+        run.disk.put("/w/steps.bin", 1, 1);
+        run.event(0, Change::Created, "steps.bin");
+        run.until(60_000, |ms, disk| {
+            disk.file("/w/steps.bin").size = 1 + ms.min(20_000) as i64 / 500
+        });
+        assert_eq!(run.reports(), [(21_000, "/w/steps.bin")]);
     }
 
     #[test]
@@ -1037,36 +1340,141 @@ mod tests {
         assert_eq!(run.reports(), [(4000, "/w/b.bin")]);
     }
 
+    /// Upstream gave up six seconds after a file appeared: one that took longer to write
+    /// was never uploaded.
     #[test]
-    fn a_file_that_never_settles_is_dropped_after_the_timeout() {
+    fn a_file_is_waited_for_as_long_as_it_grows() {
         let mut run = Run::new(tracker("", false));
-        run.disk.put("/w/grows.bin", 1, 1);
-        run.event(0, Change::Created, "grows.bin");
-        run.until(20_000, |ms, disk| {
-            disk.file("/w/grows.bin").size = ms as i64
+        run.disk.put("/w/film.mp4", 1, 1);
+        run.event(0, Change::Created, "film.mp4");
+        run.until(600_000, |ms, disk| {
+            disk.file("/w/film.mp4").size = ms.min(300_000) as i64
         });
-        assert!(run.reports().is_empty());
-        assert!(run.tracker.waits.is_empty());
+        assert_eq!(run.reports(), [(301_000, "/w/film.mp4")]);
         // Its later "created" flags are not a new file.
-        run.event(20_000, Change::Created, "grows.bin");
+        run.event(600_000, Change::Created, "film.mp4");
         assert!(run.tracker.waits.is_empty());
+    }
 
-        // Settling exactly at the last check (five seconds into the checks) still counts.
+    /// An encoder that pauses, a download that stalls: the size stands still for longer
+    /// than the four checks take, and part of a file was uploaded.
+    #[test]
+    fn a_file_somebody_is_writing_is_not_finished() {
         let mut run = Run::new(tracker("", false));
-        run.disk.put("/w/late.bin", 1, 1);
-        run.event(0, Change::Created, "late.bin");
-        run.until(20_000, |ms, disk| {
-            disk.file("/w/late.bin").size = ms.min(5000) as i64
+        run.disk.put("/w/film.mp4", 1, 1);
+        run.disk.file("/w/film.mp4").written = true;
+        run.event(0, Change::Created, "film.mp4");
+        run.until(120_000, |ms, disk| {
+            let file = disk.file("/w/film.mp4");
+            file.size = 1 + ms.min(60_000) as i64 / 20_000;
+            file.written = ms < 70_000;
         });
-        assert_eq!(run.reports(), [(6000, "/w/late.bin")]);
+        assert_eq!(run.reports(), [(70_000, "/w/film.mp4")]);
 
+        // Some programs keep what they saved open: not for ever, then.
         let mut run = Run::new(tracker("", false));
-        run.disk.put("/w/later.bin", 1, 1);
-        run.event(0, Change::Created, "later.bin");
-        run.until(20_000, |ms, disk| {
-            disk.file("/w/later.bin").size = ms.min(5250) as i64
+        run.disk.put("/w/open.psd", 1, 10);
+        run.disk.file("/w/open.psd").written = true;
+        run.event(0, Change::Created, "open.psd");
+        run.until(600_000, |_, _| {});
+        assert_eq!(run.reports(), [(121_000, "/w/open.psd")]);
+
+        // Made first, filled much later, open all the while.
+        let mut run = Run::new(tracker("", false));
+        run.disk.put("/w/render.mov", 1, 0);
+        run.disk.file("/w/render.mov").written = true;
+        run.event(0, Change::Created, "render.mov");
+        run.until(600_000, |ms, disk| {
+            let file = disk.file("/w/render.mov");
+            file.size = if ms < 300_000 { 0 } else { 500 };
+            file.written = ms < 300_000;
         });
+        assert_eq!(run.reports(), [(301_000, "/w/render.mov")]);
+    }
+
+    #[test]
+    fn a_file_given_up_gets_another_chance_when_it_changes() {
+        let mut run = Run::new(tracker("", false));
+        run.disk.put("/w/a.bin", 1, 0);
+        run.event(0, Change::Created, "a.bin");
+        run.until(20_000, |_, _| {});
         assert!(run.reports().is_empty());
+        assert!(run.tracker.waits.is_empty());
+        // Six seconds, then nothing: until something is written to it.
+        run.disk.file("/w/a.bin").size = 10;
+        run.event(20_000, Change::Other, "a.bin");
+        run.until(40_000, |_, _| {});
+        assert_eq!(run.reports(), [(22_000, "/w/a.bin")]);
+        run.event(40_000, Change::Other, "a.bin");
+        assert!(run.tracker.waits.is_empty(), "a file reported is done with");
+    }
+
+    /// The system's own list, asked about files this test has open.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_file_open_for_writing_is_found() {
+        let folder = tempfile::tempdir().unwrap();
+        let (writing, reading) = (folder.path().join("w"), folder.path().join("r"));
+        std::fs::write(&reading, "r").unwrap();
+        let mut writer = std::fs::File::create(&writing).unwrap();
+        writer.write_all(b"half").unwrap();
+        let _reader = std::fs::File::open(&reading).unwrap();
+        assert!(Disk::default().is_written(&writing));
+        assert!(!Disk::default().is_written(&reading));
+        drop(writer);
+        assert!(!Disk::default().is_written(&writing));
+        assert!(!Disk::default().is_written(&folder.path().join("none")));
+    }
+
+    /// A folder on a drive: not there, plugged in, unplugged, plugged in again.
+    #[test]
+    fn a_folder_that_comes_and_goes_is_noticed() {
+        let every = Duration::from_millis(20);
+        let long = Duration::from_secs(20);
+        let folder = tempfile::tempdir().unwrap();
+        let drive = folder.path().join("drive");
+        let (told, changes) = mpsc::channel();
+        let keep = |watched: Vec<Arc<WatchState>>, missing: Vec<PathBuf>| {
+            let told = told.clone();
+            Keeper::start(watched, missing, every, move || told.send(()).unwrap())
+        };
+        assert!(keep(Vec::new(), Vec::new()).is_none());
+
+        let keeper = keep(Vec::new(), vec![drive.clone()]);
+        assert!(changes.recv_timeout(every * 5).is_err());
+        std::fs::create_dir(&drive).unwrap();
+        changes.recv_timeout(long).unwrap();
+        drop(keeper);
+
+        let settings = WatchFolderSettings::default();
+        let watch = WatchFolder::start(&drive, &settings, |_| {}).unwrap();
+        let keeper = keep(vec![watch.state()], Vec::new());
+        assert!(!watch.state().is_lost());
+        assert!(changes.recv_timeout(every * 5).is_err());
+        assert!(!watch.state().was_lost());
+        std::fs::remove_dir(&drive).unwrap();
+        changes.recv_timeout(long).unwrap();
+        assert!(watch.state().was_lost(), "the keeper looked");
+        assert!(watch.state().is_lost());
+        std::fs::create_dir(&drive).unwrap();
+        assert!(watch.state().is_lost(), "another folder of the same name");
+        drop(keeper);
+    }
+
+    /// A copy on its way into a watched folder is not a file yet, nor is one that was cut
+    /// off; under its own name it is.
+    #[test]
+    fn a_copy_that_is_being_made_is_no_new_file() {
+        let mut run = Run::new(tracker("", false));
+        run.disk.put("/w/.7-0.modlight-copy", 1, 10);
+        run.event(0, Change::Created, ".7-0.modlight-copy");
+        run.until(10_000, |_, _| {});
+        assert!(run.reports().is_empty());
+        run.disk.rename("/w/.7-0.modlight-copy", "/w/film.mov");
+        run.event(10_000, Change::Renamed, ".7-0.modlight-copy");
+        run.event(10_010, Change::Created, "film.mov");
+        run.until(20_000, |_, _| {});
+        assert_eq!(run.reports(), [(12_010, "/w/film.mov")]);
     }
 
     #[test]
@@ -1172,6 +1580,7 @@ mod tests {
                 inode: 4,
                 size: 0,
                 readable: true,
+                written: false,
                 folder: true,
             },
         );

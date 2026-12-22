@@ -180,8 +180,8 @@ impl Bitmap {
 
 /// `AdjustmentImageEffectBase.ApplyPixelOperation` on a Bgra8888 bitmap: the operation
 /// sees the premultiplied memory as an `SKColor` and its result is written back raw.
-pub fn pixel_op(source: &Bitmap, mut op: impl FnMut(C) -> C) -> Bitmap {
-    let px = source.px.iter().map(|c| unpremul(op(premul(*c)))).collect();
+pub fn pixel_op(source: &Bitmap, op: impl Fn(C) -> C + Sync) -> Bitmap {
+    let px = crate::helpers::map_pixels(&source.px, |_, c| unpremul(op(premul(*c))));
     Bitmap {
         w: source.w,
         h: source.h,

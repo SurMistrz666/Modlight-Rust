@@ -299,6 +299,23 @@ impl Notification {
         }
     }
 
+    /// How long the notice looks as it does at `now` after [`Self::tick`], in seconds: until
+    /// the next step of its fading, until its time is up, or, with the pointer on it, until
+    /// something happens (`None`). It was drawn sixty times a second all the while, and the
+    /// main window with it.
+    pub fn next_frame(&self, now: f64) -> Option<f64> {
+        const STEP: f64 = 0.016;
+        // Its window opens and takes the size of its text in the first few.
+        const OPENING: f64 = 0.5;
+        if self.fade_started.is_some() || now - self.shown_at < OPENING {
+            Some(STEP)
+        } else if self.pointer_inside {
+            None
+        } else {
+            Some((self.shown_at + self.duration - now).max(STEP))
+        }
+    }
+
     /// Where the window goes in a screen area (x, y, w, h), `ContentAlignment` style.
     pub fn position(&self, area: Rect) -> egui::Pos2 {
         let size = self.window_size();
@@ -874,6 +891,24 @@ mod tests {
         assert!(!tip.tick(8.7).1);
         assert!(tip.tick(9.8).1);
         assert_eq!(nearest_icon_size(20.0), 18.0);
+    }
+
+    /// While nothing moves, no frame is drawn; each step of the fading has its own, and the
+    /// notice that ended while the pointer held it fades once the pointer leaves.
+    #[test]
+    fn it_is_drawn_again_when_it_looks_different() {
+        let mut tip = Notification::tip("Hello", "Modlight", Some(8000.0), &settings(), 0.0);
+        tip.tick(0.1);
+        assert_eq!(tip.next_frame(0.1), Some(0.016), "its window opens");
+        tip.tick(1.0);
+        assert_eq!(tip.next_frame(1.0), Some(7.0));
+        tip.pointer_inside = true;
+        tip.tick(9.0);
+        assert_eq!(tip.next_frame(9.0), None, "until the pointer moves");
+        tip.pointer_inside = false;
+        assert_eq!(tip.next_frame(9.0), Some(0.016));
+        tip.tick(9.1);
+        assert_eq!(tip.next_frame(9.1), Some(0.016), "fading");
     }
 
     /// A picture wider or taller than the GPU takes (8192 px in the app, 2048 in a test

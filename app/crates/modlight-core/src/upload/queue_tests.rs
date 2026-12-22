@@ -212,11 +212,11 @@ fn only_unanswered_attempts_are_taken() {
         "507 is an answer about this upload"
     );
     assert!(!b.take_over("bad.png", Some(400)));
-    for status in [408, 429, 502, 503, 504] {
+    for status in [408, 429, 502, 503, 504, 521] {
         assert!(b.take_over(&format!("{status}.png"), Some(status)));
     }
     assert!(b.take_over("offline.png", None));
-    assert_eq!(b.queue.count(), 6);
+    assert_eq!(b.queue.count(), 7);
     let item = b.item();
     assert_eq!(item.host, "https://files.example.com");
     assert_eq!(item.account_tag, "alex");

@@ -11,7 +11,8 @@ use crate::custom_uploader::request::Payload;
 use crate::custom_uploader::{
     CustomTarget, CustomUploaderItem, Limits, PromptError, Prompter, UploaderKind,
 };
-use crate::l10n::{port, t};
+use crate::l10n::{Arg, format, port, t};
+use crate::strip::{self, RewriteError};
 use crate::tasks::context::TaskContext;
 use crate::tasks::host::{PrivateText, TaskAnswer, TaskEffect, TaskQuestion};
 use crate::tasks::info::{DataType, TaskInfo, UploadResult};
@@ -176,6 +177,21 @@ pub async fn upload(
         result.errors.add(t(port::CustomUploaderNothingToSend));
         return failed(result);
     };
+    let stripped = info
+        .custom_uploaders
+        .as_ref()
+        .is_some_and(|c| c.strip_metadata);
+    let data = match stripped {
+        true => match without_metadata(data).await {
+            Ok(data) => data,
+            Err(error) => {
+                let mut result = UploadResult::default();
+                result.errors.add(&error);
+                return failed(result);
+            }
+        },
+        false => data,
+    };
     let payload = Payload::Data {
         file_name: naming::upload_name(&info.file_name, &info.settings),
         data,
@@ -199,6 +215,33 @@ pub async fn upload(
     )
     .await;
     outcome(report)
+}
+
+/// What is sent when pictures go without their metadata; the file on disk stays as it is.
+/// A picture that cannot be cleaned is not sent: what another host has once been given
+/// cannot be taken back.
+async fn without_metadata(data: TaskData) -> Result<TaskData, String> {
+    let cleaned = tokio::task::spawn_blocking(move || {
+        let clean = strip::strip(&data)?;
+        Ok(clean.map_or(data, |bytes| TaskData::Bytes(Arc::new(bytes))))
+    });
+    match cleaned.await {
+        Ok(Ok(data)) => Ok(data),
+        Ok(Err(RewriteError::Io(error))) => Err(error.to_string()),
+        // A panic in a parser too: nothing is known of what is left in the picture.
+        refused => {
+            if let Ok(Err(error)) = refused {
+                log::warn!("Modlight: a picture's metadata could not be removed: {error}");
+            }
+            Err(format(
+                t(port::CustomUploaderStripMetadataFailed),
+                &[
+                    Arg::from(t(port::CustomUploaderStripMetadata)),
+                    Arg::from(t(port::CustomUploaders)),
+                ],
+            ))
+        }
+    }
 }
 
 /// How much of an answer a finished task keeps: it stays on the list for the session.

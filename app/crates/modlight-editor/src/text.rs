@@ -13,6 +13,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use rustybuzz::ttf_parser;
 use tiny_skia::{Path, PathBuilder};
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::geom::Rect;
 
 /// The families the editor treats as Avalonia's `FontFamily.Default`.
 pub const DEFAULT_FAMILY: &str = "Inter";
@@ -88,6 +91,11 @@ pub struct FontRequest {
 #[derive(Clone, Debug)]
 pub struct ResolvedFont {
     pub faces: Vec<FaceRef>,
+    /// A Mac's emoji, for the characters shown in colour. Its glyphs are pictures, which
+    /// [`pictures`] places. Not upstream: Avalonia takes only the outlines of a text, so
+    /// there an emoji is a gap; here it was an empty box. Windows' emoji font has
+    /// outlines and stays one of the `faces`, drawn in the text's colour as upstream.
+    pub emoji: Option<FaceRef>,
     pub synth_bold: bool,
     pub synth_italic: bool,
 }
@@ -227,8 +235,13 @@ impl FontSystem {
                 }
             }
         }
+        let emoji = (cfg!(target_os = "macos") && system_fonts_enabled())
+            .then(|| self.query(crate::emoji::EMOJI_FAMILY, false, false))
+            .flatten()
+            .map(|(face, _, _)| face);
         let resolved = ResolvedFont {
             faces,
+            emoji,
             synth_bold,
             synth_italic,
         };
@@ -291,6 +304,8 @@ pub struct PlacedGlyph {
     pub x: f32,
     pub y: f32,
     pub scale: f32,
+    /// A picture of the emoji font, not an outline.
+    pub picture: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -383,31 +398,123 @@ fn covers(face: &FaceRef, c: char) -> bool {
         .unwrap_or(false)
 }
 
+/// The characters below U+10000 that are emoji unless asked for as text
+/// (`Emoji_Presentation` of Unicode 16). The text fonts have some of them too; the
+/// higher ones only the emoji font has.
+const EMOJI_BY_DEFAULT: &[(char, char)] = &[
+    ('\u{231A}', '\u{231B}'),
+    ('\u{23E9}', '\u{23EC}'),
+    ('\u{23F0}', '\u{23F0}'),
+    ('\u{23F3}', '\u{23F3}'),
+    ('\u{25FD}', '\u{25FE}'),
+    ('\u{2614}', '\u{2615}'),
+    ('\u{2648}', '\u{2653}'),
+    ('\u{267F}', '\u{267F}'),
+    ('\u{2693}', '\u{2693}'),
+    ('\u{26A1}', '\u{26A1}'),
+    ('\u{26AA}', '\u{26AB}'),
+    ('\u{26BD}', '\u{26BE}'),
+    ('\u{26C4}', '\u{26C5}'),
+    ('\u{26CE}', '\u{26CE}'),
+    ('\u{26D4}', '\u{26D4}'),
+    ('\u{26EA}', '\u{26EA}'),
+    ('\u{26F2}', '\u{26F3}'),
+    ('\u{26F5}', '\u{26F5}'),
+    ('\u{26FA}', '\u{26FA}'),
+    ('\u{26FD}', '\u{26FD}'),
+    ('\u{2705}', '\u{2705}'),
+    ('\u{270A}', '\u{270B}'),
+    ('\u{2728}', '\u{2728}'),
+    ('\u{274C}', '\u{274C}'),
+    ('\u{274E}', '\u{274E}'),
+    ('\u{2753}', '\u{2755}'),
+    ('\u{2757}', '\u{2757}'),
+    ('\u{2795}', '\u{2797}'),
+    ('\u{27B0}', '\u{27B0}'),
+    ('\u{27BF}', '\u{27BF}'),
+    ('\u{2B1B}', '\u{2B1C}'),
+    ('\u{2B50}', '\u{2B50}'),
+    ('\u{2B55}', '\u{2B55}'),
+];
+
+const ZERO_WIDTH_JOINER: char = '\u{200D}';
+/// Follows a character asked for as an emoji (a red heart, a digit on a key).
+const AS_EMOJI: char = '\u{FE0F}';
+const AS_TEXT: char = '\u{FE0E}';
+
+/// Characters without a look of their own, which say how those around them join or which
+/// form they take: they go with what they follow, whatever font that is from.
+fn is_joiner(c: char) -> bool {
+    matches!(c, '\u{200C}' | ZERO_WIDTH_JOINER | '\u{FE00}'..='\u{FE0F}')
+}
+
+/// Whether a character with what follows it is an emoji rather than text, provided the
+/// emoji font has it.
+fn asks_for_emoji(grapheme: &str, first: char) -> bool {
+    !grapheme.contains(AS_TEXT)
+        && (EMOJI_BY_DEFAULT
+            .iter()
+            .any(|(from, to)| (*from..=*to).contains(&first))
+            || grapheme.contains([AS_EMOJI, ZERO_WIDTH_JOINER])
+            || grapheme.contains(|c| ('\u{1F3FB}'..='\u{1F3FF}').contains(&c)))
+}
+
+impl ResolvedFont {
+    /// Every face by its number: `faces`, then the emoji.
+    fn all(&self) -> impl Iterator<Item = &FaceRef> {
+        self.faces.iter().chain(&self.emoji)
+    }
+
+    /// The first face with a character and all of its marks.
+    fn face_for(&self, grapheme: &str) -> Option<usize> {
+        let first = grapheme.chars().next()?;
+        if let Some(emoji) = &self.emoji
+            && asks_for_emoji(grapheme, first)
+            && covers(emoji, first)
+        {
+            return Some(self.faces.len());
+        }
+        self.all()
+            .position(|face| grapheme.chars().all(|c| is_joiner(c) || covers(face, c)))
+    }
+}
+
 /// Shapes one paragraph (no line breaks inside) into clusters.
 fn shape_paragraph(text: &str, font: &ResolvedFont, size: f32) -> Vec<Cluster> {
     if text.is_empty() {
         return Vec::new();
     }
-    // Split into runs of characters the same face covers.
+    // Split into runs of characters the same face covers. A character and its marks, or
+    // the parts of one emoji, stay together where one face has them all.
     let mut runs: Vec<(usize, usize, usize)> = Vec::new(); // (start, end, face index)
-    for (i, c) in text.char_indices() {
-        let face_index = if c.is_whitespace() || c.is_control() {
-            runs.last().map(|r| r.2).unwrap_or(0)
+    let put = |runs: &mut Vec<_>, start, end, face: Option<usize>| match runs.last_mut() {
+        Some((_, to, last)) if face.is_none_or(|f| f == *last) => *to = end,
+        _ => runs.push((start, end, face.unwrap_or(0))),
+    };
+    for (i, grapheme) in text.grapheme_indices(true) {
+        let as_before = |c: char| c.is_whitespace() || c.is_control() || is_joiner(c);
+        if grapheme.chars().all(as_before) {
+            // A space after an emoji is the text's own, not one as wide as an emoji.
+            let after_emoji = runs.last().is_some_and(|r| r.2 == font.faces.len());
+            let space = after_emoji && !grapheme.chars().all(is_joiner);
+            put(&mut runs, i, i + grapheme.len(), space.then_some(0));
+        } else if let Some(face) = font.face_for(grapheme) {
+            put(&mut runs, i, i + grapheme.len(), Some(face));
         } else {
-            font.faces
-                .iter()
-                .position(|face| covers(face, c))
-                .unwrap_or(0)
-        };
-        match runs.last_mut() {
-            Some(last) if last.2 == face_index && last.1 == i => last.1 = i + c.len_utf8(),
-            _ => runs.push((i, i + c.len_utf8(), face_index)),
+            for (j, c) in grapheme.char_indices() {
+                let face =
+                    (!as_before(c)).then(|| font.all().position(|f| covers(f, c)).unwrap_or(0));
+                put(&mut runs, i + j, i + j + c.len_utf8(), face);
+            }
         }
     }
     let mut clusters: Vec<Cluster> = Vec::new();
     let mut pen = 0.0f32;
     for (start, end, face_index) in runs {
-        let face = &font.faces[face_index];
+        let Some(face) = font.all().nth(face_index) else {
+            continue;
+        };
+        let picture = font.emoji.as_ref() == Some(face);
         let run_text = &text[start..end];
         let shaped = face.with_face(|f| {
             let hb = rustybuzz::Face::from_face(f.clone());
@@ -437,6 +544,7 @@ fn shape_paragraph(text: &str, font: &ResolvedFont, size: f32) -> Vec<Cluster> {
                     x: pen + advance + pos.x_offset as f32 * scale,
                     y: -(pos.y_offset as f32) * scale,
                     scale,
+                    picture,
                 });
                 advance += pos.x_advance as f32 * scale;
                 index += 1;
@@ -603,7 +711,7 @@ pub fn build_geometry(layout: &TextLayout, origin_x: f32, origin_y: f32) -> Opti
     for line in &layout.lines {
         let x0 = origin_x + layout.line_offset(line);
         let baseline = top + line.ascent;
-        for g in &line.glyphs {
+        for g in line.glyphs.iter().filter(|g| !g.picture) {
             let mut outline = Outline {
                 builder: &mut builder,
                 ox: x0 + g.x,
@@ -618,6 +726,40 @@ pub fn build_geometry(layout: &TextLayout, origin_x: f32, origin_y: f32) -> Opti
         top += line.height;
     }
     builder.finish()
+}
+
+/// The emoji of a text laid out at the same origin: each one's picture, made for a font
+/// `scale` times the text's size, and where it goes.
+pub fn pictures(
+    layout: &TextLayout,
+    origin_x: f32,
+    origin_y: f32,
+    scale: f32,
+) -> Vec<(Arc<image::RgbaImage>, Rect)> {
+    /// How far the font's pictures, which stand on the baseline, go below it: what
+    /// CoreText does with them.
+    const DROP: f32 = 0.125;
+    let mut out = Vec::new();
+    let mut top = origin_y;
+    for line in &layout.lines {
+        let x0 = origin_x + layout.line_offset(line);
+        let baseline = top + line.ascent;
+        for g in line.glyphs.iter().filter(|g| g.picture) {
+            if let Some((image, em)) =
+                crate::emoji::glyph_picture(&g.face, g.glyph, layout.size * scale)
+            {
+                let place = Rect::from_xywh(
+                    x0 + g.x + em.left * layout.size,
+                    baseline + g.y + (em.top + DROP) * layout.size,
+                    em.width() * layout.size,
+                    em.height() * layout.size,
+                );
+                out.push((image, place));
+            }
+        }
+        top += line.height;
+    }
+    out
 }
 
 /// `SKFont(SKTypeface.Default, size).MeasureText(text)` and `Descent - Ascent`, the

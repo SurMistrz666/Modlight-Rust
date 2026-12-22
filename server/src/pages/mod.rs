@@ -574,8 +574,9 @@ fn dashboard_boundary(ctx: &PageCtx) -> Option<PageMeta> {
         return None;
     }
     Some(match path {
-        // app/(app)/dashboard/admin/page.tsx: `metadata = { title: "Admin" }`
-        "/dashboard/admin" => PageMeta::titled("Admin"),
+        // app/(app)/dashboard/admin/page.tsx: `metadata = { title: "Admin" }`,
+        // in the reader's language.
+        "/dashboard/admin" => PageMeta::titled(ctx.t("nav").t("admin")),
         // .../admin/users/[id]/files/page.tsx: generateMetadata
         "/dashboard/admin/users/[id]/files" => PageMeta::titled(ctx.t("admin").t("files.pageTitle")),
         // /dashboard, /dashboard/folders: no metadata of their own

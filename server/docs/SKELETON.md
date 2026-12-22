@@ -345,9 +345,12 @@ Deliberate, each for a reason:
     the whole file landed on disk.
 18. **tus wire details**: the status line carries a reason phrase, empty
     bodies go out with `Content-Length: 0` (Node chunked them), and there is no
-    `Connection: keep-alive` header. Kept from upstream: an upload finished at
-    creation (zero length, or creation-with-upload of the whole body) is
-    finalized, and its URL answers 404 afterwards.
+    `Connection: keep-alive` header. An upload finished at creation (zero
+    length, or creation-with-upload of the whole body) is finalized and
+    answered 200 with its links and its `Location` (tus-js-client takes a
+    creation without one for a failed one). Upstream stores it and then answers
+    404, because it asks its store once more: the desktop app and the panel
+    report a refusal.
 19. **`DELETE /api/uploads`** reads at most 1 MiB of body (upstream:
     `req.json()` without a limit); 500 ids need about 20 KB.
 20. **libvips**: only the loaders sharp-libvips 1.2.4 ships may run (Homebrew's
@@ -475,7 +478,8 @@ Deliberate, each for a reason:
     upload answers 400 "Cannot terminate an already completed upload"
     (@tus/server's own `disableTerminationForFinishedUploads`), and once the
     upload is finalized on S3 its tus record (`.info`, `.part`) is deleted, so
-    the URL answers 404 to HEAD/PATCH/DELETE exactly as on the local driver.
+    the URL answers 404 to DELETE exactly as on the local driver, and to HEAD
+    and PATCH once its last answer is forgotten (item 49).
     Unfinished uploads resume as before. Tests: `upload::tus_server::server`
     `finished_uploads_are_not_served_or_terminated`, `tests/library_s3_e2e.rs`
     (MinIO).
@@ -822,8 +826,8 @@ Deliberate, each for a reason:
       Files already uploaded are never touched.
     - *Duplicates*: a ShareX answer's `duplicate_of` is looked up after the
       insert with the cleaned checksum, leaving the new row out
-      (`duplicate_lookup::first_match_except`); a tus upload, which upstream
-      never hashes, gets the cleaned file's checksum on its row. Cleaning is
+      (`duplicate_lookup::first_match_except`); a tus upload gets the cleaned
+      file's checksum on its row (item 49 for the others). Cleaning is
       deterministic (no time stamps, `-fflags +bitexact`), so the same photo
       uploaded twice is two copies of the same bytes.
     - *What each format loses and keeps* (told by the bytes, never by the
@@ -1007,6 +1011,162 @@ Deliberate, each for a reason:
       early answers, `Expect`, chunked; short links by scope; a `links` token of an
       administrator against every token surface; migration 0018 on a database
       with tokens), `web/tests/sharex.test.tsx`.
+
+49. **Fixes of 2026-12-22** (a review of the whole server; upstream has every one of
+    these faults unless noted). No migration, no new setting, no answer of a correct
+    request changed.
+    - *A profile picture is a picture* (security). `user.image` is whatever the caller of
+      Better Auth's `update-user` or `sign-up` says it is, and `avatars/../<key>` passed
+      for one: `/avatar/<own tag>` answered with any object in local storage (a private
+      file, one behind a password), and removing the picture deleted it.
+      `avatar::is_avatar_key` accepts one name under `avatars/` that ends in `.webp`, and
+      `LocalDriver::full` refuses every key with a `..` in it.
+    - *`/api/auth` counts a request as it arrives* (security, `auth/rate_limit.rs`).
+      Upstream counts the answer, so requests sent side by side all passed the check.
+      One after the other they are limited as before.
+    - *Codes of a second factor are counted per account too* (security,
+      `two_factor::admit_code`): 10 in 15 minutes for a sign-in that waits for its code,
+      wherever they come from; a success clears the count. Refused with 429
+      `TOO_MANY_ATTEMPTS`, which the panel says in its own language. Passwords stay limited
+      per address alone: a limit per account would let anybody lock its owner out.
+    - *A throttle counts a customer, not an address* (security, `password::throttle_ip`):
+      an IPv6 address by its /64, as Better Auth's own limiter has it. Audit entries keep
+      the full address. When the 20,000 buckets are full, those that refuse go last, with
+      half of the room at most: were it all theirs, nobody else would be refused any more.
+    - *At most four scrypt runs at once* (`password::scrypt_slot`), as many as Node's
+      thread pool ran for upstream. Here a burst of sign-ins could take all the memory.
+    - *The release channel points at a file* (security, `releases_core.rs`): the pointer
+      carries `uploads.id` beside the code. A code is free again once its file is renamed
+      or deleted for good, and whoever took it had their file offered to every installed
+      app. A pointer without the id is found by its code, among administrators' files.
+    - *Nothing plain is kept of a file that was encrypted, deleted or hidden while it was
+      being converted* (`derived_cache::keep_derived`): the row is asked before the write
+      and after it. A permanent delete clears `derived/<id>/` once more when the row is
+      gone, and an encryption pass registers it in `vault_cleanup` with the old object
+      (a key that ends in `/` is all of a file's conversions).
+    - *An upload sealed for a key pair that is gone is refused*
+      (`vault::write::confirm_vault_for_write`): encryption switched off and on again
+      during an upload left a file nobody could open. `vault::unlock::start_decrypting` and
+      `change_password` ask for the same key pair, and `changeFilePassword` counts the attempt
+      before it looks at the new password. This server's own (item 38).
+    - *An object two files share goes with the second of them*: the trash sweep and a
+      conversion in place asked nobody. Files stored since 2026-12-22 share none:
+      `media::urls::new_storage_key` adds 12 random characters to the key, because a code
+      that was free again named the object of the file that had it before.
+    - *Local objects are whole* (`storage/local.rs`): written beside their place, synced,
+      then renamed. A full disk, a restart or a request that was dropped half way left a
+      part of a file under its final name, and a cached conversion was served like that
+      from then on.
+    - *A change is finished when its client hangs up* (`http.rs answer`; this server's own).
+      Hyper drops the request of a client that is gone, wherever it stands: a closed tab, a
+      proxy that waits 100 seconds (Cloudflare). A delete of many files was left with rows
+      whose bytes were gone, the rest of a selection was not converted. Node never stops a
+      handler. Every request but GET, HEAD and OPTIONS runs on a task of its own now, and a
+      server that is told to stop waits for it (10 seconds at most, as for the others).
+      Work that upstream does stop then (`req.signal`: the pictures of an account) hears of
+      it by `media::abort::ClientGone`.
+    - *An upload is never locked for good, and never sent twice* (`upload/tus_server/`). The
+      lock of an upload goes with its holder: a request dropped while its last part was on
+      the way to the bucket kept it until the server was restarted (this server's own). The
+      answer to the last PATCH is kept for a day (10,000 of them at most) and given to a
+      client that asks again, by HEAD or an empty PATCH: when cleaning, sealing and storing a
+      large file took longer than a proxy or the desktop app waits, the client was told 404
+      and sent the whole file again, to a second copy, and a third (upstream has this one).
+      Only to the owner, and only while the file is in the library (`TusHooks::still_holds`):
+      the browser's client asks by the file's name, size and date. An unfinished upload is
+      not gone on with by another account either (`is_anothers`, by HEAD; upstream gave the
+      file to whoever had begun it). A HEAD waits up to 20 seconds for a finish under way.
+      When it comes from a browser it ends an upload that holds every byte itself, and answers
+      423 when that takes longer: tus-js-client takes "complete" for a success and never asks
+      again, so a server that stopped before the finish cost the file (upstream too). On S3, an upload that was complete when the server
+      stopped can be finished, one whose file was stored already is not stored a second time
+      (`ModlightHooks::adopted`), and one expired upload that cannot be removed no longer
+      keeps the ones after it.
+    - *Copies are found whatever sent them* (`upload/checksums.rs`; upstream has the fault).
+      A tus upload, which is everything the panel and the desktop app send, was stored without
+      a checksum: the search for duplicates and the question before an upload saw what ShareX
+      had sent and nothing else. It is taken as the upload is finished (up to 512 MB on a local
+      disk; pictures up to 64 MB in a bucket), and a scan gives it to files from before,
+      those of a size that another file has too: for 2 seconds when the page opens, 5 for
+      `GET /api/duplicates` and 20 for "Scan again", and only files of up to 50 MB for each of
+      those seconds, or a large one would be read by every scan and never to its end.
+      `unchecksummed` of a scan counts only files that may be copies. Files of an encrypted
+      account are left as they were.
+    - *The trash has its pictures* (`media_action::trashed_tile`): it asked for them and was
+      answered 404, upstream too. The owner and an administrator get them, small (480 pixels),
+      never the file, and nobody else gets anything.
+    - *Restoring says what it did*: a file whose row is gone counts as not restored, in the
+      panel and in `DELETE /api/uploads`. A folder moved with its subfolders cannot go
+      deeper than 8 levels, which only new folders were asked about. Of two public folders
+      with one address the older one answers, every time. A video that claims more frames
+      than the column holds is stored without a count instead of refused.
+    - *Public thumbnails are kept* (`routes/media_action.rs kept_thumbnail_key`, a speed-up
+      that is not upstream): the still `?w=&h=` pictures of a file that may have
+      derivatives, in the sizes the panel asks for, under `derived/<id>/`.
+    - The titles of the API tokens, profile and administration pages are translated.
+    - Tests: `tests/security_fixes_db.rs`, `tests/releases.rs`, `tests/vault_db.rs`,
+      `tests/library_db.rs`, `tests/library_routes_db.rs`, `tests/media_serving_db.rs`,
+      `tests/sharex_db.rs`, `tests/library_s3_e2e.rs`, `tests/tus_s3_store.rs`,
+      `tests/account_units.rs`, `tests/account_db.rs`, and the unit
+      tests of `auth::rate_limit`, `password`, `storage::local` and
+      `upload::tus_server::server`.
+50. **Fixes of 2026-12-22 in the panel** (upstream has every one of these faults unless
+    noted). The components they are in are ports now, `web/src/overrides/components/**`,
+    each with its difference in its header.
+    - *A refresh keeps what the reader was doing.* Every action and every finished upload
+      brings the page's data again, and each time the library's selection was emptied (the
+      Move dialog went with it), the open details and their link settings slid to the file
+      that now had the old one's place, and the duplicate clean-up went back to "keep the
+      oldest" in every set. Selection, details and choices follow the files' ids.
+    - *The panel is never frozen by an action* (`runtime/AppRouter.tsx`, `runtime/rpc.ts`;
+      this panel's own). Links did nothing while an action ran, and an action waited for a
+      refresh that never came. The refresh is waited for 10 seconds at most.
+      A page is loaded once: the first one of a visit was asked for again as soon as it was
+      there (`pageIsFresh`). An answer about encryption that arrives after a later one no
+      longer replaces it. A key named `__proto__` in an answer is a key like the others
+      (`runtime/tagged-json.ts`).
+    - *End-to-end encrypted uploads live as long as the tab* (`web/src/encrypted-uploads/`).
+      Their only key was in the uploader's component: another page, or the other tab of the
+      same page, lost it, and the file with it. Signing out forgets them. A file that is
+      picked again is an upload of its own: it went on where an earlier one of the same name,
+      size and date had stopped, under another key or as the plain file of the standard
+      uploader, and could not be opened. A key whose file came without an address is shown.
+    - *Every file of a listing is on one of its pages*: each order ends in the file's id. Files
+      as large or as often seen as each other came in another order for every page. A page
+      past the end is the last one, for the panel only (`ListParams::within_last_page`; the
+      API still ends in an empty page).
+    - *The trash has pages*, last thrown away first. It listed the 120 newest uploads, and
+      an older file could not be restored.
+    - *Uploading inside a folder uploads into it*, also what is picked in Uppy's own window;
+      and the upload page lets the folder be chosen (`web/src/library/UploadFolder.tsx`, not
+      upstream; `transferFolders` has a `depth` for it). Encrypted uploads go there too.
+    - *Nothing that lands on the page of the encrypted uploader leaves unencrypted*
+      (`web/src/library/bring-files.ts`). A file let go beside Uppy's window, on the sidebar
+      say, was the standard uploader's, which sent it as it was; beside the window but inside
+      the uploader it was nobody's, and the browser opened it in place of the panel.
+    - *A screenshot can be pasted on any page of the panel* (the same file), as the upload page
+      says. Only Uppy's own window took one. Not in a field, behind an open dialog, or when
+      what was copied is text that brings a picture along (cells of a spreadsheet).
+    - *"Moved to trash" can be undone* for ten seconds (`web/src/library/undo-trash.ts`, not
+      upstream; its words are `messages/*/library.json`).
+    - *A tile's checkbox can be clicked* (`FileCard.tsx`): its label handed the click on to
+      it, so it was ticked and unticked at once. Only the keyboard worked.
+    - *Files dropped on a panel that is older than the server are not lost without a word*
+      (`TransfersProvider.tsx`): when the upload engine cannot be loaded, the panel says so and
+      offers to reload.
+    - *Uppy speaks the panel's language* (`web/src/library/uppy-words.ts`, not upstream), and
+      its bars no longer lie across the panel's dialogs.
+    - *Times are the reader's* (`src/pages/layout.tsx`): they were in the server's zone, UTC in
+      the container.
+    - On a touch screen a tile's checkbox is visible (`web/src/styles/touch.css`): no file could
+      be selected there. The search box keeps what is typed while it loads. A second batch
+      with duplicates waits for the first one's answer. "Close" is translated. Signing out,
+      narrowing a token, approving the desktop app and sending the confirmation again say so
+      when nobody answers. On a phone the lists to choose from are as high as the buttons
+      beside them (44 pixels), as their classes ask; an attribute of the component won.
+    - Tests: `web/tests/library-refresh.test.tsx`, `duplicates-screen.test.tsx`,
+      `transfers.test.tsx`, `encrypted-uploads.test.tsx`, `panel-details.test.tsx`,
+      `uppy-words.test.tsx`, `runtime.test.tsx`; `tests/library_db.rs`.
 
 ## 10. Verified on 2026-10-18
 

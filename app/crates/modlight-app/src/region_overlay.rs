@@ -65,6 +65,8 @@ pub struct RegionOverlay {
 pub struct RegionWorkspace {
     pub editor: modlight_editor::editor::Editor,
     canvases: std::collections::HashMap<u32, modlight_editor::ui::canvas::Canvas>,
+    /// One of the displays' windows had an edit held down in this frame.
+    edit_held: bool,
 }
 
 const MAGNIFIER_SIZE: f32 = 150.0;
@@ -118,6 +120,7 @@ impl RegionOverlay {
         self.workspace = Some(RegionWorkspace {
             editor,
             canvases: std::collections::HashMap::new(),
+            edit_held: false,
         });
     }
 
@@ -171,6 +174,13 @@ impl RegionOverlay {
         if !self.session.keyboard_enabled && now - self.opened_at >= delay {
             self.session.keyboard_enabled = true;
         }
+        // As the editor's own view does, but once for all the displays: only the window
+        // with the pointer or the keys knows what is held.
+        if let Some(w) = self.workspace.as_mut()
+            && !std::mem::take(&mut w.edit_held)
+        {
+            w.editor.settle_edit();
+        }
     }
 
     /// A point of a display's window (points, from its top left) in image pixels.
@@ -193,14 +203,19 @@ impl RegionOverlay {
         )
     }
 
+    /// Whether the live desktop shows through the overlay's windows: the transparent
+    /// capture, where the platform can ([`see_through_overlay`]).
+    ///
+    /// [`see_through_overlay`]: modlight_core::capture::source::CaptureSource::see_through_overlay
+    pub fn see_through(&self) -> bool {
+        self.session.request.kind == RegionKind::Transparent && self.session.request.image.is_none()
+    }
+
     /// Each display's part of the frozen desktop as a texture, cut to the display and
     /// no larger than the renderer takes, as the screen colour picker does. Called from
     /// the main window before the displays' windows draw, so the pictures are uploaded
     /// with the main window's frame and every display window finds them ready.
     pub fn prepare_textures(&mut self, ctx: &egui::Context) {
-        if self.session.request.kind == RegionKind::Transparent {
-            return;
-        }
         let Some(image) = self.session.request.image.clone() else {
             return;
         };
@@ -250,6 +265,9 @@ impl RegionOverlay {
         let origin = ui.max_rect().min;
         let events = ui.input(|i| i.events.clone());
         let modifiers = ui.input(|i| i.modifiers);
+        if let Some(w) = self.workspace.as_mut() {
+            w.edit_held |= modlight_editor::ui::view::edit_is_held(ui);
+        }
         // With an annotation tool the pointer belongs to the editor (its canvas reads the
         // events while drawing); keys go to the editor first.
         let annotating = self.workspace.is_some() && !self.session.region_tool_active;
@@ -365,15 +383,11 @@ impl RegionOverlay {
         let full = ui.max_rect();
         let painter = ui.painter().clone();
         let scale = self.session.request.scale as f32;
-        let kind = self.session.request.kind;
-        if kind != RegionKind::Transparent && !self.textures.contains_key(&screen.id) {
+        let see_through = self.see_through();
+        if !see_through && !self.textures.contains_key(&screen.id) {
             self.prepare_textures(&ctx);
         }
-        let texture = if kind == RegionKind::Transparent {
-            None
-        } else {
-            self.textures.get(&screen.id).cloned()
-        };
+        let texture = self.textures.get(&screen.id).cloned();
         if self.logged.insert(screen.id) {
             let image = self.session.request.image.as_deref();
             let mean = image.map(|i| {
@@ -397,7 +411,7 @@ impl RegionOverlay {
 
         // The frozen desktop (or, for the transparent kind, almost nothing: a window
         // with alpha 1/255, which still receives the pointer as upstream's layered one).
-        if kind == RegionKind::Transparent {
+        if see_through {
             painter.rect_filled(full, 0.0, Color32::from_black_alpha(1));
         } else if let Some(texture) = texture {
             // The texture is this display's part already.
@@ -938,6 +952,91 @@ mod tests {
             4
         );
         assert_eq!(outside(bounds, bounds).len(), 0);
+    }
+
+    /// An annotation nudged again after a pause is another step to undo. Nothing ended the
+    /// step in the overlay, so one Undo took back every nudge (or every colour tried) since
+    /// it opened. A key held down goes on with its step, though the other display's window
+    /// has nothing held.
+    #[test]
+    fn nudges_after_a_pause_are_another_step() {
+        use modlight_core::capture::region::RegionRequest;
+        use modlight_editor::model::Annotation;
+        let screen = |id: u32| ScreenInfo {
+            id,
+            bounds: IRect::new(200 * (id as i32 - 1), 0, 200, 100),
+            working_area: IRect::new(200 * (id as i32 - 1), 0, 200, 100),
+            scale: 1.0,
+            primary: id == 1,
+            name: String::new(),
+            pixel_size: None,
+        };
+        let annotating = || {
+            let request = RegionRequest {
+                kind: RegionKind::Default,
+                screen_bounds: IRect::new(0, 0, 400, 100),
+                scale: 1.0,
+                image: Some(Arc::new(RgbaImage::new(400, 100))),
+                options: Default::default(),
+                enable_annotations: true,
+                windows: Vec::new(),
+                screens: vec![screen(1), screen(2)],
+                show_cursor: false,
+                last_region: IRect::default(),
+                pointer: (10, 10),
+            };
+            let settings = TaskSettings::default();
+            let session = RegionSession::new(request);
+            let mut overlay = RegionOverlay::new(session, OverlayPurpose::Capture, settings, 0.0);
+            overlay.enable_workspace(Default::default());
+            overlay.session.region_tool_active = false;
+            let editor = &mut overlay.workspace.as_mut().unwrap().editor;
+            let shape = Annotation::rectangle();
+            let id = shape.id;
+            editor.core.add_annotation(shape);
+            modlight_editor::editor::input::set_selected_shape(editor, id);
+            (overlay, egui::Context::default())
+        };
+        // One frame of both displays' windows; the first has the keys.
+        let frame = |(overlay, ctx): &mut (RegionOverlay, egui::Context), arrow: Option<bool>| {
+            overlay.tick(1.0);
+            for screen in overlay.screens() {
+                let events = arrow
+                    .filter(|_| screen.id == 1)
+                    .map(|pressed| egui::Event::Key {
+                        key: egui::Key::ArrowRight,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                let window = egui::ViewportId::from_hash_of(screen.id);
+                let input = egui::RawInput {
+                    viewport_id: window,
+                    viewports: [(window, Default::default())].into_iter().collect(),
+                    events: events.into_iter().collect(),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| overlay.input(ui, &screen, 1.0));
+                output.textures_delta.clear();
+            }
+        };
+        let (mut let_go, mut held) = (annotating(), annotating());
+        frame(&mut let_go, Some(true));
+        frame(&mut let_go, Some(false));
+        frame(&mut let_go, None);
+        frame(&mut held, Some(true));
+        frame(&mut held, None);
+        // Changes less than a second apart are one step in any case.
+        std::thread::sleep(std::time::Duration::from_millis(1050));
+        for (overlay, left) in [(&mut let_go, 1.0), (&mut held, 0.0)] {
+            frame(overlay, None);
+            frame(overlay, Some(true));
+            let editor = &mut overlay.0.workspace.as_mut().unwrap().editor;
+            assert_eq!(editor.core.annotations()[0].start.x, 2.0);
+            editor.undo();
+            assert_eq!(editor.core.annotations()[0].start.x, left);
+        }
     }
 
     #[test]

@@ -1,0 +1,22 @@
+/*
+ * Not upstream: a file tile shows its checkbox only while the pointer is over it, and a
+ * finger is never over anything. On a phone or a tablet no file could be selected, so
+ * nothing could be moved, converted, published or thrown away together. Once a file is
+ * selected the bar with all of that appears, as it does with a mouse.
+ */
+@media (hover: none) {
+  [data-file-tile] label:has([role="checkbox"]) {
+    opacity: 1;
+  }
+}
+
+/*
+ * Not upstream: what there is to press on a phone is 44 pixels high, and the lists to
+ * choose from ask for it as well (`max-sm:h-11`). The height their component has by an
+ * attribute weighs more, so they stayed at 32.
+ */
+@media (width < 40rem) {
+  [data-slot="select-trigger"].max-sm\:h-11 {
+    height: calc(var(--spacing) * 11);
+  }
+}

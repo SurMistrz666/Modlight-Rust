@@ -2,6 +2,7 @@
 //! helpers (free space, finalize, folder targets, duplicate checks).
 
 pub mod busboy;
+pub mod checksums;
 pub mod disk;
 pub mod duplicate_check;
 pub mod duplicate_lookup;

@@ -1,5 +1,9 @@
 "use client";
 
+// Port of upstream components/dashboard/FileMenu.tsx. Everything is upstream's,
+// line for line, except that "Moved to trash" can be undone (src/library/undo-trash.ts).
+// @upstream components/dashboard/FileMenu.tsx
+
 import { useRouter } from "next/navigation";
 import { Fragment, useCallback, useEffect, useMemo, useState, useTransition } from "react";
 import { useTranslations } from "next-intl";
@@ -69,10 +73,11 @@ import {
 import { useConvertDownload } from "@/components/dashboard/use-convert-download";
 import { bulkTargetSummary } from "@/lib/media/convert-plan";
 import { estimateConvertedSize, formatEstimate } from "@/lib/media/convert-size";
-import { buildOpenUrl, buildPublicUrl, buildRawUrl, buildDownloadUrl, isImage } from "./media";
-import { ConvertDialog, fileToCandidate } from "./ConvertDialog";
-import { LinkSettingsDialog } from "./LinkSettingsDialog";
-import type { FileItem, FileViewMode } from "./types";
+import { buildOpenUrl, buildPublicUrl, buildRawUrl, buildDownloadUrl, isImage } from "@/components/dashboard/media";
+import { ConvertDialog, fileToCandidate } from "@/components/dashboard/ConvertDialog";
+import { LinkSettingsDialog } from "@/components/dashboard/LinkSettingsDialog";
+import type { FileItem, FileViewMode } from "@/components/dashboard/types";
+import { useUndoTrash } from "../../../library/undo-trash";
 
 const LINK_FORMAT_KEYS: (keyof LinkFormats)[] = [
   "direct",
@@ -278,6 +283,7 @@ function useFileActions({
     });
   }
 
+  const undoTrash = useUndoTrash();
   function onTrash() {
     // Optimistic: drop the cards immediately, then reconcile.
     if (many) onTrashedMany?.(ids);
@@ -287,7 +293,8 @@ function useFileActions({
       const results = await Promise.allSettled(ids.map((id) => trashUpload(id)));
       const ok = results.filter((r) => r.status === "fulfilled").length;
       const failed = results.length - ok;
-      if (ok > 0) toast.success(t("toast.movedToTrash", { count: ok }));
+      const gone = ids.filter((_, i) => results[i].status === "fulfilled");
+      if (ok > 0) toast.success(t("toast.movedToTrash", { count: ok }), undoTrash(gone));
       if (failed > 0) toast.error(t("toast.couldntMoveToTrash", { count: failed }));
       router.refresh();
     });

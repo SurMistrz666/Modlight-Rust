@@ -1,16 +1,19 @@
 // Port of upstream app/(app)/dashboard/trash/page.tsx.
 // @upstream app/(app)/dashboard/trash/page.tsx
 //
-// Server (Rust), as upstream: requireUser(); listUploads({ trashed: true,
-// perPage: 120, sort: "newest" }), getUserPrefs(), trashTotalsFor() (only when
-// the account has a tag); the rows become TrashItems with `daysLeft` computed
-// from one server clock (trashDaysLeft(deletedAt, now)).
+// Server (Rust), as upstream: requireUser(); listUploads({ trashed: true }),
+// getUserPrefs(), trashTotalsFor() (only when the account has a tag); the rows
+// become TrashItems with `daysLeft` computed from one server clock
+// (trashDaysLeft(deletedAt, now)). Not upstream: pages, as in the library, last
+// thrown away first. Upstream stops at the 120 newest uploads, and an older file
+// could not be restored.
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { ArrowLeft, Trash2 } from "lucide-react";
 import { TRASH_RETENTION_DAYS } from "@/lib/maintenance/trash";
 import { humanFileSize } from "@/lib/format";
 import { Button } from "@/components/ui/button";
+import { Pagination } from "@/components/dashboard/Pagination";
 import { TrashList, type TrashItem } from "@/components/dashboard/TrashList";
 
 export interface TrashPageProps {
@@ -22,11 +25,15 @@ export interface TrashPageProps {
   totals: { files: number; bytes: number } | null;
   /** result.items mapped to TrashItem as upstream maps them */
   items: TrashItem[];
+  /** listUploads(...) totals: every trashed file, the page and page size it used */
+  total: number;
+  page: number;
+  perPage: number;
 }
 
 export default function TrashPage({ props }: { props: TrashPageProps }) {
   const t = useTranslations("dashboard.trash");
-  const { tag, linkBase, totals, items } = props;
+  const { tag, linkBase, totals, items, total, page, perPage } = props;
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
       <div className="flex flex-col gap-3">
@@ -42,9 +49,8 @@ export default function TrashPage({ props }: { props: TrashPageProps }) {
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="font-heading text-2xl font-semibold tracking-tight">{t("title")}</h1>
-              {/* The list below stops at 120 rows; this is the only place that
-                  says how much is really in here, and it is the same number the
-                  confirmation will quote back. */}
+              {/* How much is really in here: the same number the confirmation
+                  will quote back. */}
               {totals && totals.files > 0 ? (
                 <span className="bg-muted text-muted-foreground rounded-full px-2 py-0.5 text-[0.6875rem] font-medium tabular-nums">
                   {t("totals", { count: totals.files, size: humanFileSize(totals.bytes) })}
@@ -62,6 +68,7 @@ export default function TrashPage({ props }: { props: TrashPageProps }) {
         appUrl={linkBase}
         retentionDays={TRASH_RETENTION_DAYS}
       />
+      <Pagination total={total} page={page} perPage={perPage} />
     </div>
   );
 }

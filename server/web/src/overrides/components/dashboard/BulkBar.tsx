@@ -1,5 +1,9 @@
 "use client";
 
+// Port of upstream components/dashboard/BulkBar.tsx. Everything is upstream's,
+// line for line, except that "Moved to trash" can be undone (src/library/undo-trash.ts).
+// @upstream components/dashboard/BulkBar.tsx
+
 import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 import { useTranslations } from "next-intl";
@@ -26,10 +30,11 @@ import {
 import { togglePublish, trashUpload } from "@/app/actions/uploads";
 import { bulkTargetSummary } from "@/lib/media/convert-plan";
 import { downloadLabelKey } from "@/lib/media/download-menu";
-import { MoveToFolderDialog } from "./FileMenu";
-import { ConvertDialog, fileToCandidate } from "./ConvertDialog";
-import { buildDownloadUrl } from "./media";
-import type { FileItem, FileViewMode } from "./types";
+import { MoveToFolderDialog } from "@/components/dashboard/FileMenu";
+import { ConvertDialog, fileToCandidate } from "@/components/dashboard/ConvertDialog";
+import { buildDownloadUrl } from "@/components/dashboard/media";
+import type { FileItem, FileViewMode } from "@/components/dashboard/types";
+import { useUndoTrash } from "../../../library/undo-trash";
 
 /**
  * Floating action bar shown when one or more files are selected. Pinned to the
@@ -78,6 +83,7 @@ export function BulkBar({
     return key ? t(key) : to.toUpperCase();
   };
   const router = useRouter();
+  const undoTrash = useUndoTrash();
   const [pending, startTransition] = useTransition();
   const [moveOpen, setMoveOpen] = useState(false);
   const [convertTo, setConvertTo] = useState<string | null>(null);
@@ -163,7 +169,8 @@ export function BulkBar({
       const ok = results.filter((r) => r.status === "fulfilled").length;
       const failed = results.length - ok;
       if (ok > 0) {
-        toast.success(t("toast.movedToTrash", { count: ok }));
+        const gone = selectedIds.filter((_, i) => results[i].status === "fulfilled");
+        toast.success(t("toast.movedToTrash", { count: ok }), undoTrash(gone));
       }
       if (failed > 0) {
         toast.error(t("toast.couldntMoveToTrash", { count: failed }));

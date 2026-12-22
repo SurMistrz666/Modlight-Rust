@@ -21,6 +21,14 @@ use crate::editor::{Editor, Request};
 use crate::ui::icons;
 use modlight_core::l10n::{editor as s, t};
 
+/// Whether what makes an edit bit by bit (a drag, an arrow key) is still held down in this
+/// window (see [`Editor::settle_edit`]).
+pub fn edit_is_held(ui: &Ui) -> bool {
+    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+    let mut arrows = [ArrowLeft, ArrowRight, ArrowUp, ArrowDown].into_iter();
+    ui.input(|i| i.pointer.any_down() || arrows.any(|k| i.key_down(k)))
+}
+
 /// The view's own state.
 #[derive(Default)]
 pub struct EditorView {
@@ -108,6 +116,9 @@ impl EditorView {
         }
         self.dialogs.show(ui, colors, editor, view);
         editor.pump();
+        if !edit_is_held(ui) {
+            editor.settle_edit();
+        }
         self.typing = ui.ctx().egui_wants_keyboard_input();
     }
 

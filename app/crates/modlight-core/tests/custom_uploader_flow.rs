@@ -712,6 +712,56 @@ fn a_file_host_with_plain_text() {
     assert!(app.progressed, "the upload was followed");
 }
 
+/// With the switch on, a photo reaches the host without the place it was taken at, and
+/// the file on disk stays as it was. A photo that cannot be cleaned is not sent at all,
+/// and says why; with the switch off everything goes as it is.
+#[test]
+fn a_photo_is_sent_without_its_metadata() {
+    let mut photo = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut photo)
+        .encode(&[90; 3 * 16 * 16], 16, 16, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    // An EXIF block behind the first marker: a camera and the head of a GPS block.
+    let exif = b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x0f\0\x02\0\0\0\x0a\0\0\0\x1a\0\0\0\0PhoneMaker";
+    let segment = [&[0xFF, 0xE1, 0, exif.len() as u8 + 2], exif.as_slice()].concat();
+    photo.splice(2..2, segment);
+    let has = |bytes: &[u8], what: &[u8]| bytes.windows(what.len()).any(|w| w == what);
+    assert!(has(&photo, b"PhoneMaker"));
+
+    let host = Host::new(|_, _| answer(200, r#"{"url":"https://img.example/1.jpg"}"#));
+    let mut app = App::with(&sxcu(&host.origin, MULTIPART));
+    let strip = |app: &App, on: bool| {
+        let mut config = (*app.ctx.custom_uploaders().unwrap()).clone();
+        config.strip_metadata = on;
+        app.ctx.set_custom_uploaders(Arc::new(config));
+    };
+    strip(&app, true);
+    let state = app.upload_file("holiday.jpg", &photo);
+    assert_eq!(state.status, TaskStatus::Completed, "{}", errors(&state));
+    let sent = host.only().parts().last().unwrap().1.clone();
+    assert!(!has(&sent, b"PhoneMaker") && !has(&sent, b"Exif"));
+    let pixels = |bytes: &[u8]| image::load_from_memory(bytes).unwrap().into_rgb8();
+    assert_eq!(pixels(&sent), pixels(&photo));
+    let on_disk = std::fs::read(app.profile.path().join("holiday.jpg")).unwrap();
+    assert_eq!(on_disk, photo);
+
+    let damaged = &photo[..70];
+    let state = app.upload_file("cut.jpg", damaged);
+    assert_eq!(host.requests().len(), 1, "nothing was sent");
+    assert!(
+        errors(&state).contains("could not be removed, so it was not sent"),
+        "{}",
+        errors(&state)
+    );
+    // What is no picture is none of its business.
+    app.upload_file("notes.txt", b"text");
+    assert_eq!(host.requests()[1].parts().last().unwrap().1, b"text");
+
+    strip(&app, false);
+    app.upload_file("again.jpg", damaged);
+    assert_eq!(host.requests()[2].parts().last().unwrap().1, damaged);
+}
+
 /// A presigned PUT like S3's: the file as the body, a signature in the query, no answer
 /// to read, the link made from the name.
 #[test]

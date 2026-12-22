@@ -6,7 +6,9 @@
 //! A request, in upstream order:
 //!
 //! 1. `onRequest`: the rate limiter ([`super::rate_limit`]) on
-//!    `<ip>|<path below /api/auth>`; a refusal is a 429 and is not counted.
+//!    `<ip>|<path below /api/auth>`, which counts the request as it arrives
+//!    (upstream counts it in `onResponse`, once answered: requests sent side
+//!    by side all passed); a refusal is a 429 and is not counted.
 //!
 //!    1b. Not upstream: when the optional Cloudflare Turnstile check is on
 //!    ([`crate::turnstile`]), a POST to `/sign-in/email`, `/sign-up/email` or
@@ -25,7 +27,6 @@
 //!    `415 415`; JSON that does not parse is a 500 with no body.
 //! 5. The router middleware ([`super::origin::origin_check_middleware`]).
 //! 6. The endpoint ([`super::endpoint::call`]).
-//! 7. `onResponse`: the request is counted against its rate-limit bucket.
 //!
 //! Responses: an `APIError` is its status with the status NAME as reason
 //! phrase (`400 BAD_REQUEST`, `400 400` for validation errors), a JSON body
@@ -270,24 +271,20 @@ async fn handle(State(state): State<AppState>, req: Request) -> Response {
     let pathname = parts.uri.path().to_string();
     let query = parts.uri.query().map(str::to_string);
 
-    // 1. onRequest: rate limit.
+    // 1. onRequest: rate limit, counted here too (not upstream, see the module).
     let ip = super::ip::get_ip(&headers, peer, state.config.trust_proxy, state.config.is_prod);
     let rl_path = normalize_pathname(&pathname);
-    if let Some(retry_after) = super::rate_limit::check(ip.as_deref(), &rl_path) {
+    if let Some(retry_after) = super::rate_limit::admit(ip.as_deref(), &rl_path) {
         return super::rate_limit::too_many_requests(retry_after);
     }
     // 1b. Not upstream: the optional Cloudflare Turnstile check.
     if method == Method::POST && crate::turnstile::guards_auth_path(&rl_path) {
         let verdict = crate::turnstile::check_request(&state, &headers, peer).await;
         if let Some(refusal) = crate::turnstile::auth_refusal(verdict) {
-            super::rate_limit::record(ip.as_deref(), &rl_path);
             return api_error_response(&refusal);
         }
     }
-    let res = process(&state, method, headers, peer, &pathname, query, body).await;
-    // 7. onResponse
-    super::rate_limit::record(ip.as_deref(), &rl_path);
-    res
+    process(&state, method, headers, peer, &pathname, query, body).await
 }
 
 async fn process(

@@ -447,14 +447,10 @@ fn apply(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     } else {
         scaled
     };
-    let px = src
-        .px
-        .iter()
-        .zip(&fin.px)
-        .map(|(s, m)| {
-            let ma = m.a as f32 / 255.0;
-            C::new(s.r, s.g, s.b, clamp_to_byte(s.a as f32 * ma))
-        })
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |i, s| {
+        let m = &fin.px[i];
+        let ma = m.a as f32 / 255.0;
+        C::new(s.r, s.g, s.b, clamp_to_byte(s.a as f32 * ma))
+    });
     Ok(Bitmap::from_pixels(width, height, px))
 }

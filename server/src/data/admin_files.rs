@@ -157,6 +157,7 @@ pub async fn admin_user_files(
             sort: params.sort.clone(),
             kind: params.kind.clone(),
             trashed: params.trashed,
+            within_last_page: true,
             ..Default::default()
         },
     )

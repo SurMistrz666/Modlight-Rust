@@ -36,15 +36,16 @@ const messageFiles = import.meta.glob<Record<string, unknown>>("../../../message
  * Turnstile widget and card), `authorizePickup` (not upstream: the desktop
  * sign-in pickup), `downloads` (not upstream: Downloads), `encryption`
  * (not upstream: per-account file encryption), `stripMetadata` (not
- * upstream: removing metadata on upload) and `sharex` (not upstream: ShareX as
- * a client), as server/src/i18n/request.rs lists them.
+ * upstream: removing metadata on upload), `sharex` (not upstream: ShareX as a
+ * client) and `library` (not upstream: "Undo" after files went to the trash), as
+ * server/src/i18n/request.rs lists them.
  */
 const NAMESPACES = [
   "common", "nav", "auth", "dashboard", "profile",
   "paste", "links", "albums", "tokens", "admin",
   "public", "landing", "viewer", "files", "upload",
   "download", "authorize", "turnstile", "authorizePickup", "downloads", "encryption",
-  "stripMetadata", "sharex",
+  "stripMetadata", "sharex", "library",
 ];
 
 export function fixtureMessages(locale: string): Record<string, unknown> {

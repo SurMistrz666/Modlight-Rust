@@ -52,6 +52,40 @@ pub const X264_MAX: i64 = 51;
 /// `AnimationOnlyExtensions`.
 const ANIMATION_ONLY: [&str; 4] = [".gif", ".webp", ".png", ".apng"];
 
+/// Not upstream: the part of the input to convert, in seconds, and the whole length.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Trim {
+    pub from: f64,
+    pub to: f64,
+    pub length: f64,
+}
+
+impl Trim {
+    /// The shortest part: a few pictures. Of less nothing may be left.
+    pub const SHORTEST: f64 = 0.1;
+
+    /// `from..to` of a film of `length` seconds; `None` for all of it.
+    pub fn new(from: f64, to: f64, length: f64) -> Option<Trim> {
+        let to = to.min(length);
+        let from = from.clamp(0.0, (to - Self::SHORTEST).max(0.0));
+        (from > 0.0 || to < length).then_some(Trim { from, to, length })
+    }
+
+    /// ffmpeg's options for the file that comes after them. It goes to the very picture:
+    /// what lies between the keyframe before it and `from` is decoded and dropped.
+    fn arguments(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        if self.from > 0.0 {
+            args.extend(["-ss".to_string(), format!("{:.3}", self.from)]);
+        }
+        // Up to the end nothing is said: the length ffmpeg prints is rounded.
+        if self.to < self.length {
+            args.extend(["-to".to_string(), format!("{:.3}", self.to)]);
+        }
+        args
+    }
+}
+
 /// The window's state (`VideoConverterViewModel`'s properties).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Conversion {
@@ -63,6 +97,8 @@ pub struct Conversion {
     pub quality: f64,
     pub bitrate: i64,
     pub auto_open_folder: bool,
+    /// Not saved: it belongs to this input.
+    pub trim: Option<Trim>,
 }
 
 impl Conversion {
@@ -77,6 +113,7 @@ impl Conversion {
             quality: options.video_quality as f64,
             bitrate: options.video_quality_bitrate,
             auto_open_folder: options.auto_open_folder,
+            trim: None,
         };
         if let Some(input) = input.filter(|i| !i.trim().is_empty()) {
             conversion.load_input(input);
@@ -103,6 +140,7 @@ impl Conversion {
         let (old_folder, old_name) = Self::output_for(&self.input);
         let (folder, name) = Self::output_for(path);
         self.input = path.to_string();
+        self.trim = None;
         if self.output_folder.trim().is_empty() || self.output_folder == old_folder {
             self.output_folder = folder;
         }
@@ -212,7 +250,8 @@ impl Conversion {
 
     /// The same, writing to `output`.
     pub fn arguments_to(&self, output: String) -> Vec<String> {
-        let mut args: Vec<String> = vec!["-i".into(), self.input.clone()];
+        let mut args = self.trim.map(|t| t.arguments()).unwrap_or_default();
+        args.extend(["-i".to_string(), self.input.clone()]);
         let quality = (self.quality.round() as i64)
             .clamp(self.quality_minimum() as i64, self.quality_maximum() as i64);
         let bitrate = self.bitrate.max(0);
@@ -412,6 +451,26 @@ mod tests {
                 "-i /v/clip.mov -c:v libx264 -preset medium -crf 23 -pix_fmt yuv420p -movflags +faststart -c:a aac -b:a 128k -y /v/clip-output.mp4"
             )
         );
+    }
+
+    /// Not upstream: a part of the film. It is chosen for one input and gone with it.
+    #[test]
+    fn a_part_of_the_film() {
+        let mut c = conversion(C::X264);
+        let whole = c.arguments();
+        let args = |c: &Conversion| c.arguments().join(" ");
+        c.trim = Trim::new(1.25, 4.0, 10.0);
+        assert_eq!(args(&c), format!("-ss 1.250 -to 4.000 {}", whole.join(" ")));
+        c.trim = Trim::new(1.25, 10.0, 10.0);
+        assert_eq!(args(&c), format!("-ss 1.250 {}", whole.join(" ")));
+        c.trim = Trim::new(0.0, 4.0, 10.0);
+        assert_eq!(args(&c), format!("-to 4.000 {}", whole.join(" ")));
+        assert_eq!(Trim::new(0.0, 12.0, 10.0), None);
+        // Never nothing.
+        let t = Trim::new(5.0, 5.0, 10.0).unwrap();
+        assert!(t.to - t.from > Trim::SHORTEST * 0.99);
+        c.load_input(&native("/v/next.mov"));
+        assert_eq!(c.trim, None);
     }
 
     #[test]

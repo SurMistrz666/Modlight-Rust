@@ -12,10 +12,10 @@ use image::{Rgba, RgbaImage};
 
 use crate::color::Color;
 use crate::geom::{Point, Rect};
-use crate::history::{History, Memento};
+use crate::history::{EditKey, History, Memento};
 use crate::model::{
-    Annotation, AnnotationId, EditorTool, Kind, balloon_effective_tail_point, set_balloon_tail,
-    set_number_tail,
+    self, Annotation, AnnotationId, EditorTool, EffectKind, Kind, balloon_effective_tail_point,
+    set_balloon_tail, set_number_tail,
 };
 use crate::ops;
 
@@ -157,7 +157,28 @@ impl EditorCore {
                 None
             },
             selected: self.selected,
+            edit: false,
         }
+    }
+
+    /// Records the annotations as they are before one of them changes in place, unless
+    /// the change goes on with the step recorded last (see [`History`]).
+    pub fn record_edit(&mut self, key: EditKey) {
+        let now = std::time::Instant::now();
+        if !self.history.continues_edit(key, now) {
+            let m = self.memento(false, None);
+            self.history.add_edit(key, now, m);
+        }
+    }
+
+    /// [`History::release_edit`].
+    pub fn release_edit(&mut self) {
+        self.history.release_edit();
+    }
+
+    /// [`History::close_edit`].
+    pub fn close_edit(&mut self) {
+        self.history.close_edit();
     }
 
     /// `CreateCanvasMemento`.
@@ -379,8 +400,21 @@ impl EditorCore {
                 transform_points(a, &scale);
             }
             a.stroke_width *= sx.min(sy);
-            if let Kind::Text(t) = &mut a.kind {
-                t.font_size *= upright;
+            match &mut a.kind {
+                Kind::Text(t) => t.font_size *= upright,
+                // Upstream kept these two: in a picture made half as large a balloon's
+                // text ran out of it and the steps covered twice as much.
+                Kind::SpeechBalloon(b) => b.text.font_size *= upright,
+                Kind::Number(n) => n.font_size *= sx.min(sy),
+                // What these hide grows with the picture. At the strength they had
+                // (upstream), text under a blur could be read again in a picture made
+                // three times as large.
+                Kind::Effect(e)
+                    if matches!(e.effect, Some(EffectKind::Blur | EffectKind::Pixelate)) =>
+                {
+                    e.amount *= sx.max(sy).max(1.0);
+                }
+                _ => {}
             }
         }
     }
@@ -404,6 +438,16 @@ impl EditorCore {
     /// or a frame lay across what it covered and a picture shrank.
     fn rotate_annotations(&mut self, f: &dyn Fn(Point) -> Point, angle: f32) {
         for a in &mut self.annotations {
+            if a.is_smart_eraser() {
+                // Always drawn upright: its box goes on covering what it hid and its fill
+                // turns. Upstream moved two corners (at 45 degrees most of what it hid
+                // came out), kept the fill's direction and turned only its hit test.
+                let corners = drawn_corners(a).map(f);
+                a.start = corners.into_iter().reduce(Point::min).unwrap_or(a.start);
+                a.end = corners.into_iter().reduce(Point::max).unwrap_or(a.end);
+                model::turn_smart_eraser(a, angle);
+                continue;
+            }
             if turns_about_its_centre(a) {
                 let c = a.bounds().center();
                 let to = f(c);
@@ -450,6 +494,7 @@ impl EditorCore {
             )
         });
         for a in &mut self.annotations {
+            model::flip_smart_eraser(a, flip_h, flip_v);
             if flip_h {
                 a.rotation = 360.0 - a.rotation;
             }
@@ -885,7 +930,8 @@ impl EditorCore {
         let Some(memento) = self.history.pop_undo() else {
             return;
         };
-        let current = self.memento(memento.canvas.is_some(), None);
+        let mut current = self.memento(memento.canvas.is_some(), None);
+        current.edit = memento.edit;
         self.history.push_redo(current);
         self.restore_state(memento);
         self.raise(CoreEvents {
@@ -898,7 +944,8 @@ impl EditorCore {
         let Some(memento) = self.history.pop_redo() else {
             return;
         };
-        let current = self.memento(memento.canvas.is_some(), None);
+        let mut current = self.memento(memento.canvas.is_some(), None);
+        current.edit = memento.edit;
         self.history.push_undo_raw(current);
         self.restore_state(memento);
         self.raise(CoreEvents {
@@ -1443,6 +1490,119 @@ mod tests {
             drawn_box(&core.annotations()[0]),
             Rect::new(95.0, 100.0, 105.0, 300.0)
         );
+    }
+
+    /// Rows of colour with a red note to hide, and the picture as it is exported once a
+    /// smart eraser covers the note (it stretches the left edge over it).
+    fn erased_note() -> EditorCore {
+        let mut core = EditorCore::new();
+        core.load_image(RgbaImage::from_fn(120, 80, |x, y| {
+            if (40..80).contains(&x) && (30..40).contains(&y) {
+                Rgba([255, 0, 0, 255])
+            } else {
+                Rgba([10, (y * 3) as u8, 200, 255])
+            }
+        }));
+        let mut a = Annotation::smart_eraser();
+        a.start = Point::new(30.0, 25.0);
+        a.end = Point::new(90.0, 45.0);
+        model::configure_smart_eraser(&mut a, core.source().unwrap());
+        core.add_annotation(a);
+        core
+    }
+
+    fn exported(core: &EditorCore) -> RgbaImage {
+        crate::frame::snapshot(
+            &crate::frame::BackgroundState::default(),
+            core.source().unwrap(),
+            core.annotations(),
+            None,
+        )
+    }
+
+    /// Turning or mirroring the picture takes a smart eraser's patch along exactly. Its
+    /// stripes kept their direction and stood across the picture's.
+    #[test]
+    fn a_smart_eraser_turns_with_the_image() {
+        type Turn = fn(&mut EditorCore) -> bool;
+        type Expected = fn(&RgbaImage) -> RgbaImage;
+        let before = exported(&erased_note());
+        assert!(before.pixels().all(|p| p.0[0] == 10), "the note is hidden");
+        let cases: [(Turn, Expected); 5] = [
+            (EditorCore::rotate_90_clockwise, |i| {
+                ops::rotate_orthogonal(i, 90)
+            }),
+            (EditorCore::rotate_90_counter_clockwise, |i| {
+                ops::rotate_orthogonal(i, -90)
+            }),
+            (EditorCore::rotate_180, |i| ops::rotate_orthogonal(i, 180)),
+            (EditorCore::flip_horizontal, ops::flip_horizontal),
+            (EditorCore::flip_vertical, ops::flip_vertical),
+        ];
+        for (i, (turn, expected)) in cases.iter().enumerate() {
+            // Once from the stripes as drawn, once more from them turned.
+            let mut core = erased_note();
+            assert!(turn(&mut core));
+            assert!(exported(&core) == expected(&before), "case {i}");
+            assert!(turn(&mut core));
+            assert!(
+                exported(&core) == expected(&expected(&before)),
+                "case {i} twice"
+            );
+            assert_eq!(core.annotations()[0].rotation, 0.0);
+        }
+    }
+
+    /// At any other angle nothing of what it hid comes out from under it.
+    #[test]
+    fn a_smart_eraser_goes_on_hiding_at_an_angle() {
+        for angle in [10.0, 45.0, 100.0, -30.0] {
+            let mut core = erased_note();
+            assert!(core.rotate_custom_angle(angle, true));
+            let note = exported(&core)
+                .pixels()
+                .filter(|p| p.0[0] > 60 && p.0[3] > 200)
+                .count();
+            assert_eq!(note, 0, "{angle} degrees");
+        }
+    }
+
+    /// A resized picture has the same look: the text of a balloon and the steps change
+    /// with it as plain text does, and what a blur hides stays as hard to read.
+    #[test]
+    fn annotations_keep_their_look_in_a_resized_picture() {
+        let resized = |w, h| {
+            let mut core = core_with(400, 400);
+            for mut a in [
+                Annotation::text(),
+                Annotation::speech_balloon(),
+                Annotation::number(),
+                Annotation::effect(EffectKind::Blur),
+                Annotation::effect(EffectKind::Magnify),
+            ] {
+                a.start = Point::new(100.0, 100.0);
+                a.end = Point::new(200.0, 160.0);
+                core.add_annotation(a);
+            }
+            let sizes = |core: &EditorCore| -> Vec<f32> {
+                let size = |a: &Annotation| match &a.kind {
+                    Kind::Text(t) => t.font_size,
+                    Kind::SpeechBalloon(b) => b.text.font_size,
+                    Kind::Number(n) => n.font_size,
+                    Kind::Effect(e) => e.amount,
+                    _ => unreachable!(),
+                };
+                core.annotations().iter().map(size).collect()
+            };
+            let before = sizes(&core);
+            assert!(core.resize_image(w, h));
+            let after = sizes(&core);
+            let scales = after.iter().zip(before).map(|(a, b)| a / b);
+            scales.collect::<Vec<f32>>()
+        };
+        assert_eq!(resized(200, 200), [0.5, 0.5, 0.5, 1.0, 1.0]);
+        assert_eq!(resized(1200, 1200), [3.0, 3.0, 3.0, 3.0, 1.0]);
+        assert_eq!(resized(800, 200), [0.5, 0.5, 0.5, 2.0, 1.0]);
     }
 
     /// At any other angle too: every point the blur covered is covered afterwards.

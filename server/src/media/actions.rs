@@ -161,6 +161,7 @@ pub async fn delete_media_bulk(
                 delete_moved_objects(db, storage, read, row).await;
             }
         }
+        clear_late_derivatives(storage, gone.iter().map(|row| row.id)).await;
     }
     Ok(BulkDeleteResult { deleted: removable.len() as i64, bytes, failed })
 }
@@ -195,7 +196,19 @@ pub async fn delete_media_hard(db: &PgPool, storage: &dyn StorageDriver, media: 
     }
     tx.commit().await?;
     delete_moved_objects(db, storage, media, &gone).await;
+    clear_late_derivatives(storage, [media.id]).await;
     Ok(())
+}
+
+/// Not upstream: the cached conversions of deleted files, once more. They go before the row
+/// does (a crash in between leaves none behind), so a conversion that ended in between still
+/// found the row and kept its copy (`derived_cache::keep_derived`); nobody would find it again.
+pub(crate) async fn clear_late_derivatives(storage: &dyn StorageDriver, ids: impl IntoIterator<Item = Uuid>) {
+    let ids: Vec<Uuid> = ids.into_iter().collect();
+    for slice in ids.chunks(STORAGE_CONCURRENCY) {
+        let cleared = slice.iter().map(|id| async move { purge_derived(storage, &id.to_string()).await });
+        futures_util::future::join_all(cleared).await;
+    }
 }
 
 /// A row as its permanent delete removed it.
@@ -263,7 +276,12 @@ async fn stamp_deleted(db: &PgPool, id: Uuid) -> sqlx::Result<()> {
     Ok(())
 }
 
-pub async fn restore_media(db: &PgPool, id: Uuid) -> anyhow::Result<()> {
-    sqlx::query(r#"update "uploads" set "deleted_at" = null where "uploads"."id" = $1"#).bind(id).execute(db).await?;
-    Ok(())
+/// Back out of the trash. False when the file has gone for good meanwhile (the sweep, or
+/// another window's "Delete forever"). Not upstream: that answered "restored" there.
+pub async fn restore_media(db: &PgPool, id: Uuid) -> anyhow::Result<bool> {
+    let restored = sqlx::query(r#"update "uploads" set "deleted_at" = null where "uploads"."id" = $1"#)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(restored.rows_affected() > 0)
 }

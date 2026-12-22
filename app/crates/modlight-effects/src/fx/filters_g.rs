@@ -179,26 +179,22 @@ pub fn defs() -> Vec<Def> {
 }
 
 fn heat_map(src: &Bitmap, _: &P) -> Result<Bitmap, String> {
-    let px = src
-        .px
-        .iter()
-        .map(|c| {
-            let t = (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) / 255.0;
-            let (r, g, b) = if t < 0.2 {
-                (0, 0, ((t / 0.2) * 255.0) as u8)
-            } else if t < 0.4 {
-                (0, (((t - 0.2) / 0.2) * 255.0) as u8, 255)
-            } else if t < 0.6 {
-                (0, 255, ((1.0 - (t - 0.4) / 0.2) * 255.0) as u8)
-            } else if t < 0.8 {
-                ((((t - 0.6) / 0.2) * 255.0) as u8, 255, 0)
-            } else {
-                let s = (t - 0.8) / 0.2;
-                (255, ((1.0 - s) * 255.0) as u8, (s * 255.0) as u8)
-            };
-            C::new(r, g, b, c.a)
-        })
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |_, c| {
+        let t = (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) / 255.0;
+        let (r, g, b) = if t < 0.2 {
+            (0, 0, ((t / 0.2) * 255.0) as u8)
+        } else if t < 0.4 {
+            (0, (((t - 0.2) / 0.2) * 255.0) as u8, 255)
+        } else if t < 0.6 {
+            (0, 255, ((1.0 - (t - 0.4) / 0.2) * 255.0) as u8)
+        } else if t < 0.8 {
+            ((((t - 0.6) / 0.2) * 255.0) as u8, 255, 0)
+        } else {
+            let s = (t - 0.8) / 0.2;
+            (255, ((1.0 - s) * 255.0) as u8, (s * 255.0) as u8)
+        };
+        C::new(r, g, b, c.a)
+    });
     Ok(Bitmap::from_pixels(src.w, src.h, px))
 }
 
@@ -250,7 +246,7 @@ fn hologram(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let (w, h) = (src.w, src.h);
     let seed = 6006;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         let band = y / 6;
         let bn = hash01(band, 13, seed);
         let bs = hash01(band, 31, seed) * 2.0 - 1.0;
@@ -295,7 +291,7 @@ fn hologram(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 sg.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -331,7 +327,7 @@ fn foil(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         }
     };
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let s = src.get(x, y);
             let (sr, sg, sb) = (s.r as f32 / 255.0, s.g as f32 / 255.0, s.b as f32 / 255.0);
@@ -367,7 +363,7 @@ fn foil(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 clamp_to_byte(s.a as f32),
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -387,51 +383,46 @@ fn infrared(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         None
     };
     let gp = gb.as_ref().map_or(&src.px, |b| &b.px);
-    let px = src
-        .px
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            let (hh, ss, ll) = s.to_hsl();
-            let foliage = (45.0..=170.0).contains(&hh) && ss >= 18.0;
-            let is_sky = (170.0..=260.0).contains(&hh) && ss >= 12.0;
-            let (nh, ns, nl) = if foliage {
-                (
-                    lerp(hh, 8.0 + ll * 0.16, fs * (0.55 + intensity * 0.35)),
-                    (ss * (1.0 + 0.18 * intensity + 0.32 * fs)).min(100.0),
-                    (ll + intensity * 14.0 + fs * 10.0).min(100.0),
-                )
-            } else if is_sky {
-                (
-                    lerp(hh, 196.0, 0.22 + intensity * 0.28),
-                    (ss * (1.03 + 0.10 * intensity)).min(100.0),
-                    (ll * (1.0 - sky * 0.46)).max(0.0),
-                )
-            } else {
-                (
-                    lerp(hh, hh + 6.0, intensity * 0.10),
-                    (ss * (1.0 + intensity * 0.06)).min(100.0),
-                    (ll + intensity * 3.0).clamp(0.0, 100.0),
-                )
-            };
-            let m = from_hsl(nh, ns, nl, s.a);
-            let mut r = apply_contrast(m.r as f32 / 255.0, contrast);
-            let mut g = apply_contrast(m.g as f32 / 255.0, contrast);
-            let mut b = apply_contrast(m.b as f32 / 255.0, contrast);
-            if glow > 0.0001 {
-                let gm = ((luminance01(gp[i]) - 0.52) / 0.48).max(0.0).powf(1.55) * glow;
-                r = screen(r, gm * 0.80);
-                g = screen(g, gm * 0.18);
-                b = screen(b, gm * 0.42);
-            }
-            C::new(
-                clamp_to_byte(r * 255.0),
-                clamp_to_byte(g * 255.0),
-                clamp_to_byte(b * 255.0),
-                s.a,
+    let px = crate::helpers::map_pixels(&src.px, |i, s| {
+        let (hh, ss, ll) = s.to_hsl();
+        let foliage = (45.0..=170.0).contains(&hh) && ss >= 18.0;
+        let is_sky = (170.0..=260.0).contains(&hh) && ss >= 12.0;
+        let (nh, ns, nl) = if foliage {
+            (
+                lerp(hh, 8.0 + ll * 0.16, fs * (0.55 + intensity * 0.35)),
+                (ss * (1.0 + 0.18 * intensity + 0.32 * fs)).min(100.0),
+                (ll + intensity * 14.0 + fs * 10.0).min(100.0),
             )
-        })
-        .collect();
+        } else if is_sky {
+            (
+                lerp(hh, 196.0, 0.22 + intensity * 0.28),
+                (ss * (1.03 + 0.10 * intensity)).min(100.0),
+                (ll * (1.0 - sky * 0.46)).max(0.0),
+            )
+        } else {
+            (
+                lerp(hh, hh + 6.0, intensity * 0.10),
+                (ss * (1.0 + intensity * 0.06)).min(100.0),
+                (ll + intensity * 3.0).clamp(0.0, 100.0),
+            )
+        };
+        let m = from_hsl(nh, ns, nl, s.a);
+        let mut r = apply_contrast(m.r as f32 / 255.0, contrast);
+        let mut g = apply_contrast(m.g as f32 / 255.0, contrast);
+        let mut b = apply_contrast(m.b as f32 / 255.0, contrast);
+        if glow > 0.0001 {
+            let gm = ((luminance01(gp[i]) - 0.52) / 0.48).max(0.0).powf(1.55) * glow;
+            r = screen(r, gm * 0.80);
+            g = screen(g, gm * 0.18);
+            b = screen(b, gm * 0.42);
+        }
+        C::new(
+            clamp_to_byte(r * 255.0),
+            clamp_to_byte(g * 255.0),
+            clamp_to_byte(b * 255.0),
+            s.a,
+        )
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -451,7 +442,7 @@ fn ink_splatter(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let dc = 12.0 + (1.0 - spread) * 24.0;
     let dp = 0.12 + ink * 0.42;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let s = src.get(x, y);
             let (mut r, mut g, mut b, a) = (s.r as f32, s.g as f32, s.b as f32, s.a as f32);
@@ -533,7 +524,7 @@ fn ink_splatter(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 clamp_to_byte(a),
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -560,25 +551,21 @@ fn inner_shadow(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         shifted
     };
     let ca = color.a as f32 / 255.0;
-    let px = src
-        .px
-        .iter()
-        .zip(&blurred.px)
-        .map(|(s, b)| {
-            let sa = s.a as f32 / 255.0;
-            if sa <= 0.0 {
-                return *s;
-            }
-            let inner = clamp01(sa - b.a as f32 / 255.0);
-            let mix = inner * opacity * ca;
-            C::new(
-                clamp_to_byte(lerp(s.r as f32, color.r as f32, mix)),
-                clamp_to_byte(lerp(s.g as f32, color.g as f32, mix)),
-                clamp_to_byte(lerp(s.b as f32, color.b as f32, mix)),
-                s.a,
-            )
-        })
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |i, s| {
+        let b = &blurred.px[i];
+        let sa = s.a as f32 / 255.0;
+        if sa <= 0.0 {
+            return *s;
+        }
+        let inner = clamp01(sa - b.a as f32 / 255.0);
+        let mix = inner * opacity * ca;
+        C::new(
+            clamp_to_byte(lerp(s.r as f32, color.r as f32, mix)),
+            clamp_to_byte(lerp(s.g as f32, color.g as f32, mix)),
+            clamp_to_byte(lerp(s.b as f32, color.b as f32, mix)),
+            s.a,
+        )
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -649,7 +636,7 @@ fn jpeg_artifact(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         return Ok(Bitmap::from_pixels(w, h, comp));
     }
     let mut px = Vec::with_capacity(comp.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let cur = comp[(y * w + x) as usize];
             let (lx, ly) = (x % bs, y % bs);
@@ -672,7 +659,7 @@ fn jpeg_artifact(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 cur.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -685,7 +672,7 @@ fn lava(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let seed = 8371;
     let ns = 0.04 + density * 0.06;
     let mut px = vec![C::ZERO; (nw * nh) as usize];
-    for y in 0..nh {
+    crate::helpers::change_rows(&mut px, nw, |y, px| {
         let top = y < border;
         let bottom = y >= border + src.h;
         for x in 0..nw {
@@ -719,14 +706,14 @@ fn lava(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 rg += boost * 0.3;
                 rb += boost * 0.05;
             }
-            px[(y * nw + x) as usize] = C::new(
+            px[x as usize] = C::new(
                 clamp_to_byte(rr * 255.0),
                 clamp_to_byte(rg * 255.0),
                 clamp_to_byte(rb * 255.0),
                 255,
             );
         }
-    }
+    });
     let base = Bitmap::from_pixels(nw, nh, px);
     let mut canvas = Canvas::from_bitmap(&base);
     if p.b("ember_sparks") {
@@ -800,7 +787,7 @@ fn lens_blur(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         .map(|c| (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) / 255.0)
         .collect();
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let (mut sr, mut sg, mut sb, mut sa, mut sw) = (0f32, 0f32, 0f32, 0f32, 0f32);
             for &(kx, ky, kw) in &kernel {
@@ -831,6 +818,6 @@ fn lens_blur(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 clamp_to_byte(sa * inv),
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }

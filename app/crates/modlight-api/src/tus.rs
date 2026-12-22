@@ -37,7 +37,7 @@
 //!   the queue only when an attempt ended.
 //! * The bytes may come from memory as well as from a file ([`TusSource`]), so the live
 //!   upload can send a large capture that was never saved the same way.
-//! * A `HEAD` answered by a gateway or a busy server (408, 429, 502, 503, 504: the
+//! * A `HEAD` answered by a gateway or a busy server (408, 429, 502, 503, 504, 52x: the
 //!   offline queue's "never reached the application") keeps the stored session and ends
 //!   the attempt with that answer, as a `POST` answered the same way would. Upstream
 //!   read every refusal of the `HEAD` as a session the server had forgotten and sent the
@@ -317,7 +317,7 @@ enum Head {
     Offset(u64),
     /// The server does not have it any more (404, 410, any other refusal).
     Gone,
-    /// A gateway or a server too busy to answer (408, 429, 502, 503, 504): nothing is
+    /// A gateway or a server too busy to answer (408, 429, 502, 503, 504, 52x): nothing is
     /// known about the session, so it is kept, and the attempt ends with this answer.
     Unanswered(TransferResult),
 }
@@ -911,6 +911,14 @@ pub fn classify(status: u16, retry_after: Option<&str>, body: &str) -> TransferR
         // asks about the quota first, which is what lets this mean "too large".
         413 => blocked(TransferReason::TooLarge),
         400 | 404 | 405 | 409 | 411 | 412 | 415 => blocked(TransferReason::Refused),
+        // Not upstream: Cloudflare found no server behind it (down, or being updated). As
+        // good as no answer: as a "server error" a night of it used up the eight attempts,
+        // and the files waited for somebody to press Retry.
+        521..=523 | 530 => TransferResult::failure(
+            TransferOutcome::Retry,
+            TransferReason::Unreachable,
+            status.to_string(),
+        ),
         _ => TransferResult {
             retry_after: retry_after.and_then(|value| parse_retry_after(value, Utc::now())),
             ..TransferResult::failure(
@@ -1143,7 +1151,9 @@ mod tests {
     #[test]
     fn refusals_are_split_by_whether_repeating_could_help() {
         use TransferOutcome::{Blocked, Retry};
-        use TransferReason::{OutOfSpace, Refused, ServerError, TokenRejected, TooLarge};
+        use TransferReason::{
+            OutOfSpace, Refused, ServerError, TokenRejected, TooLarge, Unreachable,
+        };
 
         assert_eq!(
             outcome(&classify(401, None, "Sign in or send a valid API token.\n")),
@@ -1181,7 +1191,13 @@ mod tests {
                 "{status}"
             );
         }
-        for status in [429, 500, 502, 503, 504, 302, 418] {
+        for status in [521, 522, 523, 530] {
+            assert_eq!(
+                outcome(&classify(status, None, "error code: 521")),
+                (Retry, Unreachable, status.to_string().as_str())
+            );
+        }
+        for status in [429, 500, 502, 503, 504, 520, 524, 302, 418] {
             let result = classify(status, Some("12"), "<html>busy</html>");
             assert_eq!(
                 outcome(&result),

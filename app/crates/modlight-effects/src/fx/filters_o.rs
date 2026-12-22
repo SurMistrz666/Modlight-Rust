@@ -351,7 +351,7 @@ fn wooden_frame(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let seed = 1649;
     let (nw, nh) = (src.w + fw * 2, src.h + fw * 2);
     let mut px = vec![C::ZERO; (nw * nh) as usize];
-    for y in 0..nh {
+    crate::helpers::change_rows(&mut px, nw, |y, px| {
         let top = y < fw;
         let bottom = y >= fw + src.h;
         for x in 0..nw {
@@ -389,14 +389,14 @@ fn wooden_frame(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             let grain = wood_grain(along as f32, across as f32, gs, bseed);
             let mut shade = variation + wood_bevel(side, ratio, outer as f32, inner as f32, fw, bs);
             shade -= wood_seam(x, y, nw, nh, fw);
-            px[(y * nw + x) as usize] = C::new(
+            px[x as usize] = C::new(
                 clamp_to_byte(wood.r as f32 * (1.0 + grain + shade + 0.03)),
                 clamp_to_byte(wood.g as f32 * (1.0 + grain * 0.82 + shade)),
                 clamp_to_byte(wood.b as f32 * (1.0 + grain * 0.48 + shade - 0.03)),
                 255,
             );
         }
-    }
+    });
     let mut canvas = Canvas::from_bitmap(&Bitmap::from_pixels(nw, nh, px));
     canvas.draw_bitmap(src, fw as f32, fw as f32, &Paint::default());
     Ok(canvas.into_bitmap())
@@ -411,7 +411,7 @@ fn xray(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let (w, h) = (src.w, src.h);
     let l = |c: C| (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) / 255.0;
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let s = src.get(x, y);
             let lum = l(s);
@@ -435,7 +435,7 @@ fn xray(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 s.a,
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -525,7 +525,7 @@ fn zoom_blur(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         })
         .collect();
     let mut px = Vec::with_capacity(src.px.len());
-    for y in 0..h {
+    crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
             let dx = x as f32 - cx;
             let dy = y as f32 - cy;
@@ -546,6 +546,6 @@ fn zoom_blur(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 clamp_to_byte(sa * k),
             ));
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }

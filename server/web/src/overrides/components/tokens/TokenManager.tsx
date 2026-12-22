@@ -188,7 +188,8 @@ export function TokenManager({
     if (!narrowing || !narrowTo) return;
     const target = narrowing;
     startTransition(async () => {
-      const result = await narrowTokenScope(target.id, narrowTo);
+      // No answer is an error as well (upstream: an unhandled rejection, and silence).
+      const result = await narrowTokenScope(target.id, narrowTo).catch(() => ({ ok: false }));
       if (result.ok) {
         toast.success(t("manager.narrowed"));
         setNarrowing(null);
@@ -223,6 +224,9 @@ export function TokenManager({
   }
 
   function closeCreate() {
+    // Not upstream: the token is being made. Closed now, the dialog would show it the next
+    // time it is opened, if it ever is, and it is shown only once.
+    if (pending) return;
     setCreateOpen(false);
     // Clear the one-time secret on close so it can't be re-read.
     setTimeout(() => setCreated(null), 200);
