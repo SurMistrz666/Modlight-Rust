@@ -26,6 +26,7 @@ pub mod messages;
 pub mod names;
 #[cfg(target_os = "macos")]
 mod open_files;
+pub mod picture_texts;
 pub mod png;
 // Not upstream: where the words of a picture are.
 pub mod read_text;

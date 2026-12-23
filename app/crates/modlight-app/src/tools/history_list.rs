@@ -621,18 +621,7 @@ impl HistoryHost for HistoryWindow {
             self.types = types;
         }
         self.hosts = hosts;
-        self.filtered = self.filter().apply(&self.data.items);
-        // Kept rows stay selected; else the first row (`SelectedIndex = 0`).
-        let listed = self.listed_ids();
-        let still: HashSet<i64> = listed.iter().copied().collect();
-        self.selected.retain(|id| still.contains(id));
-        if self.selected.is_empty()
-            && let Some(first) = listed.first()
-        {
-            self.selected = vec![*first];
-            self.anchor = Some(*first);
-            self.cursor = self.anchor;
-        }
+        self.look(state);
         self.preview_for = None;
         self.update_preview(state);
     }
@@ -704,6 +693,10 @@ impl ToolWindow for HistoryWindow {
                     .request_repaint_after(std::time::Duration::from_millis(50));
             }
         }
+        if state.pictures_read_since(&self.data.found, ui.ctx()) {
+            self.look(state);
+            self.update_preview(state);
+        }
         kit::fill(ui, &colors);
         let modal_open = self.data.modal.is_some();
         let mut close = false;
@@ -772,6 +765,7 @@ impl ToolWindow for HistoryWindow {
             search,
             Id::new(("history-search", self.key)),
             &mut self.search,
+            state.reads_pictures(),
         ) {
             if self.settings.remember_search_text {
                 self.settings.search_text = self.search.clone();
@@ -814,6 +808,7 @@ impl ToolWindow for HistoryWindow {
             );
             self.data.modal = Some(Modal::Settings);
         }
+        shared::pictures_left(ui, state, bar, &rects);
 
         // The list, the splitter, the preview.
         let main = Rect::from_min_max(pos2(body.left(), bar.bottom() + 10.0), body.max);
@@ -926,6 +921,7 @@ impl ToolWindow for HistoryWindow {
             self.settings.history_list_width = self.list_width.max(500.0) as f64;
         }
         self.save_settings(state);
+        state.history_window_closed();
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
@@ -934,6 +930,33 @@ impl ToolWindow for HistoryWindow {
 }
 
 impl HistoryWindow {
+    /// The entries that answer the filters.
+    fn look(&mut self, state: &AppState) {
+        // The field of the advanced ones is for the name of the file.
+        let (none, typed) = (
+            Default::default(),
+            if self.advanced { "" } else { &self.search },
+        );
+        let texts = if self.advanced {
+            &none
+        } else {
+            &state.tools.texts.known
+        };
+        self.filtered = self.filter().apply(&self.data.items, texts);
+        self.data.found.look(typed, state);
+        // Kept rows stay selected; else the first row (`SelectedIndex = 0`).
+        let listed = self.listed_ids();
+        let still: HashSet<i64> = listed.iter().copied().collect();
+        self.selected.retain(|id| still.contains(id));
+        if self.selected.is_empty()
+            && let Some(first) = listed.first()
+        {
+            self.selected = vec![*first];
+            self.anchor = Some(*first);
+            self.cursor = self.anchor;
+        }
+    }
+
     /// The list panel: column headers, rows (only the visible ones are laid out).
     fn list(&mut self, ui: &mut Ui, state: &mut AppState, rect: Rect) {
         let colors = state.colors.clone();
@@ -1039,6 +1062,7 @@ impl HistoryWindow {
         let mut double: Option<usize> = None;
         let mut menu: Option<Act> = None;
         let total = self.filtered.len();
+        let mut found = std::mem::take(&mut self.data.found);
         let output = scroll.show_rows(&mut area, 34.0, total, |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for row in range {
@@ -1084,7 +1108,23 @@ impl HistoryWindow {
                 };
                 cell(ui, c[1], &logic::date_text(&item), colors.text());
                 cell(ui, c[2], &item.file_name, colors.text());
-                cell(ui, c[3], &item.url, colors.text_secondary());
+                if let Some(line) = found.line(&item, &state.tools.texts.known) {
+                    // Not upstream: the text on the picture it was found by.
+                    let icon = pos2(c[3].left() + 7.0, c[3].center().y);
+                    let color = colors.accent_ink();
+                    crate::widgets::paint_icon(
+                        ui,
+                        ui.painter(),
+                        icon,
+                        icons::SCAN_TEXT,
+                        14.0,
+                        color,
+                    );
+                    let rest = Rect::from_min_max(c[3].min + vec2(22.0, 0.0), c[3].max);
+                    cell(ui, rest, &line, colors.text());
+                } else {
+                    cell(ui, c[3], &item.url, colors.text_secondary());
+                }
                 if response.clicked() {
                     clicked = Some((row, ui.input(|i| i.modifiers)));
                 }
@@ -1105,6 +1145,7 @@ impl HistoryWindow {
                 }
             }
         });
+        self.data.found = found;
         ui.ctx().data_mut(|d| {
             d.insert_temp(
                 Id::new(("history-list-offset", self.key)),

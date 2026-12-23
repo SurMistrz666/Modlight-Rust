@@ -67,6 +67,8 @@ pub enum AppPageAsk {
     DisableHotkeys(bool),
     /// "Automatically check for updates" was turned on: arm the hourly check.
     UpdatesOn,
+    /// Not upstream: pictures are no longer found by the text on them.
+    ForgetPictureTexts,
     /// Not upstream: "Remove metadata from files on upload" was switched (the account's
     /// setting on the server, `GET`/`PUT /api/strip-metadata`).
     StripMetadata(bool),
@@ -1125,6 +1127,14 @@ fn history(ui: &mut Ui, ctx: &mut AppPagesCtx, b: &mut Binder) {
                 false,
                 t(s::ApplicationSettingsWindow_OnlySaveIfUrlIsNotEmpty),
             );
+            // Not upstream.
+            let member = &[crate::tools::picture_texts::SETTING];
+            let read = b.bool(member, true);
+            let label = t(port::HistoryReadPictures);
+            if !check(ui, colors, b, member, true, label) && read {
+                ctx.asks.push(AppPageAsk::ForgetPictureTexts);
+            }
+            hint(ui, colors, t(port::HistoryReadPicturesHint));
         },
     );
     card(
@@ -2078,6 +2088,7 @@ impl crate::state::AppState {
             }
             AppPageAsk::DisableHotkeys(disabled) => self.captures.hotkeys.toggle(disabled),
             AppPageAsk::UpdatesOn => crate::update_window::on_startup(self),
+            AppPageAsk::ForgetPictureTexts => self.forget_picture_texts(),
         }
     }
 

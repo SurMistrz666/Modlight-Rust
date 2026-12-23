@@ -594,15 +594,30 @@ fn card(
     let inner = width - 20.0;
     finder.look();
 
-    // The files with that name are a search of their own, one row away.
+    // The files and the pictures with these words are searches of their own, one row away.
     let typed = finder.text.trim().to_string();
-    let files = (signed_in && !typed.is_empty()).then(|| {
-        let label = format(t(port::FinderFiles), &[Arg::from(typed.as_str())]);
-        let place = t(s::MainWindow_TabMySpace);
-        Found::new(Kind::Place, icons::FILE_SEARCH, &label, place, "")
-            .doing([Command::FindFiles(typed.clone())])
-    });
-    let count = finder.shown.len() + usize::from(files.is_some());
+    let look_for = |icon, label, place, command: fn(String) -> Command| {
+        let label = format(t(label), &[Arg::from(typed.as_str())]);
+        Found::new(Kind::Place, icon, &label, t(place), "").doing([command(typed.clone())])
+    };
+    let mut beyond = Vec::new();
+    if !typed.is_empty() {
+        if signed_in {
+            beyond.push(look_for(
+                icons::FILE_SEARCH,
+                port::FinderFiles,
+                s::MainWindow_TabMySpace,
+                Command::FindFiles,
+            ));
+        }
+        beyond.push(look_for(
+            icons::SCAN_TEXT,
+            port::FinderPictures,
+            s::MainWindow_TabTools,
+            Command::FindPictures,
+        ));
+    }
+    let count = finder.shown.len() + beyond.len();
     if steps != 0 && count > 0 {
         let to = finder.marked as i64 + steps;
         finder.marked = match steps {
@@ -700,7 +715,7 @@ fn card(
             nothing(ui, colors, inner, &typed);
         }
         let shown = finder.shown.iter().map(|index| &finder.all[*index]);
-        for (index, found) in shown.chain(&files).enumerate() {
+        for (index, found) in shown.chain(&beyond).enumerate() {
             let response = row(ui, colors, inner, found, index, index == marked);
             if index == marked && reveal && !ui.clip_rect().contains_rect(response.rect) {
                 let still = egui::style::ScrollAnimation::none();

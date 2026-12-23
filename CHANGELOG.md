@@ -9,6 +9,12 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
 
 ### App
 
+- **New: a picture is found by the text on it.** Type a word that was on the screen into the search
+  of the history or the image history, and the capture is there, with the line it was found by.
+  Cmd+K looks for pictures too ("Look for ... in the image history"). The system reads them on this
+  computer while a history window is open, and what it read stays here. "Find pictures by the text
+  on them" in the settings of the history switches it off and deletes it.
+- **"Copy > Text" in the menu of a picture** copies what is written on it. It did nothing.
 - **A capture of a Retina screen keeps its size**: opened in Preview, pasted into a letter or put on a
   slide, it was twice as large as on the screen. It says now how dense it is, as the Mac's own
   screenshots do, saved, uploaded or copied. The image editor keeps that, and "Pin to screen" goes by

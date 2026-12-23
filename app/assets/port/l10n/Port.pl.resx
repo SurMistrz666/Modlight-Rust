@@ -1130,4 +1130,22 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="HotkeyTypingHint" xml:space="preserve">
     <value>Esc usuwa skrót, kliknięcie obok zostawia dotychczasowy.</value>
   </data>
+  <data name="HistoryReadPictures" xml:space="preserve">
+    <value>Znajduj obrazy po tekście, który na nich widać</value>
+  </data>
+  <data name="HistoryReadPicturesHint" xml:space="preserve">
+    <value>Tekst jest odczytywany, gdy okno historii jest otwarte. Zostaje na tym komputerze.</value>
+  </data>
+  <data name="HistorySearchNamesTagsText" xml:space="preserve">
+    <value>Szukaj: nazwa, tag, tekst</value>
+  </data>
+  <data name="HistoryReadingLeft" xml:space="preserve">
+    <value>Odczytywanie obrazów, zostało: {0}</value>
+  </data>
+  <data name="FinderPictures" xml:space="preserve">
+    <value>Szukaj „{0}” w historii obrazów</value>
+  </data>
+  <data name="HistoryNoTextOnPicture" xml:space="preserve">
+    <value>Na tym obrazie nie ma tekstu.</value>
+  </data>
 </root>

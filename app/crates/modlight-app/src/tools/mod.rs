@@ -30,6 +30,8 @@ pub mod jobs;
 pub mod kit;
 pub mod metadata;
 pub mod ocr;
+// Not upstream.
+pub mod picture_texts;
 pub mod pin;
 pub mod print;
 // Not upstream.
@@ -130,6 +132,8 @@ pub struct Tools {
     pub qa_ai_text: Option<String>,
     /// What the open panels answer in QA and headless runs (tests queue paths here).
     pub qa_open: std::collections::VecDeque<std::path::PathBuf>,
+    /// Not upstream: what can be read on the pictures of the history.
+    pub texts: picture_texts::Reading,
 }
 
 impl Tools {

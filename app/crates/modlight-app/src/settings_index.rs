@@ -69,7 +69,7 @@ pub fn polish_words(section: &str) -> &'static str {
         "application.clipboard-formats" => "formaty kopiowania markdown bbcode html schowek",
         "task.upload-clipboard" => "schowek wklejanie",
         "application.upload" => "wysyłanie wgrywanie limity ponawianie",
-        "application.history" => "historia ostatnie zadania",
+        "application.history" => "historia ostatnie zadania tekst na zrzutach",
         "hotkeys.list" => "skróty klawiszowe klawiatura klawisze",
         "task.general-notifications" => "dźwięki powiadomienia dymek",
         "task.tools" => "narzędzia pipeta kolor",
@@ -285,7 +285,7 @@ static SETTINGS: &[(&str, &[Part])] = &[
         &[
             Part {
                 title: Some(s::ApplicationSettingsWindow_History),
-                rows: &[s::ApplicationSettingsWindow_SaveTasksToHistory, s::ApplicationSettingsWindow_OnlySaveIfUrlIsNotEmpty],
+                rows: &[s::ApplicationSettingsWindow_SaveTasksToHistory, s::ApplicationSettingsWindow_OnlySaveIfUrlIsNotEmpty, port::HistoryReadPictures],
             },
             Part {
                 title: Some(s::ApplicationSettingsWindow_RecentTasks),

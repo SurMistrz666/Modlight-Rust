@@ -52,7 +52,9 @@ pub const SCREENS: &[&str] = &[
     "history-edit",
     "history-stats",
     "history-delete",
+    "history-text",
     "image-history",
+    "image-history-text",
     "image-history-settings",
     "image-history-import",
     "print",
@@ -537,7 +539,7 @@ pub fn prepare(screen: &str, state: &mut AppState, ctx: &egui::Context) -> Optio
             Some(vec2(1080.0, 720.0))
         }
         "history" | "history-advanced" | "history-empty" | "history-edit" | "history-stats"
-        | "history-delete" => {
+        | "history-delete" | "history-text" => {
             use super::history::{Act, HistoryHost, Modal};
             use super::history_list::HistoryWindow;
             let settings = modlight_tools::settings::HistorySettings::default();
@@ -578,12 +580,21 @@ pub fn prepare(screen: &str, state: &mut AppState, ctx: &egui::Context) -> Optio
                         window.selected = vec![12, 11, 10];
                         super::history::run(window, state, Act::DeleteFile);
                     }
+                    "history-text" => {
+                        state.tools.texts = picture_texts(&window.data.items);
+                        window.search = "invoice".into();
+                        window.refilter(state);
+                    }
                     _ => {}
                 }
             });
             Some(vec2(1300.0, 700.0))
         }
-        "image-history" | "image-history-settings" | "image-history-import" => {
+        "image-history"
+        | "image-history-settings"
+        | "image-history-import"
+        | "image-history-text" => {
+            use super::history::HistoryHost;
             use super::image_history::ImageHistoryWindow;
             let settings = modlight_tools::settings::ImageHistorySettings::default();
             let key = state
@@ -593,6 +604,11 @@ pub fn prepare(screen: &str, state: &mut AppState, ctx: &egui::Context) -> Optio
                 window.qa_load(state, history_items());
                 window.selected = vec![12];
                 match screen {
+                    "image-history-text" => {
+                        state.tools.texts = picture_texts(&window.data.items);
+                        window.search = "invoice".into();
+                        window.refilter(state);
+                    }
                     "image-history-settings" => window.qa_open_settings(),
                     "image-history-import" => {
                         super::history::open_import(window, true);
@@ -722,6 +738,21 @@ pub fn history_items() -> Vec<modlight_core::history::HistoryItem> {
             item
         })
         .collect()
+}
+
+/// What can be read on some of the pictures above.
+fn picture_texts(items: &[modlight_core::history::HistoryItem]) -> super::picture_texts::Reading {
+    use modlight_tools::history_search::PictureText;
+    let texts = [
+        (12, "Invoice FV/2026/10/0042"),
+        (9, "Q4: export of invoices"),
+        (5, "Welcome back, Alex\nOpen invoices: 14"),
+    ];
+    let known = texts.iter().filter_map(|(id, text)| {
+        let item = items.iter().find(|item| item.id == *id)?;
+        Some((item.file_path.clone(), PictureText::new(text.to_string())))
+    });
+    super::picture_texts::Reading::qa(known.collect(), 128)
 }
 
 /// Draw `screen`'s window; `Some(height)` for windows whose height follows the content.

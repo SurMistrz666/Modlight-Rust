@@ -17,7 +17,7 @@ use egui::{Align2, Id, Rect, Sense, Ui, pos2, vec2};
 use modlight_core::history::{HistoryItem, HistoryStore};
 use modlight_core::icons;
 use modlight_core::image_decode::is_picture_file;
-use modlight_core::l10n::{Arg, format, helpers as hp, history as hl, t};
+use modlight_core::l10n::{Arg, format, helpers as hp, history as hl, port, t};
 use modlight_core::messages;
 use modlight_core::names::file_helpers;
 use modlight_tools::history::{self as logic, CopyFormat, MenuState};
@@ -144,6 +144,8 @@ pub struct HistoryData {
     pub looks_for_files: bool,
     /// The items whose files were.
     pub missing: HashSet<i64>,
+    /// Not upstream: the text on the pictures that were found by it.
+    pub found: super::picture_texts::Found,
     load_version: u64,
 }
 
@@ -158,6 +160,7 @@ impl HistoryData {
             modal: None,
             looks_for_files: false,
             missing: HashSet::new(),
+            found: Default::default(),
             load_version: 0,
         }
     }
@@ -268,6 +271,7 @@ pub fn refresh<W: HistoryHost>(window: &mut W, state: &mut AppState) {
                         data.items = items;
                         data.missing = missing;
                         data.load_error = None;
+                        state.read_pictures_of(&data.items);
                     }
                     Err(error) => {
                         log::warn!("The history could not be read: {error}");
@@ -337,14 +341,17 @@ pub fn run<W: HistoryHost>(window: &mut W, state: &mut AppState, act: Act) {
                 });
             }
         }
-        Act::CopyText => {
-            if exists(&path)
-                && file_helpers::is_text_file(&path)
+        Act::CopyText if exists(&path) => {
+            if is_picture_file(&path) {
+                // Not upstream, where the entry of a picture does nothing.
+                state.copy_text_on(path);
+            } else if file_helpers::is_text_file(&path)
                 && let Ok(text) = std::fs::read_to_string(&path)
             {
                 state.effects.push(Effect::CopyText(text));
             }
         }
+        Act::CopyText => {}
         Act::Favorite => {
             for id in &ids {
                 if let Some(item) = window.data().find_mut(*id) {
@@ -516,7 +523,7 @@ fn same_but_for_case(one: &str, other: &str) -> bool {
 }
 
 /// The prompt's confirm button.
-fn confirm<W: HistoryHost>(window: &mut W, state: &mut AppState, prompt: Prompt) {
+pub(super) fn confirm<W: HistoryHost>(window: &mut W, state: &mut AppState, prompt: Prompt) {
     match prompt.action {
         PromptAction::Tag(id) => {
             let value = prompt.input.unwrap_or_default();
@@ -564,6 +571,7 @@ fn confirm<W: HistoryHost>(window: &mut W, state: &mut AppState, prompt: Prompt)
             if !moved {
                 return;
             }
+            state.picture_renamed(&item.file_path, &new_path);
             if let Some(entry) = window.data().find_mut(id) {
                 entry.file_name = name;
                 entry.file_path = new_path;
@@ -602,6 +610,7 @@ fn confirm<W: HistoryHost>(window: &mut W, state: &mut AppState, prompt: Prompt)
             let gone: HashSet<i64> = ids.into_iter().collect();
             let next = neighbour(&window.listed_ids(), &gone);
             window.data().items.retain(|i| !gone.contains(&i.id));
+            state.forget_pictures_of(&items, &window.data().items);
             state.refresh_upload_history();
             window.deleted(state, next);
         }
@@ -779,7 +788,8 @@ pub fn list_menu(selected: &[&HistoryItem], services: bool) -> (Vec<Entry>, Vec<
             t(hl::HistoryWindows_Text),
             None,
             Act::CopyText,
-            single && m.text_file,
+            // Not upstream: also what can be read on a picture.
+            single && (m.text_file || m.image_file),
         ),
         Entry::Separator,
         copy(
@@ -1195,15 +1205,47 @@ pub fn toolbar(
     (search, buttons(search_width))
 }
 
-/// The toolbar's search box with its magnifier.
-pub fn search_box(ui: &mut Ui, colors: &Colors, rect: Rect, id: Id, text: &mut String) -> bool {
+/// Not upstream, at the right end of the toolbar if there is room behind its buttons: how
+/// many pictures are still to be read.
+pub fn pictures_left(ui: &Ui, state: &AppState, bar: Rect, buttons: &[Rect]) {
+    let left = state.tools.texts.left();
+    if left == 0 {
+        return;
+    }
+    let text = format(t(port::HistoryReadingLeft), &[Arg::Int(left as i64)]);
+    let color = state.colors.text_secondary();
+    let galley =
+        crate::widgets::layout(ui, crate::widgets::job(&text, 12.0, Weight::Normal, color));
+    let at = pos2(
+        bar.right() - 12.0 - galley.size().x,
+        bar.center().y - galley.size().y / 2.0,
+    );
+    if buttons.last().is_none_or(|b| b.right() + 24.0 <= at.x) {
+        ui.painter().galley(at, galley, color);
+    }
+}
+
+/// The toolbar's search box with its magnifier. `texts`: it finds pictures by the text on
+/// them too.
+pub fn search_box(
+    ui: &mut Ui,
+    colors: &Colors,
+    rect: Rect,
+    id: Id,
+    text: &mut String,
+    texts: bool,
+) -> bool {
     let changed = kit::text_box_at(
         ui,
         colors,
         Rect::from_min_max(rect.min, pos2(rect.right() - 30.0, rect.bottom())),
         id,
         text,
-        t(hl::HistoryWindows_Search_file_names_and_tags),
+        if texts {
+            t(port::HistorySearchNamesTagsText)
+        } else {
+            t(hl::HistoryWindows_Search_file_names_and_tags)
+        },
         true,
         false,
     )

@@ -20,6 +20,8 @@ pub enum Command {
     Find,
     /// Not upstream: the files with these words in their names, in My space.
     FindFiles(String),
+    /// Not upstream: the pictures of the history with these words in their names or on them.
+    FindPictures(String),
     SignOut,
     ShowMainWindow,
     Quit,
@@ -154,6 +156,7 @@ impl AppState {
             }
             Command::Find => self.toggle_finder(ctx),
             Command::FindFiles(words) => self.find_files(words),
+            Command::FindPictures(words) => self.find_pictures(words),
             Command::SignOut => {
                 self.sign_out();
                 self.refresh_account_strip();

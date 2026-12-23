@@ -948,6 +948,18 @@ own output and two Developer ID apps.
   After a deletion the next entry is selected and nothing moves; upstream goes back to the top,
   where a second Delete takes the newest entry. A rename selects the old name and may change
   only its capitals. An import leaves out names that begin with a dot.
+- **A picture of the history is found by the text on it** (not upstream, which searches names
+  and tags). The words may be in any order and partly in the name; the list shows the line it was
+  found by in place of the link, and the image history over the foot of the picture. The system
+  reads the pictures (the engine of "Text recognition (OCR)", in its language, the app's and
+  English) while a history window is open, one at a time, the newest first, about three in a
+  second; how many are left stands in the toolbar. Nothing is read while no window is open, and
+  nothing leaves the computer: the texts are in `HistoryTexts.db` beside `History.db`, which stays
+  as the Windows app knows it. A text goes with its entry or its file, and all of them with the
+  switch "Find pictures by the text on them" on the page of the history (`HistoryReadPictures`).
+  "Copy > Text" copies what is on a picture. The advanced filters go by the name alone, as their
+  field says. `modlight-core/src/picture_texts.rs`, `modlight-tools/src/history_search.rs`,
+  `modlight-app/src/tools/picture_texts.rs`.
 - **Custom uploaders can send pictures without their metadata** (off by default, "Remove
   metadata from pictures before sending" on their page): where a photo was taken, with what and when, for JPEG,
   PNG, WebP, GIF, HEIC and AVIF, by the rewriters the server uses for its own uploads

@@ -1130,4 +1130,22 @@ Would you like to save them before another picture takes the place of this one?<
   <data name="HotkeyTypingHint" xml:space="preserve">
     <value>Esc removes the shortcut, a click elsewhere keeps the one it had.</value>
   </data>
+  <data name="HistoryReadPictures" xml:space="preserve">
+    <value>Find pictures by the text on them</value>
+  </data>
+  <data name="HistoryReadPicturesHint" xml:space="preserve">
+    <value>The text is read while a history window is open. It stays on this computer.</value>
+  </data>
+  <data name="HistorySearchNamesTagsText" xml:space="preserve">
+    <value>Search names, tags and text</value>
+  </data>
+  <data name="HistoryReadingLeft" xml:space="preserve">
+    <value>Reading the pictures, {0} left</value>
+  </data>
+  <data name="FinderPictures" xml:space="preserve">
+    <value>Look for "{0}" in the image history</value>
+  </data>
+  <data name="HistoryNoTextOnPicture" xml:space="preserve">
+    <value>There is no text on this picture.</value>
+  </data>
 </root>

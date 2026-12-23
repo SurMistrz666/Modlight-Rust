@@ -73,6 +73,8 @@ pub struct ImageHistoryWindow {
     scroll_to_row: Option<usize>,
     /// The size, place and state remembered when the window opened.
     opened: Option<modlight_tools::settings::WindowState>,
+    /// "Favorites" as it was before a search from outside switched it off.
+    kept_favorites: Option<bool>,
 }
 
 impl ImageHistoryWindow {
@@ -108,6 +110,7 @@ impl ImageHistoryWindow {
             opened: settings
                 .remember_window_state
                 .then(|| settings.window_state.clone()),
+            kept_favorites: None,
             settings,
         }
     }
@@ -184,7 +187,9 @@ impl ImageHistoryWindow {
     }
 
     fn save_settings(&self, state: &mut AppState) {
-        state.save_app_options("ImageHistorySettings", &self.settings);
+        let mut settings = self.settings.clone();
+        settings.favorites = self.kept_favorites.unwrap_or(settings.favorites);
+        state.save_app_options("ImageHistorySettings", &settings);
     }
 
     /// Start loading the thumbnails of these cards (on screen), at most four at a time.
@@ -483,14 +488,8 @@ impl HistoryHost for ImageHistoryWindow {
     }
 
     /// `ApplyFilterAsync`, then `ResetLoadedEntries` and the first batch.
-    fn refilter(&mut self, _state: &mut AppState) {
-        self.filtered = logic::image_filter(
-            &self.data.items,
-            &self.search,
-            self.settings.favorites,
-            self.settings.image_only,
-            &self.data.missing,
-        );
+    fn refilter(&mut self, state: &mut AppState) {
+        self.look(state);
         self.loaded = 0;
         self.anchor = None;
         self.selected.retain(|_| false);
@@ -589,6 +588,9 @@ impl ToolWindow for ImageHistoryWindow {
         if self.in_flight > 0 {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        if state.pictures_read_since(&self.data.found, ui.ctx()) {
+            self.look_again(state);
         }
         kit::fill(ui, &colors);
         let modal_open = self.data.modal.is_some();
@@ -693,6 +695,7 @@ impl ToolWindow for ImageHistoryWindow {
             search,
             Id::new(("image-history-search", self.key)),
             &mut self.search,
+            state.reads_pictures(),
         ) {
             if self.settings.remember_search_text {
                 self.settings.search_text = self.search.clone();
@@ -708,6 +711,7 @@ impl ToolWindow for ImageHistoryWindow {
             self.settings.favorites,
         ) {
             self.settings.favorites = !self.settings.favorites;
+            self.kept_favorites = None;
             self.save_settings(state);
             self.refilter(state);
         }
@@ -720,6 +724,7 @@ impl ToolWindow for ImageHistoryWindow {
         if kit::button_at(ui, &colors, rects[3], items[3].0, items[3].1, true).clicked() {
             self.open_settings();
         }
+        shared::pictures_left(ui, state, bar, &rects);
 
         let grid = Rect::from_min_max(
             pos2(full.left() + 6.0, bar.bottom() + 6.0),
@@ -739,6 +744,7 @@ impl ToolWindow for ImageHistoryWindow {
     fn closed(&mut self, state: &mut AppState) {
         self.thumb_version += 1;
         self.save_settings(state);
+        state.history_window_closed();
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
@@ -747,6 +753,36 @@ impl ToolWindow for ImageHistoryWindow {
 }
 
 impl ImageHistoryWindow {
+    /// The entries that answer the search and the switches.
+    fn look(&mut self, state: &AppState) {
+        self.filtered = logic::image_filter(
+            &self.data.items,
+            &self.search,
+            self.settings.favorites,
+            self.settings.image_only,
+            &self.data.missing,
+            &state.tools.texts.known,
+        );
+        self.data.found.look(&self.search, state);
+    }
+
+    /// The same when pictures were read since: those with the words come in, and the rest
+    /// stays as it is, chosen and in its place.
+    fn look_again(&mut self, state: &AppState) {
+        let anchor = self
+            .anchor
+            .and_then(|i| self.item_at(i))
+            .map(|item| item.id);
+        self.look(state);
+        let (shown, all) = (self.loaded, self.filtered.len());
+        self.loaded = 0;
+        self.load_next_batch();
+        self.loaded = self.loaded.max(shown).min(all);
+        self.anchor = anchor.and_then(|id| {
+            (0..self.loaded).find(|i| self.item_at(*i).is_some_and(|item| item.id == id))
+        });
+    }
+
     /// The thumbnail rows (only the visible ones are laid out).
     fn grid(&mut self, ui: &mut Ui, state: &mut AppState, rect: Rect) {
         let colors = state.colors.clone();
@@ -804,6 +840,7 @@ impl ImageHistoryWindow {
         let mut menu: Option<Act> = None;
         let (tw, th) = self.thumb_size();
         let header = self.settings.thumbnail_header_position;
+        let mut found = std::mem::take(&mut self.data.found);
         let output = scroll.show_rows(&mut area, card.y, rows, |ui, range| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             for row in range {
@@ -943,6 +980,24 @@ impl ImageHistoryWindow {
                             colors.accent_ink(),
                         );
                     }
+                    if let Some(line) = found.line(&item, &state.tools.texts.known) {
+                        // Not upstream: the text on the picture it was found by.
+                        let strip = picture.with_min_y(picture.bottom() - 24.0);
+                        let below = egui::CornerRadius {
+                            nw: 0,
+                            ne: 0,
+                            sw: 4,
+                            se: 4,
+                        };
+                        ui.painter()
+                            .rect_filled(strip, below, colors.background_menu());
+                        let (color, width) = (colors.text(), tw - 12.0);
+                        let text =
+                            crate::widgets::trimmed(&line, 12.0, Weight::Normal, color, width, 1);
+                        let galley = crate::widgets::layout(ui, text);
+                        let at = strip.center() - galley.size() / 2.0;
+                        ui.painter().galley(at, galley, color);
+                    }
                     if header == ThumbnailHeaderPosition::Bottom {
                         caption(ui, picture.bottom() + 3.0);
                     }
@@ -962,6 +1017,7 @@ impl ImageHistoryWindow {
                 }
             }
         });
+        self.data.found = found;
         let offset = output.state.offset.y;
         ui.ctx()
             .data_mut(|d| d.insert_temp(Id::new(("image-history-offset", self.key)), offset));
@@ -1032,6 +1088,22 @@ impl AppState {
         let store = self.history_store();
         self.tools
             .open_keyed(|key| Box::new(ImageHistoryWindow::new(key, store, settings)));
+    }
+
+    /// Not upstream: the pictures with these words in their names or on them.
+    pub fn find_pictures(&mut self, words: String) {
+        self.open_image_history();
+        if let Some(hosted) = self.tools.windows.last_mut()
+            && let Some(window) = hosted
+                .window
+                .as_any_mut()
+                .downcast_mut::<ImageHistoryWindow>()
+        {
+            window.search = words;
+            // Among all of them; the switch is kept as it was for the next time.
+            let favorites = std::mem::replace(&mut window.settings.favorites, false);
+            window.kept_favorites = Some(favorites);
+        }
     }
 }
 

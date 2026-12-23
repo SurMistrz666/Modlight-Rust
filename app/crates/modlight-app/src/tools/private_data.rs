@@ -75,6 +75,24 @@ impl PrivateDataReader {
         ))
     }
 
+    /// All there is to read, a line of the picture on each.
+    pub fn text(&self, image: &RgbaImage) -> Result<String, String> {
+        let mut lines: Vec<(Place, String)> = Vec::new();
+        for piece in pieces(image.width(), image.height()) {
+            for line in self.read(image, piece)? {
+                let place = in_whole(line.place, piece, image);
+                // Two pieces have it both, one of them perhaps cut.
+                match lines.iter_mut().find(|(p, _)| same(p, &place)) {
+                    Some(known) if known.1.len() < line.text.len() => *known = (place, line.text),
+                    Some(_) => {}
+                    None => lines.push((place, line.text)),
+                }
+            }
+        }
+        let lines: Vec<String> = lines.into_iter().map(|(_, text)| text).collect();
+        Ok(lines.join("\n"))
+    }
+
     fn read(
         &self,
         image: &RgbaImage,
@@ -211,6 +229,8 @@ mod tests {
             kinds,
             format!("{}, {}", t(port::PrivateEmail), t(port::PrivateSecret))
         );
+        let text = reader.text(&RgbaImage::new(400, 300)).unwrap();
+        assert_eq!(text, "Napisz: ola@example.com\nHasło: kot\n");
         let a = Place {
             left: 0.1,
             top: 0.1,

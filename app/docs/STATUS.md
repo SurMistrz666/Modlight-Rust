@@ -113,7 +113,7 @@ checks and the permissions they need are in `docs/handoff/app-5-tools.md`.
 | Background remover | done | ONNX Runtime with Core ML or the CPU (`modlight_core::background_removal`, also behind `remove_background`); tested with a hand-written ONNX model. Snapshots `background-remover*`. |
 | Active window borderless | done (closest macOS behaviour) | Fills the screen through Accessibility; see `MACOS.md`. |
 | Active window top-most | not possible | macOS gives no public way; the hotkey says so (`MACOS.md`). |
-| History, image history | done | On `History.db`. Snapshots `history*`, `image-history*`. |
+| History, image history | done | On `History.db`. Not upstream: pictures are found by the text on them (`MACOS.md`). Snapshots `history*`, `image-history*`. |
 | Toggle tray menu (`HotkeyType.ToggleTrayMenu`) | done | The app's menu opens at the pointer; not seen on a real screen yet. |
 
 ## Image effects (phase 5: crate `modlight-effects`, window in `modlight-app/src/tools/image_effects.rs`)

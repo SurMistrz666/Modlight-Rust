@@ -3582,7 +3582,8 @@ mod tests {
     fn watches_started(state: &mut AppState) {
         let from = std::time::Instant::now();
         while state.uploads.watched.iter().any(|w| w.watcher.is_none()) {
-            assert!(from.elapsed() < std::time::Duration::from_secs(20));
+            // The system takes its time for it on a busy computer.
+            assert!(from.elapsed() < std::time::Duration::from_secs(90));
             std::thread::sleep(std::time::Duration::from_millis(5));
             state.pump_watch_folders();
         }

@@ -14,9 +14,11 @@ use modlight_core::names::file_helpers;
 use modlight_core::names::helpers::{composed, fold};
 use regex::Regex;
 
+use crate::history_search::{Search, Texts};
+
 /// `HistoryWindows`' wildcard search: `?` one character, `*` any, case ignored. For a text
 /// that went through `fold`, as the pattern does: accents are ignored too, not upstream.
-fn wildcard(pattern: &str) -> Option<Regex> {
+pub(crate) fn wildcard(pattern: &str) -> Option<Regex> {
     let escaped = regex::escape(&fold(pattern))
         .replace("\\?", ".")
         .replace("\\*", ".*");
@@ -50,13 +52,10 @@ pub struct Filter {
 }
 
 impl Filter {
-    /// `ApplyFilter`: the indices of the items kept, in order.
-    pub fn apply(&self, items: &[HistoryItem]) -> Vec<usize> {
-        let regex = if self.file_name.is_empty() || self.favorites {
-            None
-        } else {
-            wildcard(&self.file_name)
-        };
+    /// `ApplyFilter`: the indices of the items kept, in order. Not upstream: `texts` is
+    /// what can be read on the pictures, and is searched with the names.
+    pub fn apply(&self, items: &[HistoryItem], texts: &Texts) -> Vec<usize> {
+        let search = Search::new(&self.file_name).filter(|_| !self.favorites);
         let host = self.host.to_lowercase();
         let url = self.url.to_lowercase();
         let mut out = Vec::new();
@@ -72,7 +71,7 @@ impl Filter {
                     && (!self.filter_host
                         || host.is_empty()
                         || (!item.host.is_empty() && item.host.to_lowercase().contains(&host)))
-                    && regex.as_ref().is_none_or(|r| matches_name_or_tags(r, item))
+                    && search.as_ref().is_none_or(|s| s.finds(item, texts))
                     && (url.is_empty() || item.url.to_lowercase().contains(&url))
                     && (!self.filter_date || {
                         let date = local_date(item).unwrap_or(NaiveDate::MIN);
@@ -92,7 +91,7 @@ impl Filter {
 }
 
 /// The file name, or a tag's value, matches.
-fn matches_name_or_tags(regex: &Regex, item: &HistoryItem) -> bool {
+pub(crate) fn matches_name_or_tags(regex: &Regex, item: &HistoryItem) -> bool {
     regex.is_match(&fold(&item.file_name))
         || item.tags.as_ref().is_some_and(|tags| {
             tags.iter()
@@ -113,20 +112,16 @@ pub fn missing_files(items: &[HistoryItem]) -> HashSet<i64> {
 /// `ImageHistoryWindow.ApplyFilterAsync`: items with a file, favourites, pictures only,
 /// files that exist, a search over names and tags. Not upstream: which files are missing
 /// is known beforehand ([`missing_files`]); upstream asked the disk for every file of the
-/// history with every letter of a search.
+/// history with every letter of a search. And `texts` is what can be read on the pictures.
 pub fn image_filter(
     items: &[HistoryItem],
     search: &str,
     favorites: bool,
     image_only: bool,
     missing: &HashSet<i64>,
+    texts: &Texts,
 ) -> Vec<usize> {
-    let search = search.trim();
-    let regex = if search.is_empty() {
-        None
-    } else {
-        wildcard(search)
-    };
+    let search = Search::new(search.trim());
     items
         .iter()
         .enumerate()
@@ -135,7 +130,7 @@ pub fn image_filter(
                 && (!favorites || item.favorite())
                 && (!image_only || is_picture_file(&item.file_path))
                 && !missing.contains(&item.id)
-                && regex.as_ref().is_none_or(|r| matches_name_or_tags(r, item))
+                && search.as_ref().is_none_or(|s| s.finds(item, texts))
         })
         .map(|(i, _)| i)
         .collect()
@@ -745,7 +740,8 @@ mod tests {
     fn filters() {
         set_thread_utc(true);
         let items = sample();
-        let f = |filter: Filter| filter.apply(&items);
+        let texts = Texts::new();
+        let f = |filter: Filter| filter.apply(&items, &texts);
         assert_eq!(f(Filter::default()), [0, 1, 2]);
         assert_eq!(
             f(Filter {
@@ -809,9 +805,12 @@ mod tests {
             [0, 1]
         );
         let none = HashSet::new();
-        assert_eq!(image_filter(&items, "", false, true, &none), [0]);
-        assert_eq!(image_filter(&items, "", true, false, &none), [2]);
-        assert_eq!(image_filter(&items, "WORK", false, false, &none), [1]);
+        assert_eq!(image_filter(&items, "", false, true, &none, &texts), [0]);
+        assert_eq!(image_filter(&items, "", true, false, &none, &texts), [2]);
+        assert_eq!(
+            image_filter(&items, "WORK", false, false, &none, &texts),
+            [1]
+        );
         let mut items = items;
         for (id, item) in (1..).zip(&mut items) {
             item.id = id;
@@ -820,7 +819,10 @@ mod tests {
         items[1].file_path = here.to_string_lossy().into_owned();
         let missing = missing_files(&items);
         assert_eq!(missing, HashSet::from([1, 3]));
-        assert_eq!(image_filter(&items, "", false, false, &missing), [1]);
+        assert_eq!(
+            image_filter(&items, "", false, false, &missing, &texts),
+            [1]
+        );
         let (types, hosts) = types_and_hosts(&items);
         assert_eq!(types, ["File", "Image", "Text"]);
         assert_eq!(hosts, ["Modlight", "Other"]);
@@ -1035,8 +1037,9 @@ mod tests {
                 file_name: search.into(),
                 ..Filter::default()
             };
-            assert_eq!(filter.apply(&items), [0, 1, 2], "{search}");
-            let images = image_filter(&items, search, false, false, &HashSet::new());
+            let texts = Texts::new();
+            assert_eq!(filter.apply(&items, &texts), [0, 1, 2], "{search}");
+            let images = image_filter(&items, search, false, false, &HashSet::new(), &texts);
             assert_eq!(images, [0, 1, 2], "{search}");
         }
 

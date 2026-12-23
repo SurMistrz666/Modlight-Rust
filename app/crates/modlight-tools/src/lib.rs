@@ -14,6 +14,7 @@ pub mod combine;
 pub mod dotnet;
 pub mod film;
 pub mod history;
+pub mod history_search;
 pub mod images;
 pub mod indexer;
 pub mod metadata;
