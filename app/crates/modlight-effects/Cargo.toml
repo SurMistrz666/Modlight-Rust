@@ -16,6 +16,8 @@ chrono.workspace = true
 image.workspace = true
 log.workspace = true
 tiny-skia = "0.12"
+# Pixels as bytes and back without a copy (tiny-skia, image and egui bring it along).
+bytemuck = { version = "1", features = ["derive", "extern_crate_alloc"] }
 zip = { version = "6", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]

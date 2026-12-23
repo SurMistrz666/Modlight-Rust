@@ -475,11 +475,9 @@ fn neon_edge_glow(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let neon = p.c("neon_color");
     let (w, h) = (src.w, src.h);
     let naf = neon.a as f32 / 255.0;
-    let luma: Vec<i32> = src
-        .px
-        .iter()
-        .map(|c| ((c.r as i32 * 77 + c.g as i32 * 150 + c.b as i32 * 29) >> 8) & 0xFF)
-        .collect();
+    let luma: Vec<i32> = crate::helpers::map_pixels(&src.px, |_, c| {
+        ((c.r as i32 * 77 + c.g as i32 * 150 + c.b as i32 * 29) >> 8) & 0xFF
+    });
     let mut core = Vec::with_capacity(src.px.len());
     crate::helpers::rows(&mut core, h, |y, core| {
         let r0 = (y - 1).clamp(0, h - 1) * w;
@@ -515,19 +513,15 @@ fn neon_edge_glow(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let glow = blurred_clamp(&Bitmap::from_pixels(w, h, core.clone()), radius);
     let base = 1.0 - dim;
     let cg = 0.85 + 0.35 * gi.min(1.6);
-    let px = src
-        .px
-        .iter()
-        .zip(core.iter().zip(&glow.px))
-        .map(|(s, (c, g))| {
-            C::new(
-                clamp_to_byte(s.r as f32 * base + c.r as f32 * cg + g.r as f32 * gi),
-                clamp_to_byte(s.g as f32 * base + c.g as f32 * cg + g.g as f32 * gi),
-                clamp_to_byte(s.b as f32 * base + c.b as f32 * cg + g.b as f32 * gi),
-                s.a,
-            )
-        })
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |i, s| {
+        let (c, g) = (core[i], glow.px[i]);
+        C::new(
+            clamp_to_byte(s.r as f32 * base + c.r as f32 * cg + g.r as f32 * gi),
+            clamp_to_byte(s.g as f32 * base + c.g as f32 * cg + g.g as f32 * gi),
+            clamp_to_byte(s.b as f32 * base + c.b as f32 * cg + g.b as f32 * gi),
+            s.a,
+        )
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 

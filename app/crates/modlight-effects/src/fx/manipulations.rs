@@ -833,7 +833,7 @@ fn glass_sphere(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let r2 = radius * radius;
     let refraction = p.f("refraction");
     let mut dst = src.px.clone();
-    for y in 0..hh {
+    crate::helpers::change_rows(&mut dst, w, |y, dst| {
         for x in 0..w {
             let dx = x as f32 - cx;
             let dy = y as f32 - cy;
@@ -849,10 +849,10 @@ fn glass_sphere(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             let sx = (cx + dx * ratio) as i32;
             let sy = (cy + dy * ratio) as i32;
             if sx >= 0 && sx < w && sy >= 0 && sy < hh {
-                dst[(y * w + x) as usize] = src.px[(sy * w + sx) as usize];
+                dst[x as usize] = src.px[(sy * w + sx) as usize];
             }
         }
-    }
+    });
     Ok(Bitmap::from_pixels(w, hh, dst))
 }
 

@@ -740,14 +740,12 @@ fn dehaze(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     }
     let count = src.px.len();
     let top_n = 1.max(count / 1000);
-    let brightness: Vec<f32> = src
-        .px
-        .iter()
-        .map(|c| (c.r as f32 + c.g as f32 + c.b as f32) / 3.0)
-        .collect();
+    let brightness: Vec<f32> =
+        crate::helpers::map_pixels(&src.px, |_, c| (c.r as f32 + c.g as f32 + c.b as f32) / 3.0);
+    // The brightness that a thousandth of the pixels reach. (Upstream sorts them all.)
     let mut sorted = brightness.clone();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let threshold = sorted[count.saturating_sub(top_n)];
+    let place = count.saturating_sub(top_n);
+    let threshold = *sorted.select_nth_unstable_by(place, f32::total_cmp).1;
     let (mut sr, mut sg, mut sb, mut n) = (0f32, 0f32, 0f32, 0);
     for (i, c) in src.px.iter().enumerate() {
         if brightness[i] >= threshold {

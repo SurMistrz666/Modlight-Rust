@@ -10,8 +10,8 @@ use tiny_skia::{PathBuilder, Transform};
 use crate::def::*;
 use crate::dotnet::{DotNetRandom, shared_random};
 use crate::helpers::{
-    bilinear_sample, blur_bitmap, clamp_to_byte, clamp01, fractal_noise, hash01, lerp, luminance01,
-    screen, smooth_step,
+    Glints, blur_bitmap, clamp_to_byte, clamp01, fractal_noise, hash01, lerp, luminance01, screen,
+    smooth_step,
 };
 use crate::sk::{Bitmap, C, Canvas, Paint, Sampling, Shader, Tile, round};
 
@@ -310,6 +310,10 @@ fn star_filter(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let weights = [1.0, 1.0, 0.68, 0.68];
     let dirs: Vec<(f32, f32)> = angles.iter().map(|a| (a.cos(), a.sin())).collect();
     let denom = 0.0001f32.max(1.0 - threshold);
+    let light = Glints::of(src, |c| {
+        let l = (luminance01(c) - threshold).max(0.0) / denom;
+        l * l
+    });
     let mut px = Vec::with_capacity(src.px.len());
     crate::helpers::rows(&mut px, h, |y, px| {
         for x in 0..w {
@@ -318,13 +322,9 @@ fn star_filter(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 for i in 1..=n {
                     let falloff = 1.0 - i as f32 / (n + 1) as f32;
                     let off = i as f32 * step;
-                    let pos =
-                        bilinear_sample(&src.px, w, h, x as f32 + dx * off, y as f32 + dy * off);
-                    let neg =
-                        bilinear_sample(&src.px, w, h, x as f32 - dx * off, y as f32 - dy * off);
-                    let la = (luminance01(pos) - threshold).max(0.0) / denom;
-                    let lb = (luminance01(neg) - threshold).max(0.0) / denom;
-                    streak += (la * la + lb * lb) * falloff * weights[d];
+                    let la = light.at(x as f32 + dx * off, y as f32 + dy * off);
+                    let lb = light.at(x as f32 - dx * off, y as f32 - dy * off);
+                    streak += (la + lb) * falloff * weights[d];
                 }
             }
             let star = strength * (streak / (n as f32 * 3.6));

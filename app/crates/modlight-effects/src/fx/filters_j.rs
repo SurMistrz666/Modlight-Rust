@@ -492,30 +492,32 @@ fn box_blur_f(source: &[f32], w: i32, h: i32, radius: i32) -> Vec<f32> {
     let window = (radius * 2 + 1) as f32;
     let (right, bottom) = (w - 1, h - 1);
     let mut hz = vec![0f32; source.len()];
-    let mut vt = vec![0f32; source.len()];
-    for y in 0..h {
-        let row = (y * w) as usize;
+    crate::helpers::change_rows(&mut hz, w, |y, hz| {
+        let source = &source[(y * w) as usize..][..w as usize];
         let mut acc = 0f32;
         for k in -radius..=radius {
-            acc += source[row + k.clamp(0, right) as usize];
+            acc += source[k.clamp(0, right) as usize];
         }
         for x in 0..w {
-            hz[row + x as usize] = acc / window;
+            hz[x as usize] = acc / window;
             let rm = (x - radius).clamp(0, right) as usize;
             let ad = (x + radius + 1).clamp(0, right) as usize;
-            acc += source[row + ad] - source[row + rm];
+            acc += source[ad] - source[rm];
         }
+    });
+    // Down every column, with the columns side by side: one after the other they were a
+    // walk through all of the memory each.
+    let mut vt = vec![0f32; source.len()];
+    let row = |y: i32| &hz[(y.clamp(0, bottom) * w) as usize..][..w as usize];
+    let mut acc = vec![0f32; w as usize];
+    for k in -radius..=radius {
+        acc.iter_mut().zip(row(k)).for_each(|(acc, v)| *acc += v);
     }
-    for x in 0..w {
-        let mut acc = 0f32;
-        for k in -radius..=radius {
-            acc += hz[(k.clamp(0, bottom) * w + x) as usize];
-        }
-        for y in 0..h {
-            vt[(y * w + x) as usize] = acc / window;
-            let rm = (y - radius).clamp(0, bottom);
-            let ad = (y + radius + 1).clamp(0, bottom);
-            acc += hz[(ad * w + x) as usize] - hz[(rm * w + x) as usize];
+    for (y, vt) in (0..h).zip(vt.chunks_exact_mut(w.max(1) as usize)) {
+        let change = row(y + radius + 1).iter().zip(row(y - radius));
+        for ((vt, acc), (ad, rm)) in vt.iter_mut().zip(&mut acc).zip(change) {
+            *vt = *acc / window;
+            *acc += ad - rm;
         }
     }
     vt
@@ -530,11 +532,9 @@ fn pencil_sketch(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let es = p.f("edge_strength").clamp(0.0, 160.0) / 100.0;
     let darkness = p.f("pencil_darkness").clamp(0.0, 100.0) / 100.0;
     let paper = p.f("paper_brightness").clamp(40.0, 130.0) / 100.0;
-    let gray: Vec<f32> = src
-        .px
-        .iter()
-        .map(|c| (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) / 255.0)
-        .collect();
+    let gray: Vec<f32> = crate::helpers::map_pixels(&src.px, |_, c| {
+        (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) / 255.0
+    });
     let inverse: Vec<f32> = gray.iter().map(|g| 1.0 - g).collect();
     let blurred = box_blur_f(&inverse, w, h, radius);
     let mut edges = vec![0f32; gray.len()];
@@ -554,17 +554,15 @@ fn pencil_sketch(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         }
     });
     let gamma = 1.0 + darkness * 1.75;
-    let px = (0..gray.len())
-        .map(|i| {
-            let dodge = gray[i] / (1.0 - blurred[i]).max(0.03);
-            let sketch = dodge.clamp(0.0, 1.0);
-            let mut v = (sketch - edges[i] * es * 0.85).clamp(0.0, 1.0);
-            v = v.powf(gamma);
-            v = lerp(v, 1.0, (paper - 1.0).clamp(0.0, 0.6));
-            let b = clamp_to_byte(v * 255.0);
-            C::new(b, b, b, src.px[i].a)
-        })
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |i, s| {
+        let dodge = gray[i] / (1.0 - blurred[i]).max(0.03);
+        let sketch = dodge.clamp(0.0, 1.0);
+        let mut v = (sketch - edges[i] * es * 0.85).clamp(0.0, 1.0);
+        v = v.powf(gamma);
+        v = lerp(v, 1.0, (paper - 1.0).clamp(0.0, 0.6));
+        let b = clamp_to_byte(v * 255.0);
+        C::new(b, b, b, s.a)
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 
@@ -706,27 +704,23 @@ fn pixel_sort(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         }
     };
     let seed = 3110;
-    let mut px = src.px.clone();
     let horizontal = p.e("direction") == "Horizontal";
-    // (outer, inner) loops: rows then x for horizontal, columns then y for vertical.
-    let (outer, inner) = if horizontal { (h, w) } else { (w, h) };
-    let index = |o: i32, i: i32| -> usize {
-        if horizontal {
-            (o * w + i) as usize
-        } else {
-            (i * w + o) as usize
-        }
+    // Rows for horizontal, columns (as rows of the turned picture) for vertical; none of
+    // them looks at another.
+    let (mut px, inner) = if horizontal {
+        (src.px.clone(), w)
+    } else {
+        (crate::helpers::transposed(&src.px, w), h)
     };
-    let cmp = |a: &C, b: &C| {
-        metric(*a)
-            .partial_cmp(&metric(*b))
-            .unwrap_or(std::cmp::Ordering::Equal)
-    };
-    let mut segment = Vec::new();
-    for o in 0..outer {
+    let cmp =
+        |a: &(f32, C), b: &(f32, C)| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal);
+    let size = inner.max(1) as usize;
+    let worth = src.px.len() / (1 << 12);
+    crate::helpers::change_pieces(&mut px, size, worth, Vec::new, |segment, o, px| {
+        let o = o as i32;
         let mut i = 0;
         while i < inner {
-            let m = metric(px[index(o, i)]);
+            let m = metric(px[i as usize]);
             if m < low || m > high {
                 i += 1;
                 continue;
@@ -734,7 +728,7 @@ fn pixel_sort(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             let start = i;
             i += 1;
             while i < inner {
-                let m = metric(px[index(o, i)]);
+                let m = metric(px[i as usize]);
                 if m < low || m > high {
                     break;
                 }
@@ -755,16 +749,21 @@ fn pixel_sort(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                     hash01(o, cursor, seed ^ 7723)
                 };
                 if selector <= prob {
+                    // The brightness of each is worked out once, not at every comparison.
+                    let span = &mut px[cursor as usize..(cursor + len) as usize];
                     segment.clear();
-                    segment.extend((0..len).map(|k| px[index(o, cursor + k)]));
-                    sort_by(&mut segment, &cmp);
-                    for (k, c) in segment.iter().enumerate() {
-                        px[index(o, cursor + k as i32)] = *c;
+                    segment.extend(span.iter().map(|c| (metric(*c), *c)));
+                    sort_by(segment, &cmp);
+                    for (c, (_, sorted)) in span.iter_mut().zip(&*segment) {
+                        *c = *sorted;
                     }
                 }
                 cursor += len;
             }
         }
+    });
+    if !horizontal {
+        px = crate::helpers::transposed(&px, h);
     }
     Ok(Bitmap::from_pixels(w, h, px))
 }

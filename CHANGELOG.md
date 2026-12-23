@@ -5,6 +5,15 @@ own: what a version says about them is what they do when they are built from its
 The first version listed is the one after `dd8398d9` (2026-12-01), the last build that was
 published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](docs/audit/hunt-2026-12-22/README.md).
 
+## 0.12.0 (2026-12-23)
+
+### App
+
+- **The editor's effects take about half the time** and give the same pictures, byte for byte.
+  All 230 of them on a 2880 x 1800 picture: 4.1 s instead of 7.8 s (a Mac with 16 cores), and
+  3 of them above a tenth of a second instead of 19. The dots, stitches and letters an effect
+  draws by the thousand are worked out on every core together, not one after another.
+
 ## 0.11.0 (2026-12-23)
 
 ### App

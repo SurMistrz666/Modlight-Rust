@@ -8,7 +8,7 @@ use tiny_skia::PathBuilder;
 
 use crate::def::*;
 use crate::dotnet::{DotNetRandom, shared_next};
-use crate::helpers::{bilinear_sample, clamp_to_byte, clamp01, hash01, lerp, smooth_step};
+use crate::helpers::{Glints, bilinear_sample, clamp_to_byte, clamp01, hash01, lerp, smooth_step};
 use crate::sk::canvas::add_arc;
 use crate::sk::{Bitmap, C, Canvas, Font, Paint, Style, round};
 
@@ -362,6 +362,9 @@ fn anamorphic_flare(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let sigma_inv = 1.0 / 0.0001f32.max(2.0 * sigma * sigma);
     let max_offset = 10.0 + streak * 120.0;
     let steps = 5 + round(streak * 4.0) as i32;
+    let bright = Glints::of(src, |c| {
+        clamp01((lum255(c) / 255.0 - threshold) / 0.0001f32.max(1.0 - threshold))
+    });
     let screen = |s: f32, o: f32| {
         let o = 1f32.min(0f32.max(o));
         1.0 - (1.0 - s) * (1.0 - o)
@@ -377,11 +380,8 @@ fn anamorphic_flare(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             for i in -steps..=steps {
                 let t = i as f32 / 1.max(steps) as f32;
                 let off = t * max_offset;
-                let sample = bilinear_sample(&src.px, w, h, x as f32 + off, y as f32);
-                let lum = lum255(sample) / 255.0;
-                let bright = clamp01((lum - threshold) / 0.0001f32.max(1.0 - threshold));
                 let weight = 1.0 / (1.0 + (i.abs() as f32) * 0.7);
-                flare += bright * weight;
+                flare += bright.at(x as f32 + off, y as f32) * weight;
             }
             let gx = ((w - 1) - x) as f32 + (x as f32 - cx) * (0.40 + ghosting * 0.85);
             let gs = bilinear_sample(&src.px, w, h, gx, y as f32);

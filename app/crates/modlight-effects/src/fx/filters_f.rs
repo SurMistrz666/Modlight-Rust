@@ -227,11 +227,9 @@ fn frosted_ice(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let (w, h) = (src.w, src.h);
     let (right, bottom) = (w - 1, h - 1);
     let seed = 1337;
-    let lum: Vec<f32> = src
-        .px
-        .iter()
-        .map(|c| (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) / 255.0)
-        .collect();
+    let lum: Vec<f32> = crate::helpers::map_pixels(&src.px, |_, c| {
+        (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) / 255.0
+    });
     let mut px = Vec::with_capacity(src.px.len());
     crate::helpers::rows(&mut px, h, |y, px| {
         let row = y * w;

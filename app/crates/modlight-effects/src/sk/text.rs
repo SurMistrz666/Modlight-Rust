@@ -4,11 +4,13 @@
 //! keep upstream's layout but not its letter shapes.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use modlight_editor::model::TextAlign;
 use modlight_editor::text::{self, FontRequest};
-use tiny_skia::{Path, Transform};
+use tiny_skia::Path;
+
+use super::waiting::moved;
 
 /// `SKFont`: typeface family, size and style.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +77,11 @@ impl Font {
 
     /// The outline of `s` with its baseline starting at (`x`, `y`).
     pub fn path(&self, s: &str, x: f32, y: f32) -> Option<Path> {
+        moved(&*self.outline(s)?, x, y)
+    }
+
+    /// The outline of `s` with its baseline starting at the origin.
+    pub fn outline(&self, s: &str) -> Option<Arc<Path>> {
         if s.trim().is_empty() {
             return None;
         }
@@ -89,12 +96,12 @@ impl Font {
             let cache = cache().lock().unwrap();
             cache.get(&key).cloned()
         };
-        let path = match cached {
+        match cached {
             Some(p) => p,
             None => {
                 let laid = text::layout(s, &self.request(), self.size, None, TextAlign::Left);
                 let ascent = laid.lines.first().map(|l| l.ascent).unwrap_or(0.0);
-                let p = text::build_geometry(&laid, 0.0, -ascent);
+                let p = text::build_geometry(&laid, 0.0, -ascent).map(Arc::new);
                 let mut c = cache().lock().unwrap();
                 if c.len() > 4096 {
                     c.clear();
@@ -102,14 +109,13 @@ impl Font {
                 c.insert(key, p.clone());
                 p
             }
-        }?;
-        path.transform(Transform::from_translate(x, y))
+        }
     }
 }
 
 type Key = (String, String, u32, bool, bool);
 
-fn cache() -> &'static Mutex<HashMap<Key, Option<Path>>> {
-    static CACHE: OnceLock<Mutex<HashMap<Key, Option<Path>>>> = OnceLock::new();
+fn cache() -> &'static Mutex<HashMap<Key, Option<Arc<Path>>>> {
+    static CACHE: OnceLock<Mutex<HashMap<Key, Option<Arc<Path>>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }

@@ -87,6 +87,25 @@ impl Blend {
         )
     }
 
+    /// Whether a transparent source leaves the destination as it is, so that nothing needs
+    /// doing where a picture is empty.
+    pub fn leaves_the_rest(self) -> bool {
+        !matches!(
+            self,
+            Blend::Clear
+                | Blend::Src
+                | Blend::SrcIn
+                | Blend::DstIn
+                | Blend::SrcOut
+                | Blend::DstATop
+                | Blend::Modulate
+                | Blend::Hue
+                | Blend::Saturation
+                | Blend::Color
+                | Blend::Luminosity
+        )
+    }
+
     /// Source `s` over destination `d`, both premultiplied.
     pub fn apply(self, s: F4, d: F4) -> F4 {
         let per = |f: &dyn Fn(f32, f32, f32, f32) -> f32| F4 {

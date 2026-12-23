@@ -9,7 +9,7 @@ use tiny_skia::{PathBuilder, Transform};
 use super::gdi::{self, Fill};
 use super::model::{ClassicEffect, FontSpec, Gradient, Kind, Padding, Preset};
 use crate::dotnet::shared_random;
-use crate::sk::{Bitmap, Blend, C, Canvas, Font, Join, Paint, Sampling, Shader, Style, store};
+use crate::sk::{Bitmap, Blend, C, Canvas, Font, Join, Paint, Sampling, Shader, Style};
 
 impl Preset {
     /// `ApplyEffects`: the enabled effects in order on a copy of `image`; `None` when an
@@ -22,10 +22,7 @@ impl Preset {
     /// effect asks for a bitmap GDI+ cannot make ([`refused_by_gdi`]), which upstream's
     /// preview shows and which stops a task.
     pub fn try_apply(&self, image: &RgbaImage) -> Result<Option<RgbaImage>, String> {
-        let mut bmp = Bitmap::from_image(image);
-        for c in bmp.px.iter_mut() {
-            *c = store(*c);
-        }
+        let mut bmp = Bitmap::stored(image);
         for effect in self.effects.iter().filter(|e| e.enabled) {
             if refused_by_gdi(effect, &bmp) {
                 return Err(GDI_INVALID_PARAMETER.to_string());
@@ -38,7 +35,7 @@ impl Preset {
                 return Ok(None);
             }
         }
-        Ok(Some(bmp.to_image()))
+        Ok(Some(bmp.into_image()))
     }
 }
 

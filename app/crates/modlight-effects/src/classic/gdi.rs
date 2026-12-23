@@ -1739,7 +1739,7 @@ mod tests {
             30,
             image::Rgba([200, 100, 50, 255]),
         ));
-        let out = rounded_corners(&src, 10).to_image();
+        let out = rounded_corners(&src, 10).into_image();
         assert_eq!(out.get_pixel(20, 15)[3], 255);
         assert_eq!(out.get_pixel(20, 0)[3], 255);
         assert_eq!(out.get_pixel(0, 15)[3], 255);

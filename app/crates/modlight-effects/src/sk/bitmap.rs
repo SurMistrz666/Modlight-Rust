@@ -3,10 +3,15 @@
 //! applies Skia's premultiply / unpremultiply rounding wherever upstream's bitmap would
 //! store or read them, so semi-transparent pixels come out as they do on Windows.
 
+use std::borrow::Cow;
+
+use bytemuck::allocation::{cast_vec, try_cast_vec, zeroed_vec};
+use bytemuck::cast_slice;
 use image::RgbaImage;
 use tiny_skia::{IntSize, Pixmap};
 
 use super::color::C;
+use crate::helpers::{change_all, map_pixels};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bitmap {
@@ -67,6 +72,38 @@ pub fn check_size(w: i64, h: i64) -> Result<(), String> {
     }
 }
 
+/// `f` of every pixel, where `f` (premultiplying, reading back) leaves an opaque one alone.
+/// Nearly every picture of a screen is opaque, so it is asked of a whole run at once.
+fn converted(px: &[C], f: impl Fn(C) -> C + Sync) -> Vec<C> {
+    let mut out = zeroed_vec(px.len());
+    change_all(&mut out, |first, out| {
+        let px = &px[first..][..out.len()];
+        if opaque(px) {
+            out.copy_from_slice(px);
+        } else {
+            for (new, c) in out.iter_mut().zip(px) {
+                *new = f(*c);
+            }
+        }
+    });
+    out
+}
+
+/// [`converted`] in place.
+fn convert(px: &mut [C], f: impl Fn(C) -> C + Sync) {
+    change_all(px, |_, px| {
+        if !opaque(px) {
+            for c in px {
+                *c = f(*c);
+            }
+        }
+    });
+}
+
+fn opaque(px: &[C]) -> bool {
+    px.iter().fold(255, |all, c| all & c.a) == 255
+}
+
 impl Bitmap {
     /// `new SKBitmap(w, h)`: transparent.
     pub fn new(w: i32, h: i32) -> Bitmap {
@@ -75,58 +112,64 @@ impl Bitmap {
         Bitmap {
             w,
             h,
-            px: vec![C::ZERO; (w * h) as usize],
+            px: zeroed_vec((w * h) as usize),
         }
     }
 
     pub fn filled(w: i32, h: i32, c: C) -> Bitmap {
-        Bitmap {
-            w,
-            h,
-            px: vec![store(c); (w.max(0) * h.max(0)) as usize],
-        }
+        let c = store(c);
+        let mut px = zeroed_vec((w.max(0) * h.max(0)) as usize);
+        change_all(&mut px, |_, px| px.fill(c));
+        Bitmap { w, h, px }
     }
 
     /// `new SKBitmap(...) { Pixels = px }`: the colours as they read back.
     pub fn from_pixels(w: i32, h: i32, mut px: Vec<C>) -> Bitmap {
         debug_assert_eq!(px.len(), (w * h) as usize);
-        for p in px.iter_mut() {
-            *p = store(*p);
-        }
+        convert(&mut px, store);
         Bitmap { w, h, px }
     }
 
     /// A raw premultiplied buffer (what `ApplyPixelOperation` writes through its pointer).
-    pub fn from_premul_raw(w: i32, h: i32, raw: Vec<C>) -> Bitmap {
-        Bitmap {
-            w,
-            h,
-            px: raw.into_iter().map(unpremul).collect(),
-        }
+    pub fn from_premul_raw(w: i32, h: i32, mut raw: Vec<C>) -> Bitmap {
+        convert(&mut raw, unpremul);
+        Bitmap { w, h, px: raw }
     }
 
     pub fn premul_raw(&self) -> Vec<C> {
-        self.px.iter().map(|c| premul(*c)).collect()
+        converted(&self.px, premul)
+    }
+
+    /// The premultiplied pixels as the canvas samples them; an opaque bitmap's own.
+    pub fn premultiplied(&self) -> Cow<'_, [[u8; 4]]> {
+        if opaque(&self.px) {
+            Cow::Borrowed(cast_slice(&self.px))
+        } else {
+            Cow::Owned(cast_vec(self.premul_raw()))
+        }
     }
 
     pub fn from_image(image: &RgbaImage) -> Bitmap {
-        let px = image
-            .pixels()
-            .map(|p| C::new(p.0[0], p.0[1], p.0[2], p.0[3]))
-            .collect();
         Bitmap {
             w: image.width() as i32,
             h: image.height() as i32,
-            px,
+            px: converted(cast_slice(image.as_raw()), |c| c),
         }
     }
 
-    pub fn to_image(&self) -> RgbaImage {
-        let mut raw = Vec::with_capacity(self.px.len() * 4);
-        for p in &self.px {
-            raw.extend_from_slice(&[p.r, p.g, p.b, p.a]);
+    /// A picture as an effect gets it: upstream's source is a premultiplied bitmap, whose
+    /// semi-transparent colours read back through that storage.
+    pub fn stored(image: &RgbaImage) -> Bitmap {
+        Bitmap {
+            w: image.width() as i32,
+            h: image.height() as i32,
+            px: converted(cast_slice(image.as_raw()), store),
         }
-        RgbaImage::from_raw(self.w.max(0) as u32, self.h.max(0) as u32, raw)
+    }
+
+    pub fn into_image(self) -> RgbaImage {
+        let size = (self.w.max(0) as u32, self.h.max(0) as u32);
+        RgbaImage::from_raw(size.0, size.1, cast_vec(self.px))
             .unwrap_or_else(|| RgbaImage::new(0, 0))
     }
 
@@ -152,36 +195,27 @@ impl Bitmap {
 
     /// The premultiplied pixmap Skia would draw from (`None` for an empty bitmap).
     pub fn to_pixmap(&self) -> Pixmap {
-        let mut data = Vec::with_capacity(self.px.len() * 4);
-        for p in &self.px {
-            let q = premul(*p);
-            data.extend_from_slice(&[q.r, q.g, q.b, q.a]);
-        }
-        let size = IntSize::from_wh(self.w.max(1) as u32, self.h.max(1) as u32).unwrap();
         if self.is_empty() {
             return Pixmap::new(1, 1).unwrap();
         }
-        Pixmap::from_vec(data, size).unwrap()
+        let size = IntSize::from_wh(self.w as u32, self.h as u32).unwrap();
+        Pixmap::from_vec(cast_vec(self.premul_raw()), size).unwrap()
     }
 
-    pub fn from_pixmap(pixmap: &Pixmap) -> Bitmap {
-        let px = pixmap
-            .data()
-            .chunks_exact(4)
-            .map(|q| unpremul(C::new(q[0], q[1], q[2], q[3])))
-            .collect();
-        Bitmap {
-            w: pixmap.width() as i32,
-            h: pixmap.height() as i32,
-            px,
-        }
+    pub fn from_pixmap(pixmap: Pixmap) -> Bitmap {
+        let (w, h) = (pixmap.width() as i32, pixmap.height() as i32);
+        let raw = match try_cast_vec(pixmap.take()) {
+            Ok(raw) => raw,
+            Err((_, bytes)) => bytemuck::pod_collect_to_vec(&bytes),
+        };
+        Bitmap::from_premul_raw(w, h, raw)
     }
 }
 
 /// `AdjustmentImageEffectBase.ApplyPixelOperation` on a Bgra8888 bitmap: the operation
 /// sees the premultiplied memory as an `SKColor` and its result is written back raw.
 pub fn pixel_op(source: &Bitmap, op: impl Fn(C) -> C + Sync) -> Bitmap {
-    let px = crate::helpers::map_pixels(&source.px, |_, c| unpremul(op(premul(*c))));
+    let px = map_pixels(&source.px, |_, c| unpremul(op(premul(*c))));
     Bitmap {
         w: source.w,
         h: source.h,

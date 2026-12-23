@@ -3,7 +3,8 @@
 use modlight_editor::color::Color;
 
 /// `SKColor` (straight, not premultiplied).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
 pub struct C {
     pub r: u8,
     pub g: u8,
@@ -222,21 +223,42 @@ pub fn byte(v: f32) -> u8 {
     v as u8
 }
 
-/// `ClampToByte` as the effects write it: 0 and 255 at the ends, `MathF.Round` between.
+/// `ClampToByte` as the effects write it: 0 and 255 at the ends, `MathF.Round` between
+/// (and 0 for what is not a number).
 #[inline]
 pub fn clamp_to_byte(v: f32) -> u8 {
-    if v <= 0.0 {
-        0
-    } else if v >= 255.0 {
-        255
-    } else {
-        round(v) as u8
-    }
+    // Between 2^23 and 2^24 a float has whole numbers only, so adding 1.5 * 2^23 rounds
+    // half to even and leaves the number in the lowest bits. Without a branch the compiler
+    // works out four channels at once, and a PC needs no call to round one. (`max` first:
+    // it gives 0 for what is not a number, which `clamp` would let through.)
+    (v.max(0.0).min(255.0) + 12_582_912.0).to_bits() as u8
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every effect ends in this: the quick form gives what `MathF.Round` between the ends
+    /// gives, halves to the even side, whatever comes in.
+    #[test]
+    fn clamp_to_byte_rounds_half_to_even_between_the_ends() {
+        let plain = |v: f32| {
+            if v <= 0.0 {
+                0
+            } else if v >= 255.0 {
+                255
+            } else {
+                round(v) as u8
+            }
+        };
+        let near = |v: f32| [v.next_down(), v, v.next_up()];
+        let halves = (-4..=520).flat_map(|i| near(i as f32 * 0.5));
+        // All sizes and both signs, not-a-numbers and the two infinities among them.
+        let any = (0..=u32::MAX).step_by(9973).map(f32::from_bits);
+        for v in halves.chain(any).chain([f32::NAN, -0.0]) {
+            assert_eq!(clamp_to_byte(v), plain(v), "{v}");
+        }
+    }
 
     #[test]
     fn hsl_round_trip_of_primaries() {

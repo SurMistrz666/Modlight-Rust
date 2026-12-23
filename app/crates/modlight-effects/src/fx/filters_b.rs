@@ -232,7 +232,7 @@ fn blueprint(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let cx = right as f32 * 0.5;
     let cy = bottom as f32 * 0.5;
     let inv_spacing = 1.0 / (10.0 + (1.0 - detail) * 20.0);
-    let lum: Vec<f32> = src.px.iter().map(|c| lum01(*c)).collect();
+    let lum: Vec<f32> = crate::helpers::map_pixels(&src.px, |_, c| lum01(*c));
     let mut px = Vec::with_capacity(src.px.len());
     crate::helpers::rows(&mut px, h, |y, px| {
         let row = y * w;

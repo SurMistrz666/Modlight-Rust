@@ -253,19 +253,13 @@ fn chain_link(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     Ok(canvas.into_bitmap())
 }
 
-fn chalk(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
-    let (w, h) = (src.w, src.h);
-    let detail = p.f("detail").clamp(0.0, 100.0) / 100.0;
-    let rough = p.f("roughness").clamp(0.0, 100.0) / 100.0;
-    let lum: Vec<f32> = src
-        .px
-        .iter()
-        .map(|c| (0.299 * c.r as f32 + 0.587 * c.g as f32 + 0.114 * c.b as f32) / 255.0)
-        .collect();
-    let mut edge = vec![0f32; (w * h).max(0) as usize];
-    let mut max_edge = 0f32;
-    for y in 1..h - 1 {
-        let row = y * w;
+/// The strength of the edge at every pixel but those on the border (Sobel).
+pub(super) fn sobel(lum: &[f32], w: i32, h: i32) -> Vec<f32> {
+    let mut edges = vec![0f32; lum.len()];
+    crate::helpers::change_rows(&mut edges, w, |y, edges| {
+        if y < 1 || y >= h - 1 {
+            return;
+        }
         for x in 1..w - 1 {
             let l = |xx: i32, yy: i32| lum[(yy * w + xx) as usize];
             let gx = -l(x - 1, y - 1) + l(x + 1, y - 1) - 2.0 * l(x - 1, y) + 2.0 * l(x + 1, y)
@@ -275,18 +269,26 @@ fn chalk(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 + l(x - 1, y + 1)
                 + 2.0 * l(x, y + 1)
                 + l(x + 1, y + 1);
-            let m = (gx * gx + gy * gy).sqrt();
-            edge[(row + x) as usize] = m;
-            if m > max_edge {
-                max_edge = m;
-            }
+            edges[x as usize] = (gx * gx + gy * gy).sqrt();
         }
-    }
+    });
+    edges
+}
+
+fn chalk(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
+    let (w, h) = (src.w, src.h);
+    let detail = p.f("detail").clamp(0.0, 100.0) / 100.0;
+    let rough = p.f("roughness").clamp(0.0, 100.0) / 100.0;
+    let lum: Vec<f32> = crate::helpers::map_pixels(&src.px, |_, c| {
+        (0.299 * c.r as f32 + 0.587 * c.g as f32 + 0.114 * c.b as f32) / 255.0
+    });
+    let mut edge = sobel(&lum, w, h);
+    let max_edge = edge
+        .iter()
+        .fold(0f32, |max, e| if *e > max { *e } else { max });
     if max_edge > 0.0 {
         let inv = 1.0 / max_edge;
-        for e in edge.iter_mut() {
-            *e *= inv;
-        }
+        crate::helpers::change_all(&mut edge, |_, run| run.iter_mut().for_each(|e| *e *= inv));
     }
     let mut rng: i32 = 12345;
     let noise: Vec<f32> = (0..edge.len())
@@ -310,16 +312,14 @@ fn chalk(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     );
     let ew = 0.3 + detail * 0.7;
     let lw = 1.0 - ew * 0.5;
-    let px = (0..edge.len())
-        .map(|i| {
-            let mut ci = (edge[i] * ew + lum[i] * lw).clamp(0.0, 1.0);
-            ci *= 1.0 - rough * (1.0 - noise[i]) * 0.6;
-            ci *= lum[i].powf(0.5);
-            ci = ci.clamp(0.0, 1.0);
-            let o = |b: f32, c: f32| round((b + (c - b) * ci).clamp(0.0, 1.0) * 255.0) as u8;
-            C::new(o(br, cr), o(bg, cg), o(bb, cb), src.px[i].a)
-        })
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |i, s| {
+        let mut ci = (edge[i] * ew + lum[i] * lw).clamp(0.0, 1.0);
+        ci *= 1.0 - rough * (1.0 - noise[i]) * 0.6;
+        ci *= lum[i].powf(0.5);
+        ci = ci.clamp(0.0, 1.0);
+        let o = |b: f32, c: f32| round((b + (c - b) * ci).clamp(0.0, 1.0) * 255.0) as u8;
+        C::new(o(br, cr), o(bg, cg), o(bb, cb), s.a)
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 

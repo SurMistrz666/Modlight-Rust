@@ -114,7 +114,7 @@ pub fn sample_image(colors: SampleColors) -> RgbaImage {
     for corner in [outer[3], outer[1], outer[5]] {
         canvas.draw_line(corner.0, corner.1, center.0, center.1, &outline);
     }
-    canvas.into_bitmap().to_image()
+    canvas.into_bitmap().into_image()
 }
 
 #[cfg(test)]

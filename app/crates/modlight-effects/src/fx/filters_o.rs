@@ -221,25 +221,10 @@ fn woodcut(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let ew = p.f("edge_strength").clamp(0.0, 100.0) / 100.0;
     let gw = p.f("grain_amount").clamp(0.0, 100.0) / 100.0;
     let n = src.px.len();
-    let lum: Vec<f32> = src
-        .px
-        .iter()
-        .map(|c| (0.299 * c.r as f32 + 0.587 * c.g as f32 + 0.114 * c.b as f32) / 255.0)
-        .collect();
-    let mut edges = vec![0f32; n];
-    for y in 1..h - 1 {
-        for x in 1..w - 1 {
-            let l = |xx: i32, yy: i32| lum[(yy * w + xx) as usize];
-            let gx = -l(x - 1, y - 1) + l(x + 1, y - 1) - 2.0 * l(x - 1, y) + 2.0 * l(x + 1, y)
-                - l(x - 1, y + 1)
-                + l(x + 1, y + 1);
-            let gy = -l(x - 1, y - 1) - 2.0 * l(x, y - 1) - l(x + 1, y - 1)
-                + l(x - 1, y + 1)
-                + 2.0 * l(x, y + 1)
-                + l(x + 1, y + 1);
-            edges[(y * w + x) as usize] = (gx * gx + gy * gy).sqrt();
-        }
-    }
+    let lum: Vec<f32> = crate::helpers::map_pixels(&src.px, |_, c| {
+        (0.299 * c.r as f32 + 0.587 * c.g as f32 + 0.114 * c.b as f32) / 255.0
+    });
+    let edges = super::filters_c::sobel(&lum, w, h);
     let mut grain = vec![0f32; n];
     if gw > 0.001 {
         let mut rng: i32 = 7919;
@@ -250,36 +235,34 @@ fn woodcut(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             rng ^= rng << 5;
             phase.push((rng & 0x7FFF_FFFF) as f32 / i32::MAX as f32 * PI * 2.0);
         }
-        for y in 0..h {
+        crate::helpers::change_rows(&mut grain, w, |y, grain| {
             let ph = phase[y as usize];
             for x in 0..w {
                 let wave = (x as f32 * 0.08 + ph).sin() * 0.5 + 0.5;
                 let fine = (x as f32 * 0.3 + y as f32 * 0.15 + ph * 2.0).sin() * 0.5 + 0.5;
-                grain[(y * w + x) as usize] = wave * 0.6 + fine * 0.4;
+                grain[x as usize] = wave * 0.6 + fine * 0.4;
             }
-        }
+        });
     }
     let (ink, paper) = (p.c("ink_color"), p.c("paper_color"));
     let f = |c: C| (c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0);
     let (ir, ig, ib) = f(ink);
     let (pr, pg, pb) = f(paper);
-    let px = (0..n)
-        .map(|i| {
-            let local = threshold + (grain[i] - 0.5) * gw * 0.4;
-            let score = lum[i] - edges[i] * ew;
-            let ink_amt = if score < local - 0.05 {
-                1.0
-            } else if score > local + 0.05 {
-                0.0
-            } else {
-                1.0 - (score - (local - 0.05)) / 0.1
-            };
-            let ch = |a: f32, b: f32| {
-                round((a * ink_amt + b * (1.0 - ink_amt)).clamp(0.0, 1.0) * 255.0) as u8
-            };
-            C::new(ch(ir, pr), ch(ig, pg), ch(ib, pb), src.px[i].a)
-        })
-        .collect();
+    let px = crate::helpers::map_pixels(&src.px, |i, s| {
+        let local = threshold + (grain[i] - 0.5) * gw * 0.4;
+        let score = lum[i] - edges[i] * ew;
+        let ink_amt = if score < local - 0.05 {
+            1.0
+        } else if score > local + 0.05 {
+            0.0
+        } else {
+            1.0 - (score - (local - 0.05)) / 0.1
+        };
+        let ch = |a: f32, b: f32| {
+            round((a * ink_amt + b * (1.0 - ink_amt)).clamp(0.0, 1.0) * 255.0) as u8
+        };
+        C::new(ch(ir, pr), ch(ig, pg), ch(ib, pb), s.a)
+    });
     Ok(Bitmap::from_pixels(w, h, px))
 }
 

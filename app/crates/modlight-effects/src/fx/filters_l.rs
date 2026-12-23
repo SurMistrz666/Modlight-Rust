@@ -561,11 +561,9 @@ fn sobel(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let strength = p.f("strength").clamp(0.1, 5.0);
     let threshold = p.i("threshold").clamp(0, 255);
     let (w, h) = (src.w, src.h);
-    let luma: Vec<i32> = src
-        .px
-        .iter()
-        .map(|c| ((c.r as i32 * 77 + c.g as i32 * 150 + c.b as i32 * 29) >> 8) & 0xFF)
-        .collect();
+    let luma: Vec<i32> = crate::helpers::map_pixels(&src.px, |_, c| {
+        ((c.r as i32 * 77 + c.g as i32 * 150 + c.b as i32 * 29) >> 8) & 0xFF
+    });
     let mut px = Vec::with_capacity(src.px.len());
     crate::helpers::rows(&mut px, h, |y, px| {
         let r0 = (y - 1).clamp(0, h - 1) * w;

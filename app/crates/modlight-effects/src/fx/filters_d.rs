@@ -624,58 +624,75 @@ fn datamosh(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let (w, h) = (src.w, src.h);
     let seed = 9011;
     let dist = smear * bs as f32 * 5.5;
-    let mut px = vec![C::ZERO; src.px.len()];
     let sample = |x: f32, y: f32| bilinear_sample(&src.px, w, h, x, y);
+    let mut px = vec![C::ZERO; src.px.len()];
+    let worth = src.px.len() / (1 << 12);
     if p.e("direction") == "Horizontal" {
-        for y in 0..h {
-            let rn = hash01(y / bs, 7, seed) * 2.0 - 1.0;
-            let base = ((y as f32 * 0.09 + 0.4).sin() + rn * 1.15) * drift * 0.34;
-            let mut carry = 0f32;
-            let mut bx = 0;
-            while bx < w {
-                let bi = bx / bs;
-                let trig = hash01(bi, y / bs, seed ^ 313);
-                if trig > 1.0 - corruption * 0.78 {
-                    let sign = hash01(bi, y, seed ^ 743) * 2.0 - 1.0;
-                    carry += sign * dist * (0.35 + trig);
-                } else {
-                    carry *= 0.82;
+        crate::helpers::change_pieces(
+            &mut px,
+            w as usize,
+            worth,
+            || (),
+            |(), y, px| {
+                let y = y as i32;
+                let rn = hash01(y / bs, 7, seed) * 2.0 - 1.0;
+                let base = ((y as f32 * 0.09 + 0.4).sin() + rn * 1.15) * drift * 0.34;
+                let mut carry = 0f32;
+                let mut bx = 0;
+                while bx < w {
+                    let bi = bx / bs;
+                    let trig = hash01(bi, y / bs, seed ^ 313);
+                    if trig > 1.0 - corruption * 0.78 {
+                        let sign = hash01(bi, y, seed ^ 743) * 2.0 - 1.0;
+                        carry += sign * dist * (0.35 + trig);
+                    } else {
+                        carry *= 0.82;
+                    }
+                    for x in bx..w.min(bx + bs) {
+                        let fx = x as f32 - carry - base;
+                        let sr = sample(fx + split, y as f32);
+                        let sg = sample(fx, y as f32);
+                        let sb = sample(fx - split, y as f32);
+                        px[x as usize] = C::new(sr.r, sg.g, sb.b, sg.a);
+                    }
+                    bx += bs;
                 }
-                for x in bx..w.min(bx + bs) {
-                    let fx = x as f32 - carry - base;
-                    let sr = sample(fx + split, y as f32);
-                    let sg = sample(fx, y as f32);
-                    let sb = sample(fx - split, y as f32);
-                    px[(y * w + x) as usize] = C::new(sr.r, sg.g, sb.b, sg.a);
-                }
-                bx += bs;
-            }
-        }
+            },
+        );
     } else {
-        for x in 0..w {
-            let cn = hash01(x / bs, 11, seed) * 2.0 - 1.0;
-            let base = ((x as f32 * 0.07 + 1.1).cos() + cn * 1.20) * drift * 0.34;
-            let mut carry = 0f32;
-            let mut by = 0;
-            while by < h {
-                let bi = by / bs;
-                let trig = hash01(x / bs, bi, seed ^ 919);
-                if trig > 1.0 - corruption * 0.78 {
-                    let sign = hash01(x, bi, seed ^ 1597) * 2.0 - 1.0;
-                    carry += sign * dist * (0.35 + trig);
-                } else {
-                    carry *= 0.82;
+        // The columns, as rows of the turned picture.
+        crate::helpers::change_pieces(
+            &mut px,
+            h as usize,
+            worth,
+            || (),
+            |(), x, px| {
+                let x = x as i32;
+                let cn = hash01(x / bs, 11, seed) * 2.0 - 1.0;
+                let base = ((x as f32 * 0.07 + 1.1).cos() + cn * 1.20) * drift * 0.34;
+                let mut carry = 0f32;
+                let mut by = 0;
+                while by < h {
+                    let bi = by / bs;
+                    let trig = hash01(x / bs, bi, seed ^ 919);
+                    if trig > 1.0 - corruption * 0.78 {
+                        let sign = hash01(x, bi, seed ^ 1597) * 2.0 - 1.0;
+                        carry += sign * dist * (0.35 + trig);
+                    } else {
+                        carry *= 0.82;
+                    }
+                    for y in by..h.min(by + bs) {
+                        let fy = y as f32 - carry - base;
+                        let sr = sample(x as f32, fy + split);
+                        let sg = sample(x as f32, fy);
+                        let sb = sample(x as f32, fy - split);
+                        px[y as usize] = C::new(sr.r, sg.g, sb.b, sg.a);
+                    }
+                    by += bs;
                 }
-                for y in by..h.min(by + bs) {
-                    let fy = y as f32 - carry - base;
-                    let sr = sample(x as f32, fy + split);
-                    let sg = sample(x as f32, fy);
-                    let sb = sample(x as f32, fy - split);
-                    px[(y * w + x) as usize] = C::new(sr.r, sg.g, sb.b, sg.a);
-                }
-                by += bs;
-            }
-        }
+            },
+        );
+        px = crate::helpers::transposed(&px, h);
     }
     Ok(Bitmap::from_pixels(w, h, px))
 }
@@ -839,9 +856,9 @@ fn dithering(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         }
     } else {
         let serp = p.b("serpentine");
-        let mut r: Vec<f32> = src.px.iter().map(|c| c.r as f32).collect();
-        let mut g: Vec<f32> = src.px.iter().map(|c| c.g as f32).collect();
-        let mut b: Vec<f32> = src.px.iter().map(|c| c.b as f32).collect();
+        let mut r: Vec<f32> = crate::helpers::map_pixels(&src.px, |_, c| c.r as f32);
+        let mut g: Vec<f32> = crate::helpers::map_pixels(&src.px, |_, c| c.g as f32);
+        let mut b: Vec<f32> = crate::helpers::map_pixels(&src.px, |_, c| c.b as f32);
         for y in 0..h {
             let rev = serp && (y & 1) == 1;
             let dir = if rev { -1 } else { 1 };

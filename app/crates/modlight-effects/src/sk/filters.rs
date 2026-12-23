@@ -141,11 +141,11 @@ pub fn blend_filter_pixel(p: F4, color: C, mode: Blend) -> F4 {
     mode.apply(s, p)
 }
 
-fn map_pixels(source: &Bitmap, f: impl Fn(C) -> C) -> Bitmap {
+fn map_pixels(source: &Bitmap, f: impl Fn(C) -> C + Sync) -> Bitmap {
     Bitmap {
         w: source.w,
         h: source.h,
-        px: source.px.iter().map(|c| f(*c)).collect(),
+        px: crate::helpers::map_pixels(&source.px, |_, c| f(*c)),
     }
 }
 
@@ -175,10 +175,10 @@ pub fn matrix_convolution(
     let (w, h) = (source.w, source.h);
     // The filter reads premultiplied pixels, unpremultiplied first unless alpha is
     // convolved too.
-    let src: Vec<C> = if convolve_alpha {
-        source.px.iter().map(|c| premul(*c)).collect()
+    let src = if convolve_alpha {
+        std::borrow::Cow::Owned(source.premul_raw())
     } else {
-        source.px.clone()
+        std::borrow::Cow::Borrowed(&source.px)
     };
     let fetch = |x: i32, y: i32| -> C {
         let (x, y) = match tile {
@@ -243,13 +243,9 @@ fn mirror(v: i32, n: i32) -> i32 {
 /// `SKImageFilter.CreateDilate(rx, ry)` (or erode): the per-channel maximum (minimum) of
 /// premultiplied pixels over the box, transparent outside.
 pub fn morphology(source: &Bitmap, rx: i32, ry: i32, dilate: bool) -> Bitmap {
-    let src: Vec<C> = source.px.iter().map(|c| premul(*c)).collect();
+    let src = source.premul_raw();
     let b = morphology_premul(&src, source.w, source.h, rx, ry, dilate);
-    Bitmap {
-        w: source.w,
-        h: source.h,
-        px: b.into_iter().map(unpremul).collect(),
-    }
+    Bitmap::from_premul_raw(source.w, source.h, b)
 }
 
 /// [`morphology`] on premultiplied pixels, returning premultiplied pixels.

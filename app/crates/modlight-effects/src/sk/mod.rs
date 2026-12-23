@@ -11,6 +11,7 @@ pub mod filters;
 pub mod raster;
 pub mod rect_aa;
 pub mod text;
+mod waiting;
 
 pub use bitmap::{Bitmap, check_size, pixel_op, premul, store, unpremul};
 pub use blend::Blend;

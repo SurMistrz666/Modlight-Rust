@@ -540,7 +540,7 @@ fn inner_shadow(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     if w <= 0 || h <= 0 {
         return Ok(src.clone());
     }
-    let mask: Vec<C> = src.px.iter().map(|c| C::new(c.a, c.a, c.a, c.a)).collect();
+    let mask: Vec<C> = crate::helpers::map_pixels(&src.px, |_, c| C::new(c.a, c.a, c.a, c.a));
     let mask = Bitmap::from_pixels(w, h, mask);
     let mut shifted = Canvas::new(w, h);
     shifted.draw_bitmap(&mask, -ox as f32, -oy as f32, &Paint::default());
@@ -591,47 +591,55 @@ fn jpeg_artifact(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let ls = 1.0 + amount * 22.0;
     let cs = 2.0 + amount * 38.0;
     let q = |v: f32, s: f32| round(v / s) * s;
-    let mut by = 0;
-    while by < h {
-        let y1 = h.min(by + bs);
-        let mut bx = 0;
-        while bx < w {
-            let x1 = w.min(bx + bs);
-            let (mut ay, mut acb, mut acr, mut n) = (0f32, 0f32, 0f32, 0);
-            for y in by..y1 {
-                for x in bx..x1 {
-                    let (yy, cb, cr) = ycbcr(src.get(x, y));
-                    ay += yy;
-                    acb += cb;
-                    acr += cr;
-                    n += 1;
+    // A row of blocks at a time, on every core.
+    let blocks = (w * bs) as usize;
+    let worth = src.px.len() / (1 << 14);
+    crate::helpers::change_pieces(
+        &mut comp,
+        blocks,
+        worth,
+        || (),
+        |(), row, comp| {
+            let by = row as i32 * bs;
+            let y1 = h.min(by + bs);
+            let mut bx = 0;
+            while bx < w {
+                let x1 = w.min(bx + bs);
+                let (mut ay, mut acb, mut acr, mut n) = (0f32, 0f32, 0f32, 0);
+                for y in by..y1 {
+                    for x in bx..x1 {
+                        let (yy, cb, cr) = ycbcr(src.get(x, y));
+                        ay += yy;
+                        acb += cb;
+                        acr += cr;
+                        n += 1;
+                    }
                 }
-            }
-            if n > 0 {
-                let inv = 1.0 / n as f32;
-                ay *= inv;
-                acb *= inv;
-                acr *= inv;
-            }
-            for y in by..y1 {
-                for x in bx..x1 {
-                    let s = src.get(x, y);
-                    let (yy, cb, cr) = ycbcr(s);
-                    let qy = q(lerp(yy, ay, amount * 0.16), ls);
-                    let k = 0.15 + bleed * 0.70 + amount * 0.08;
-                    let qcb = q(lerp(cb, acb, k), cs);
-                    let qcr = q(lerp(cr, acr, k), cs);
-                    let r = qy + 1.402 * (qcr - 128.0);
-                    let g = qy - 0.344136 * (qcb - 128.0) - 0.714136 * (qcr - 128.0);
-                    let b = qy + 1.772 * (qcb - 128.0);
-                    comp[(y * w + x) as usize] =
-                        C::new(clamp_to_byte(r), clamp_to_byte(g), clamp_to_byte(b), s.a);
+                if n > 0 {
+                    let inv = 1.0 / n as f32;
+                    ay *= inv;
+                    acb *= inv;
+                    acr *= inv;
                 }
+                for y in by..y1 {
+                    for x in bx..x1 {
+                        let s = src.get(x, y);
+                        let (yy, cb, cr) = ycbcr(s);
+                        let qy = q(lerp(yy, ay, amount * 0.16), ls);
+                        let k = 0.15 + bleed * 0.70 + amount * 0.08;
+                        let qcb = q(lerp(cb, acb, k), cs);
+                        let qcr = q(lerp(cr, acr, k), cs);
+                        let r = qy + 1.402 * (qcr - 128.0);
+                        let g = qy - 0.344136 * (qcb - 128.0) - 0.714136 * (qcr - 128.0);
+                        let b = qy + 1.772 * (qcb - 128.0);
+                        comp[((y - by) * w + x) as usize] =
+                            C::new(clamp_to_byte(r), clamp_to_byte(g), clamp_to_byte(b), s.a);
+                    }
+                }
+                bx += bs;
             }
-            bx += bs;
-        }
-        by += bs;
-    }
+        },
+    );
     if ringing <= 0.0001 {
         return Ok(Bitmap::from_pixels(w, h, comp));
     }
@@ -781,42 +789,59 @@ fn lens_blur(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             kernel.push((x, y, 1.0 - d * 0.35));
         }
     }
-    let lum: Vec<f32> = src
-        .px
-        .iter()
-        .map(|c| (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) / 255.0)
-        .collect();
-    let mut px = Vec::with_capacity(src.px.len());
-    crate::helpers::rows(&mut px, h, |y, px| {
-        for x in 0..w {
-            let (mut sr, mut sg, mut sb, mut sa, mut sw) = (0f32, 0f32, 0f32, 0f32, 0f32);
-            for &(kx, ky, kw) in &kernel {
-                let sx = (x + kx).clamp(0, w - 1);
-                let sy = (y + ky).clamp(0, h - 1);
-                let i = (sy * w + sx) as usize;
-                let c = src.px[i];
+    // The kernel goes over a run of pixels entry by entry, so that the compiler can work
+    // out several pixels at once; each still adds up its samples in the kernel's order.
+    const RUN: usize = 256;
+    let wide = (w + 2 * radius) as usize;
+    let mut px = vec![C::ZERO; src.px.len()];
+    // The rows a band needs, with the edges repeated: four channels and the highlights.
+    let own = || [const { Vec::<f32>::new() }; 5];
+    crate::helpers::change_bands(&mut px, w, own, |near, first, lines| {
+        let count = lines.len() as i32 / w;
+        near.iter_mut().for_each(Vec::clear);
+        for y in first - radius..first + count + radius {
+            let row = &src.px[(y.clamp(0, h - 1) * w) as usize..][..w as usize];
+            for x in -radius..w + radius {
+                let c = row[x.clamp(0, w - 1) as usize];
+                let lum = (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) / 255.0;
                 let mut hw = 1.0;
-                if use_boost && lum[i] > threshold {
-                    hw += (lum[i] - threshold) * tinv * boost;
+                if use_boost && lum > threshold {
+                    hw += (lum - threshold) * tinv * boost;
                 }
-                let wt = kw * hw;
-                sr += c.r as f32 * wt;
-                sg += c.g as f32 * wt;
-                sb += c.b as f32 * wt;
-                sa += c.a as f32 * wt;
-                sw += wt;
+                let values = [c.r as f32, c.g as f32, c.b as f32, c.a as f32, hw];
+                near.iter_mut()
+                    .zip(values)
+                    .for_each(|(near, v)| near.push(v));
             }
-            if sw <= 0.0001 {
-                px.push(src.get(x, y));
-                continue;
+        }
+        for (row, line) in lines.chunks_exact_mut(w as usize).enumerate() {
+            for (run, line) in line.chunks_mut(RUN).enumerate() {
+                let n = line.len();
+                let mut sums = [[0f32; RUN]; 4];
+                let (mut sw, mut wt) = ([0f32; RUN], [0f32; RUN]);
+                for &(kx, ky, kw) in &kernel {
+                    let above = row + (ky + radius) as usize;
+                    let at = above * wide + run * RUN + (kx + radius) as usize;
+                    for ((wt, sw), hw) in wt.iter_mut().zip(&mut sw).zip(&near[4][at..at + n]) {
+                        *wt = kw * hw;
+                        *sw += *wt;
+                    }
+                    for (sums, near) in sums.iter_mut().zip(&*near) {
+                        for ((sum, v), wt) in sums.iter_mut().zip(&near[at..at + n]).zip(&wt) {
+                            *sum += v * wt;
+                        }
+                    }
+                }
+                for (i, c) in line.iter_mut().enumerate() {
+                    if sw[i] <= 0.0001 {
+                        *c = src.get((run * RUN + i) as i32, first + row as i32);
+                        continue;
+                    }
+                    let inv = 1.0 / sw[i];
+                    let [r, g, b, a] = [0, 1, 2, 3].map(|k| clamp_to_byte(sums[k][i] * inv));
+                    *c = C::new(r, g, b, a);
+                }
             }
-            let inv = 1.0 / sw;
-            px.push(C::new(
-                clamp_to_byte(sr * inv),
-                clamp_to_byte(sg * inv),
-                clamp_to_byte(sb * inv),
-                clamp_to_byte(sa * inv),
-            ));
         }
     });
     Ok(Bitmap::from_pixels(w, h, px))
