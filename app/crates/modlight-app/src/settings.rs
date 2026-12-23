@@ -674,7 +674,7 @@ impl SettingsWindow {
     }
 
     fn matches(&self, group: &Group, section: &Section) -> bool {
-        let query = self.search.trim().to_lowercase();
+        let query = self.search.trim();
         if query.is_empty() {
             return true;
         }
@@ -684,9 +684,8 @@ impl SettingsWindow {
             t(section.hint),
             section.aliases,
             t(group.title)
-        )
-        .to_lowercase();
-        query.split_whitespace().all(|word| haystack.contains(word))
+        );
+        crate::myspace::search::matches(&haystack, query)
     }
 }
 
@@ -2183,6 +2182,29 @@ pub fn task_page_ask(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "powiadomien" found nothing: the page is about "powiadomień".
+    #[test]
+    fn a_page_is_found_without_the_accents_of_its_name() {
+        use modlight_core::l10n::{Language, set_thread_language};
+        set_thread_language(Some(Language::Polish));
+        let mut window = SettingsWindow::new(DEFAULT_SECTION, "default");
+        let mut found = |search: &str| -> Vec<&'static str> {
+            window.search = search.into();
+            let groups = window.groups.iter();
+            let sections = groups.flat_map(|g| g.sections.iter().map(move |s| (g, s)));
+            sections
+                .filter(|(group, section)| window.matches(group, section))
+                .map(|(_, section)| section.id)
+                .collect()
+        };
+        let with = found("dźwięki");
+        assert!(!with.is_empty());
+        assert_eq!(found("dzwieki"), with);
+        assert_eq!(found("  DŹWIEKI "), with);
+        assert!(found("nie ma takiej strony").is_empty());
+        set_thread_language(None);
+    }
 
     /// The accent colour picked on the Theme page is stored as upstream's `AccentColor`
     /// setter writes it (`#AARRGGBB`) and read back as that colour; a transparent pick

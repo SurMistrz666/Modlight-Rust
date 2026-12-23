@@ -6,7 +6,8 @@
 // a selection "Copy link", "Download" and "Make private" are of the selection. Upstream's
 // took the one file under the pointer, under a heading that says "30 files". "Download"
 // asks the panel's own host (src/library/here.ts), and a selection can be moved out of its
-// folder from any view (sharedFolder).
+// folder from any view (sharedFolder). A file can be renamed (src/library/RenameFile.tsx),
+// and a folder is found without its accents (src/runtime/fold.ts).
 // @upstream components/dashboard/FileMenu.tsx
 
 import { useRouter } from "next/navigation";
@@ -33,6 +34,7 @@ import {
   FolderPlus,
   FolderInput,
   Info,
+  Pencil,
   Search,
   CornerDownRight,
   Inbox,
@@ -71,6 +73,8 @@ import { trashFiles } from "../../../library/actions";
 import { useZipDownload } from "../../../library/download-zip";
 import { here } from "../../../library/here";
 import { publishFile, usePublishFiles } from "../../../library/publish";
+import { RenameFileDialog } from "../../../library/RenameFile";
+import { fold } from "../../../runtime/fold";
 import { listFolders, moveUploadsToFolder, createFolder } from "@/app/actions/folders";
 import {
   downloadHintKey,
@@ -238,6 +242,7 @@ function useFileActions({
   const [vanityOpen, setVanityOpen] = useState(false);
   const [linkSettingsOpen, setLinkSettingsOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
   const [convertTo, setConvertTo] = useState<string | null>(null);
 
   const ids = targetIds && targetIds.length > 0 ? targetIds : [item.id];
@@ -359,6 +364,8 @@ function useFileActions({
     setLinkSettingsOpen,
     moveOpen,
     setMoveOpen,
+    renameOpen,
+    setRenameOpen,
   };
 }
 
@@ -598,6 +605,12 @@ function MenuItems({
 
       <Separator />
 
+      {/* Not upstream. */}
+      {many ? null : (
+        <Item onSelect={() => defer(() => actions.setRenameOpen(true))}>
+          <Pencil /> {tLibrary("rename.menu")}
+        </Item>
+      )}
       {/* Folders belong to the owner's session, so this entry only exists in the
           owner's own view. See FileViewMode in types.ts. */}
       {mode === "owner" ? (
@@ -660,6 +673,10 @@ function FileDialogs({
         item={props.item}
         appUrl={props.appUrl}
         userCode={props.userCode}
+      />
+      <RenameFileDialog
+        item={actions.renameOpen ? props.item : null}
+        onClose={() => actions.setRenameOpen(false)}
       />
       <LinkSettingsDialog
         open={actions.linkSettingsOpen}
@@ -896,9 +913,9 @@ export function MoveToFolderDialog({
   const tree = useMemo(() => flattenFolders(rows ?? []), [rows]);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = fold(query.trim());
     if (!q) return tree;
-    return tree.filter((r) => r.name.toLowerCase().includes(q));
+    return tree.filter((r) => fold(r.name).includes(q));
   }, [tree, query]);
 
   function onCreate() {

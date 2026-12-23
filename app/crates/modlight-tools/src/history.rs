@@ -11,18 +11,16 @@ use modlight_core::history::{HistoryItem, HistoryTags};
 use modlight_core::image_decode::is_picture_file;
 use modlight_core::l10n::{Arg, format, history as hl, t};
 use modlight_core::names::file_helpers;
-use modlight_core::names::helpers::composed;
+use modlight_core::names::helpers::{composed, fold};
 use regex::Regex;
 
-/// `HistoryWindows`' wildcard search: `?` one character, `*` any, case ignored.
-pub fn wildcard(pattern: &str) -> Option<Regex> {
-    let escaped = regex::escape(&composed(pattern))
+/// `HistoryWindows`' wildcard search: `?` one character, `*` any, case ignored. For a text
+/// that went through `fold`, as the pattern does: accents are ignored too, not upstream.
+fn wildcard(pattern: &str) -> Option<Regex> {
+    let escaped = regex::escape(&fold(pattern))
         .replace("\\?", ".")
         .replace("\\*", ".*");
-    regex::RegexBuilder::new(&escaped)
-        .case_insensitive(true)
-        .build()
-        .ok()
+    Regex::new(&escaped).ok()
 }
 
 /// The item's time in this computer's zone (UTC in QA renders).
@@ -93,12 +91,12 @@ impl Filter {
     }
 }
 
-/// The file name, or a tag's value, matches. Composed: macOS writes "ż" as "z" and a dot.
+/// The file name, or a tag's value, matches.
 fn matches_name_or_tags(regex: &Regex, item: &HistoryItem) -> bool {
-    regex.is_match(&composed(&item.file_name))
+    regex.is_match(&fold(&item.file_name))
         || item.tags.as_ref().is_some_and(|tags| {
             tags.iter()
-                .any(|(_, v)| v.is_some_and(|v| !v.is_empty() && regex.is_match(&composed(v))))
+                .any(|(_, v)| v.is_some_and(|v| !v.is_empty() && regex.is_match(&fold(v))))
         })
 }
 
@@ -1020,8 +1018,9 @@ mod tests {
     }
 
     /// macOS writes "ó" into a file name as "o" and an accent (Finder, and every program
-    /// that goes through Foundation); a keyboard types one letter. The search finds the one
-    /// by the other, and an import knows the path it has.
+    /// that goes through Foundation); a keyboard types one letter, or, in a hurry, none of
+    /// the accents. The search finds the one by the other, and an import knows the path it
+    /// has.
     #[test]
     fn a_name_is_found_whichever_way_its_letters_are_written() {
         let (typed, on_disk) = ("łódź", "ło\u{301}dz\u{301}");
@@ -1029,15 +1028,16 @@ mod tests {
             item(&format!("{on_disk}.png"), "Image", "", ""),
             item(&format!("{typed} 2.png"), "Image", "", ""),
             item("lodz.png", "Image", "", ""),
+            item("lad.png", "Image", "", ""),
         ];
-        for search in [typed, on_disk, "ŁÓDŹ"] {
+        for search in [typed, on_disk, "ŁÓDŹ", "lodz", "l?dź*png"] {
             let filter = Filter {
                 file_name: search.into(),
                 ..Filter::default()
             };
-            assert_eq!(filter.apply(&items), [0, 1], "{search}");
+            assert_eq!(filter.apply(&items), [0, 1, 2], "{search}");
             let images = image_filter(&items, search, false, false, &HashSet::new());
-            assert_eq!(images, [0, 1], "{search}");
+            assert_eq!(images, [0, 1, 2], "{search}");
         }
 
         let folder = tempfile::tempdir().unwrap();

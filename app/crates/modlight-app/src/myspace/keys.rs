@@ -134,6 +134,7 @@ impl AppState {
             Key::ArrowDown if command => self.open_marked(),
             _ if command => return false,
             Key::Space => self.look_at_marked(ctx),
+            Key::F2 => self.rename_marked(),
             Key::ArrowLeft
             | Key::ArrowRight
             | Key::ArrowUp
@@ -226,6 +227,20 @@ impl AppState {
             && file.can_open()
         {
             self.open_url(&file.open_link.clone());
+        }
+    }
+
+    /// The one thing that is marked; in the trash nothing has another name.
+    fn rename_marked(&mut self) {
+        if self.space.trashed {
+            return;
+        }
+        if let Some(folder) = self.space.selected_folder.clone() {
+            if self.space.find(&folder).is_some_and(|f| f.is_real_folder()) {
+                self.push(Command::RenameFolder(folder));
+            }
+        } else if let [file] = &self.space.selected_ids()[..] {
+            self.push(Command::RenameFile(file.clone()));
         }
     }
 
@@ -382,6 +397,26 @@ mod tests {
             harness.state().space.selected_folder.as_deref(),
             Some("one")
         );
+    }
+
+    #[test]
+    fn f2_renames_what_is_marked() {
+        let mut harness = window(4);
+        let mut asked = |mark: &dyn Fn(&mut AppState)| {
+            mark(harness.state_mut());
+            press(&mut harness, Key::F2);
+            std::mem::take(&mut harness.state_mut().pending)
+        };
+        let folder = [Command::RenameFolder("two".into())];
+        assert_eq!(asked(&|s| s.space.select_folder_tile(Some("two"))), folder);
+        let file = [Command::RenameFile("file-1".into())];
+        assert_eq!(asked(&|s| s.space.select_file("file-1")), file);
+        assert_eq!(asked(&|s| s.space.select_file_range("file-2")), []);
+        let in_trash = |s: &mut AppState| {
+            s.space.select_file("file-1");
+            s.space.trashed = true;
+        };
+        assert_eq!(asked(&in_trash), []);
     }
 
     /// The drawer had no keys at all: nothing ever said that it was the last thing clicked.

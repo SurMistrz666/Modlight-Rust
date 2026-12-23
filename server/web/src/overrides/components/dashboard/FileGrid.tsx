@@ -1,9 +1,9 @@
 "use client";
 
 // Port of upstream components/dashboard/FileGrid.tsx. Everything is upstream's,
-// line for line, except three fixes marked "Not upstream": a refresh of the list
-// keeps the selection, a menu that is closed with Escape keeps it as well, and the
-// details drawer holds on to its file.
+// line for line, except what is marked "Not upstream": a refresh of the list
+// keeps the selection, a menu that is closed with Escape keeps it as well, the
+// details drawer holds on to its file, and F2 renames one.
 // @upstream components/dashboard/FileGrid.tsx
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -23,6 +23,7 @@ import { FileContextMenu } from "@/components/dashboard/FileMenu";
 import { DetailsDrawer } from "@/components/dashboard/DetailsDrawer";
 import { buildOpenUrl } from "@/components/dashboard/media";
 import { setUploadDragPayload, type FileItem, type FileViewMode } from "@/components/dashboard/types";
+import { RenameFileDialog } from "../../../library/RenameFile";
 import { isBeingChanged } from "../../../runtime/rpc";
 
 /**
@@ -439,6 +440,7 @@ export function FileGrid({
   const [cursor, setActiveIndex] = useState(0);
   const [detailsIndex, setDetailsIndex] = useOpenDetails(visible);
   const [draggingIds, setDraggingIds] = useState<string[] | null>(null);
+  const [renaming, setRenaming] = useState<FileItem | null>(null);
 
   const drawerOpen = detailsIndex != null;
 
@@ -558,6 +560,11 @@ export function FileGrid({
       case " ":
         e.preventDefault();
         if (visible[activeIndex]) toggle(visible[activeIndex].id);
+        return;
+      // Not upstream, whose folders have it.
+      case "F2":
+        e.preventDefault();
+        setRenaming(visible[activeIndex] ?? null);
         return;
       default:
         return;
@@ -712,6 +719,8 @@ export function FileGrid({
         onTrashed={onTrashed}
         onMoved={onMoved}
       />
+
+      <RenameFileDialog item={renaming} onClose={() => setRenaming(null)} />
 
       <BulkBar
         selected={selected}

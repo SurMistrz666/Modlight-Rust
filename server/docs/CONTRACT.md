@@ -4882,6 +4882,19 @@ clients can see of them:
   `/convert`).
 - `Upload-Expires` of tus is a day from the last bytes, not from the beginning.
 
+**Not upstream: another name for a file** (SKELETON.md section 9 item 57).
+
+- `library.renameFile(id, name)` (session-or-throw; own files, an administrator every one) returns
+  `{ ok: true, filename }`, the name as it was saved, or `{ ok: false, error }` with `not-found`,
+  `invalid-name` (empty, a control character, `/` or `\`) or `name-too-long` (over 512 characters).
+  The name is trimmed and composed (NFC), and keeps the extension of the old one. Revalidates
+  `/dashboard`. Audit for a file of somebody else: `admin.upload.renamed {..., from, to}`.
+- `PATCH /api/uploads` takes `filename`, for one id only (400 `filename-single-id`); the refusals
+  are 400 with the same words in `reason`. A server without it answers 400 without a `reason`.
+
+**Not upstream: a search ignores accents** (SKELETON.md section 9 item 58): `search` of
+`GET /api/uploads` and of every list in the panel.
+
 **Not upstream: the Graphite skin and layout** (the default skin).
 
 - `lib/themes.ts` is a port (`src/overrides/lib/themes.ts`, mirrored by

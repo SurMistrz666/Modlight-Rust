@@ -5,7 +5,7 @@
 
 use egui::{Color32, Id, Order, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use modlight_core::icons;
-use modlight_core::l10n::{s, t};
+use modlight_core::l10n::{port, s, t};
 use modlight_core::library::{CloudFile, LinkFormat};
 
 use crate::commands::Command;
@@ -319,6 +319,20 @@ fn header(
     .clicked()
     {
         asked.push(Ask::Close);
+    }
+    // Not upstream.
+    if !file.is_trashed
+        && dd_icon(
+            ui,
+            colors,
+            r(inner_right - 60.0),
+            icons::PENCIL,
+            t(port::RenameFile),
+            true,
+        )
+        .clicked()
+    {
+        asked.push(Ask::Command(Command::RenameFile(file.id.clone())));
     }
     y += 30.0 + 8.0;
     let title_h = title.size().y;

@@ -4,6 +4,7 @@
  */
 import { humanFileSize } from "@/lib/format";
 import { isUnlimited } from "@/lib/quota";
+import { fold } from "../runtime/fold";
 import type { AuditEntry, AuditPerson } from "./actions";
 
 type T = {
@@ -42,14 +43,22 @@ export function titleOf(entry: AuditEntry, t: T): string {
 
 /**
  * The actions whose name has the word, for the search: the server keeps codes. `names` is
- * `library.audit.actions`, a tree because a message's key may not have a dot in it.
+ * `library.audit.actions`, a tree because a message's key may not have a dot in it. Without
+ * its accents a word of a name is found by its beginning alone: "Ola" is somebody's name,
+ * not what "Połączono" has in the middle.
  */
 export function actionsNamed(word: string, names: unknown): string[] {
   const found = new Set<string>();
-  const wanted = word.toLocaleLowerCase();
+  const typed = word.toLocaleLowerCase();
+  const plain = fold(word);
+  const has = (name: string) =>
+    name.toLocaleLowerCase().includes(typed) ||
+    fold(name)
+      .split(/\s+/)
+      .some((part) => part.startsWith(plain));
   const walk = (tree: unknown, path: string) => {
     if (typeof tree === "string") {
-      if (tree.toLocaleLowerCase().includes(wanted) || path === wanted) {
+      if (has(tree) || path === typed) {
         const base = Object.entries(TURNED).find(([, [, , then]]) => then === path);
         found.add(base ? base[0] : path);
       }

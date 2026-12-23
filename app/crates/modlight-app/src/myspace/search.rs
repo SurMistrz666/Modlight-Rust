@@ -9,7 +9,7 @@
 use egui::{Id, Key, Rect, Sense, Ui, pos2, vec2};
 use modlight_core::icons;
 use modlight_core::l10n::{Arg, format, port, t};
-use modlight_core::names::helpers::composed;
+use modlight_core::names::helpers::fold;
 
 use crate::commands::Command;
 use crate::menus::Entry;
@@ -104,12 +104,13 @@ impl Search {
     }
 }
 
-/// Every word of `needle` stands somewhere in `name`, whatever the case and however the
-/// accents are written. The server matches files the same way.
+/// Every word of `needle` stands somewhere in `name`, whatever the case and with the accents
+/// or without. The server matches files the same way.
 pub fn matches(name: &str, needle: &str) -> bool {
-    let name = composed(name).to_lowercase();
-    let needle = composed(needle).to_lowercase();
-    needle.split_whitespace().all(|word| name.contains(word))
+    let name = fold(name);
+    fold(needle)
+        .split_whitespace()
+        .all(|word| name.contains(word))
 }
 
 /// The field's id, for the keyboard.
@@ -288,6 +289,9 @@ pub(crate) mod tests {
         // The Finder writes "ż" as two characters into a name.
         assert!(matches("Z\u{307}o\u{301}\u{142}w.png", "ŻÓŁ"));
         assert!(matches("żółw.png", "z\u{307}o\u{301}ł"));
+        // Nor whether they are there: on a phone, or in a hurry, they are the first to go.
+        assert!(matches("Zażółć GĘŚLĄ jaźń.png", "gesla zazolc"));
+        assert!(matches("wakacje.png", "wąkację"));
     }
 
     /// My space in a window, with the keyboard.

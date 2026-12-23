@@ -3,8 +3,8 @@
 // Port of upstream components/dashboard/FileList.tsx. Everything is upstream's,
 // line for line, except that the details drawer holds on to its file and a menu closed
 // with Escape keeps the selection (see useOpenDetails and forAnotherLayer in the grid's
-// port, whose selection it shares), and that its pictures come from the panel's own host
-// (src/library/here.ts).
+// port, whose selection it shares), that its pictures come from the panel's own host
+// (src/library/here.ts), and that F2 renames a file.
 // @upstream components/dashboard/FileList.tsx
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -45,6 +45,7 @@ import {
 } from "@/components/dashboard/media";
 import { setUploadDragPayload, type FileItem, type FileViewMode } from "@/components/dashboard/types";
 import { here } from "../../../library/here";
+import { RenameFileDialog } from "../../../library/RenameFile";
 
 export function FileList({
   items,
@@ -88,6 +89,7 @@ export function FileList({
   const [cursor, setActiveIndex] = useState(0);
   const [detailsIndex, setDetailsIndex] = useOpenDetails(visible);
   const [draggingIds, setDraggingIds] = useState<string[] | null>(null);
+  const [renaming, setRenaming] = useState<FileItem | null>(null);
 
   const drawerOpen = detailsIndex != null;
 
@@ -182,6 +184,11 @@ export function FileList({
       case " ":
         e.preventDefault();
         toggle(visible[index].id);
+        return;
+      // Not upstream, whose folders have it.
+      case "F2":
+        e.preventDefault();
+        setRenaming(visible[index]);
         return;
       default:
         return;
@@ -414,6 +421,8 @@ export function FileList({
         onTrashed={onTrashed}
         onMoved={onMoved}
       />
+
+      <RenameFileDialog item={renaming} onClose={() => setRenaming(null)} />
 
       <BulkBar
         selected={selected}

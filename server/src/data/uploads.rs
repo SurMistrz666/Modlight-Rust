@@ -6,6 +6,7 @@ use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::search::{loosely_like, search_words};
 pub use super::upload_query::{DEFAULT_PER_PAGE, FILE_KINDS, MAX_PAGE, MAX_PER_PAGE, SORT_KEYS};
 use crate::db::models::{Columns, JsDate, Upload};
 use crate::media::mime::effective_type;
@@ -172,25 +173,6 @@ enum Bind {
     Date(JsDate),
 }
 
-/// The words of a search, all of which a file has to have. Upstream looks for the text
-/// as it was typed, spaces included: "invoice may" did not find `invoice_2026_may.pdf`.
-/// What it found is still found.
-pub(crate) fn search_words(search: &str) -> impl Iterator<Item = &str> {
-    const MAX_WORDS: usize = 12;
-    search.split_whitespace().take(MAX_WORDS)
-}
-
-/// A word as it may stand in a name: with its accents in one piece, as a keyboard types
-/// them, and as letter and accent, as the Finder writes them into the names of files.
-/// To PostgreSQL the two are different texts, so a file dragged from a Mac was not found
-/// by the "ż" in its name.
-fn spellings(word: &str) -> Vec<String> {
-    use unicode_normalization::UnicodeNormalization;
-    let composed: String = word.nfc().collect();
-    let decomposed: String = word.nfd().collect();
-    if composed == decomposed { vec![composed] } else { vec![composed, decomposed] }
-}
-
 /// `listUploads(params)`
 pub async fn list_uploads(db: &PgPool, params: &ListParams) -> sqlx::Result<UploadPage> {
     let page = page_of(params.page);
@@ -211,14 +193,9 @@ pub async fn list_uploads(db: &PgPool, params: &ListParams) -> sqlx::Result<Uplo
     // Search covers the code as well as the filename; `%`, `_` and `\` in the
     // needle are not escaped, as upstream.
     for word in search_words(params.search.as_deref().unwrap_or_default()) {
-        let any: Vec<String> = spellings(word)
-            .into_iter()
-            .map(|word| {
-                let n = push(&mut binds, Bind::Text(format!("%{word}%")));
-                format!(r#""uploads"."filename" ilike ${n} or "uploads"."code" ilike ${n}"#)
-            })
-            .collect();
-        clauses.push(format!("({})", any.join(" or ")));
+        let name = push(&mut binds, Bind::Text(loosely_like(word)));
+        let code = push(&mut binds, Bind::Text(format!("%{word}%")));
+        clauses.push(format!(r#"("uploads"."filename" ~ ${name} or "uploads"."code" ilike ${code})"#));
     }
     match &params.folder {
         FolderFilter::Any => {}

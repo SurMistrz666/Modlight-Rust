@@ -274,6 +274,22 @@ async fn listing_and_operations() {
     assert_eq!(search("z\u{307}o\u{301}\u{142}").await, ["beta"]);
     named("\u{17c}\u{f3}\u{142}w.png").await;
     assert_eq!(search("z\u{307}o\u{301}\u{142}w png").await, ["beta"]);
+    // Without the accents, as on a phone or in a hurry; or with them, for a name without.
+    named("Zażółć GĘŚLĄ jaźń (1).png").await;
+    for text in ["zazolc", "gesla JAZN", "zażółć", "ZAŻÓŁĆ", "gęślą", "jaz\u{301}n", "(1)", "ga%la ja", "g__l"]
+    {
+        let found = if text.starts_with("ga") { &[][..] } else { &["beta"][..] };
+        assert_eq!(search(text).await, found, "{text}");
+    }
+    named("Zaz\u{307}o\u{301}\u{142}c\u{301}.png").await;
+    assert_eq!(search("zazolc.png").await, ["beta"]);
+    named("wakacje.png").await;
+    assert_eq!(search("wąkację").await, ["beta"]);
+    // A regular expression finds them now, and none of its signs means anything in a search.
+    for text in ["w.k", "(", "[a-z]", "*", "+", "?", "wakacje|x", "^wakacje", "\\", "{1}", "\\d", "***=wakacje"] {
+        assert!(search(text).await.is_empty(), "{text}");
+    }
+    assert_eq!(search("wakacje\0").await, ["beta"]);
     named("beta.png").await;
     let images = list_uploads(
         db,

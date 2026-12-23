@@ -1369,6 +1369,23 @@ Deliberate, each for a reason:
       a selection from several folders can be moved out of them; "Convert" shows what became of a
       replaced file; the same file can be sent again; the dock says why a file did not arrive; the
       number beside "Documents" does not differ from its list.
+57. **A file can be renamed** (2026-12-23). Upstream keeps the name a file was sent with, and one
+    of thirty `image.png` is found by its date. `library.renameFile`, `filename` of
+    `PATCH /api/uploads` (`uploads::set_filename_for`), the dialog `web/src/library/RenameFile.tsx`
+    in the menu, the details and with F2. The name alone changes, not the code nor the object in
+    the storage; the extension stays, because the address, the type and the object have it too
+    (`new_filename`): a name typed without it gets it. A 304 of the file carries the name of now
+    (`Content-Disposition`), or a browser would save it under the old one. Tests:
+    `tests/files_life_db.rs`, `web/tests/rename-file.test.tsx`.
+58. **A search ignores accents** (2026-12-23). Upstream compares the text as it was typed, so
+    "zolw" did not find "żółw", and a name from a Mac, whose accents are signs of their own, was
+    not found by anything with one. `src/data/search.rs` makes a regular expression of each word
+    (PostgreSQL's `~`) in which a letter stands for every form of it. It needs no extension and no
+    migration, and is as quick as the `ilike` it replaces, where `translate()` over the names took
+    five times as long (100,000 names, a third of them with accents). `%`, `_` and `\` in the
+    library's search mean what they mean upstream. In the panel's own lists:
+    `web/src/runtime/fold.ts`; in the app: `names::helpers::fold`. A word of the log finds the
+    name of an action by the beginning of a word, or "Ola" would find every "Połączono".
 
 ## 10. Verified on 2026-10-18
 

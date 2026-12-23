@@ -4,7 +4,8 @@
 
 use sqlx::{PgPool, Postgres, QueryBuilder};
 
-use crate::data::uploads::{MAX_PER_PAGE, page_of, search_words};
+use crate::data::search::search_words;
+use crate::data::uploads::{MAX_PER_PAGE, page_of};
 use crate::db::models::{Columns, JsDate, ShortLink};
 
 /// What `sort` may ask for; the first is what nobody asked for.

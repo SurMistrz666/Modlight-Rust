@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use modlight_core::l10n::{Arg, format, t, tools as tl};
+use modlight_core::names::helpers::fold;
 
 /// The Perl that runs ExifTool (macOS ships it).
 #[cfg(not(windows))]
@@ -162,13 +163,13 @@ pub fn parse(text: &str) -> Vec<Entry> {
 /// `ApplyFilter`: entries whose group, tag or value contain the text, grouped by group
 /// (case-insensitively, first spelling wins), in order of appearance.
 pub fn groups(entries: &[Entry], filter: &str) -> Vec<Group> {
-    let filter = filter.trim().to_lowercase();
+    let filter = fold(filter.trim());
     let mut out: Vec<Group> = Vec::new();
     for entry in entries {
         if !filter.is_empty()
-            && !entry.group.to_lowercase().contains(&filter)
-            && !entry.tag.to_lowercase().contains(&filter)
-            && !entry.value.to_lowercase().contains(&filter)
+            && !fold(&entry.group).contains(&filter)
+            && !fold(&entry.tag).contains(&filter)
+            && !fold(&entry.value).contains(&filter)
         {
             continue;
         }

@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use image::RgbaImage;
+use modlight_core::names::helpers::fold;
 
 use crate::color::Color;
 
@@ -671,19 +672,39 @@ pub fn resolve_ids(registry: &EffectRegistry, ids: &[String]) -> Vec<String> {
     out
 }
 
-/// `EffectCategory.Filter`: name or description contains the text (case-insensitive).
+/// `EffectCategory.Filter`: name or description contains the text, whatever the case and,
+/// not upstream, with the accents or without.
 pub fn matches_search(effect: &dyn ImageEffect, search: &str) -> bool {
-    let search = search.trim().to_lowercase();
+    let search = fold(search.trim());
     if search.is_empty() {
         return true;
     }
-    browser_label(effect).to_lowercase().contains(&search)
-        || effect.description().to_lowercase().contains(&search)
+    fold(&browser_label(effect)).contains(&search) || fold(effect.description()).contains(&search)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The names of the effects have accents in many languages, and people who are looking
+    /// for one leave them out.
+    #[test]
+    fn an_effect_is_found_without_its_accents() {
+        use modlight_core::l10n::{Language, set_thread_language};
+        set_thread_language(Some(Language::Polish));
+        let registry = EffectRegistry::with_builtin();
+        let found = |search: &str| -> Vec<String> {
+            let all = Category::ALL.iter().flat_map(|c| registry.by_category(*c));
+            all.filter(|e| matches_search(e.as_ref(), search))
+                .map(|e| browser_label(e.as_ref()))
+                .collect()
+        };
+        assert!(!found("jasność").is_empty());
+        assert_eq!(found("jasnosc"), found("jasność"));
+        assert_eq!(found("JASNOŚĆ"), found("jasność"));
+        assert!(found("nie ma takiego").is_empty());
+        set_thread_language(None);
+    }
 
     #[test]
     fn registry_holds_the_operations_and_the_sample_effects() {

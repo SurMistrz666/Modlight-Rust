@@ -495,7 +495,17 @@ pub async fn stream_media(state: &AppState, media: &Upload, headers: &HeaderMap,
     let mut cache = cache_headers_for(media);
     // Not upstream: a private file's too, or its download cannot be carried on.
     cache.insert("ETag", etag.clone());
+
+    // The type we advertise is decided by the allowlist, never by the uploader's
+    // MIME - combined with nosniff, that is what keeps an uploaded .html or .svg
+    // from running script on our origin. The extension is passed too: plenty of
+    // uploads arrive as application/octet-stream.
+    let decided = serve_decision(Some(&media.mime_type), Some(&media.ext));
+    let named = if download { "attachment" } else { decided.disposition };
+    let named = format!("{named}; filename*=UTF-8''{}", encode_uri_component(&media.filename));
     if has_version(headers, &etag) {
+        // The same bytes; the file may have another name by now (`set_filename_for`).
+        cache.insert("Content-Disposition", named);
         return not_modified(cache);
     }
     let stat = match storage.stat(&media.storage_key).await {
@@ -505,17 +515,10 @@ pub async fn stream_media(state: &AppState, media: &Upload, headers: &HeaderMap,
     };
     let size = stat.size;
 
-    // The type we advertise is decided by the allowlist, never by the uploader's
-    // MIME - combined with nosniff, that is what keeps an uploaded .html or .svg
-    // from running script on our origin. The extension is passed too: plenty of
-    // uploads arrive as application/octet-stream.
-    let decided = serve_decision(Some(&media.mime_type), Some(&media.ext));
-    let disposition = if download { "attachment" } else { decided.disposition };
-
     let mut pairs: Vec<(&str, String)> = vec![
         ("Content-Type", decided.content_type.clone()),
         ("X-Content-Type-Options", "nosniff".to_string()),
-        ("Content-Disposition", format!("{disposition}; filename*=UTF-8''{}", encode_uri_component(&media.filename))),
+        ("Content-Disposition", named),
     ];
     pairs.extend(cache);
 

@@ -19,6 +19,7 @@ use modlight_app::state::{AppState, Env};
 use modlight_app::uploads::DroppedOn;
 use modlight_core::account::{AccountStore, FileCredentialStore};
 use modlight_core::config::AppConfig;
+use modlight_core::l10n::{port, t};
 
 #[path = "../../modlight-api/tests/common/mod.rs"]
 mod common;
@@ -228,6 +229,20 @@ fn the_app_signs_in_and_manages_the_library_on_the_reference_server() {
             .any(|t| !t.failed && !t.link.is_empty()),
         "a notice with the link"
     );
+
+    // Another name. Upstream's server has no such thing, and the app says so.
+    {
+        let state = &mut harness.state_mut().state;
+        state.ask_rename_file(&upload_id);
+        state.prompt_finished(PromptOutcome::Confirmed("QA żółty".into()));
+    }
+    wait(&mut harness, "the file's new name", 20, |s| {
+        let unknown = t(port::RenameFileNotSupported);
+        s.space
+            .file(&upload_id)
+            .is_some_and(|f| f.name == "QA żółty.png")
+            || s.toasts.iter().any(|toast| toast.detail == unknown)
+    });
 
     {
         let state = &mut harness.state_mut().state;

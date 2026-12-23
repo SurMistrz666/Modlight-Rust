@@ -19,6 +19,14 @@ export async function publishFiles(ids: readonly string[], published: boolean): 
   return callAction("library", "publishFiles", arguments);
 }
 
+/** Another name for a file. The server keeps its extension, whatever is asked for. */
+export async function renameFile(
+  id: string,
+  name: string,
+): Promise<{ ok: true; filename: string } | { ok: false; error: "not-found" | "invalid-name" | "name-too-long" }> {
+  return callAction("library", "renameFile", arguments);
+}
+
 /** Let a file be opened `views` more times, or as often as anybody likes (`null`). The server
  *  adds the views it has by then: the page may have been open for an hour. */
 export async function setViewsLeft(id: string, views: number | null): Promise<void> {

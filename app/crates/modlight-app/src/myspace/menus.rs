@@ -242,6 +242,12 @@ fn library_menu(state: &AppState, id: &str, targets: &[String], many: bool) -> V
             Command::SetPublished(targets.to_vec(), false),
         ));
     } else {
+        // Not upstream.
+        entries.push(Entry::item(
+            t(port::RenameFile),
+            icons::PENCIL,
+            Command::RenameFile(id.to_string()),
+        ));
         let (label, icon) = if file.published {
             (t(s::MySpace_MakePrivate), icons::GLOBE_LOCK)
         } else {

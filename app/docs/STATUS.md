@@ -35,6 +35,7 @@ Snapshots of every screen below that is drawn live in
 | Details drawer (every section and link format) | done | |
 | Context menus, keyboard, drag cards onto folders | done | Keys mapped as in `MACOS.md`. |
 | Actions: move, publish, custom URL, link settings, trash, restore, delete for good, empty trash, new / rename / public / delete folder, download, download as (conversion check) | done | |
+| Not upstream: rename a file | done | `PATCH /api/uploads` with `filename`; an older server is told apart. Snapshot `prompt-rename`. |
 | Not upstream: a selection or a folder as one ZIP | done | From this port's server (`GET /api/uploads/zip`); an older one is told apart before the save panel opens. |
 | Not upstream: search, order, undo of "Move to trash", a Refresh that keeps the place | done | `myspace/search.rs`; the parameters `search` and `sort` of `GET /api/uploads`. Snapshots `my-space-search`, `my-space-search-nothing`. |
 | Duplicates window | done | |

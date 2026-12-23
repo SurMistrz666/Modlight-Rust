@@ -4,9 +4,9 @@
 //!
 //! - `GET`: one page of the library (or the trash), through the SAME
 //!   `list_uploads` the dashboard renders from.
-//! - `PATCH`: move, publish, vanity code, expiry, view cap, password. Every
-//!   field is validated before anything is written; an absent key means "leave
-//!   alone", an explicit `null` means "clear".
+//! - `PATCH`: move, publish, vanity code, expiry, view cap, password and, not
+//!   upstream, the name. Every field is validated before anything is written; an
+//!   absent key means "leave alone", an explicit `null` means "clear".
 //! - `DELETE`: to the trash (default), out of it (`restore`) or for good
 //!   (`permanent`), each mode with its own view of the trash.
 //!
@@ -42,8 +42,8 @@ use crate::media::urls::{LinkOwner, media_urls};
 use crate::state::AppState;
 use crate::upload::folder_target::{FolderTarget, FolderTargetError, ROOT_FOLDER, is_uuid, resolve_folder_target};
 use crate::uploads::{
-    UploadActor, UploadError, UploadIssue, actionable_uploads, set_expiry_for, set_max_views_for, set_password_for,
-    set_published_for, set_vanity_for,
+    UploadActor, UploadError, UploadIssue, actionable_uploads, set_expiry_for, set_filename_for, set_max_views_for,
+    set_password_for, set_published_for, set_vanity_for,
 };
 
 /// Thumbnail edge asked for in `thumbUrl` (one of the serving route's sizes).
@@ -223,13 +223,14 @@ fn upload_status(reason: UploadIssue) -> StatusCode {
         UploadIssue::InvalidCode | UploadIssue::CodeTooLong => StatusCode::BAD_REQUEST,
         UploadIssue::CodeTaken | UploadIssue::CodeReserved => StatusCode::CONFLICT,
         UploadIssue::InvalidDate | UploadIssue::InvalidViews | UploadIssue::PasswordTooLong => StatusCode::BAD_REQUEST,
+        UploadIssue::InvalidName | UploadIssue::NameTooLong => StatusCode::BAD_REQUEST,
     }
 }
 
 /// PATCH: change files. Body `{ ids: [...] }` plus any of `folderId`,
 /// `published`, `code` (one id only), `expiresAt`, `maxViews`, `password`; not upstream:
-/// `viewsLeft`, a cap on the views still to come. A client sends it beside the `maxViews` it
-/// worked out itself, for the servers that do not know it.
+/// `viewsLeft`, a cap on the views still to come, which a client sends beside the `maxViews` it
+/// worked out itself, for the servers that do not know it; and `filename` (one id only).
 async fn patch(State(state): State<AppState>, Sessions(session): Sessions, req: Request) -> AppResult<Response> {
     let (parts, body) = req.into_parts();
     // Before the body, so an unauthenticated caller cannot make us buffer one.
@@ -262,11 +263,19 @@ async fn patch(State(state): State<AppState>, Sessions(session): Sessions, req: 
     let wants_views_left = body.get("viewsLeft").is_some_and(crate::api_json::is_js_number);
     let wants_max_views = supplied(&body, "maxViews") || wants_views_left;
     let wants_password = supplied(&body, "password");
+    let wants_name = supplied(&body, "filename");
 
-    if !(wants_folder || wants_published || wants_code || wants_expiry || wants_max_views || wants_password) {
+    if !(wants_folder
+        || wants_published
+        || wants_code
+        || wants_expiry
+        || wants_max_views
+        || wants_password
+        || wants_name)
+    {
         return Ok(message(
             StatusCode::BAD_REQUEST,
-            "Nothing to change: send `folderId`, `published`, `code`, `expiresAt`, `maxViews` or `password`.",
+            "Nothing to change: send `folderId`, `published`, `code`, `expiresAt`, `maxViews`, `password` or `filename`.",
         ));
     }
 
@@ -293,6 +302,20 @@ async fn patch(State(state): State<AppState>, Sessions(session): Sessions, req: 
                 &json!({
                     "message": "`code` sets one file's URL, so it cannot be sent with several ids.",
                     "reason": "code-single-id",
+                }),
+            ));
+        }
+    }
+    if wants_name {
+        if !body["filename"].is_string() {
+            return Ok(message(StatusCode::BAD_REQUEST, "`filename` must be a string."));
+        }
+        if ids.len() > 1 {
+            return Ok(json(
+                StatusCode::BAD_REQUEST,
+                &json!({
+                    "message": "`filename` names one file, so it cannot be sent with several ids.",
+                    "reason": "filename-single-id",
                 }),
             ));
         }
@@ -348,6 +371,7 @@ async fn patch(State(state): State<AppState>, Sessions(session): Sessions, req: 
             max_views: wants_max_views,
             views_left: wants_views_left,
             password: wants_password,
+            name: wants_name,
         },
     )
     .await?
@@ -382,6 +406,7 @@ struct Wants {
     max_views: bool,
     views_left: bool,
     password: bool,
+    name: bool,
 }
 
 /// The writes, in upstream's order (the code last, so the rows read back
@@ -422,6 +447,9 @@ async fn apply_patch(
         }
         if wants.password {
             set_password_for(db, actor, ids, Some(&body["password"])).await?;
+        }
+        if wants.name {
+            set_filename_for(db, actor, ids.first(), Some(&body["filename"])).await?;
         }
         if wants.code {
             set_vanity_for(db, actor, ids.first(), Some(&body["code"])).await?;

@@ -11,12 +11,16 @@ use uuid::Uuid;
 
 use crate::media::actions::{restore_many, soft_delete_many};
 use crate::rpc::{ActionCtx, ActionError, ActionResult, RpcRegistry};
-use crate::uploads::{UploadActor, UploadRecord, actionable_uploads, audit_foreign_upload, set_published_for};
+use crate::uploads::{
+    UploadActor, UploadError, UploadRecord, actionable_uploads, audit_foreign_upload, set_filename_for,
+    set_published_for,
+};
 
 pub fn register(reg: &mut RpcRegistry) {
     reg.register("library", "trashFiles", trash_files);
     reg.register("library", "restoreFiles", restore_files);
     reg.register("library", "publishFiles", publish_files);
+    reg.register("library", "renameFile", rename_file);
 }
 
 /// `ids: string[]`, the first argument of each.
@@ -68,4 +72,18 @@ async fn publish_files(ctx: ActionCtx) -> ActionResult {
     let rows = set_published_for(&ctx.state.db, &actor, ids(&ctx), *published).await?;
     ctx.revalidate_path("/dashboard");
     Ok(json!(rows.iter().map(|row| row.id).collect::<Vec<Uuid>>()))
+}
+
+/// `renameFile(id, name): Promise<{ ok: true, filename } | { ok: false, error }>`, the error
+/// being an [`crate::uploads::UploadIssue`]: the dialog says it in the reader's language.
+async fn rename_file(ctx: ActionCtx) -> ActionResult {
+    let actor = super::uploads::actor(&ctx).await?;
+    match set_filename_for(&ctx.state.db, &actor, ctx.args.raw(0), ctx.args.raw(1)).await {
+        Ok(media) => {
+            ctx.revalidate_path("/dashboard");
+            Ok(json!({ "ok": true, "filename": media.filename }))
+        }
+        Err(UploadError::Op(e)) => Ok(json!({ "ok": false, "error": e.reason.as_str() })),
+        Err(UploadError::Other(e)) => Err(ActionError::Internal(e)),
+    }
 }

@@ -25,6 +25,16 @@
   "linksCopied": "{count, plural, one {# link} other {# links}} copied",
   "makePrivate": "Make {count, plural, one {# file} other {# files}} private",
   "makePublic": "Make {count, plural, one {# file} other {# files}} public",
+  "rename": {
+    "menu": "Rename…",
+    "hint": "The link stays the same: whoever has it sees the new name.",
+    "label": "File name",
+    "characters": "A name cannot have / or \\ in it.",
+    "long": "A name can have at most {limit, number} characters.",
+    "gone": "This file is not there any more.",
+    "failed": "Couldn't rename the file. Try again.",
+    "done": "Renamed to {name}"
+  },
   "zipFiles": "Download {count, plural, one {# file} other {# files}} as a ZIP",
   "zipFolder": "Download as ZIP",
   "zipLibrary": "Download everything",
@@ -120,6 +130,7 @@
           "link_changed": "Link of a file changed",
           "published": "File published",
           "unpublished": "File unpublished",
+          "renamed": "File renamed",
           "restored": "File restored from the trash",
           "trashed": "File moved to the trash"
         },

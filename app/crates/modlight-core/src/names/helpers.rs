@@ -479,10 +479,44 @@ pub fn decomposed(text: &str) -> std::borrow::Cow<'_, str> {
     icu_normalizer::DecomposingNormalizerBorrowed::new_nfd().normalize(text)
 }
 
+/// `text` as a search compares it: small letters, without what stands on them, so that
+/// "zolw" finds "Żółw" and the other way round. The server finds files the same way.
+pub fn fold(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    decomposed(&text.to_lowercase())
+        .chars()
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .map(|c| match c {
+            // To Unicode these are letters of their own, not an "l" with a stroke.
+            'ł' => 'l',
+            'đ' => 'd',
+            'ø' => 'o',
+            'ħ' => 'h',
+            'ŧ' => 't',
+            'ı' => 'i',
+            other => other,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::NaiveDate;
+
+    /// As the server's and the panel's (`src/data/search.rs`, `web/src/runtime/fold.ts`).
+    #[test]
+    fn a_search_compares_the_letters_alone() {
+        for text in ["Zażółć", "ZAŻÓŁĆ", "zaz\u{307}o\u{301}łc\u{301}", "zazolc"] {
+            assert_eq!(fold(text), "zazolc", "{text}");
+        }
+        assert_eq!(fold("Đorđe Ødegård"), "dorde odegard");
+        assert_eq!(fold("Größe 100%"), "große 100%");
+        assert_eq!(fold("İstanbul ısı"), "istanbul isi");
+        assert_eq!(fold("Ёлка"), "елка");
+    }
 
     #[test]
     fn character_sets_are_built_like_upstream() {

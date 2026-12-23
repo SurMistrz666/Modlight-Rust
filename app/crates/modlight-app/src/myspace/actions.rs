@@ -48,12 +48,40 @@ enum EditDone {
     Published {
         published: bool,
     },
+    Renamed,
     CustomUrl {
         id: String,
         /// The address its links had until now.
         old: String,
     },
     LinkSettings,
+}
+
+/// The longest name the server keeps (`FILENAME_MAX`).
+const LONGEST_NAME: usize = 512;
+
+/// A name in two: what can be typed, and the extension with its dot, which is what the file
+/// is and which the server keeps. `.env` has none. The panel's `splitName`.
+fn split_name(name: &str) -> (&str, &str) {
+    let extension = |name: &str| {
+        let dot = name.rfind('.')?;
+        let after = &name[dot + 1..];
+        let is = !after.is_empty() && after.bytes().all(|b| b.is_ascii_alphanumeric());
+        is.then_some(dot)
+    };
+    let Some(dot) = extension(name) else {
+        return (name, "");
+    };
+    let stem = &name[..dot];
+    // `.tar.gz` is one.
+    let tar = stem.len().checked_sub(4).filter(|at| {
+        let ends = stem.is_char_boundary(*at).then(|| &stem[*at..]);
+        ends.is_some_and(|end| end.eq_ignore_ascii_case(".tar"))
+    });
+    match tar.unwrap_or(dot) {
+        0 => (name, ""),
+        at => name.split_at(at),
+    }
 }
 
 impl AppState {
@@ -672,7 +700,10 @@ impl AppState {
                         let rows = result.items.unwrap_or_default();
                         state.edit_done(done, &rows);
                     }
-                    Err(error) => state.report_failure(&error, &credential.host),
+                    Err(error) => match done {
+                        EditDone::Renamed => state.rename_refused(&error, &credential.host),
+                        _ => state.report_failure(&error, &credential.host),
+                    },
                 },
             )
         });
@@ -720,6 +751,17 @@ impl AppState {
                 };
                 let text = format(t(key), &[Arg::from(rows.len())]);
                 self.notice(icon, &text, "", false);
+            }
+            EditDone::Renamed => {
+                self.space.apply_rows(rows);
+                if let Some(name) = rows.first().and_then(|row| row.filename.as_deref()) {
+                    let text = format(t(port::RenameFileToast), &[Arg::from(name)]);
+                    self.notice(icons::PENCIL, &text, "", false);
+                }
+                // Its place among them is another one now.
+                if self.space.sort == SortBy::Name {
+                    self.space_reload();
+                }
             }
             EditDone::CustomUrl { id, old } => {
                 self.space.apply_rows(rows);
@@ -769,6 +811,53 @@ impl AppState {
     pub fn set_published(&mut self, ids: &[String], published: bool) {
         let edit = UploadEdit::new().set_published(published);
         self.edit_files(ids, edit, EditDone::Published { published });
+    }
+
+    /// Not upstream, where a file is called for good what it was called when it was sent.
+    pub fn ask_rename_file(&mut self, id: &str) {
+        let Some(_) = self.credential_or_sign_in() else {
+            return;
+        };
+        let Some(name) = self.space.file(id).map(|f| f.name.clone()) else {
+            return;
+        };
+        let (stem, extension) = split_name(&name);
+        let mut prompt = Prompt::new(
+            t(port::RenameFileTitle),
+            t(port::RenameFileDescription),
+            t(port::RenameFileLabel),
+            t(s::MySpace_Save),
+            stem,
+            "",
+            LONGEST_NAME.saturating_sub(extension.len()),
+            PromptPurpose::RenameFile {
+                file: id.to_string(),
+                old: name.clone(),
+            },
+        );
+        prompt.suffix = extension.to_string();
+        self.windows.prompt = Some(prompt);
+    }
+
+    /// The server's words are English, and one that never heard of names speaks of what else
+    /// it can change.
+    fn rename_refused(&mut self, error: &ApiError, host: &str) {
+        let ApiError::Refused {
+            status: 400,
+            reason,
+            ..
+        } = error
+        else {
+            return self.report_failure(error, host);
+        };
+        let why = match reason.as_deref() {
+            Some("invalid-name") => port::RenameFileCharacters,
+            Some("name-too-long") => port::RenameFileTooLong,
+            None => port::RenameFileNotSupported,
+            Some(_) => return self.report_failure(error, host),
+        };
+        let title = t(port::RenameFileFailed);
+        self.notice(icons::TRIANGLE_ALERT, title, t(why), true);
     }
 
     pub fn ask_custom_url(&mut self, id: &str) {
@@ -1246,6 +1335,20 @@ impl AppState {
             PromptPurpose::RenameFolder { id, old } => {
                 if value != old {
                     self.rename_folder(id, value);
+                }
+            }
+            PromptPurpose::RenameFile { file, old } => {
+                let (_, extension) = split_name(&old);
+                // Typed with its extension: once is enough.
+                let typed = value.to_lowercase();
+                let name = if typed.ends_with(&extension.to_lowercase()) {
+                    value
+                } else {
+                    value + extension
+                };
+                if name != old {
+                    let edit = UploadEdit::new().set_filename(&name);
+                    self.edit_files(std::slice::from_ref(&file), edit, EditDone::Renamed);
                 }
             }
             PromptPurpose::CustomUrl { file, old } => {
@@ -2844,6 +2947,77 @@ pub(crate) mod tests {
             s.space.loaded_once && !s.space.folders.is_empty()
         });
         assert!(state.space.loaded_once && !state.space.has_error);
+    }
+
+    /// A file was called for good what it was called when it was sent.
+    #[test]
+    fn a_file_gets_another_name() {
+        let body = r#"{"requested":1,"affected":1,"items":[{"id":"a","code":"ca","filename":"Żaglówka.png","ext":"png","kind":"image","size":100}]}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let host = server(Box::leak(reply.into_bytes().into_boxed_slice()));
+        let mut state = state_on(&host);
+        listing(&mut state, 1, 30, 1, &["a"]);
+        state.ask_rename_file("a");
+        let prompt = state.windows.prompt.as_ref().unwrap();
+        assert_eq!(
+            (prompt.value.as_str(), prompt.suffix.as_str()),
+            ("a", ".png")
+        );
+        state.prompt_finished(PromptOutcome::Confirmed("Żaglówka".into()));
+        settle(&mut state, |s| !s.toasts.is_empty());
+        assert_eq!(state.space.file("a").unwrap().name, "Żaglówka.png");
+        assert_eq!(
+            state.toasts[0].title,
+            format(t(port::RenameFileToast), &[Arg::from("Żaglówka.png")])
+        );
+    }
+
+    /// The server's own words are English, and one older than the app answers with a list of
+    /// what else it can change.
+    #[test]
+    fn a_name_that_is_refused_says_why() {
+        for (reason, why) in [
+            (r#","reason":"invalid-name""#, port::RenameFileCharacters),
+            (r#","reason":"name-too-long""#, port::RenameFileTooLong),
+            ("", port::RenameFileNotSupported),
+        ] {
+            let body = format!(r#"{{"message":"Nothing to change: send `folderId`."{reason}}}"#);
+            let reply = format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let host = server(Box::leak(reply.into_bytes().into_boxed_slice()));
+            let mut state = state_on(&host);
+            listing(&mut state, 1, 30, 1, &["a"]);
+            state.ask_rename_file("a");
+            state.prompt_finished(PromptOutcome::Confirmed("b".into()));
+            settle(&mut state, |s| !s.toasts.is_empty());
+            assert_eq!(state.toasts[0].title, t(port::RenameFileFailed));
+            assert_eq!(state.toasts[0].detail, t(why));
+            assert_eq!(state.space.file("a").unwrap().name, "a.png");
+        }
+    }
+
+    #[test]
+    fn a_name_ends_where_the_extension_begins() {
+        for (name, stem, extension) in [
+            ("a.b.png", "a.b", ".png"),
+            ("IMG_1.JPG", "IMG_1", ".JPG"),
+            ("backup.tar.gz", "backup", ".tar.gz"),
+            ("żółty.tar.gz", "żółty", ".tar.gz"),
+            ("ół.gz", "ół", ".gz"),
+            ("Makefile", "Makefile", ""),
+            (".env", ".env", ""),
+            (".tar.gz", ".tar.gz", ""),
+            ("raport v1. wersja", "raport v1. wersja", ""),
+            ("koniec.", "koniec.", ""),
+            ("", "", ""),
+        ] {
+            assert_eq!(split_name(name), (stem, extension), "{name}");
+        }
     }
 
     /// Links to the OLD address stop working; the notice named the new one, the only one

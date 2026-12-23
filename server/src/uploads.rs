@@ -10,10 +10,14 @@
 
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
+use crate::config::js_trim;
 use crate::db::models::{Columns, JsDate, Upload};
 use crate::media::actions::{DeletableMedia, delete_trashed_bulk};
+use crate::media::paths::FILENAME_MAX;
+use crate::media::sniff::ext_of_name;
 use crate::storage::StorageDriver;
 use crate::upload::folder_target::is_uuid;
 
@@ -28,6 +32,9 @@ pub enum UploadIssue {
     InvalidDate,
     InvalidViews,
     PasswordTooLong,
+    /// Not upstream, and the next one.
+    InvalidName,
+    NameTooLong,
 }
 
 impl UploadIssue {
@@ -41,6 +48,8 @@ impl UploadIssue {
             UploadIssue::InvalidDate => "invalid-date",
             UploadIssue::InvalidViews => "invalid-views",
             UploadIssue::PasswordTooLong => "password-too-long",
+            UploadIssue::InvalidName => "invalid-name",
+            UploadIssue::NameTooLong => "name-too-long",
         }
     }
 }
@@ -335,6 +344,59 @@ pub async fn set_vanity_for(
     Ok(Upload { code, ..media })
 }
 
+/// The name of a file called `old` that somebody wants to be called `typed`. Its extension
+/// stays: the address, the type and the object in the storage have it too, so with another
+/// one the name would say what the file is not. A name without it gets it.
+fn new_filename(typed: &str, old: &str) -> Result<String, UploadOpError> {
+    let invalid = |why: &str| UploadOpError::new(UploadIssue::InvalidName, why);
+    let mut name: String = js_trim(typed).nfc().collect();
+    if name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\')) {
+        return Err(invalid("A name cannot have / or \\ in it"));
+    }
+    // Of a name that is nothing but an extension (`.env`) there is none to keep.
+    let ext = Some(ext_of_name(Some(old))).filter(|ext| ext.len() + 1 < old.len()).unwrap_or_default();
+    if !ext.is_empty() && ext_of_name(Some(&name)) != ext {
+        // As it was written ("IMG_1.JPG").
+        name.push_str(&old[old.len() - ext.len() - 1..]);
+    }
+    let stem = if ext.is_empty() { name.as_str() } else { &name[..name.len() - ext.len() - 1] };
+    if stem.chars().all(|c| c == '.' || c.is_whitespace()) {
+        return Err(invalid("A file needs a name"));
+    }
+    if name.chars().count() > FILENAME_MAX {
+        let why = format!("A name must be at most {FILENAME_MAX} characters");
+        return Err(UploadOpError::new(UploadIssue::NameTooLong, why));
+    }
+    Ok(name)
+}
+
+/// Not upstream, where a file is called for good what it was called when it was sent, and one
+/// of thirty `image.png` is found by its date. Only the name changes, the one a visitor sees
+/// and a download gets: the links stay as they are.
+pub async fn set_filename_for(
+    db: &PgPool,
+    actor: &UploadActor,
+    id: Option<&Value>,
+    name: Option<&Value>,
+) -> UploadResult<Upload> {
+    let media = get_actionable_upload(db, actor, id).await?;
+    let filename = new_filename(name.and_then(Value::as_str).unwrap_or(""), &media.filename)?;
+    if filename == media.filename {
+        return Ok(media);
+    }
+    let sql = format!(r#"update "uploads" set "filename" = $1, "updated_at" = $2 where {}"#, scope(actor, 3, 4));
+    let mut q = sqlx::query(&sql).bind(&filename).bind(JsDate::now()).bind(vec![media.id]);
+    if !actor.is_admin {
+        q = q.bind(&actor.user_id);
+    }
+    if q.execute(db).await?.rows_affected() == 0 {
+        return Err(not_found().into());
+    }
+    let change = detail(vec![("from", json!(media.filename)), ("to", json!(filename))]);
+    audit_foreign_upload(db, actor, &media, "admin.upload.renamed", change).await;
+    Ok(Upload { filename, ..media })
+}
+
 /// `parseExpiry(when)`: null, undefined and "" clear; a Date is used as is;
 /// anything else goes through `new Date(value)`.
 pub fn parse_expiry(when: Option<&Value>) -> Result<Option<JsDate>, UploadOpError> {
@@ -582,6 +644,27 @@ mod tests {
         assert_eq!(clean_ids(&ids).len(), 1);
         let many: Vec<Value> = (0..600).map(|i| json!(format!("9d2e1a54-0000-4000-8000-{i:012}"))).collect();
         assert_eq!(clean_ids(&many).len(), UPLOAD_BATCH_MAX);
+    }
+
+    #[test]
+    fn a_new_name_keeps_what_the_file_is() {
+        let named = |typed: &str, old: &str| new_filename(typed, old).map_err(|e| e.reason.as_str());
+        assert_eq!(named("wakacje.png", "image.png").unwrap(), "wakacje.png");
+        assert_eq!(named("  wakacje ", "image.png").unwrap(), "wakacje.png");
+        assert_eq!(named("wakacje.PNG", "image.png").unwrap(), "wakacje.PNG");
+        assert_eq!(named("wakacje.jpg", "IMG_1.PNG").unwrap(), "wakacje.jpg.PNG");
+        assert_eq!(named("v1.2", "notes.md").unwrap(), "v1.2.md");
+        // From a Mac: each letter and its accent apart.
+        assert_eq!(named("Zdje\u{328}cie", "a.png").unwrap(), "Zdj\u{119}cie.png");
+        // Nothing to keep: a name is what it is.
+        assert_eq!(named("README", "Makefile").unwrap(), "README");
+        assert_eq!(named("obraz.png", "clipboard").unwrap(), "obraz.png");
+        assert_eq!(named(".env", ".gitignore").unwrap(), ".env");
+        for typed in ["", "  ", ".", "..", ".png", " .png", "a/b.png", "a\\b", "a\nb", "a\u{7f}"] {
+            assert_eq!(named(typed, "image.png"), Err("invalid-name"), "{typed:?}");
+        }
+        assert_eq!(named(&"a".repeat(509), "image.png"), Err("name-too-long"));
+        assert_eq!(named(&"ż".repeat(508), "image.png").unwrap().chars().count(), FILENAME_MAX);
     }
 
     #[test]

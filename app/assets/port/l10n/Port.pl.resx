@@ -971,4 +971,31 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="PrivateSecret" xml:space="preserve">
     <value>hasło lub klucz</value>
   </data>
+  <data name="RenameFile" xml:space="preserve">
+    <value>Zmień nazwę...</value>
+  </data>
+  <data name="RenameFileTitle" xml:space="preserve">
+    <value>Zmień nazwę pliku</value>
+  </data>
+  <data name="RenameFileDescription" xml:space="preserve">
+    <value>Link zostaje ten sam: kto go ma, zobaczy nową nazwę.</value>
+  </data>
+  <data name="RenameFileLabel" xml:space="preserve">
+    <value>Nazwa pliku</value>
+  </data>
+  <data name="RenameFileToast" xml:space="preserve">
+    <value>Nowa nazwa: {0}</value>
+  </data>
+  <data name="RenameFileCharacters" xml:space="preserve">
+    <value>Nazwa nie może zawierać znaków / i \.</value>
+  </data>
+  <data name="RenameFileTooLong" xml:space="preserve">
+    <value>Nazwa jest za długa.</value>
+  </data>
+  <data name="RenameFileFailed" xml:space="preserve">
+    <value>Nazwa nie została zmieniona</value>
+  </data>
+  <data name="RenameFileNotSupported" xml:space="preserve">
+    <value>Ten serwer nie potrafi jeszcze zmieniać nazw plików.</value>
+  </data>
 </root>

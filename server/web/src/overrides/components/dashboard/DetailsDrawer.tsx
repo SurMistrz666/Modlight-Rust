@@ -3,7 +3,8 @@
 // Port of upstream components/dashboard/DetailsDrawer.tsx. Everything is upstream's,
 // line for line, except that "Moved to trash" can be undone (src/library/undo-trash.ts),
 // that "Make private" does that, whatever the file has become since (src/library/publish.ts),
-// and that previews and downloads stay on the panel's own host (src/library/here.ts).
+// that previews and downloads stay on the panel's own host (src/library/here.ts), and that
+// the file can be renamed (src/library/RenameFile.tsx).
 // @upstream components/dashboard/DetailsDrawer.tsx
 
 import { useRouter } from "next/navigation";
@@ -27,6 +28,7 @@ import {
   Clock,
   Loader2,
   Lock,
+  Pencil,
   Settings2,
   Trash2,
 } from "lucide-react";
@@ -63,6 +65,7 @@ import {
 import type { FileItem, FileViewMode } from "@/components/dashboard/types";
 import { here } from "../../../library/here";
 import { publishFile } from "../../../library/publish";
+import { RenameFileDialog } from "../../../library/RenameFile";
 import { useUndoTrash } from "../../../library/undo-trash";
 
 const LINK_KEYS: (keyof LinkFormats)[] = ["direct", "raw", "markdown", "bbcode", "html"];
@@ -103,6 +106,7 @@ export function DetailsDrawer({
   onMoved?: (ids: string[], folderId: string | null) => void;
 }) {
   const t = useTranslations("files");
+  const tRename = useTranslations("library.rename");
   const format = useFormatter();
   // relativeTime formats through Intl, so it has to be told whose language
   // this is; without it a Polish reader gets English ages.
@@ -111,6 +115,7 @@ export function DetailsDrawer({
   const undoTrash = useUndoTrash();
   const [pending, startTransition] = useTransition();
   const [moveOpen, setMoveOpen] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
   const [linkSettingsOpen, setLinkSettingsOpen] = useState(false);
 
   const item = index != null ? items[index] : undefined;
@@ -239,9 +244,22 @@ export function DetailsDrawer({
                 {t("details.position", { index: (index ?? 0) + 1, total: items.length })}
               </span>
             </div>
-            <SheetTitle className="truncate" title={item.filename}>
-              {item.filename}
-            </SheetTitle>
+            <div className="flex items-center gap-1">
+              <SheetTitle className="truncate" title={item.filename}>
+                {item.filename}
+              </SheetTitle>
+              {/* Not upstream. */}
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="shrink-0"
+                onClick={() => setRenameOpen(true)}
+                aria-label={tRename("menu")}
+                title={tRename("menu")}
+              >
+                <Pencil className="size-3.5" />
+              </Button>
+            </div>
             <SheetDescription className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
               <span
                 className={cn(
@@ -506,6 +524,7 @@ export function DetailsDrawer({
           }}
         />
       ) : null}
+      <RenameFileDialog item={renameOpen ? item : null} onClose={() => setRenameOpen(false)} />
       <LinkSettingsDialog
         open={linkSettingsOpen}
         onOpenChange={setLinkSettingsOpen}

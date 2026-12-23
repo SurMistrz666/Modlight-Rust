@@ -42,6 +42,7 @@ pub const SCREENS: &[&str] = &[
     "sign-in-waiting",
     "sign-in-signed",
     "prompt",
+    "prompt-rename",
     "confirm",
     "folder-delete",
     "link-settings",
@@ -970,6 +971,10 @@ pub fn prepare(screen: &str, state: &mut AppState, ctx: &egui::Context) -> Vec2 
                 },
             ));
         }
+        "prompt-rename" => {
+            load_library(state, ctx, files(), 9);
+            state.ask_rename_file("8");
+        }
         "confirm" => {
             let question = modlight_core::l10n::format(
                 modlight_core::l10n::t(modlight_core::l10n::s::MySpace_DeleteConfirm),
@@ -1023,7 +1028,7 @@ pub fn prepare(screen: &str, state: &mut AppState, ctx: &egui::Context) -> Vec2 
     }
     match screen {
         "sign-in" | "sign-in-waiting" | "sign-in-signed" => vec2(crate::signin::WIDTH, 420.0),
-        "prompt" => vec2(crate::dialogs::prompt::WIDTH, 260.0),
+        "prompt" | "prompt-rename" => vec2(crate::dialogs::prompt::WIDTH, 260.0),
         "confirm" => vec2(crate::dialogs::confirm::WIDTH, 160.0),
         "folder-delete" => vec2(crate::dialogs::folder_delete::WIDTH, 360.0),
         "link-settings" => vec2(crate::dialogs::link_settings::WIDTH, 520.0),
@@ -1055,6 +1060,7 @@ pub fn is_main_window(screen: &str) -> bool {
                 | "sign-in-waiting"
                 | "sign-in-signed"
                 | "prompt"
+                | "prompt-rename"
                 | "confirm"
                 | "folder-delete"
                 | "link-settings"
@@ -1138,7 +1144,7 @@ impl eframe::App for ShotApp {
                 let _ = crate::signin::ui(ui, state);
                 state.windows.sign_in.as_ref().map(|w| w.content_height)
             }
-            "prompt" => state.windows.prompt.as_mut().map(|w| {
+            "prompt" | "prompt-rename" => state.windows.prompt.as_mut().map(|w| {
                 let _ = w.ui(ui, &colors);
                 w.content_height
             }),

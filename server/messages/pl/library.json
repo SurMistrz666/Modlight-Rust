@@ -25,6 +25,16 @@
   "linksCopied": "Skopiowano {count, plural, one {# link} few {# linki} many {# linków} other {# linku}}",
   "makePrivate": "Ukryj {count, plural, one {# plik} few {# pliki} many {# plików} other {# pliku}}",
   "makePublic": "Opublikuj {count, plural, one {# plik} few {# pliki} many {# plików} other {# pliku}}",
+  "rename": {
+    "menu": "Zmień nazwę…",
+    "hint": "Link zostaje ten sam: kto go ma, zobaczy nową nazwę.",
+    "label": "Nazwa pliku",
+    "characters": "Nazwa nie może zawierać znaków / i \\.",
+    "long": "Nazwa może mieć najwyżej {limit, number} znaków.",
+    "gone": "Tego pliku już nie ma.",
+    "failed": "Nie udało się zmienić nazwy. Spróbuj ponownie.",
+    "done": "Nowa nazwa: {name}"
+  },
   "zipFiles": "Pobierz {count, plural, one {# plik} few {# pliki} many {# plików} other {# pliku}} jako ZIP",
   "zipFolder": "Pobierz jako ZIP",
   "zipLibrary": "Pobierz wszystko",
@@ -120,6 +130,7 @@
           "link_changed": "Zmieniono link pliku",
           "published": "Opublikowano plik",
           "unpublished": "Ukryto plik",
+          "renamed": "Zmieniono nazwę pliku",
           "restored": "Przywrócono plik z kosza",
           "trashed": "Przeniesiono plik do kosza"
         },

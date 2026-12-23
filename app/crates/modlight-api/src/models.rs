@@ -265,6 +265,11 @@ impl UploadEdit {
         self.set("code", code.into())
     }
 
+    /// Not upstream: another name, whose extension stays what it was. One file only.
+    pub fn set_filename(self, name: &str) -> Self {
+        self.set("filename", name.into())
+    }
+
     /// When the link stops working, or `None` to clear the expiry.
     pub fn set_expiry(self, expires: Option<DateTime<Utc>>) -> Self {
         let value = expires

@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use sqlx::{FromRow, PgPool, Postgres, QueryBuilder};
 use uuid::Uuid;
 
-use crate::data::short_links::contains;
+use crate::data::search::loosely;
 use crate::db::types::JsDate;
 
 /// Entries that are read at a time.
@@ -149,6 +149,7 @@ pub async fn page_of_audit_log(db: &PgPool, query: &AuditQuery) -> sqlx::Result<
         sql.push(")");
     }
     for word in query.search.iter().take(AUDIT_WORDS) {
+        let pattern = loosely(&word.text);
         sql.push(r#" and (a."action" = any("#).push_bind(word.actions.clone()).push(")");
         for column in [
             r#"a."ip""#,
@@ -159,7 +160,7 @@ pub async fn page_of_audit_log(db: &PgPool, query: &AuditQuery) -> sqlx::Result<
             r#"o."email""#,
             r#"o."user_code""#,
         ] {
-            sql.push(format!(" or {column} ilike ")).push_bind(contains(&word.text));
+            sql.push(format!(" or {column} ~ ")).push_bind(pattern.clone());
         }
         // What an entry says, not what its fields are called: "email" is in all of them.
         sql.push(
@@ -168,7 +169,7 @@ pub async fn page_of_audit_log(db: &PgPool, query: &AuditQuery) -> sqlx::Result<
                 where (d."key" <> all("#,
         );
         sql.push_bind(IDENTIFIERS.iter().map(|key| key.to_string()).collect::<Vec<_>>());
-        sql.push(r#") and d."value" ilike "#).push_bind(contains(&word.text));
+        sql.push(r#") and d."value" ~ "#).push_bind(pattern);
         sql.push(r#") or d."value" = "#).push_bind(word.text.clone()).push("))");
     }
     sql.push(format!(r#" order by a."created_at" desc, a."id" desc limit {}"#, AUDIT_PAGE + 1));

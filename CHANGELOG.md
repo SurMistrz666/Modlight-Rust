@@ -5,6 +5,27 @@ own: what a version says about them is what they do when they are built from its
 The first version listed is the one after `dd8398d9` (2026-12-01), the last build that was
 published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](docs/audit/hunt-2026-12-22/README.md).
 
+## 0.14.0 (unreleased)
+
+### App
+
+- **New: a file in My space can be renamed**: in its menu, with the pencil in its details or with
+  F2, which renames a folder too. The link stays the same, and the extension stays what the file
+  is. It needs a server of this version; an older one is told apart, and the app says so.
+- **Every search finds words without their accents**: "zolw" finds "Żółw" and the other way
+  round, in My space, the history windows, the settings, the list of effects and the metadata
+  window.
+
+### Server and panel
+
+- **New: a file can be renamed**: from its menu, from its details and with F2 (as folders are).
+  Its links stay as they are, and whoever has one sees and downloads the new name. The extension
+  stays. A file renamed by an administrator is in the log. For programs: `filename` of
+  `PATCH /api/uploads`.
+- **Searches find words without their accents**: the library, its API, the files of an account in
+  the administration, the log, the accounts and the folders a file can be moved to. On an account
+  with 100,000 files a search takes as long as it did.
+
 ## 0.13.0 (2026-12-23)
 
 ### App

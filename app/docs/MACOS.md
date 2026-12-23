@@ -295,6 +295,13 @@ own output and two Developer ID apps.
   Cmd+C copies the links of the selection, Cmd+R or F5 refreshes, Down in the search field
   goes to the first thing found. After a step up the folder one came from is marked. A file
   that is only passed by is not asked for (its larger picture waits 150 ms).
+- **A file can be renamed** (`ask_rename_file` in `myspace/actions.rs`): from its menu, with the
+  pencil of its details, with F2, which renames the marked folder too. The dialog has the name
+  without its extension, which stays (`split_name`, as the panel's `splitName`). A server that
+  does not know `filename` answers 400 without a `reason`, and the notice says that it cannot
+  rename files yet.
+- **Searches ignore accents** (`names::helpers::fold`), as the server's do: "zolw" finds "Żółw".
+  My space, both history windows, the settings, the effects browser and the metadata window.
 - **"Moved to the trash" can be undone** in its notice (or with Cmd+Z while it shows, 12
   seconds).
 - **Files from Finder can be dropped on a folder**, a tile or a row of the list on the left

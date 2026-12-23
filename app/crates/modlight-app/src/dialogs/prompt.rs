@@ -1,12 +1,12 @@
 //! One line of text: a folder name, a vanity URL (`ModlightPromptWindow`).
 
 use egui::{Rect, Ui, pos2, vec2};
-use modlight_core::l10n::{s, t};
+use modlight_core::l10n::{port, s, t};
 
 use super::chrome::enter_is_for_the_default;
 use super::{background, footer};
 use crate::theme::{Colors, Weight};
-use crate::widgets::{Content, Field, Look, button_at, button_width, layout, wrapped};
+use crate::widgets::{Content, Field, Look, button_at, button_width, layout, trimmed, wrapped};
 
 /// What the answer will be used for.
 #[derive(Clone, Debug, PartialEq)]
@@ -16,6 +16,11 @@ pub enum PromptPurpose {
     },
     RenameFolder {
         id: String,
+        old: String,
+    },
+    /// Not upstream. `old` is the whole name; the field has it without the extension.
+    RenameFile {
+        file: String,
         old: String,
     },
     CustomUrl {
@@ -36,6 +41,8 @@ pub struct Prompt {
     pub confirm_text: String,
     pub value: String,
     pub prefix: String,
+    /// Not upstream: what stands behind the field and is not typed, a file's extension.
+    pub suffix: String,
     pub max_length: usize,
     pub problem: Option<String>,
     pub purpose: PromptPurpose,
@@ -70,6 +77,7 @@ impl Prompt {
             confirm_text: confirm_text.to_string(),
             value: initial.to_string(),
             prefix: prefix.to_string(),
+            suffix: String::new(),
             max_length,
             problem: None,
             purpose,
@@ -82,6 +90,11 @@ impl Prompt {
         let value = self.value.trim().to_string();
         if value.is_empty() {
             self.problem = Some(t(s::MySpace_NameRequired).to_string());
+            self.focus_requested = false;
+            return None;
+        }
+        if matches!(self.purpose, PromptPurpose::RenameFile { .. }) && value.contains(['/', '\\']) {
+            self.problem = Some(t(port::RenameFileCharacters).to_string());
             self.focus_requested = false;
             return None;
         }
@@ -160,10 +173,26 @@ impl Prompt {
             );
             field_left += size.x + 6.0;
         }
-        let field_rect = Rect::from_min_size(
-            pos2(field_left, y),
-            vec2(inner_left + inner_width - field_left, 40.0),
-        );
+        let mut field_right = inner_left + inner_width;
+        if !self.suffix.is_empty() {
+            let suffix = layout(
+                ui,
+                trimmed(
+                    &self.suffix,
+                    12.0,
+                    Weight::Normal,
+                    colors.text_secondary(),
+                    inner_width * 0.3,
+                    1,
+                ),
+            );
+            let size = suffix.size();
+            field_right -= size.x + 6.0;
+            let at = pos2(field_right + 6.0, y + 20.0 - size.y / 2.0);
+            painter.galley(at, suffix, colors.text_secondary());
+        }
+        let field_rect =
+            Rect::from_min_size(pos2(field_left, y), vec2(field_right - field_left, 40.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field_rect));
         let field_id = child.id().with("prompt-field");
         let response = Field {

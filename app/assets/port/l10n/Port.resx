@@ -971,4 +971,31 @@ Would you like to save them before another picture takes the place of this one?<
   <data name="PrivateSecret" xml:space="preserve">
     <value>password or key</value>
   </data>
+  <data name="RenameFile" xml:space="preserve">
+    <value>Rename...</value>
+  </data>
+  <data name="RenameFileTitle" xml:space="preserve">
+    <value>Rename file</value>
+  </data>
+  <data name="RenameFileDescription" xml:space="preserve">
+    <value>The link stays the same: whoever has it sees the new name.</value>
+  </data>
+  <data name="RenameFileLabel" xml:space="preserve">
+    <value>File name</value>
+  </data>
+  <data name="RenameFileToast" xml:space="preserve">
+    <value>Renamed to {0}</value>
+  </data>
+  <data name="RenameFileCharacters" xml:space="preserve">
+    <value>A name cannot have / or \ in it.</value>
+  </data>
+  <data name="RenameFileTooLong" xml:space="preserve">
+    <value>The name is too long.</value>
+  </data>
+  <data name="RenameFileFailed" xml:space="preserve">
+    <value>The name was not changed</value>
+  </data>
+  <data name="RenameFileNotSupported" xml:space="preserve">
+    <value>This server cannot rename files yet.</value>
+  </data>
 </root>

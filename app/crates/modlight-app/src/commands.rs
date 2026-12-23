@@ -60,6 +60,8 @@ pub enum Command {
     MoveTo(Vec<String>, Option<String>),
     MoveToNewFolder(Vec<String>),
     SetPublished(Vec<String>, bool),
+    /// Not upstream: another name for a file.
+    RenameFile(String),
     CustomUrl(String),
     LinkSettings(String),
     Trash(Vec<String>),
@@ -193,6 +195,7 @@ impl AppState {
             Command::MoveTo(ids, folder) => self.move_files(&ids, folder),
             Command::MoveToNewFolder(ids) => self.ask_move_to_new_folder(ids),
             Command::SetPublished(ids, published) => self.set_published(&ids, published),
+            Command::RenameFile(id) => self.ask_rename_file(&id),
             Command::CustomUrl(id) => self.ask_custom_url(&id),
             Command::LinkSettings(id) => self.ask_link_settings(&id),
             Command::Trash(ids) => self.ask_trash(&ids, false),

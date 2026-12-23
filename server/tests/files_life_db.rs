@@ -637,6 +637,71 @@ async fn a_file_the_storage_would_not_delete_is_not_forgotten() {
     w.drop().await;
 }
 
+// ── Names ───────────────────────────────────────────────────────────────────
+
+/// A file was called for good what it was called when it was sent. Its links do not change
+/// with the name, and neither does its type; whoever has the file already is told the name of
+/// now with the 304, or a second download of the same bytes had the old one.
+#[tokio::test]
+async fn a_file_gets_another_name() {
+    let Some(w) = World::new().await else { return eprintln!("skipped") };
+    let (ana, ben) = (w.user("ana").await, w.user("ben").await);
+    let id = w.file("ana", "shot", "image.png", "image/png", b"0123456789").await;
+    let other = w.file("ana", "second", "image.png", "image/png", b"9876543210").await;
+    let disposition = |answer: &Answer| answer.header("content-disposition").unwrap_or_default().to_string();
+
+    let before = w.get("/ana/shot/download", &[]).await;
+    assert_eq!(disposition(&before), "attachment; filename*=UTF-8''image.png");
+    let etag = before.header("etag").unwrap().to_string();
+
+    let answer = w.act(&ana, "library", "renameFile", json!([id, " Żaglówka 12.05 "])).await;
+    assert_eq!(answer, json!({ "ok": true, "filename": "Żaglówka 12.05.png" }));
+    let after = "attachment; filename*=UTF-8''%C5%BBagl%C3%B3wka%2012.05.png";
+    let again = w.get("/ana/shot/download", &[("if-none-match", &etag)]).await;
+    assert_eq!((again.status, disposition(&again).as_str()), (StatusCode::NOT_MODIFIED, after));
+    let whole = w.get("/ana/shot.png/download", &[]).await;
+    assert_eq!((disposition(&whole).as_str(), whole.text().as_str()), (after, "0123456789"));
+    assert!(w.get("/ana/shot", &[]).await.text().contains("Żaglówka 12.05.png"));
+
+    // Somebody else's: as if it were not there. And what is no name is said to be none.
+    for (cookie, name, error) in
+        [(&ben, "moje", "not-found"), (&ana, " ", "invalid-name"), (&ana, "a/b", "invalid-name")]
+    {
+        let answer = w.act(cookie, "library", "renameFile", json!([id, name])).await;
+        assert_eq!(answer, json!({ "ok": false, "error": error }));
+    }
+
+    // The same for an application, which gets the row as it is now.
+    let patch = |cookie: &str, body: Value| {
+        let req = Request::patch("/api/uploads").header("host", HOST).header("content-type", "application/json");
+        call(&w.app, req.header("cookie", cookie).body(Body::from(body.to_string())).unwrap())
+    };
+    let answer = patch(&ana, json!({ "ids": [id], "filename": "Mapa" })).await;
+    assert_eq!(answer.json()["items"][0]["filename"], "Mapa.png");
+    assert_eq!(answer.json()["items"][0]["code"], "shot");
+    let answer = patch(&ana, json!({ "ids": [id, other], "filename": "Mapa" })).await;
+    assert_eq!(
+        (answer.status, answer.json()["reason"].clone()),
+        (StatusCode::BAD_REQUEST, json!("filename-single-id"))
+    );
+    let answer = patch(&ana, json!({ "ids": [id], "filename": "a\\b" })).await;
+    assert_eq!((answer.status, answer.json()["reason"].clone()), (StatusCode::BAD_REQUEST, json!("invalid-name")));
+    assert_eq!(patch(&ana, json!({ "ids": [id], "filename": 7 })).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(patch(&ben, json!({ "ids": [id], "filename": "moje" })).await.status, StatusCode::NOT_FOUND);
+
+    // An administrator reaches the file as well, and that is written down.
+    sqlx::query(r#"update "user" set "role" = 'admin' where "id" = 'ben'"#).execute(&w.pool).await.unwrap();
+    let answer = w.act(&ben, "library", "renameFile", json!([id, "Plan"])).await;
+    assert_eq!(answer["filename"], "Plan.png");
+    let detail: Value =
+        sqlx::query_scalar(r#"select "detail" from "audit_log" where "action" = 'admin.upload.renamed'"#)
+            .fetch_one(&w.pool)
+            .await
+            .unwrap();
+    assert_eq!((&detail["from"], &detail["to"]), (&json!("Mapa.png"), &json!("Plan.png")));
+    w.drop().await;
+}
+
 // ── Duplicates ──────────────────────────────────────────────────────────────
 
 /// "Every set keeps a copy": the page counts copies as they were when it was loaded. With the

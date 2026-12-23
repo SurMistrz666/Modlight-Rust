@@ -13,7 +13,8 @@
 // where the status column is hidden, a suspended, invited or unconfirmed account says so
 // under its address (2026-12-23: it looked like any other). An account with two-factor
 // authentication says so in the dialog, where it can be switched off for somebody who lost
-// the phone (src/admin/TwoFactorOff.tsx).
+// the phone (src/admin/TwoFactorOff.tsx). A name is found without its accents
+// (src/runtime/fold.ts).
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -102,6 +103,7 @@ import {
 import { UserRowContextMenu, UserRowDropdown } from "@/components/admin/UserRowMenu";
 import { TwoFactorOff } from "../../../admin/TwoFactorOff";
 import { initials } from "../../../avatar/initials";
+import { fold } from "../../../runtime/fold";
 
 function initialsOf(u: AdminUserRow) {
   const src = u.name?.trim() || u.email;
@@ -288,13 +290,13 @@ export function UserManager({
   }, [load]);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = fold(query.trim());
     if (!q) return users;
     return users.filter(
       (u) =>
-        u.email.toLowerCase().includes(q) ||
-        u.name.toLowerCase().includes(q) ||
-        (u.tag ?? "").toLowerCase().includes(q),
+        fold(u.email).includes(q) ||
+        fold(u.name).includes(q) ||
+        fold(u.tag ?? "").includes(q),
     );
   }, [users, query]);
 
