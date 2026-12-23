@@ -9,6 +9,7 @@
 // @upstream components/dashboard/FileGrid.tsx
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useLocation } from "react-router";
 import { useTranslations } from "next-intl";
 import {
   ArrowBigUp,
@@ -390,6 +391,15 @@ export function useOpenDetails(
   visible: readonly FileItem[],
 ): [number | null, (index: number | null) => void] {
   const [id, setId] = useState<string | null>(null);
+  // The address may name one of them (`#code`), as the search over the panel does.
+  const { hash, key } = useLocation();
+  const answered = useRef<string | null>(null);
+  useEffect(() => {
+    const named = hash && answered.current !== key && visible.find((item) => `#${item.code}` === hash);
+    if (!named) return;
+    answered.current = key;
+    setId(named.id);
+  }, [hash, key, visible]);
   const found = id === null ? -1 : visible.findIndex((item) => item.id === id);
   // Trashed or moved away: closed, also for when it comes back.
   useEffect(() => {

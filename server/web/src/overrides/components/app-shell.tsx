@@ -8,10 +8,12 @@
 // a drawer) and names the page; the theme toggle and the account menu that sat
 // at its right are in the drawer, and a link followed from the account menu or
 // the app name there closes the drawer, as its navigation rows do. Not upstream:
-// Downloads (/dashboard/downloads) in the Account section, and signing out asks
-// first while files are being sent, and stops them.
+// Downloads (/dashboard/downloads) in the Account section, a search over the whole
+// panel above the navigation and in the phone's bar (src/finder), and signing out
+// asks first while files are being sent, and stops them.
 "use client";
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState, useTransition } from "react";
@@ -78,6 +80,7 @@ import { signOut } from "@/lib/auth-client";
 import { useTransfers } from "@/components/transfers/TransfersProvider";
 import { forgetEncryptedUploads, useEncryptedUploads } from "../../encrypted-uploads/store";
 import { emptyTrash } from "@/app/actions/uploads";
+import { FinderIcon, FinderRow, useFinder } from "../../finder/keys";
 import {
   FolderTree,
   RowMenu,
@@ -131,7 +134,7 @@ type LinkItem = {
  * dashboard reads `?kind=` and the sidebar just links to it, so a view and a
  * filter chip are always the same thing.
  */
-const KIND_VIEWS = [
+export const KIND_VIEWS = [
   { kind: "image", icon: ImageIcon },
   { kind: "video", icon: Film },
   { kind: "audio", icon: Music },
@@ -140,20 +143,20 @@ const KIND_VIEWS = [
   { kind: "paste", icon: ScrollText },
 ] as const;
 
-const CREATE_ITEMS: LinkItem[] = [
+export const CREATE_ITEMS: LinkItem[] = [
   { href: "/dashboard/upload", labelKey: "upload", icon: UploadCloud },
   { href: "/dashboard/paste", labelKey: "newPaste", icon: ScrollText },
   { href: "/dashboard/links", labelKey: "shortLinks", icon: Link2 },
 ];
 
-const ACCOUNT_ITEMS: LinkItem[] = [
+export const ACCOUNT_ITEMS: LinkItem[] = [
   { href: "/dashboard/tokens", labelKey: "sharexApi", icon: KeyRound },
   // Not upstream: the desktop app's builds for macOS and Windows.
   { href: "/dashboard/downloads", labelKey: "downloads", icon: Download },
 ];
 
 /** The profile page, shown as Settings in the rail's footer. */
-const SETTINGS_ITEM: LinkItem = { href: "/dashboard/profile", labelKey: "settings", icon: Settings };
+export const SETTINGS_ITEM: LinkItem = { href: "/dashboard/profile", labelKey: "settings", icon: Settings };
 
 /**
  * Route → nav label, for the mobile header. Longest prefix first: the phone
@@ -173,6 +176,9 @@ const TITLE_ROUTES: { prefix: string; labelKey: string }[] = [
   { prefix: "/dashboard/admin", labelKey: "admin" },
   { prefix: "/dashboard", labelKey: "files" },
 ];
+
+const loadFinder = () => import("../../finder/Finder");
+const Finder = dynamic(loadFinder);
 
 const SIDEBAR_COOKIE = "ml_sidebar";
 const SECTION_STORAGE_PREFIX = "ml_nav_section_";
@@ -855,6 +861,7 @@ export function AppShell({
   const encryptedUploads = useEncryptedUploads();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
+  const finder = useFinder(loadFinder);
   const isAdmin = user.role === "admin";
   // Not upstream (WEB-09): whole characters, not UTF-16 units.
   const initials = initialsOf(user.name || user.email);
@@ -1039,6 +1046,9 @@ export function AppShell({
       >
         {/* Who is signed in, first: the card opens the account menu. */}
         <div className="shrink-0">{accountCard(collapsed)}</div>
+        <div className="shrink-0">
+          <FinderRow collapsed={collapsed} onOpen={() => finder.setOpen(true)} />
+        </div>
 
         {/* Only the navigation scrolls. */}
         <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pt-1 pb-4">
@@ -1095,10 +1105,21 @@ export function AppShell({
           <span className="min-w-0 flex-1 truncate text-sm font-semibold tracking-tight">
             {titleKey ? t(titleKey) : "Modlight"}
           </span>
+          <FinderIcon onOpen={() => finder.setOpen(true)} />
         </header>
 
         <main className="min-w-0 flex-1 p-4 sm:p-6 lg:p-8">{children}</main>
       </div>
+
+      {finder.wanted ? (
+        <Finder
+          open={finder.open}
+          onOpenChange={finder.setOpen}
+          sidebar={sidebar}
+          isAdmin={isAdmin}
+          userCode={user.userCode ?? ""}
+        />
+      ) : null}
     </div>
   );
 }

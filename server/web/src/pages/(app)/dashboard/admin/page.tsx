@@ -7,8 +7,10 @@
 // queries in the upstream file), serverStorageUsage(); plus diskInsights(),
 // which upstream's <ServerDisk> awaited itself (see the ServerDisk port).
 // `metadata = { title: "Admin" }`. Not upstream: `turnstile`, the state of
-// the optional Cloudflare Turnstile card under Settings (src/turnstile/), and the "Log"
-// tab: the audit log upstream writes and shows nowhere (src/admin/AuditLog.tsx).
+// the optional Cloudflare Turnstile card under Settings (src/turnstile/), the "Log"
+// tab: the audit log upstream writes and shows nowhere (src/admin/AuditLog.tsx), and an
+// address for each tab (`#mail`), which a reload keeps (src/finder/addresses.tsx).
+import { useRef } from "react";
 import {
   ShieldCheck,
   SlidersHorizontal,
@@ -24,6 +26,7 @@ import type { RegistrationKeyState } from "@/lib/registration";
 import type { MailStatus } from "@/lib/mail-settings";
 import type { ServerStorageUsage } from "@/lib/data/admin";
 import type { DiskInsights } from "@/lib/data/admin-disk";
+import { useAdminTab } from "../../../../finder/addresses";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SettingsForm } from "@/components/admin/SettingsForm";
@@ -65,6 +68,9 @@ export interface AdminPageProps {
 export default function AdminPage({ props }: { props: AdminPageProps }) {
   const t = useTranslations("admin");
   const { session, regEnabled, keyState, mail, stats, disk, defaultQuota } = props;
+  // Not upstream: the address names the tab.
+  const strip = useRef<HTMLDivElement>(null);
+  const [tab, setTab] = useAdminTab(strip);
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
       {/* Header */}
@@ -91,10 +97,10 @@ export default function AdminPage({ props }: { props: AdminPageProps }) {
           install, then the people on it, then the mess, then the knobs, then the
           jobs. Each tab's content mounts on activation, so the heavy ones
           (orphan listing, maintenance) cost nothing until asked for. */}
-      <Tabs defaultValue="overview" className="gap-6">
+      <Tabs value={tab} onValueChange={setTab} className="gap-6">
         {/* Not upstream: `overflow-y-hidden`. The row is a pixel lower than its
             tabs, which put a scrollbar beside them. */}
-        <div className="-mx-1 overflow-x-auto overflow-y-hidden px-1">
+        <div ref={strip} className="-mx-1 overflow-x-auto overflow-y-hidden px-1">
           <TabsList className="bg-muted/60 h-9 w-max justify-start">
             <TabsTrigger value="overview" className="gap-1.5 px-3">
               <BarChart3 className="size-4" /> {t("tabs.overview")}

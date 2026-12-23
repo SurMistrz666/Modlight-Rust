@@ -165,8 +165,9 @@ describe("the shell", () => {
     const header = container.querySelector("header")!;
     expect(header.className).toContain("lg:hidden");
     expect(header.querySelector('button[aria-label="Change theme"]')).toBeNull();
-    // The bar only opens the drawer and names the page.
-    expect([...header.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Menu"]);
+    // The bar opens the drawer and the search, and names the page.
+    const buttons = [...header.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
+    expect(buttons).toEqual(["Menu", "Search"]);
     expect(header.textContent).toContain("Downloads");
     const row = rail.querySelector<HTMLAnchorElement>('a[href="/dashboard/downloads"]')!;
     expect(row.textContent).toContain("Downloads");

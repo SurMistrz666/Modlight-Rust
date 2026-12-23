@@ -275,7 +275,8 @@
     "previous": "Poprzedni plik",
     "next": "Następny plik",
     "page": "Otwórz stronę pliku",
-    "failed": "Nie udało się pokazać tego pliku. Pobierz go albo otwórz jego stronę."
+    "failed": "Nie udało się pokazać tego pliku. Pobierz go albo otwórz jego stronę.",
+    "enlarge": "Pokaż w pełnym rozmiarze"
   },
   "qr": {
     "menu": "Kod QR",
@@ -286,5 +287,49 @@
     "copied": "Skopiowano link",
     "notCopied": "Nie udało się skopiować linku",
     "tooLong": "Ten adres jest za długi na kod QR."
+  },
+  "finder": {
+    "open": "Szukaj",
+    "title": "Szukaj w całym panelu",
+    "placeholder": "Znajdź plik, folder albo stronę",
+    "folders": "Foldery",
+    "pages": "Strony",
+    "files": "Pliki",
+    "all": "{count, plural, one {Pokaż # plik} few {Pokaż wszystkie # pliki} many {Pokaż wszystkie # plików} other {Pokaż wszystkie # pliku}}",
+    "copyLink": "skopiuj link",
+    "nothing": "Nic nie znaleziono",
+    "failed": "Nie udało się przeszukać plików. Sprawdź połączenie i spróbuj ponownie.",
+    "words": {
+      "pages": {
+        "trash": "usunięte przywróć",
+        "upload": "dodaj prześlij",
+        "newPaste": "tekst kod notatka",
+        "shortLinks": "skróć adres url",
+        "sharexApi": "api klucz token sharex uploader",
+        "downloads": "aplikacja macos windows instalacja"
+      },
+      "cards": {
+        "account": "nazwa imię e-mail prywatność",
+        "storage": "limit miejsce",
+        "tag": "adres linków",
+        "naming": "nazwa linku losowa słowa",
+        "domain": "adres host",
+        "folder": "wysyłanie",
+        "avatar": "zdjęcie obraz",
+        "appearance": "skórka motyw ciemny jasny język polski angielski",
+        "background": "zdjęcie obraz tło",
+        "security": "hasło dwuskładnikowe 2fa kod",
+        "metadata": "exif gps lokalizacja zdjęcia",
+        "encryption": "sejf szyfruj hasło",
+        "sessions": "wyloguj urządzenia przeglądarki"
+      },
+      "tabs": {
+        "users": "konta zaproś limit",
+        "settings": "rejestracja turnstile",
+        "mail": "smtp e-mail",
+        "maintenance": "aplikacja wydanie pamięć limity",
+        "log": "zdarzenia historia audyt"
+      }
+    }
   }
 }

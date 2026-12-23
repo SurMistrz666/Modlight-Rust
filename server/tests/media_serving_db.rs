@@ -394,7 +394,11 @@ async fn a_public_thumbnail_is_kept_and_a_private_one_never() {
     assert_eq!(first.header("content-type").as_deref(), Some("image/webp"));
     // A shape nothing asks for is made, not kept.
     assert_eq!(w.get("/tk/pic/raw?w=64&h=800", &[]).await.status, StatusCode::OK);
-    let whole = |file: &std::path::PathBuf| std::fs::read(file).is_ok_and(|bytes| bytes == first.body);
+    // Under the name it stays with: it has all its bytes for a moment before that, too.
+    let whole = |file: &std::path::PathBuf| {
+        let written = file.extension().is_none_or(|e| e != "part");
+        written && std::fs::read(file).is_ok_and(|bytes| bytes == first.body)
+    };
     until(async || kept().await.first().is_some_and(whole)).await;
     let files = kept().await;
     assert_eq!(files.len(), 1, "{files:?}");

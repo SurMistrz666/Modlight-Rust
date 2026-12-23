@@ -5,6 +5,7 @@
  */
 import { callAction } from "../runtime/rpc";
 import type { TrashResult } from "@/app/actions/duplicates";
+import type { FileItem } from "@/components/dashboard/types";
 
 /* eslint-disable @typescript-eslint/no-unused-vars */
 export async function trashFiles(ids: readonly string[]): Promise<string[]> {
@@ -17,6 +18,19 @@ export async function restoreFiles(ids: readonly string[]): Promise<string[]> {
 
 export async function publishFiles(ids: readonly string[], published: boolean): Promise<string[]> {
   return callAction("library", "publishFiles", arguments);
+}
+
+export interface FoundFiles {
+  total: number;
+  items: FileItem[];
+  /** What their links begin with, and whether the direct one is copied. Of no files nothing is said. */
+  linkBase?: string;
+  copyRaw?: boolean;
+}
+
+/** The newest files a list of all of them finds for the same words, and how many there are. */
+export async function findFiles(search: string): Promise<FoundFiles> {
+  return callAction("library", "findFiles", arguments);
 }
 
 /** Another name for a file. The server keeps its extension, whatever is asked for. */

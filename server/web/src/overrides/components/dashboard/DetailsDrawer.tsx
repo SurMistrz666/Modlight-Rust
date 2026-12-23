@@ -3,12 +3,13 @@
 // Port of upstream components/dashboard/DetailsDrawer.tsx. Everything is upstream's,
 // line for line, except that "Moved to trash" can be undone (src/library/undo-trash.ts),
 // that "Make private" does that, whatever the file has become since (src/library/publish.ts),
-// that previews and downloads stay on the panel's own host (src/library/here.ts), and that
-// the file can be renamed (src/library/RenameFile.tsx).
+// that previews and downloads stay on the panel's own host (src/library/here.ts), that the
+// file can be renamed (src/library/RenameFile.tsx), and that its picture or video opens over
+// the page, as large as it fits (src/viewer/MediaPeek.tsx).
 // @upstream components/dashboard/DetailsDrawer.tsx
 
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useFormatter, useLocale, useTranslations } from "next-intl";
 import { toast } from "sonner";
 import {
@@ -28,6 +29,7 @@ import {
   Clock,
   Loader2,
   Lock,
+  Maximize2,
   Pencil,
   Settings2,
   Trash2,
@@ -67,6 +69,7 @@ import { here } from "../../../library/here";
 import { publishFile } from "../../../library/publish";
 import { RenameFileDialog } from "../../../library/RenameFile";
 import { useUndoTrash } from "../../../library/undo-trash";
+import { MediaPeek, canPeek } from "../../../viewer/MediaPeek";
 
 const LINK_KEYS: (keyof LinkFormats)[] = ["direct", "raw", "markdown", "bbcode", "html"];
 
@@ -107,6 +110,7 @@ export function DetailsDrawer({
 }) {
   const t = useTranslations("files");
   const tRename = useTranslations("library.rename");
+  const tGallery = useTranslations("library.gallery");
   const format = useFormatter();
   // relativeTime formats through Intl, so it has to be told whose language
   // this is; without it a Polish reader gets English ages.
@@ -117,6 +121,8 @@ export function DetailsDrawer({
   const [moveOpen, setMoveOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [linkSettingsOpen, setLinkSettingsOpen] = useState(false);
+  const [large, setLarge] = useState(false);
+  const enlarge = useRef<HTMLButtonElement>(null);
 
   const item = index != null ? items[index] : undefined;
 
@@ -284,11 +290,15 @@ export function DetailsDrawer({
               {/* Not upstream: what can be drawn, not what is called a picture or a film (a
                   HEIC, an SVG and an MKV had an empty box here). */}
               {canShowImage(item.mimeType, item.ext) ? (
+                // Not upstream: the key. Paging on, the picture of the file before stayed beside
+                // the name of the next one until that one's had come.
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
+                  key={item.id}
                   src={`${urls.rawSrc}?w=1024&h=1024`}
                   alt={item.filename}
-                  className="size-full object-contain"
+                  onClick={() => setLarge(true)}
+                  className="size-full cursor-zoom-in object-contain"
                 />
               ) : canPlayVideo(item.mimeType, item.ext) ? (
                 <video
@@ -315,6 +325,23 @@ export function DetailsDrawer({
                   </span>
                 </div>
               )}
+              {/* Not upstream. */}
+              {canPeek(item) ? (
+                <button
+                  ref={enlarge}
+                  type="button"
+                  aria-label={tGallery("enlarge")}
+                  title={tGallery("enlarge")}
+                  onClick={(event) => {
+                    // It would go on playing behind the one that is shown large.
+                    event.currentTarget.parentElement!.querySelector("video")?.pause();
+                    setLarge(true);
+                  }}
+                  className="absolute top-2 right-2 grid size-9 place-items-center rounded-full bg-black/60 text-white outline-none transition-colors hover:bg-black/80 focus-visible:ring-2 focus-visible:ring-white max-sm:size-11"
+                >
+                  <Maximize2 className="size-4" />
+                </button>
+              ) : null}
             </div>
 
             {/* The one thing the owner would otherwise only learn from a
@@ -510,6 +537,17 @@ export function DetailsDrawer({
           </div>
         </SheetContent>
       </Sheet>
+
+      <MediaPeek
+        files={items.filter(canPeek)}
+        shown={large && canPeek(item) ? item : null}
+        userCode={userCode}
+        onShow={(next) => {
+          setLarge(next !== null);
+          if (next) onIndexChange(items.indexOf(next));
+        }}
+        returnTo={() => enlarge.current}
+      />
 
       {mode === "owner" ? (
         <MoveToFolderDialog

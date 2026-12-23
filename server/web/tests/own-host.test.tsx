@@ -46,7 +46,7 @@ describe("the library", () => {
     await pause();
     // The details, with a preview of the file.
     fireEvent.click(screen.getByRole("option", { name: "screenshot-1.png" }));
-    const details = await screen.findByRole("dialog", undefined, { timeout: 3000 });
+    const details = await screen.findByRole("dialog");
     expect(details.querySelector("img")!.getAttribute("src")).toMatch(/^\/alicja\/.+\/raw\.png\?/);
     expect(details.querySelector("a[href$='/download']")).toBeTruthy();
     expect(elsewhere()).toEqual([]);

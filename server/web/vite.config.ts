@@ -158,8 +158,8 @@ export default defineConfig(({ mode }) => {
       include: ["tests/**/*.test.{ts,tsx}"],
       setupFiles: ["tests/setup.ts"],
       css: false,
-      // Longer than what a test waits for at most (tests/setup.ts, tests/settled.ts).
-      testTimeout: 60_000,
+      // Longer than what a test waits for at most (tests/patience.ts).
+      testTimeout: 60_000 * Number(process.env.PATIENCE ?? 1),
     },
   };
 });

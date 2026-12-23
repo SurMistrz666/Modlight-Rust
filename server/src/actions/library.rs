@@ -4,16 +4,19 @@
 //! SELECT and UPDATE. Who may touch what, and the audit entry an administrator leaves,
 //! are the same as there ([`crate::uploads`]).
 //!
-//! Every action answers the ids that went through: the page says how many did not.
+//! Every one of those answers the ids that went through: the page says how many did not.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::data::user_prefs::get_default_folder_id;
+use crate::data::folders::list_user_folders;
+use crate::data::uploads::{ListParams, file_item, list_uploads};
+use crate::data::user_prefs::{get_default_folder_id, get_user_prefs};
 use crate::folders::{FolderError, make_folders_for, move_files_for};
 use crate::media::actions::{restore_many, soft_delete_many};
+use crate::media::urls::user_base_url;
 use crate::rpc::{ActionCtx, ActionError, ActionResult, RpcRegistry};
 use crate::upload::folder_target::{FolderTargetError, resolve_folder_target};
 use crate::uploads::{
@@ -28,6 +31,37 @@ pub fn register(reg: &mut RpcRegistry) {
     reg.register("library", "renameFile", rename_file);
     reg.register("library", "makeFolders", make_folders);
     reg.register("library", "moveFiles", move_files);
+    reg.register("library", "findFiles", find_files);
+}
+
+/// How many files [`find_files`] answers.
+const FOUND: i64 = 8;
+
+/// `findFiles(search): Promise<{ total: number, items: FileItem[], linkBase?: string,
+/// copyRaw?: boolean }>`: the newest files the list finds for the same words, for the search over
+/// the whole panel (`web/src/finder`), which asks while somebody types, and what the page of the
+/// list builds their links from. That page counts the kinds and reads the folders as well.
+async fn find_files(ctx: ActionCtx) -> ActionResult {
+    let session = ctx.require_user().await?;
+    let user = &session.user.id;
+    let db = &ctx.state.db;
+    let search = ctx.args.raw(0).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    if search.is_empty() {
+        return Ok(json!({ "total": 0, "items": [] }));
+    }
+    let params =
+        ListParams { user_id: user.clone(), per_page: Some(FOUND), search: Some(search), ..Default::default() };
+    let (found, folders, prefs) =
+        tokio::try_join!(list_uploads(db, &params), list_user_folders(db, user), get_user_prefs(db, user))?;
+    let names: HashMap<Uuid, String> = folders.into_iter().map(|folder| (folder.id, folder.name)).collect();
+    let item = |file| file_item(file, file.folder_id.and_then(|id| names.get(&id).cloned()));
+    let domain = prefs.and_then(|prefs| prefs.preferred_domain);
+    Ok(json!({
+        "total": found.total,
+        "items": found.items.iter().map(item).collect::<Vec<_>>(),
+        "linkBase": user_base_url(&ctx.state.config, domain.as_deref()),
+        "copyRaw": session.user.copy_raw.unwrap_or(false),
+    }))
 }
 
 /// `ids: string[]`, the first argument of each.

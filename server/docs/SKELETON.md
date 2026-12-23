@@ -1560,7 +1560,30 @@ Deliberate, each for a reason:
       as its 1200 px copy first (`/raw?w=1200`). What was looked at for a second counts as a view:
       the page asks for one byte of the file (`Range: bytes=0-0`), which counts like the opening
       request of a player. Everything else, and a click with a modifier key, opens as before.
-    Tests: `web/tests/{qr,gallery}.test.tsx`.
+    - *A picture or a video of the library opens the same way* from the preview in the details of a
+      file, which did nothing; the details go along with what is looked at
+      (`web/src/viewer/MediaPeek.tsx` is the viewer of both). The owner's look is no view.
+    Tests: `web/tests/{qr,gallery,library-peek}.test.tsx`.
+
+67. **One search over the whole panel** (2026-12-24, `web/src/finder/`). Upstream's search finds
+    files, on the page of the list alone.
+    - *Cmd+K, elsewhere Ctrl+K,* a button above the navigation and one in the bar of a phone open
+      a window that finds folders (with the ones above them), the pages of the panel and files. The
+      pages are found by other words for them too (`library.finder.words` in the messages): "2FA" is
+      the card of the settings with the password. With nothing typed it lists the pages.
+    - *Folders and pages are found in the browser*, by all words of the text, without accents and
+      case, those whose names begin with it first (`match.ts`). *Files come from the server* a
+      sixth of a second after the last letter: `library.findFiles`, the eight newest a list of all
+      files finds for the same words, and how many there are. Until they come, those for the letters
+      before stay.
+    - *A file opens as it does from the list*: the list of what was found, with the details of that
+      file over it. For that a list opens the file its address names (`/dashboard?...#<code>`).
+      Cmd or Ctrl with Enter copies the link its tile would copy.
+    - *The cards of the settings and the tabs of the administration have addresses*
+      (`/dashboard/profile#security`, `/dashboard/admin#mail`): the card is scrolled to and marked for
+      a moment, and a reload stays on the tab, which went back to the first one.
+    - The window is loaded two seconds after the panel, not with it.
+    Tests: `web/tests/finder.test.tsx`, `tests/library_actions_db.rs`.
 
 ## 10. Verified on 2026-10-18
 

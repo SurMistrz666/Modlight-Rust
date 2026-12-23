@@ -142,7 +142,13 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
 - **New: the pictures and videos of a shared folder, and of a public profile, open over the page**, one
   after the other with the arrows or a finger. Each used to open as a page of its own, with the folder
   between it and the next. "Back" leads to the folder, the address in the browser is that of the one
-  that is open, and whoever looks at one counts as a view of it, as before.
+  that is open, and whoever looks at one counts as a view of it, as before. The files of your own
+  library open like that from their details, where a picture was 400 pixels wide at most.
+- **New: one search for everything in the panel.** Cmd+K, on other computers Ctrl+K, or the button
+  above the navigation: type a part of a name and it finds files, folders and pages, down to a single
+  card of the settings ("2FA" leads to the password and its codes). Enter opens what is marked, Cmd or
+  Ctrl with Enter copies the link of a file. On a phone the search is in the bar at the top. A tab of
+  the administration has an address of its own and is still open after a reload.
 - **New: a link as a QR code**, to scan or to save as a picture: in a file's menu, in the window where a
   folder is shared and in the list of short links.
 - **The QR code that switches on two-factor sign-in can be scanned.** No camera read it, and the key

@@ -275,7 +275,8 @@
     "previous": "Previous file",
     "next": "Next file",
     "page": "Open the file's own page",
-    "failed": "This file could not be shown. Download it or open its own page."
+    "failed": "This file could not be shown. Download it or open its own page.",
+    "enlarge": "Show it large"
   },
   "qr": {
     "menu": "QR code",
@@ -286,5 +287,49 @@
     "copied": "Link copied",
     "notCopied": "The link could not be copied",
     "tooLong": "This address is too long for a QR code."
+  },
+  "finder": {
+    "open": "Search",
+    "title": "Search the whole panel",
+    "placeholder": "Find a file, a folder or a page",
+    "folders": "Folders",
+    "pages": "Pages",
+    "files": "Files",
+    "all": "{count, plural, one {Show the # file} other {Show all # files}}",
+    "copyLink": "copy link",
+    "nothing": "Nothing found",
+    "failed": "Couldn't search the files. Check the connection and try again.",
+    "words": {
+      "pages": {
+        "trash": "deleted restore bin",
+        "upload": "send add drop",
+        "newPaste": "text code note",
+        "shortLinks": "shorten url",
+        "sharexApi": "api key token sharex uploader",
+        "downloads": "app macos windows install"
+      },
+      "cards": {
+        "account": "name email privacy",
+        "storage": "quota space limit",
+        "tag": "link address",
+        "naming": "link name random words",
+        "domain": "host address",
+        "folder": "upload",
+        "avatar": "picture photo",
+        "appearance": "skin theme dark light language polish english",
+        "background": "picture photo",
+        "security": "password two-factor 2fa code",
+        "metadata": "exif gps location photo",
+        "encryption": "vault encrypt password",
+        "sessions": "sign out devices browsers"
+      },
+      "tabs": {
+        "users": "accounts invite quota",
+        "settings": "registration turnstile",
+        "mail": "smtp e-mail",
+        "maintenance": "app release storage quota",
+        "log": "events audit history"
+      }
+    }
   }
 }

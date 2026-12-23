@@ -45,6 +45,7 @@ Contents
 | `src/turnstile/` | Not upstream: the optional Cloudflare Turnstile widget (`widget.tsx`: script loader, `useCaptcha()`), the admin card (`TurnstileSettings.tsx`) and the stubs of the server's `turnstile` actions (`actions.ts`). Section 11. |
 | `src/encryption/` | Not upstream: per-account file encryption (the Settings card, the unlock page, the library banner, the admin note, the stubs of the server's `encryption` actions). Section 11 and `docs/ENCRYPTION.md`. |
 | `src/strip-metadata/` | Not upstream: the Settings card "Metadata in uploads" (the account's switch that removes metadata from its uploads) and the stubs of the server's `strip-metadata` actions. Section 11. |
+| `src/finder/` | Not upstream: the search over the whole panel (`Finder.tsx`), what opens it (`keys.tsx`) and the addresses of the settings' cards and the administration's tabs (`addresses.tsx`). Section 11. |
 | `src/sharex/` | Not upstream: ShareX as a client. `sxcu.ts` (the `.sxcu` files, pure functions), `download.ts` (a token of exactly the scope asked for, saving a file), `folders.ts`, `ShareXGenerator.tsx` (the dialog on Integrations). Section 11 and `docs/SHAREX.md`. |
 | `fixtures/` | Example payloads for every page (`fixtures/pages/*.json`), shared layout data (`fixtures/layouts.json`) and canned action answers (`fixtures/actions.json`). They double as worked examples of section 6. The root layout's `messages` are filled in from `server/messages/` (the server's own copy of upstream `messages/`). |
 | `tests/` | vitest + jsdom: `smoke.test.tsx` mounts every fixture page; `runtime.test.tsx` pins the wire formats; `route-table.test.ts` checks the route table against `server/src/pages/table.rs` and the server's matching tests; `turnstile.test.tsx` the optional Turnstile widget and its header (section 11); `sharex.test.tsx` the `.sxcu` files, read back by a port of ShareX's parser, and the page that writes them (section 11). |
@@ -4981,6 +4982,15 @@ withheld from the visitor.
 section 9 item 66). Nothing of it is in the payloads: the browser builds both from the list of
 files (6.22, 6.23) and from the links it shows. `/a/{tag}/{slug}#{code}` and `/u/{tag}#{code}`
 open one file; what stands after `#` never reaches the server.
+
+**Not upstream: a search over the whole panel** (SKELETON.md section 9 item 67).
+
+- `library.findFiles(search)` (session-or-throw; own files) returns `{ total, items, linkBase,
+  copyRaw }`: the eight newest files `/dashboard?all=1&search=...` lists for these words, as it
+  lists them (mapping M), how many it lists, and the two props of that page the links are made of.
+  `{ total: 0, items: [] }` for an empty text. Revalidates nothing.
+- `/dashboard?...#{code}` opens the details of that file when the page of the list has it,
+  `/dashboard/profile#{card}` leads to a card, `/dashboard/admin#{tab}` to a tab.
 
 **Not upstream: the Graphite skin and layout** (the default skin).
 

@@ -1044,3 +1044,46 @@ async fn parallel_pastes_cannot_overrun_the_quota() {
     assert_eq!(h.scalar_i64(r#"select "used_quota" from "user" where "id" = 'me'"#).await, 8);
     h.drop().await;
 }
+
+/// The search over the whole panel: the newest files that have all the words, out of one's own
+/// library and not out of the trash, and the folder each of them is in.
+#[tokio::test]
+async fn files_are_found_while_somebody_types() {
+    let Some(h) = Harness::new().await else { return };
+    h.user("me", "me", "user").await;
+    h.user("them", "them", "user").await;
+    let me = h.session("me").await;
+    let bills: Uuid = sqlx::query_scalar(
+        r#"insert into "folders" ("owner_id", "name", "slug") values ('me', 'Rachunki', 'rachunki') returning "id""#,
+    )
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    for day in 1..=10 {
+        let of = format!(r#""filename" = 'Żółta faktura {day}.png', "created_at" = now() - interval '{day} days'"#);
+        h.upload(Some("me"), &format!("bill{day}"), 10, &of).await;
+    }
+    let in_folder = format!(r#""filename" = 'faktura_zolta.png', "folder_id" = '{bills}'"#);
+    h.upload(Some("me"), "newest", 10, &in_folder).await;
+    h.upload(Some("me"), "other", 10, r#""filename" = 'faktura zielona.png'"#).await;
+    h.upload(Some("me"), "gone", 10, r#""filename" = 'żółta faktura.png', "deleted_at" = now()"#).await;
+    h.upload(Some("them"), "theirs", 10, r#""filename" = 'żółta faktura.png'"#).await;
+
+    let find = |what: Value| h.rpc(Some(&me), "library", "findFiles", what);
+    let found = find(json!([" FAKTURA zolta "])).await["ok"].clone();
+    assert_eq!(found["total"], 11);
+    let items = found["items"].as_array().unwrap();
+    let codes: Vec<&str> = items.iter().map(|item| item["code"].as_str().unwrap()).collect();
+    assert_eq!(codes, ["newest", "bill1", "bill2", "bill3", "bill4", "bill5", "bill6", "bill7"]);
+    assert_eq!(items[0]["folderName"], "Rachunki");
+    assert_eq!(items[1]["folderName"], Value::Null);
+    // What the links are made of: the account's own domain, and which link it copies.
+    assert!(found["linkBase"].as_str().unwrap().starts_with("http"));
+    assert_eq!(found["copyRaw"], false);
+
+    for nothing in [json!([""]), json!(["  "]), json!([]), json!([5])] {
+        assert_eq!(find(nothing).await["ok"], json!({ "total": 0, "items": [] }));
+    }
+    assert!(h.rpc(None, "library", "findFiles", json!(["faktura"])).await.get("ok").is_none());
+    h.drop().await;
+}

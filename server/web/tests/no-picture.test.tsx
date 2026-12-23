@@ -62,7 +62,7 @@ describe("the details of a file", () => {
     let code = "";
     await openPanel("/dashboard?all=1", () => page("dashboard", (p) => void (code = Object.assign(p.items[0], PHOTO).code)));
     fireEvent.click(screen.getByRole("option", { name: PHOTO.filename }));
-    const details = await screen.findByRole("dialog", undefined, { timeout: 3000 });
+    const details = await screen.findByRole("dialog");
     expect(details.textContent).toContain(PHOTO.filename);
     expect(loaded(code)).toEqual([]);
   });

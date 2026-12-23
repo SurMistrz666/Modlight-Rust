@@ -7,7 +7,8 @@
 // (flattenFolders(tree)), the avatar URL (avatarUrl over `user.image`, a storage
 // key the browser must not see) and the wallpaper URL (backgroundUrl over
 // `backgroundKey`, which embeds the internal user id).
-// `metadata = { title: "Profile" }`.
+// `metadata = { title: "Profile" }`. Not upstream: an address for each card
+// (`#security`, src/finder/addresses.tsx).
 import { useTranslations } from "next-intl";
 import { config } from "@/lib/config";
 import type { SessionView } from "@/lib/data/sessions";
@@ -29,6 +30,7 @@ import {
   DefaultFolderSection,
   type FolderOption,
 } from "@/components/profile/TagSection";
+import { Addressed } from "../../../../finder/addresses";
 import { EncryptionSettings } from "../../../../encryption/EncryptionSettings";
 import type { VaultStatus } from "../../../../encryption/actions";
 import { StripMetadataSettings } from "../../../../strip-metadata/StripMetadataSettings";
@@ -118,93 +120,121 @@ export default function ProfilePage({ props }: { props: ProfilePageProps }) {
 
       {/* Who you are + what you are using. */}
       <SettingsGroup title={t("groups.account")}>
-        <ProfileForm
-          defaults={{
-            name: u.name ?? "",
-            email: u.email,
-            userCode: u.userCode ?? null,
-            hideUploads: Boolean(u.hideUploads),
-            copyRaw: Boolean(u.copyRaw),
-          }}
-        />
+        <Addressed id="account">
+          <ProfileForm
+            defaults={{
+              name: u.name ?? "",
+              email: u.email,
+              userCode: u.userCode ?? null,
+              hideUploads: Boolean(u.hideUploads),
+              copyRaw: Boolean(u.copyRaw),
+            }}
+          />
+        </Addressed>
 
-        <QuotaCard
-          usedQuota={u.usedQuota ?? 0}
-          maxQuota={u.maxQuota ?? -1}
-          totalSize={stats.totalSize}
-          fileCount={stats.count}
-          totalViews={stats.totalViews}
-        />
+        <Addressed id="storage">
+          <QuotaCard
+            usedQuota={u.usedQuota ?? 0}
+            maxQuota={u.maxQuota ?? -1}
+            totalSize={stats.totalSize}
+            fileCount={stats.count}
+            totalViews={stats.totalViews}
+          />
+        </Addressed>
 
         {/* Full width: it renders a list, not a form. Nothing runs until the
             owner presses Scan, so this costs the page no queries on load. */}
-        <DuplicatesSection />
+        <Addressed id="duplicates">
+          <DuplicatesSection />
+        </Addressed>
       </SettingsGroup>
 
       {/* Everything that shapes a share link, in the order it appears in one:
           host / tag / file name — plus where the file itself lands. */}
       <SettingsGroup title={t("groups.links")}>
-        <TagSection
-          appUrl={urlPrefs.baseUrl}
-          tag={tag}
-          isAdmin={u.role === "admin"}
-          skipTagInUrl={prefs?.skipTagInUrl ?? false}
-        />
+        <Addressed id="tag">
+          <TagSection
+            appUrl={urlPrefs.baseUrl}
+            tag={tag}
+            isAdmin={u.role === "admin"}
+            skipTagInUrl={prefs?.skipTagInUrl ?? false}
+          />
+        </Addressed>
 
-        <NamingSection
-          baseUrl={urlPrefs.baseUrl}
-          tag={linkTag}
-          scheme={urlPrefs.scheme}
-          pattern={urlPrefs.pattern}
-          wordCount={urlPrefs.wordCount}
-          randomLength={urlPrefs.randomLength}
-        />
+        <Addressed id="naming">
+          <NamingSection
+            baseUrl={urlPrefs.baseUrl}
+            tag={linkTag}
+            scheme={urlPrefs.scheme}
+            pattern={urlPrefs.pattern}
+            wordCount={urlPrefs.wordCount}
+            randomLength={urlPrefs.randomLength}
+          />
+        </Addressed>
 
         {/* Renders nothing when the deployment answers on a single hostname —
             the grid simply flows the next card into its place. */}
-        <DomainSection
-          domains={config.appDomains}
-          defaultDomain={config.appUrl}
-          preferredDomain={urlPrefs.preferredDomain}
-          tag={linkTag}
-        />
+        <Addressed id="domain">
+          <DomainSection
+            domains={config.appDomains}
+            defaultDomain={config.appUrl}
+            preferredDomain={urlPrefs.preferredDomain}
+            tag={linkTag}
+          />
+        </Addressed>
 
-        <DefaultFolderSection
-          folders={props.folders}
-          defaultFolderId={prefs?.defaultFolderId ?? null}
-        />
+        <Addressed id="folder">
+          <DefaultFolderSection
+            folders={props.folders}
+            defaultFolderId={prefs?.defaultFolderId ?? null}
+          />
+        </Addressed>
       </SettingsGroup>
 
       {/* Appearance is owned by the theming work; it keeps its slot here. */}
       <SettingsGroup title={t("groups.personal")}>
-        <AvatarSection
-          url={props.avatarUrl}
-          initials={initials(u.name || u.email)}
-        />
+        <Addressed id="avatar">
+          <AvatarSection
+            url={props.avatarUrl}
+            initials={initials(u.name || u.email)}
+          />
+        </Addressed>
 
-        <AppearanceSection theme={u.theme ?? DEFAULT_THEME} locale={u.locale ?? null} />
+        <Addressed id="appearance">
+          <AppearanceSection theme={u.theme ?? DEFAULT_THEME} locale={u.locale ?? null} />
+        </Addressed>
 
-        <BackgroundSection
-          url={props.backgroundUrl}
-          dim={prefs?.backgroundDim ?? DIM_DEFAULT}
-        />
+        <Addressed id="background">
+          <BackgroundSection
+            url={props.backgroundUrl}
+            dim={prefs?.backgroundDim ?? DIM_DEFAULT}
+          />
+        </Addressed>
 
-        <SecuritySection
-          twoFactorEnabled={Boolean(u.twoFactorEnabled)}
-          emailVerified={Boolean(u.emailVerified)}
-        />
+        <Addressed id="security">
+          <SecuritySection
+            twoFactorEnabled={Boolean(u.twoFactorEnabled)}
+            emailVerified={Boolean(u.emailVerified)}
+          />
+        </Addressed>
 
         {/* Not upstream: removing metadata on upload. Full width: the list of
             file types and of the files that kept their metadata. */}
-        <StripMetadataSettings initial={props.stripMetadata} userCode={tag} />
+        <Addressed id="metadata">
+          <StripMetadataSettings initial={props.stripMetadata} userCode={tag} />
+        </Addressed>
 
         {/* Not upstream: per-account file encryption. Full width: the list of
             browsers that remember the password carries long labels. */}
-        <EncryptionSettings initial={props.encryption} />
+        <Addressed id="encryption">
+          <EncryptionSettings initial={props.encryption} />
+        </Addressed>
 
         {/* Full width: one row per session, and the rows carry long strings
             (the raw User-Agent) that a half-width card would only truncate. */}
-        <SessionList sessions={sessions} />
+        <Addressed id="sessions">
+          <SessionList sessions={sessions} />
+        </Addressed>
       </SettingsGroup>
     </div>
   );
