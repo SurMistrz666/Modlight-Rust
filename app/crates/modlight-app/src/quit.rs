@@ -3,7 +3,9 @@
 //! encoded was lost. The editors ask first (their own exit confirmation), then a
 //! recording is finished, then a watched file that is on its way to the screenshots folder
 //! gets there, then uploads have a moment to end and the rest of them is left to the offline
-//! queue, then the app closes. "Cancel" in an editor cancels the quit.
+//! queue, then the app closes. "Cancel" in an editor cancels the quit. A video that is being
+//! converted may take an hour more, and so may the downloads: the app says so and goes on
+//! running, and closes over them when it is asked again.
 
 use std::time::{Duration, Instant};
 
@@ -20,6 +22,10 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// link is wanted), and how long the others then have to reach the offline queue.
 const UPLOADS_END: Duration = Duration::from_secs(3);
 const UPLOADS_LEAVE: Duration = Duration::from_secs(3);
+
+/// How long the word that a video is being converted, or that downloads are not finished,
+/// holds: asked to quit once more in this time, the app stops them and closes.
+const PUT_OFF: Duration = Duration::from_secs(60);
 
 /// A quit that waits for something.
 #[derive(Clone, Copy, Debug)]
@@ -56,6 +62,35 @@ impl AppState {
             || self.uploads.moving().is_some()
             || self.uploads_now()
             || self.uploads_ask()
+            // Also when the person was told already: only a quit through the window gives
+            // ffmpeg the time to finish the file it is stopped in.
+            || self.tools.work()
+            || self.downloads_wait()
+    }
+
+    /// Whether the quit is put off this time because of a conversion or a download.
+    fn puts_off(&mut self) -> bool {
+        let told = self.quit_put_off.take();
+        let text = if self.tools.work() {
+            port::QuitStopsConversion
+        } else if self.downloads_wait() {
+            port::QuitStopsDownloads
+        } else {
+            return false;
+        };
+        if told.is_some_and(|told| told.elapsed() < PUT_OFF) {
+            return false;
+        }
+        self.quit_put_off = Some(Instant::now());
+        self.updates.keep_this_version();
+        self.show_notification_tip(t(text), "Modlight", Some(8000.0));
+        true
+    }
+
+    /// Whether the Download tab has rows that are not finished: nothing keeps them once the
+    /// app is closed, the paused ones neither.
+    fn downloads_wait(&self) -> bool {
+        !self.env.qa && self.downloads.queue.has_unfinished()
     }
 
     fn editors_ask(&self) -> bool {
@@ -111,6 +146,9 @@ impl AppState {
     /// One frame of quitting; `asked`: it was asked for in this one. Whether the app
     /// closes now.
     pub fn quit_step(&mut self, asked: bool, ctx: &egui::Context) -> bool {
+        if asked && self.puts_off() {
+            return false;
+        }
         if asked {
             let mut focused = false;
             for session in &mut self.windows.editors.sessions {
@@ -211,6 +249,9 @@ impl AppState {
         for key in keys {
             self.close_editor(key);
         }
+        // The tools keep their options then as well, and a capture that waits for the Image
+        // effects window goes on.
+        crate::tools::close_all(self);
         if self.uploads_hold(&mut quitting) {
             self.quitting = Some(quitting);
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -265,6 +306,80 @@ mod tests {
         editor(&mut state, Some(false));
         assert!(state.quit_step(false, &ctx), "No closes the app");
         assert!(state.windows.editors.sessions.is_empty());
+    }
+
+    /// A video is being converted: the app closed its windows and then hung, unseen, until
+    /// ffmpeg was through. It says so now and closes when it is asked again.
+    #[test]
+    fn quitting_over_a_conversion_is_asked_for_twice() {
+        use crate::tools::video::VideoWindow;
+        let ctx = egui::Context::default();
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let settings = state.default_task_settings();
+        let key =
+            (state.tools).open_keyed(|key| Box::new(VideoWindow::new(key, settings, None, None)));
+        let encodes = |state: &mut AppState, encoding| {
+            let window = state.tools.window_mut::<VideoWindow>(key).unwrap();
+            window.encoding = encoding;
+        };
+        encodes(&mut state, true);
+        assert!(state.quit_has_to_wait());
+        assert!(!state.quit_step(true, &ctx), "closed over the conversion");
+        assert!(!state.quit_step(false, &ctx));
+        assert!(state.quitting.is_none(), "the app goes on running");
+        assert!(state.quit_has_to_wait(), "the system may not end it either");
+        // Long after that it is said again.
+        state.quit_put_off = Instant::now().checked_sub(PUT_OFF * 2);
+        assert!(!state.quit_step(true, &ctx));
+        encodes(&mut state, false);
+        assert!(!state.quit_has_to_wait());
+        encodes(&mut state, true);
+        assert!(state.quit_step(true, &ctx), "asked again");
+        assert!(state.tools.windows.is_empty(), "closing it stops ffmpeg");
+    }
+
+    /// Links waiting in the Download tab, or one half way: the app closed over them without a
+    /// word, and the list was empty when it was opened again.
+    #[test]
+    fn quitting_over_downloads_is_asked_for_twice() {
+        use modlight_core::download::{
+            AudioFormat, Destination, DownloadFormat, DownloadLink, MediaKind, Quality,
+        };
+        let ctx = egui::Context::default();
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let id = state.downloads.queue.enqueue(
+            DownloadLink::parse("https://vimeo.com/76979871").unwrap(),
+            "/tmp".into(),
+            false,
+            Destination::Disk,
+            DownloadFormat::new(MediaKind::Video, Quality::Best, AudioFormat::M4a),
+            "Best",
+        );
+        assert!(!state.quit_has_to_wait(), "a QA screen's are drawings");
+        state.env.qa = false;
+        assert!(state.quit_has_to_wait());
+        assert!(!state.quit_step(true, &ctx), "closed over the download");
+        assert!(!state.quit_step(false, &ctx));
+        assert!(state.quitting.is_none(), "the app goes on running");
+        assert!(state.quit_step(true, &ctx), "asked again");
+
+        state.downloads.queue.get_mut(id).unwrap().cancel();
+        assert!(!state.quit_has_to_wait());
+        assert!(state.quit_step(true, &ctx), "nothing is left to do");
+    }
+
+    /// What a tool window keeps when it closes was lost when the app closed first: the last
+    /// change of the image effects, a colour, a window's size.
+    #[test]
+    fn quitting_closes_the_tools() {
+        let ctx = egui::Context::default();
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        state.set_recent_colors(&[]);
+        let settings = state.default_task_settings();
+        state.open_color_picker(&settings);
+        assert!(state.quit_step(true, &ctx));
+        assert_eq!(state.recent_colors().len(), 1);
+        assert!(state.tools.windows.is_empty());
     }
 
     #[test]

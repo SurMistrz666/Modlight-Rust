@@ -1330,6 +1330,7 @@ impl eframe::App for ModlightApp {
     fn on_exit(&mut self) {
         self.state.downloads_shutdown();
         self.state.uploads.stop_watching();
+        crate::tools::close_all(&mut self.state);
         // An open settings window closes as its own button would close it: a personal
         // folder typed there is written then (Windows).
         self.state.close_settings();

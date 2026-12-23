@@ -383,15 +383,7 @@ impl AppState {
         self.sync_account_slot();
         self.load_custom_uploaders();
         self.uploads.queue.initialize(&self.rt.handle());
-        // `HistoryManagerSQLite`: History.db in the personal folder.
-        let path = self
-            .env
-            .profile
-            .join(modlight_core::history::HISTORY_FILE_NAME);
-        match HistoryStore::open(&path) {
-            Ok(store) => self.uploads.tasks.history = Some(Arc::new(store)),
-            Err(error) => log::warn!("Modlight: the history could not be opened: {error}"),
-        }
+        self.open_history_file();
         let recent: Option<Vec<modlight_core::tasks::recent::RecentTask>> = self
             .config
             .get("RecentTasks")
@@ -418,6 +410,27 @@ impl AppState {
         self.load_upload_history();
         self.update_watch_folders();
         self.delete_unfinished_moves();
+    }
+
+    /// `HistoryManagerSQLite`: History.db in the personal folder. One that cannot be opened
+    /// (damaged, held by another program) is said in the Upload tab and in the history
+    /// windows: they were empty, as if there had never been anything, and what was uploaded
+    /// went into no history without a word.
+    pub(crate) fn open_history_file(&mut self) {
+        let path = self
+            .env
+            .profile
+            .join(modlight_core::history::HISTORY_FILE_NAME);
+        match HistoryStore::open(&path) {
+            Ok(store) => self.uploads.tasks.history = Some(Arc::new(store)),
+            Err(error) => {
+                log::warn!("Modlight: the history could not be opened: {error}");
+                self.upload_tab.history_error = format(
+                    t(s::Upload_HistoryUnreadable),
+                    &[Arg::from(messages::plain(&error.to_string()))],
+                );
+            }
+        }
     }
 
     /// What a move of a watched file left in the screenshots folder when the app was closed
@@ -1843,7 +1856,11 @@ impl AppState {
     }
 
     pub fn refresh_upload_history(&mut self) {
+        let not_open = self.uploads.tasks.history.is_none() && self.upload_tab.has_history_error();
         self.upload_tab.forget_stored();
+        if not_open {
+            self.open_history_file();
+        }
         self.load_upload_history();
     }
 

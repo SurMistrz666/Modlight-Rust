@@ -529,6 +529,11 @@ impl DownloadQueue {
         self.items.iter().any(DownloadItem::is_finished)
     }
 
+    /// Whether a row still runs, waits or is paused.
+    pub fn has_unfinished(&self) -> bool {
+        !self.items.iter().all(DownloadItem::is_finished)
+    }
+
     /// The next row to start, or `None` while one is running (`Pump`).
     pub fn next_to_start(&self) -> Option<u64> {
         if self.items.iter().any(DownloadItem::is_active) {

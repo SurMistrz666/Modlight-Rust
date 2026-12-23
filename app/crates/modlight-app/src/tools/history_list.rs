@@ -196,6 +196,8 @@ impl HistoryWindow {
             filter_date: self.adv.date_on,
             from_date: Some(parse_date(&self.adv.from).unwrap_or_else(today)),
             to_date: Some(parse_date(&self.adv.to).unwrap_or_else(today)),
+            // Not upstream, where "Favorites" stays lit and does nothing.
+            favorites: self.settings.favorites,
             ..Filter::default()
         }
     }
@@ -634,6 +636,10 @@ impl HistoryHost for HistoryWindow {
         self.scroll_to = next.and_then(|id| self.row_of(id));
     }
 
+    fn others_deleted(&mut self, state: &mut AppState) {
+        self.refilter(state);
+    }
+
     fn selected_ids(&self) -> Vec<i64> {
         self.selected.clone()
     }
@@ -701,9 +707,10 @@ impl ToolWindow for HistoryWindow {
         let modal_open = self.data.modal.is_some();
         let mut close = false;
         if !modal_open {
-            let (escape, f5, select_all) = ui.input(|i| {
+            // An open menu or list takes the key itself, as Avalonia's do.
+            let escape = crate::dialogs::chrome::escape_is_for_the_window(ui);
+            let (f5, select_all) = ui.input(|i| {
                 (
-                    i.key_pressed(egui::Key::Escape),
                     i.key_pressed(egui::Key::F5),
                     i.key_pressed(egui::Key::A) && i.modifiers.command,
                 )
@@ -1030,7 +1037,9 @@ impl HistoryWindow {
             return;
         }
         if self.filtered.is_empty() {
-            let text = if self.data.items.is_empty() {
+            let text = if let Some(error) = &self.data.load_error {
+                error
+            } else if self.data.items.is_empty() {
                 t(hl::HistoryWindows_No_history_items)
             } else {
                 t(hl::HistoryWindow_NoItemsMatchCurrentFilters)

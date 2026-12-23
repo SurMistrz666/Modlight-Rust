@@ -114,6 +114,8 @@ pub struct AppState {
     pub quit_requested: bool,
     /// The quit that waits for an editor's answer or a recording.
     pub quitting: Option<crate::quit::Quitting>,
+    /// When a quit was put off because of a conversion or a download ([`crate::quit`]).
+    pub quit_put_off: Option<Instant>,
     /// Commands raised while drawing, run after the frame.
     pub pending: Vec<crate::commands::Command>,
     /// Windows asked for while they are open: they come to the front with the next frame.
@@ -253,6 +255,7 @@ impl AppState {
             started: Instant::now(),
             quit_requested: false,
             quitting: None,
+            quit_put_off: None,
             pending: Vec::new(),
             forward: Vec::new(),
             panel_moved_at: f64::NEG_INFINITY,

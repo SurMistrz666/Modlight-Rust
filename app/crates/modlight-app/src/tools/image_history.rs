@@ -13,7 +13,7 @@ use std::sync::Arc;
 use egui::{Align2, Id, Rect, Sense, TextureHandle, Ui, Vec2, pos2, vec2};
 use modlight_core::history::{HistoryItem, HistoryStore};
 use modlight_core::icons;
-use modlight_core::l10n::{Arg, format, history as hl, t};
+use modlight_core::l10n::{Arg, format, history as hl, port, t};
 use modlight_tools::history as logic;
 use modlight_tools::settings::{ImageHistorySettings, Size, ThumbnailHeaderPosition};
 
@@ -526,6 +526,14 @@ impl HistoryHost for ImageHistoryWindow {
         }
     }
 
+    fn others_deleted(&mut self, state: &mut AppState) {
+        let mut selected = std::mem::take(&mut self.selected);
+        self.deleted(state, None);
+        let listed: std::collections::HashSet<i64> = self.listed_ids().into_iter().collect();
+        selected.retain(|id| listed.contains(id));
+        self.selected = selected;
+    }
+
     fn selected_ids(&self) -> Vec<i64> {
         self.selected.clone()
     }
@@ -596,12 +604,9 @@ impl ToolWindow for ImageHistoryWindow {
         let modal_open = self.data.modal.is_some();
         let mut close = false;
         if !modal_open {
-            let (escape, f5) = ui.input(|i| {
-                (
-                    i.key_pressed(egui::Key::Escape),
-                    i.key_pressed(egui::Key::F5),
-                )
-            });
+            // An open menu takes the key itself, as Avalonia's do.
+            let escape = crate::dialogs::chrome::escape_is_for_the_window(ui);
+            let f5 = ui.input(|i| i.key_pressed(egui::Key::F5));
             if escape {
                 close = true;
             }
@@ -798,7 +803,9 @@ impl ImageHistoryWindow {
             return;
         }
         if self.filtered.is_empty() {
-            let text = if self.data.items.is_empty() {
+            let text = if let Some(error) = &self.data.load_error {
+                error
+            } else if self.data.items.is_empty() {
                 t(hl::HistoryWindows_No_image_history_items)
             } else {
                 t(hl::ImageHistoryWindow_NoItemsMatchCurrentFilter)
@@ -814,6 +821,10 @@ impl ImageHistoryWindow {
         self.page = ((rect.height() / card.y) as usize).max(1);
         let columns = self.columns;
         let rows = self.loaded.div_ceil(columns);
+        // Not upstream: with "Load the next batch near the end" off, what comes after the
+        // first batch could not be reached at all.
+        let more = !self.settings.auto_load_more_items && self.loaded < self.filtered.len();
+        let mut load_more = false;
         let mut area = kit::column(ui, rect);
         area.set_clip_rect(rect.intersect(ui.clip_rect()));
         let mut scroll = egui::ScrollArea::vertical()
@@ -841,10 +852,22 @@ impl ImageHistoryWindow {
         let (tw, th) = self.thumb_size();
         let header = self.settings.thumbnail_header_position;
         let mut found = std::mem::take(&mut self.data.found);
-        let output = scroll.show_rows(&mut area, card.y, rows, |ui, range| {
+        let output = scroll.show_rows(&mut area, card.y, rows + usize::from(more), |ui, range| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             for row in range {
                 let (line, _) = ui.allocate_exact_size(vec2(rect.width(), card.y), Sense::hover());
+                if row == rows {
+                    let left = self.filtered.len() - self.loaded;
+                    let label = format(t(port::ImageHistoryShowMore), &[Arg::from(left)]);
+                    let width = kit::button_width(ui, &colors, None, Some(&label));
+                    let button = Rect::from_center_size(
+                        pos2(line.center().x, line.top() + 30.0),
+                        vec2(width, 32.0),
+                    );
+                    load_more =
+                        kit::button_at(ui, &colors, button, None, Some(&label), true).clicked();
+                    continue;
+                }
                 for column in 0..columns {
                     let index = row * columns + column;
                     if index >= self.loaded {
@@ -1030,6 +1053,10 @@ impl ImageHistoryWindow {
                 .collect();
             self.thumbs
                 .retain(|id, thumb| keep.contains(id) || matches!(thumb, Thumb::Loading));
+        }
+        if load_more {
+            self.load_next_batch();
+            ui.ctx().request_repaint();
         }
         // `OnScrollChanged` / `CheckLoadMoreIfViewportNotFilled`.
         if self.settings.auto_load_more_items && self.loaded < self.filtered.len() {
@@ -1302,6 +1329,39 @@ mod tests {
         window.data.items.clear();
         window.deleted(&mut state, None);
         assert_eq!((window.loaded, window.selected.len()), (0, 0));
+    }
+
+    /// With "Load the next batch near the end" off, the pictures after the first batch
+    /// could not be seen at all: no scrolling, key or button led to them.
+    #[test]
+    fn without_loading_by_itself_a_button_shows_the_next_batch() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let items: Vec<HistoryItem> = (1..=5)
+            .map(|id| HistoryItem {
+                id,
+                file_name: format!("{id}.png"),
+                file_path: format!("/x/{id}.png"),
+                kind: "Image".into(),
+                ..HistoryItem::default()
+            })
+            .collect();
+        let settings = ImageHistorySettings {
+            max_item_count: 2,
+            auto_load_more_items: false,
+            ..ImageHistorySettings::default()
+        };
+        let mut window = ImageHistoryWindow::new(1, None, settings);
+        window.qa_load(&mut state, items);
+        assert_eq!(window.loaded, 2);
+        let mut harness = super::super::tests::drawn(window, state, vec2(1000.0, 700.0));
+        for (left, loaded) in [(3, 4), (1, 5)] {
+            let label = format(t(port::ImageHistoryShowMore), &[Arg::from(left)]);
+            super::super::tests::click_on(&mut harness, &label);
+            assert_eq!(harness.state().0.loaded, loaded);
+        }
+        let texts = crate::qa_words::texts(&harness.output().shapes);
+        let label = format(t(port::ImageHistoryShowMore), &[Arg::from(0)]);
+        assert!(!texts.contains(&label), "{texts:?}");
     }
 
     /// Shift and an arrow, pressed again and again, takes one more picture each time.

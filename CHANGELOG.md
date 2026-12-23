@@ -14,7 +14,29 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   Cmd+K looks for pictures too ("Look for ... in the image history"). The system reads them on this
   computer while a history window is open, and what it read stays here. "Find pictures by the text
   on them" in the settings of the history switches it off and deletes it.
-- **"Copy > Text" in the menu of a picture** copies what is written on it. It did nothing.
+- **"Copy > Text" in the menu of a picture** copies what is written on it. It did nothing. Text
+  files of an older Windows are copied too, and what cannot be read is said to be.
+- **Two open history windows no longer undo each other's edits.** A tag given in one was gone after
+  the entry was marked in the other, and a renamed file could not be found. The same for a change
+  made while the history was being read.
+- **A history that cannot be read or written says so.** A damaged file looked like an empty history,
+  uploads went into none without a word, and an edit that was refused looked done.
+- **A capture is not lost to its image effects.** "Cancel" in their window put them on the picture all
+  the same, and effects that left nothing of it (a crop larger than the capture) ended the task.
+- **Quitting does not drop a video that is being converted, or downloads.** The app says what is not
+  done and stays; quit once more and it stops them. It hung unseen until ffmpeg was through. The
+  options of the tool windows that are open are kept.
+- **Windows for reading and analyzing pictures keep each other's options**: a key or a service added
+  in one was gone when another one was closed. Two color pickers share their recent colors.
+- **Search among the favorites**: with "Favorites" on, the search of the history did nothing.
+- **Escape closes an open menu or list first**, not the whole window (history, color picker).
+- **The QR code window says that a scan found no code**, or that the text is too long for one.
+- **Image history**: with loading by itself switched off, a button shows the next pictures; there was
+  no way to them.
+- **Faster**: marking 50,000 entries as favorites took 5 to 8 seconds, now half a second at most. The
+  image combiner makes one preview at a time instead of one for every step of an arrow.
+- **Custom uploaders that show their answer** (`{outputbox:...}`) no longer end as an error. A preset
+  of effects with a "/" in its name is packed under that name.
 - **A capture of a Retina screen keeps its size**: opened in Preview, pasted into a letter or put on a
   slide, it was twice as large as on the screen. It says now how dense it is, as the Mac's own
   screenshots do, saved, uploaded or copied. The image editor keeps that, and "Pin to screen" goes by

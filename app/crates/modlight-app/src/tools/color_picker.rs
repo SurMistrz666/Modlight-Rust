@@ -108,9 +108,17 @@ impl ColorPickerWindow {
     }
 
     /// `OnPickScreenClick`'s ending: the picked colour, also into the recent list.
-    pub fn screen_picked(&mut self, color: Color) {
+    pub fn screen_picked(&mut self, state: &mut AppState, color: Color) {
         self.take_color(color);
+        self.remember(state);
+    }
+
+    /// `AddRecentColor`: into the one list all windows share (`HelpersOptions.RecentColors`),
+    /// as it is now: another colour picker may have added to it since this one opened.
+    fn remember(&mut self, state: &mut AppState) {
+        self.recent = state.recent_colors();
         picker::add_recent(&mut self.recent, self.current);
+        state.set_recent_colors(&self.recent);
     }
 
     fn textures(&mut self, ui: &Ui, box_w: u32, h: u32) -> (TextureHandle, TextureHandle) {
@@ -235,8 +243,7 @@ impl ColorPickerWindow {
     }
 
     fn copy(&mut self, state: &mut AppState, text: String) {
-        picker::add_recent(&mut self.recent, self.current);
-        state.set_recent_colors(&self.recent);
+        self.remember(state);
         state.copy_text(&text);
     }
 }
@@ -293,7 +300,8 @@ impl ToolWindow for ColorPickerWindow {
         }
         kit::fill(ui, &colors);
         let full = kit::inset(ui.max_rect(), 16.0);
-        let mut close = false;
+        // Asked before the lists are drawn: an open one takes the key itself.
+        let mut close = crate::dialogs::chrome::escape_is_for_the_window(ui);
 
         // Row 0: the picker panel and the values panel.
         let top_h = 12.0 + PICKER_H + 10.0 + 40.0 + 12.0;
@@ -725,8 +733,7 @@ impl ToolWindow for ColorPickerWindow {
                     && !ui.ctx().egui_wants_keyboard_input()
             {
                 self.selected = Some(self.current);
-                picker::add_recent(&mut self.recent, self.current);
-                state.set_recent_colors(&self.recent);
+                self.remember(state);
                 close = true;
             }
         }
@@ -762,17 +769,13 @@ impl ToolWindow for ColorPickerWindow {
             self.take_color(c);
         }
 
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
-        }
         self.height = (palette.bottom() + 16.0 - ui.max_rect().top()).round();
         close
     }
 
     fn closed(&mut self, state: &mut AppState) {
         if !self.selection_mode() {
-            picker::add_recent(&mut self.recent, self.current);
-            state.set_recent_colors(&self.recent);
+            self.remember(state);
         }
     }
 
@@ -870,6 +873,39 @@ mod tests {
             state.tools.pending_pick.as_ref().map(|p| &p.target),
             Some(super::super::screen_picker::PickTarget::ColorPicker(2))
         ));
+    }
+
+    /// Two windows, each with the recent colours from when it opened: the one closed last
+    /// wrote its list over the other's, and the colours picked there were gone.
+    #[test]
+    fn two_windows_share_the_recent_colours() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        state.set_recent_colors(&[]);
+        let (mut first, mut second) = (window(1), window(2));
+        let picked = Color::rgb(1, 2, 3);
+        second.screen_picked(&mut state, picked);
+        first.closed(&mut state);
+        assert_eq!(state.recent_colors(), [Color::RED, picked]);
+    }
+
+    /// Escape with the list of modes open closed the window, and the colour with it.
+    #[test]
+    fn escape_closes_an_open_list_and_not_the_window() {
+        let state = crate::qa::state(&crate::qa::Look::default(), false);
+        let mut window = window(1);
+        window.opened = true;
+        let mut harness = super::super::tests::drawn(window, state, vec2(WIDTH, 560.0));
+        let list = Id::new(("settings-combo", "cp-mode-1"));
+        egui::Popup::open_id(&harness.ctx, list);
+        harness.run_steps(2);
+        assert!(egui::Popup::is_id_open(&harness.ctx, list));
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(2);
+        assert!(!egui::Popup::is_id_open(&harness.ctx, list));
+        assert!(!harness.state().2, "the list only");
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(2);
+        assert!(harness.state().2);
     }
 
     type Picker = egui_kittest::Harness<'static, (ColorPickerWindow, AppState)>;

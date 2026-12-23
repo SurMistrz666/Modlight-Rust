@@ -612,7 +612,7 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
     <value>Trwa przenoszenie pliku do folderu zrzutów ekranu. Modlight zamknie się zaraz potem.</value>
   </data>
   <data name="QuitWaitsForWork" xml:space="preserve">
-    <value>Obraz ma niezapisane zmiany albo trwa jeszcze nagranie, przenoszenie lub wysyłanie pliku.</value>
+    <value>Obraz ma niezapisane zmiany albo trwa jeszcze nagranie, przenoszenie, konwersja, pobieranie lub wysyłanie pliku.</value>
   </data>
   <data name="TrimButton" xml:space="preserve">
     <value>Przytnij...</value>
@@ -1147,5 +1147,17 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   </data>
   <data name="HistoryNoTextOnPicture" xml:space="preserve">
     <value>Na tym obrazie nie ma tekstu.</value>
+  </data>
+  <data name="QuitStopsConversion" xml:space="preserve">
+    <value>Trwa jeszcze konwersja wideo. Aby ją przerwać i zamknąć Modlight, zakończ go jeszcze raz.</value>
+  </data>
+  <data name="QuitStopsDownloads" xml:space="preserve">
+    <value>Kolejka pobierania nie jest skończona, a po zamknięciu Modlight nie zostanie zachowana. Aby przerwać pobieranie i zamknąć Modlight, zakończ go jeszcze raz.</value>
+  </data>
+  <data name="ImageHistoryShowMore" xml:space="preserve">
+    <value>Pokaż więcej (pozostało: {0})</value>
+  </data>
+  <data name="ImageEffectsNotApplied" xml:space="preserve">
+    <value>Efektów obrazu „{0}” nie da się zastosować do obrazu {1} x {2} pikseli, więc został bez nich. Sprawdź efekty, które przycinają obraz lub zmieniają jego rozmiar.</value>
   </data>
 </root>

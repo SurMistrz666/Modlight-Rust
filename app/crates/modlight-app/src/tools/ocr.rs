@@ -72,6 +72,8 @@ pub struct OcrWindow {
     pub settings: TaskSettings,
     pub home: OptionsHome,
     pub options: OcrOptions,
+    /// The options as they were read or last written.
+    saved: OcrOptions,
     pub languages: Vec<LanguageOption>,
     pub language: Option<usize>,
     /// The picture read (upstream's window keeps it without showing it).
@@ -102,6 +104,7 @@ impl OcrWindow {
         file: Option<PathBuf>,
     ) -> OcrWindow {
         let language = ocr::select_language(&languages, &options.language);
+        let saved = options.clone();
         let mut options = options;
         options.scale_factor = options.scale_factor.clamp(1.0, 4.0);
         let home = OptionsHome::of_capture(&settings);
@@ -110,6 +113,7 @@ impl OcrWindow {
             settings,
             home,
             options,
+            saved,
             languages,
             language,
             source,
@@ -146,7 +150,8 @@ impl OcrWindow {
             .options
             .selected_service_link
             .clamp(0, (count - 1).max(0));
-        state.save_capture_options(&self.home, &["OCROptions"], &self.options);
+        let path = ["CaptureSettings", "OCROptions"];
+        state.save_changed_options(&self.home, &path, &mut self.saved, &self.options);
     }
 
     /// `RecognizeAsync`.
@@ -981,5 +986,45 @@ impl AppState {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two OCR windows, or one and the settings: a switch touched in a window wrote all of
+    /// its options, and the service added in the other one and "Process OCR silently" set in
+    /// the settings meanwhile were gone.
+    #[test]
+    fn a_window_writes_only_what_was_changed_in_it() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        for _ in 0..2 {
+            let settings = state.default_task_settings();
+            state.ocr_image(RgbaImage::new(1, 1), None, settings);
+        }
+        let keys: Vec<u64> = state.tools.windows.iter().map(|h| h.key).collect();
+        super::super::with_window::<OcrWindow, _>(&mut state, keys[1], |window, state| {
+            window.options.service_links.push(OcrServiceLink {
+                name: "DeepL".into(),
+                url: "https://www.deepl.com/translator#en/pl/{0}".into(),
+            });
+            window.save(state);
+        });
+        let home = OptionsHome::Defaults;
+        let path = ["CaptureSettings", "OCROptions"];
+        state.save_task_member(&home, &path, &serde_json::json!({ "Silent": true }));
+        super::super::with_window::<OcrWindow, _>(&mut state, keys[0], |window, state| {
+            window.options.auto_copy = true;
+            window.save(state);
+        });
+        let settings = state.default_task_settings();
+        let stored: OcrOptions =
+            modlight_tools::settings::read(Some(&settings.capture_settings.ocr_options));
+        assert!(stored.auto_copy && stored.silent);
+        let services: Vec<&str> = (stored.service_links.iter())
+            .map(|link| link.name.as_str())
+            .collect();
+        assert_eq!(services.last(), Some(&"DeepL"));
     }
 }

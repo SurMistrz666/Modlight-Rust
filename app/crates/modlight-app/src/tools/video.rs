@@ -712,6 +712,10 @@ impl ToolWindow for VideoWindow {
         }
     }
 
+    fn works(&self) -> bool {
+        self.encoding
+    }
+
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }

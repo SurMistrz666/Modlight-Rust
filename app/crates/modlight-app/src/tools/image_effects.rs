@@ -20,8 +20,9 @@ use std::sync::Arc;
 use egui::{Align2, Color32, Id, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, pos2, vec2};
 use image::RgbaImage;
 use modlight_core::icons;
-use modlight_core::l10n::{Arg, effects as fx, format, helpers as h, s, t};
+use modlight_core::l10n::{Arg, effects as fx, format, helpers as h, port, s, t};
 use modlight_core::messages;
+use modlight_core::names::file_helpers::sanitize_file_name_with;
 use modlight_core::tasks::host::TaskAnswer;
 use modlight_core::tasks::settings::{AfterCaptureTasks, FlagNames, TaskSettings};
 use modlight_effects::classic::model::{
@@ -739,7 +740,12 @@ impl ToolWindow for ImageEffectsWindow {
         self.save(state, now);
         state.save_selected_image_effect_preset(self.home, self.selected_preset_index());
         if let Some(finish) = self.finish.take() {
-            let presets = self.presets.clone();
+            // Not upstream, where "Cancel" puts the effects on the picture all the same.
+            let presets = if self.accepted {
+                self.presets.clone()
+            } else {
+                Vec::new()
+            };
             let selected = self.selected_preset_index() as i64;
             state.apply_task_preset(finish, &presets, selected);
         }
@@ -2032,6 +2038,9 @@ pub struct PackagerWindow {
 
 impl PackagerWindow {
     pub fn new(key: u64, json: String, name: &str, effects_folder: PathBuf) -> PackagerWindow {
+        // Not upstream: "Black/White" would be a file "White" in a folder "Black", and on
+        // Windows "16:9" one nobody ever sees.
+        let name = &sanitize_file_name_with(name, "_");
         PackagerWindow {
             key,
             json,
@@ -2588,9 +2597,28 @@ impl AppState {
             return;
         };
         self.rt.spawn_blocking(move || {
-            let result = apply_guarded(&preset, &image).ok().flatten();
-            let _ = reply.send(TaskAnswer::Annotated(result.map(Arc::new)));
-            |_: &mut AppState, _: &egui::Context| {}
+            // Not upstream, where effects that fail or leave nothing of the picture (a crop of
+            // more than it has) end the task: the capture was gone, and only the log said so.
+            let applied = apply_guarded(&preset, &image).ok().flatten().map(Arc::new);
+            let problem = applied.is_none().then(|| {
+                format(
+                    t(port::ImageEffectsNotApplied),
+                    &[
+                        Arg::from(preset_display_name(&preset)),
+                        Arg::from(u64::from(image.width())),
+                        Arg::from(u64::from(image.height())),
+                    ],
+                )
+            });
+            let _ = reply.send(TaskAnswer::Annotated(Some(applied.unwrap_or(image))));
+            move |state: &mut AppState, _: &egui::Context| {
+                let messages = &state.uploads.windows.messages;
+                if let Some(problem) = problem
+                    && messages.iter().all(|m| m.text != problem)
+                {
+                    state.show_error(&problem);
+                }
+            }
         });
     }
 
@@ -2995,6 +3023,25 @@ mod tests {
         assert_eq!(location_of(g, C::rgb(255, 0, 0)), 100.0, "{:?}", g.stops);
     }
 
+    /// A preset called "Black/White" was packed as "White.sxie" in a new folder "Black", and
+    /// "/dark" asked for a file at the root of the disk.
+    #[test]
+    fn a_package_is_called_what_its_preset_is_called() {
+        let folder = std::env::temp_dir().join("ImageEffects");
+        for (name, file) in [
+            ("Black/White", "Black_White"),
+            ("/dark", "_dark"),
+            ("Zażółć 2.0", "Zażółć 2.0"),
+        ] {
+            let window = PackagerWindow::new(1, String::new(), name, folder.clone());
+            assert_eq!(
+                Path::new(&window.package_file),
+                folder.join(format!("{file}.sxie"))
+            );
+            assert_eq!(Path::new(&window.assets_folder), folder.join(file));
+        }
+    }
+
     /// The packager accepts an assets folder below the image effects folder, written the
     /// way the system writes paths: on Windows the default (`effects_folder.join(name)`)
     /// and a picked folder use backslashes, which a check for "folder/" always refused.
@@ -3249,6 +3296,79 @@ mod tests {
         };
         assert!(!frame(true), "still being edited");
         assert!(frame(false));
+    }
+
+    /// The Image effects window opened for a capture put its effects on it whichever button
+    /// closed it, "Cancel" too.
+    #[test]
+    fn cancel_leaves_the_capture_without_effects() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let mut settings = state.default_task_settings();
+        settings
+            .image_settings
+            .show_image_effects_window_after_capture = true;
+        let red = image::Rgba([200, 10, 10, 255]);
+        let image = Arc::new(RgbaImage::from_pixel(8, 8, red));
+        let mut answer = |accepted| {
+            let (reply, mut answer) = oneshot::channel();
+            state.image_effects_for_task(image.clone(), settings.clone(), reply);
+            let key = state.tools.windows.last().unwrap().key;
+            super::super::with_window::<ImageEffectsWindow, _>(&mut state, key, |window, _| {
+                window.presets = vec![Preset {
+                    name: "Grey".into(),
+                    effects: vec![ClassicEffect::new(Kind::Grayscale)],
+                }];
+                window.selected_preset = Some(0);
+                window.accepted = accepted;
+            });
+            assert!(answer.try_recv().is_err(), "the window is asked first");
+            super::super::close(&mut state, key);
+            match answer.blocking_recv().unwrap() {
+                TaskAnswer::Annotated(Some(image)) => *image.get_pixel(3, 3),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(answer(false), red);
+        assert_ne!(answer(true), red);
+    }
+
+    /// A preset that crops more than a small capture has: nothing was saved and nothing sent,
+    /// and nobody was told.
+    #[test]
+    fn effects_that_leave_nothing_leave_the_capture() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let mut crop = ClassicEffect::new(Kind::Crop);
+        crop.set("Margin", Value::Padding(m::Padding::new(0, 40, 0, 0)));
+        let preset = Preset {
+            name: "No title bar".into(),
+            effects: vec![crop],
+        };
+        for (height, left, messages) in [(100, 60, 0), (30, 30, 1), (30, 30, 1)] {
+            let (reply, answer) = oneshot::channel();
+            let finish = TaskFinish {
+                image: Arc::new(RgbaImage::new(50, height)),
+                settings: Box::new(TaskSettings::default()),
+                reply,
+            };
+            state.apply_task_preset(finish, std::slice::from_ref(&preset), 0);
+            match answer.blocking_recv().unwrap() {
+                TaskAnswer::Annotated(Some(image)) => assert_eq!(image.height(), left),
+                other => panic!("the capture is lost: {other:?}"),
+            }
+            let ctx = egui::Context::default();
+            for _ in 0..40 {
+                for done in state.rt.drain() {
+                    done(&mut state, &ctx);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(state.uploads.windows.messages.len(), messages);
+        }
+        let said = &state.uploads.windows.messages[0].text;
+        assert!(
+            said.contains("No title bar") && said.contains("50 x 30"),
+            "{said}"
+        );
     }
 
     /// "Image effects" in the settings of another hotkey shows that hotkey's presets, not

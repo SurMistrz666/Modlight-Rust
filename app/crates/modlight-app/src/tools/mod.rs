@@ -98,6 +98,10 @@ pub trait ToolWindow: Any {
     fn ui(&mut self, ui: &mut Ui, state: &mut AppState) -> bool;
     /// The window is going away (closed by its button, by the system or by itself).
     fn closed(&mut self, _state: &mut AppState) {}
+    /// Whether something that takes long is under way, which closing the window ends.
+    fn works(&self) -> bool {
+        false
+    }
     /// The height the content wanted last frame (`fit_height` windows).
     fn content_height(&self) -> Option<f32> {
         None
@@ -169,6 +173,11 @@ impl Tools {
         self.windows
             .iter_mut()
             .find_map(|h| h.window.as_any_mut().downcast_mut::<T>())
+    }
+
+    /// Whether a window would cut something short by closing.
+    pub fn work(&self) -> bool {
+        self.windows.iter().any(|h| h.window.works())
     }
 
     /// Whether a window of a type is open.
@@ -327,13 +336,24 @@ fn draw_windows(ctx: &egui::Context, state: &mut AppState) {
         }
     }
     for key in closed {
-        // Out of the list before it hears it: a closing window is no longer one of the
-        // others (one that another closing window took away is gone already).
-        let Some(index) = state.tools.windows.iter().position(|h| h.key == key) else {
-            continue;
-        };
+        close(state, key);
+    }
+}
+
+fn close(state: &mut AppState, key: u64) {
+    // Out of the list before it hears it: a closing window is no longer one of the
+    // others (one that another closing window took away is gone already).
+    if let Some(index) = state.tools.windows.iter().position(|h| h.key == key) {
         let mut hosted = state.tools.windows.remove(index);
         hosted.window.closed(state);
+    }
+}
+
+/// The app is closing: every window hears that it goes away (Avalonia closes them all).
+pub fn close_all(state: &mut AppState) {
+    let keys: Vec<u64> = state.tools.windows.iter().map(|h| h.key).collect();
+    for key in keys {
+        close(state, key);
     }
 }
 
@@ -359,6 +379,51 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tool window, the state it is drawn with, and whether it asked to be closed.
+    pub type Drawn<W> = egui_kittest::Harness<'static, (W, AppState, bool)>;
+
+    /// `window`, drawn a few times at this size.
+    pub fn drawn<W: ToolWindow + 'static>(window: W, state: AppState, size: Vec2) -> Drawn<W> {
+        let mut fonts_set = false;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(size)
+            .build_ui_state(
+                move |ui, (window, state, closed): &mut (W, AppState, bool)| {
+                    if !std::mem::replace(&mut fonts_set, true) {
+                        ui.ctx().set_fonts(crate::theme::fonts());
+                        return;
+                    }
+                    *closed |= window.ui(ui, state);
+                },
+                (window, state, false),
+            );
+        harness.run_steps(4);
+        harness
+    }
+
+    /// Click where `text` stands in the window.
+    pub fn click_on<W>(harness: &mut Drawn<W>, text: &str) {
+        let at = harness.output().shapes.iter().find_map(|clipped| {
+            let egui::Shape::Text(shape) = &clipped.shape else {
+                return None;
+            };
+            let area = shape.galley.rect.translate(shape.pos.to_vec2());
+            (shape.galley.text() == text && clipped.clip_rect.contains(area.center()))
+                .then(|| area.center())
+        });
+        let at = at.unwrap_or_else(|| panic!("{text:?} is not in the window"));
+        harness.hover_at(at);
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        harness.run_steps(3);
+    }
 
     /// A tool window is placed as it opens, not in every frame: a builder that gave its
     /// position every frame moved it back whenever that position changed (on a Mac, to

@@ -106,6 +106,8 @@ pub struct AnalyzeWindow {
     pub settings: TaskSettings,
     pub home: OptionsHome,
     pub options: AiOptions,
+    /// The options as they were read or last written.
+    saved: AiOptions,
     loaded: Option<Loaded>,
     texture: Option<TextureHandle>,
     pub preset: Option<usize>,
@@ -136,6 +138,7 @@ impl AnalyzeWindow {
             key,
             settings,
             home,
+            saved: options.clone(),
             options,
             loaded: None,
             texture: None,
@@ -242,8 +245,7 @@ impl AnalyzeWindow {
         self.result = t(tl::AnalyzeImageViewModel_Thinking).to_string();
         self.elapsed.clear();
         self.error.clear();
-        // The prompt is part of the options (`OnPromptChanged`).
-        state.save_ai_options(&self.home, &self.options);
+        self.save_prompt(state);
         self.version += 1;
         let version = self.version;
         let key = self.key;
@@ -266,6 +268,24 @@ impl AnalyzeWindow {
                 });
             }
         });
+    }
+
+    /// The prompt is part of the options (`OnPromptChanged`).
+    fn save_prompt(&mut self, state: &mut AppState) {
+        let path = ["ToolsSettings", "AIOptions"];
+        state.save_changed_options(&self.home, &path, &mut self.saved, &self.options);
+    }
+
+    /// An options dialog was saved, this window's or that of another one with the same
+    /// options (upstream's windows share the object). The prompt stays as it is typed here.
+    fn options_saved(&mut self, options: &AiOptions) {
+        for own in [&mut self.options, &mut self.saved] {
+            let input = std::mem::take(&mut own.input);
+            *own = AiOptions {
+                input,
+                ..options.clone()
+            };
+        }
     }
 
     /// The answer arrived (or the request failed).
@@ -661,7 +681,7 @@ impl ToolWindow for AnalyzeWindow {
 
     fn closed(&mut self, state: &mut AppState) {
         self.version += 1;
-        state.save_ai_options(&self.home, &self.options);
+        self.save_prompt(state);
         if let Some(options) = self.options_window {
             state.tools.windows.retain(|h| h.key != options);
         }
@@ -852,9 +872,14 @@ impl AnalyzeOptionsWindow {
             return;
         }
         state.save_ai_options(&self.home, &updated);
-        super::with_window::<AnalyzeWindow, _>(state, parent, |w, _| {
-            w.options = updated.clone();
-        });
+        let windows: Vec<u64> = state.tools.windows.iter().map(|h| h.key).collect();
+        for key in windows {
+            super::with_window::<AnalyzeWindow, _>(state, key, |window, _| {
+                if window.home == self.home {
+                    window.options_saved(&updated);
+                }
+            });
+        }
         self.close = true;
     }
 
@@ -1492,6 +1517,44 @@ mod tests {
             state.ai_options(&TaskSettings::default()).openai_api_key,
             None
         );
+    }
+
+    /// Two windows with the same options: a provider and its key saved in the options of one
+    /// did not reach the other, which went on asking for a key, and closing that one put
+    /// the old provider back.
+    #[test]
+    fn options_saved_in_one_window_hold_in_the_others() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let profile = tempfile::tempdir().unwrap();
+        state.env.profile = profile.path().to_path_buf();
+        for _ in 0..2 {
+            let settings = state.default_task_settings();
+            state.open_analyze_image(None, settings);
+        }
+        let keys: Vec<u64> = state.tools.windows.iter().map(|h| h.key).collect();
+        let (older, newer) = (keys[0], keys[1]);
+        let window = state.tools.window_mut::<AnalyzeWindow>(newer).unwrap();
+        let (home, options) = (window.home.clone(), window.options.clone());
+        assert!(!options.has_api_key());
+        let network = Network::Offline(Ok(String::new()));
+        let dialog = state.open_analyze_options(newer, &home, &options, network);
+        super::super::with_window::<AnalyzeOptionsWindow, _>(&mut state, dialog, |w, state| {
+            w.draft.provider = AiProvider::Gemini;
+            w.draft.gemini_api_key = Some("g-key".into());
+            w.save(state);
+        });
+        let window = state.tools.window_mut::<AnalyzeWindow>(older).unwrap();
+        assert!(window.options.has_api_key(), "the key is there");
+        window.options.input = "Who is this?".into();
+        super::super::close(&mut state, older);
+        let settings = state.default_task_settings();
+        let stored = state.ai_options(&settings);
+        assert_eq!(stored.provider, AiProvider::Gemini);
+        assert_eq!(stored.input, "Who is this?");
+        // The other one was not typed in, so it has nothing to write.
+        super::super::close(&mut state, newer);
+        let settings = state.default_task_settings();
+        assert_eq!(state.ai_options(&settings).input, "Who is this?");
     }
 
     /// The options window of a task whose OpenAI address is not the key's never shows

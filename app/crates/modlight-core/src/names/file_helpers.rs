@@ -167,6 +167,21 @@ pub fn is_text_file(file_path: &str) -> bool {
     check_extension(file_path, TEXT_FILE_EXTENSIONS)
 }
 
+/// `File.ReadAllText(path, Encoding.UTF8)`. Not upstream: a text that is no UTF-8 comes from
+/// an older Windows, and is read as that wrote it rather than with a mark for every accent.
+pub fn read_text(path: &std::path::Path) -> std::io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    let marked = [&[0xFF, 0xFE][..], &[0xFE, 0xFF], &[0, 0, 0xFE, 0xFF]];
+    if marked.iter().any(|mark| bytes.starts_with(mark)) || std::str::from_utf8(&bytes).is_ok() {
+        return Ok(super::helpers::decode_text(&bytes));
+    }
+    let old = match crate::l10n::language() {
+        crate::l10n::Language::Polish => encoding_rs::WINDOWS_1250,
+        crate::l10n::Language::English => encoding_rs::WINDOWS_1252,
+    };
+    Ok(old.decode_without_bom_handling(&bytes).0.into_owned())
+}
+
 /// `IsVideoFile`.
 pub fn is_video_file(file_path: &str) -> bool {
     check_extension(file_path, VIDEO_FILE_EXTENSIONS)
@@ -1121,6 +1136,27 @@ pub mod path {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "Copy text" of the history copied nothing from a file of an older Windows, and the
+    /// mark in front of a text along with it.
+    #[test]
+    fn a_text_file_is_read_whatever_wrote_it() {
+        use crate::l10n::{Language, set_thread_language};
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("notes.txt");
+        let read = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            read_text(&path).unwrap()
+        };
+        assert_eq!(read("\u{feff}Zażółć".as_bytes()), "Zażółć");
+        assert_eq!(read(b"\xFF\xFEZ\0a\0\x7c\x01"), "Zaż");
+        set_thread_language(Some(Language::Polish));
+        assert_eq!(read(b"Za\xBF\xF3\xB3\xE6"), "Zażółć");
+        set_thread_language(Some(Language::English));
+        assert_eq!(read(b"caf\xE9"), "café");
+        set_thread_language(None);
+        assert!(read_text(&folder.path().join("gone.txt")).is_err());
+    }
 
     #[test]
     fn extensions() {

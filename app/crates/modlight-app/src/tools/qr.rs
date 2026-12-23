@@ -44,7 +44,7 @@ pub struct QrWindow {
     preview: Option<((String, i64), Arc<RgbaImage>)>,
     texture: Option<TextureHandle>,
     pub scanning: bool,
-    /// `StatusText` (kept as upstream does; its window shows no status line).
+    /// `StatusText`: why there is no code to show.
     pub status: String,
     options: QrOptions,
     initialized: bool,
@@ -86,11 +86,10 @@ impl QrWindow {
         if !self.has_valid_content() {
             self.preview = None;
             self.texture = None;
-            self.status = if self.text.is_empty() || self.text.len() <= qr::MAXIMUM_CONTENT_BYTES {
-                String::new()
-            } else {
-                t(tl::QRCodeViewModel_Content_too_large).to_string()
-            };
+            // Without any text it is what the last scan came to.
+            if !self.text.is_empty() {
+                self.status = t(tl::QRCodeViewModel_Content_too_large).to_string();
+            }
             return;
         }
         match qr::generate(&self.text, key.1 as u32) {
@@ -299,6 +298,7 @@ impl ToolWindow for QrWindow {
             self.text = self.text.chars().take(qr::MAXIMUM_CONTENT_BYTES).collect();
         }
         if self.text != before {
+            self.status.clear();
             self.regenerate();
         }
         let label = t(tl::QRCodeWindow_QR_code_size);
@@ -379,14 +379,13 @@ impl ToolWindow for QrWindow {
                 );
             }
         } else {
-            kit::placeholder(
-                ui,
-                &colors,
-                room,
-                icons::QR_CODE,
-                t(tl::QRCodeWindow_Enter_content_to_generate_a_QR_code),
-                48.0,
-            );
+            // Not upstream, which knows why there is no code and shows it nowhere: a scan that
+            // found none left an empty window, and a long text with accents did too.
+            let text = match self.status.as_str() {
+                "" => t(tl::QRCodeWindow_Enter_content_to_generate_a_QR_code),
+                status => status,
+            };
+            kit::placeholder(ui, &colors, room, icons::QR_CODE, text, 48.0);
         }
         ui.set_clip_rect(ui.max_rect());
 
@@ -545,6 +544,47 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_eq!(text(harness.state_mut()), "https://example.com/menu");
+    }
+
+    /// A scan that found nothing, and a text too long for a code, said nothing: the window
+    /// asked for a text.
+    #[test]
+    fn the_window_says_why_there_is_no_code() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let key = state
+            .tools
+            .open_keyed(|key| Box::new(QrWindow::new(key, QrOptions::default())));
+        deliver(&mut state, key, Vec::new());
+        let mut fonts_set = false;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(940.0, 610.0))
+            .build_ui_state(
+                move |ui, state: &mut AppState| {
+                    if !std::mem::replace(&mut fonts_set, true) {
+                        ui.ctx().set_fonts(crate::theme::fonts());
+                        return;
+                    }
+                    crate::tools::with_window::<QrWindow, _>(state, key, |window, state| {
+                        window.ui(ui, state);
+                    });
+                },
+                state,
+            );
+        let mut shown = |text: Option<&str>| {
+            if let Some(text) = text {
+                let window = harness.state_mut().tools.window_mut::<QrWindow>(key);
+                window.unwrap().text = text.into();
+            }
+            harness.run_steps(3);
+            crate::qa_words::texts(&harness.output().shapes)
+        };
+        let none = t(tl::QRCodeViewModel_No_QR_code).to_string();
+        let too_large = t(tl::QRCodeViewModel_Content_too_large).to_string();
+        assert!(shown(None).contains(&none));
+        // Within the 2952 characters, over the 2952 bytes.
+        assert!(shown(Some(&"ż".repeat(2000))).contains(&too_large));
+        let with_a_code = shown(Some("https://example.com"));
+        assert!(!with_a_code.contains(&none) && !with_a_code.contains(&too_large));
     }
 
     /// "Scan region" given up with Escape leaves the text that was typed in the window.

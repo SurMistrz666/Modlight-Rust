@@ -382,8 +382,14 @@ fn parse_fields(
             response.body.clone()
         } else {
             let url = evaluator.parse(&item.url)?;
-            // Shown in a window instead of answered.
-            if url.is_empty() && item.url.contains("{output:") {
+            // Shown in a window instead of answered. Not upstream, which looks for an earlier
+            // name of the function only: an upload that went well was an error.
+            let url_field = item.url.to_ascii_lowercase();
+            if url.is_empty()
+                && ["{output:", "{outputbox:"]
+                    .iter()
+                    .any(|f| url_field.contains(f))
+            {
                 result.is_url_expected = false;
             }
             url
@@ -608,15 +614,23 @@ mod tests {
         assert_eq!(errors.count(), 1);
     }
 
-    /// `{output:` in the URL field and nothing from it: no link is expected.
+    /// An answer that is shown (`{outputbox:...}`) and no link from the URL field: none is
+    /// expected. Only the function's earlier name, `{output:`, counted, and the upload ended
+    /// as an error, "URL is empty", after its answer had been shown.
     #[test]
-    fn the_output_quirk() {
-        let (result, _) = parsed(&item("}{output:x}"), UploaderKind::File, 200, "x");
-        assert_eq!(result.url, "");
-        assert!(!result.is_url_expected);
-        let (result, _) = parsed(&item("{outputbox:x}"), UploaderKind::File, 200, "x");
-        assert!(result.is_url_expected, "as in the original");
+    fn an_answer_that_is_shown_needs_no_link() {
+        for shown in [
+            "}{output:x}",
+            "{outputbox:x}",
+            "{OutputBox:Title|{response}}",
+        ] {
+            let (result, _) = parsed(&item(shown), UploaderKind::File, 200, "x");
+            assert_eq!(result.url, "");
+            assert!(!result.is_url_expected, "{shown}");
+        }
         let (result, _) = parsed(&item("a}{output:x}"), UploaderKind::File, 200, "x");
+        assert!(result.is_url_expected);
+        let (result, _) = parsed(&item("{json:none}"), UploaderKind::File, 200, "{}");
         assert!(result.is_url_expected);
     }
 

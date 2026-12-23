@@ -494,17 +494,16 @@ impl AppState {
             }
             PickTarget::ColorPicker(key) => {
                 self.tools.restore.push(key);
-                if let Some(window) = self
-                    .tools
-                    .window_mut::<super::color_picker::ColorPickerWindow>(key)
-                {
-                    window.minimized = false;
-                    if let Some((color, _, _)) = result {
-                        window.screen_picked(color);
-                        let recent = window.recent.clone();
-                        self.set_recent_colors(&recent);
-                    }
-                }
+                super::with_window::<super::color_picker::ColorPickerWindow, _>(
+                    self,
+                    key,
+                    |window, state| {
+                        window.minimized = false;
+                        if let Some((color, _, _)) = result {
+                            window.screen_picked(state, color);
+                        }
+                    },
+                );
             }
             PickTarget::Editor { key, target } => {
                 if let Some((color, _, _)) = result {

@@ -131,6 +131,29 @@ impl AppState {
         self.save_task_member(home, &["ToolsSettings", member], value);
     }
 
+    /// Write what a window changed of its options since `saved`, and only that. Not upstream,
+    /// where the windows and the settings hold one object: here each window has a copy, and
+    /// writing all of an older one undid what was changed elsewhere since it opened.
+    pub fn save_changed_options<T: Serialize + Clone>(
+        &mut self,
+        home: &OptionsHome,
+        path: &[&str],
+        saved: &mut T,
+        now: &T,
+    ) {
+        let members = |options: &T| match serde_json::to_value(options) {
+            Ok(serde_json::Value::Object(members)) => members,
+            _ => Default::default(),
+        };
+        let before = members(saved);
+        let mut changed = members(now);
+        changed.retain(|name, value| before.get(name) != Some(value));
+        *saved = now.clone();
+        if !changed.is_empty() {
+            self.save_task_member(home, path, &changed);
+        }
+    }
+
     /// Write a member of `CaptureSettings` (OCR options, the colour picker's palette).
     pub fn save_capture_options<T: Serialize>(
         &mut self,

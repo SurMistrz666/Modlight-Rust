@@ -34,6 +34,8 @@ pub struct CombinerWindow {
     preview: Option<(u64, TextureHandle)>,
     preview_version: u64,
     preview_wanted: u64,
+    /// One is being made: the next one waits for it.
+    previewing: bool,
     pub busy: bool,
     /// `StatusText` (kept; upstream's window shows no status line).
     pub status: String,
@@ -57,6 +59,7 @@ impl CombinerWindow {
             preview: None,
             preview_version: 0,
             preview_wanted: 0,
+            previewing: false,
             busy: false,
             status: t(tl::ImageCombinerViewModel_Add_two_images).to_string(),
             qa_names: Vec::new(),
@@ -142,9 +145,11 @@ impl CombinerWindow {
         self.preview_wanted += 1;
     }
 
-    /// `RefreshPreviewAsync`, off the UI thread.
+    /// `RefreshPreviewAsync`, off the UI thread. Not upstream: one at a time. Every step of a
+    /// held "Spacing" arrow had all pictures read and combined beside those before it, and
+    /// ten captures of a large screen filled the memory within a second or two.
     fn refresh_preview(&mut self, state: &mut AppState) {
-        if self.preview_version == self.preview_wanted {
+        if self.previewing || self.preview_version == self.preview_wanted {
             return;
         }
         self.preview_version = self.preview_wanted;
@@ -155,15 +160,17 @@ impl CombinerWindow {
         }
         let files = self.images.clone();
         let options = self.options.clone();
-        let version = self.preview_version;
         let key = self.key;
+        self.previewing = true;
         state.rt.spawn_blocking(move || {
             let combined = combine::combine_files(&files, &options);
             move |state: &mut AppState, ctx: &egui::Context| {
-                if let Some(window) = state.tools.window_mut::<CombinerWindow>(key)
-                    && window.preview_version == version
-                {
-                    window.set_preview(ctx, combined);
+                if let Some(window) = state.tools.window_mut::<CombinerWindow>(key) {
+                    window.previewing = false;
+                    // Fewer than two pictures by now have none.
+                    if window.images.len() > 1 {
+                        window.set_preview(ctx, combined);
+                    }
                 }
             }
         });
@@ -658,6 +665,56 @@ fn combine_failed(error: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Twenty steps of "Spacing" while the first preview is made: twenty more were made
+    /// beside it, each with all the pictures in memory.
+    #[test]
+    fn one_preview_is_made_at_a_time() {
+        let folder = tempfile::tempdir().unwrap();
+        let files: Vec<PathBuf> = ["a.png", "b.png"]
+            .iter()
+            .map(|name| {
+                let path = folder.path().join(name);
+                modlight_tools::images::save(&RgbaImage::new(8, 8), &path).unwrap();
+                path
+            })
+            .collect();
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        state.open_image_combiner(files, TaskSettings::default());
+        let key = state.tools.windows[0].key;
+        let ctx = egui::Context::default();
+        let step = |state: &mut AppState, space: i64| {
+            super::super::with_window::<CombinerWindow, _>(state, key, |window, state| {
+                window.options.space = space;
+                window.options_changed(state);
+                window.refresh_preview(state);
+            })
+            .unwrap()
+        };
+        let made = |state: &mut AppState| {
+            let mut done = Vec::new();
+            for _ in 0..40 {
+                done.append(&mut state.rt.drain());
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let made = done.len();
+            done.into_iter().for_each(|done| done(state, &ctx));
+            made
+        };
+        for space in 1..=20 {
+            step(&mut state, space);
+        }
+        assert_eq!(made(&mut state), 1);
+        // The newest wish is next.
+        super::super::with_window::<CombinerWindow, _>(&mut state, key, |window, state| {
+            window.refresh_preview(state)
+        });
+        assert_eq!(made(&mut state), 1);
+        let window = state.tools.window_mut::<CombinerWindow>(key).unwrap();
+        let width = window.preview.as_ref().unwrap().1.size()[0];
+        assert_eq!(width.max(window.preview.as_ref().unwrap().1.size()[1]), 36);
+        assert_eq!(window.preview_version, window.preview_wanted);
+    }
 
     /// A picture that cannot be read (an iPhone's HEIC, a damaged file) is named, not left
     /// out of the result, nor "Combine images" a button that does nothing.

@@ -22,6 +22,8 @@ use modlight_core::messages;
 use modlight_core::names::file_helpers;
 use modlight_tools::history::{self as logic, CopyFormat, MenuState};
 
+use super::history_list::HistoryWindow;
+use super::image_history::ImageHistoryWindow;
 use super::kit::{self, Track};
 use crate::commands::Command;
 use crate::menus::Entry;
@@ -147,6 +149,8 @@ pub struct HistoryData {
     /// Not upstream: the text on the pictures that were found by it.
     pub found: super::picture_texts::Found,
     load_version: u64,
+    /// How often rows were changed or deleted, here or in another window.
+    changes: u64,
 }
 
 impl HistoryData {
@@ -162,6 +166,7 @@ impl HistoryData {
             missing: HashSet::new(),
             found: Default::default(),
             load_version: 0,
+            changes: 0,
         }
     }
 
@@ -174,10 +179,6 @@ impl HistoryData {
 
     pub fn find(&self, id: i64) -> Option<&HistoryItem> {
         self.items.iter().find(|i| i.id == id)
-    }
-
-    pub fn find_mut(&mut self, id: i64) -> Option<&mut HistoryItem> {
-        self.items.iter_mut().find(|i| i.id == id)
     }
 
     /// The rows with these ids, in the ids' order. The list is gone through once: looking
@@ -195,29 +196,86 @@ impl HistoryData {
             .collect()
     }
 
-    /// `_historyManager.Edit(item)`, the Upload tab told.
-    pub fn save_item(&mut self, state: &mut AppState, id: i64) {
-        self.save_items(state, &[id]);
+    /// Rows as they are from now on.
+    fn put(&mut self, items: &[HistoryItem]) {
+        self.changes += 1;
+        let new: HashMap<i64, &HistoryItem> = items.iter().map(|item| (item.id, item)).collect();
+        for item in &mut self.items {
+            if let Some(new) = new.get(&item.id) {
+                item.clone_from(new);
+            }
+        }
     }
 
-    /// The same for many rows, in one go.
-    pub fn save_items(&mut self, state: &mut AppState, ids: &[i64]) {
-        let Some(store) = self.store.clone() else {
-            return;
-        };
-        let items: Vec<HistoryItem> = ids
-            .iter()
-            .filter_map(|id| self.find(*id))
-            .cloned()
-            .collect();
-        if items.is_empty() {
-            return;
+    fn remove(&mut self, gone: &HashSet<i64>) {
+        self.changes += 1;
+        self.items.retain(|item| !gone.contains(&item.id));
+    }
+}
+
+/// What one history window did, for the others that are open. Each has rows of its own, and
+/// an edit writes the whole row: a window that did not hear of a tag, a favourite or a new
+/// file name wrote the old one back with its own next edit. Upstream's windows do.
+enum Change<'a> {
+    Edited {
+        items: &'a [HistoryItem],
+        favorite: bool,
+    },
+    Deleted(&'a HashSet<i64>),
+}
+
+/// The window that made the change is out of the list while it does ([`super::with_window`]).
+fn tell_others(state: &mut AppState, change: &Change) {
+    let keys: Vec<u64> = state.tools.windows.iter().map(|h| h.key).collect();
+    for key in keys {
+        super::with_window::<HistoryWindow, _>(state, key, |window, state| {
+            take_over(window, state, change)
+        });
+        super::with_window::<ImageHistoryWindow, _>(state, key, |window, state| {
+            take_over(window, state, change)
+        });
+    }
+}
+
+fn take_over<W: HistoryHost>(window: &mut W, state: &mut AppState, change: &Change) {
+    match change {
+        Change::Edited { items, favorite } => {
+            window.data().put(items);
+            window.edited(state, *favorite);
         }
-        if let Err(error) = store.edit_all(&items) {
+        Change::Deleted(gone) => {
+            let selected: HashSet<i64> = window.selected_ids().into_iter().collect();
+            let next = neighbour(&window.listed_ids(), &selected, gone);
+            window.data().remove(gone);
+            if selected.is_empty() || !selected.is_subset(gone) {
+                window.others_deleted(state);
+            } else {
+                window.deleted(state, next);
+            }
+        }
+    }
+}
+
+/// `_historyManager.Edit(item)` for rows as they are to be from now on, in one go: in
+/// History.db, in this window, in the others and in the Upload tab. What cannot be written
+/// is said and stays as it was; false then.
+fn save<W: HistoryHost>(
+    window: &mut W,
+    state: &mut AppState,
+    items: &[HistoryItem],
+    favorite: bool,
+) -> bool {
+    if let Some(store) = window.data().store.clone() {
+        if let Err(error) = store.edit_all(items) {
             state.show_error(&error.to_string());
+            return false;
         }
         state.refresh_upload_history();
     }
+    window.data().put(items);
+    window.edited(state, favorite);
+    tell_others(state, &Change::Edited { items, favorite });
+    true
 }
 
 /// A window with history rows.
@@ -234,6 +292,9 @@ pub trait HistoryHost: super::ToolWindow {
     /// Entries went, and `next` is the one after them. Not upstream, which filters again
     /// and goes back to the top: a second Delete then hit the newest entry.
     fn deleted(&mut self, state: &mut AppState, next: Option<i64>);
+    /// Another window deleted entries, but not all that are selected here: those left stay
+    /// selected.
+    fn others_deleted(&mut self, state: &mut AppState);
     /// The selected rows, in the window's order.
     fn selected_ids(&self) -> Vec<i64>;
     /// The rows as the window lists them now (for the viewer's neighbours).
@@ -247,13 +308,26 @@ pub fn refresh<W: HistoryHost>(window: &mut W, state: &mut AppState) {
     let data = window.data();
     data.load_version += 1;
     let version = data.load_version;
+    let changes = data.changes;
     let looks_for_files = data.looks_for_files;
     let Some(store) = data.store.clone() else {
+        if state.upload_tab.has_history_error() {
+            // It could not be opened when the app started; perhaps it can be by now.
+            state.refresh_upload_history();
+            if let Some(store) = state.history_store() {
+                window.data().store = Some(store);
+                return refresh(window, state);
+            }
+        }
+        let error = &state.upload_tab.history_error;
+        let data = window.data();
+        data.load_error = (!error.is_empty()).then(|| error.clone());
         data.loaded = true;
         window.refilter(state);
         return;
     };
     state.rt.spawn_blocking(move || {
+        let path = store.path().to_path_buf();
         let result = store.load();
         let missing = match &result {
             Ok(items) if looks_for_files => logic::missing_files(items),
@@ -263,6 +337,12 @@ pub fn refresh<W: HistoryHost>(window: &mut W, state: &mut AppState) {
             super::with_window::<W, _>(state, key, |window, state| {
                 let data = window.data();
                 if data.load_version != version {
+                    return;
+                }
+                if data.changes != changes {
+                    // Read before a change that was made meanwhile: a deleted entry would be
+                    // back, and the next edit of a row would write its old tag again.
+                    refresh(window, state);
                     return;
                 }
                 match result {
@@ -275,7 +355,15 @@ pub fn refresh<W: HistoryHost>(window: &mut W, state: &mut AppState) {
                     }
                     Err(error) => {
                         log::warn!("The history could not be read: {error}");
-                        data.load_error = Some(messages::plain(&error.to_string()));
+                        let text = format!(
+                            "{} {}\n\n{}",
+                            t(hl::HistoryManager_ErrorOccurredWhileReadingHistoryFile),
+                            path.display(),
+                            messages::plain(&error.to_string())
+                        );
+                        // Said, as upstream, and where "No history items" would stand.
+                        state.show_error(&text);
+                        data.load_error = Some(text);
                     }
                 }
                 data.loaded = true;
@@ -330,13 +418,19 @@ pub fn run<W: HistoryHost>(window: &mut W, state: &mut AppState, act: Act) {
                 state.effects.push(Effect::CopyFiles(files));
             }
         }
+        // Not upstream: a file that cannot be read is said to be.
         Act::CopyImage => {
             if is_picture_file(&path) {
                 state.rt.spawn_blocking(move || {
-                    let read = crate::dialogs::upload_file::read(&path);
-                    move |state: &mut AppState, _ctx: &egui::Context| {
-                        let copy = read.map(|(image, scale)| Effect::CopyImage(image, scale));
-                        state.effects.extend(copy);
+                    let path = Path::new(&path);
+                    let image = super::files::read_image(path);
+                    let scale = modlight_core::density::of_file(path);
+                    move |state: &mut AppState, _ctx: &egui::Context| match image {
+                        Ok(image) => {
+                            let copy = Effect::CopyImage(Arc::new(image), scale);
+                            state.effects.push(copy);
+                        }
+                        Err(error) => state.show_error(&error),
                     }
                 });
             }
@@ -345,22 +439,29 @@ pub fn run<W: HistoryHost>(window: &mut W, state: &mut AppState, act: Act) {
             if is_picture_file(&path) {
                 // Not upstream, where the entry of a picture does nothing.
                 state.copy_text_on(path);
-            } else if file_helpers::is_text_file(&path)
-                && let Ok(text) = std::fs::read_to_string(&path)
-            {
-                state.effects.push(Effect::CopyText(text));
+            } else if file_helpers::is_text_file(&path) {
+                // `ClipboardHelpers.CopyTextFromFile`, off the thread of the windows: a log
+                // may be large.
+                state.rt.spawn_blocking(move || {
+                    let text = file_helpers::read_text(Path::new(&path));
+                    move |state: &mut AppState, _ctx: &egui::Context| match text {
+                        Ok(text) if text.is_empty() => {}
+                        Ok(text) => state.effects.push(Effect::CopyText(text)),
+                        Err(error) => {
+                            state.show_error(&format!("{path}\n{}", messages::io(&error)))
+                        }
+                    }
+                });
             }
         }
         Act::CopyText => {}
         Act::Favorite => {
-            for id in &ids {
-                if let Some(item) = window.data().find_mut(*id) {
-                    let value = !item.favorite();
-                    item.set_favorite(value);
-                }
+            let mut items = items;
+            for item in &mut items {
+                let value = !item.favorite();
+                item.set_favorite(value);
             }
-            window.data().save_items(state, &ids);
-            window.edited(state, true);
+            save(window, state, &items, true);
         }
         Act::EditTag => {
             let (title, message) = if image_history {
@@ -503,10 +604,10 @@ fn show_image<W: HistoryHost>(window: &mut W, state: &mut AppState, item: &Histo
     state.open_image_viewer_files(&files, selected);
 }
 
-/// The entry that takes the selection when `gone` go: the one below the last of them, or the
-/// nearest above.
-fn neighbour(listed: &[i64], gone: &HashSet<i64>) -> Option<i64> {
-    let last = listed.iter().rposition(|id| gone.contains(id))?;
+/// The entry that takes over from the `selected` ones when `gone` go: the one below the last
+/// of them, or the nearest above.
+fn neighbour(listed: &[i64], selected: &HashSet<i64>, gone: &HashSet<i64>) -> Option<i64> {
+    let last = listed.iter().rposition(|id| selected.contains(id))?;
     let (above, below) = listed.split_at(last);
     let mut nearest = below.iter().chain(above.iter().rev());
     nearest.find(|id| !gone.contains(id)).copied()
@@ -526,12 +627,11 @@ fn same_but_for_case(one: &str, other: &str) -> bool {
 pub(super) fn confirm<W: HistoryHost>(window: &mut W, state: &mut AppState, prompt: Prompt) {
     match prompt.action {
         PromptAction::Tag(id) => {
-            let value = prompt.input.unwrap_or_default();
-            if let Some(item) = window.data().find_mut(id) {
-                item.set_tag(&value);
-            }
-            window.data().save_item(state, id);
-            window.edited(state, false);
+            let Some(mut item) = window.data().find(id).cloned() else {
+                return;
+            };
+            item.set_tag(&prompt.input.unwrap_or_default());
+            save(window, state, &[item], false);
         }
         PromptAction::Rename(id) => {
             let Some(item) = window.data().find(id).cloned() else {
@@ -571,13 +671,18 @@ pub(super) fn confirm<W: HistoryHost>(window: &mut W, state: &mut AppState, prom
             if !moved {
                 return;
             }
-            state.picture_renamed(&item.file_path, &new_path);
-            if let Some(entry) = window.data().find_mut(id) {
-                entry.file_name = name;
-                entry.file_path = new_path;
+            let renamed = HistoryItem {
+                file_name: name,
+                file_path: new_path,
+                ..item.clone()
+            };
+            // Before the windows look again: what can be read on it is the same.
+            state.picture_renamed(&item.file_path, &renamed.file_path);
+            if !save(window, state, std::slice::from_ref(&renamed), false) {
+                // The entry still has the old name, and so does the file then.
+                let _ = std::fs::rename(&renamed.file_path, &item.file_path);
+                state.picture_renamed(&renamed.file_path, &item.file_path);
             }
-            window.data().save_item(state, id);
-            window.edited(state, false);
         }
         PromptAction::Delete { mut ids, files } => {
             let mut items: Vec<HistoryItem> =
@@ -605,34 +710,41 @@ pub(super) fn confirm<W: HistoryHost>(window: &mut W, state: &mut AppState, prom
             if let Some(store) = window.data().store.clone()
                 && let Err(error) = store.delete(&items)
             {
+                // They are in the history still, and so they are here.
                 state.show_error(&error.to_string());
+                return;
             }
             let gone: HashSet<i64> = ids.into_iter().collect();
-            let next = neighbour(&window.listed_ids(), &gone);
-            window.data().items.retain(|i| !gone.contains(&i.id));
+            let next = neighbour(&window.listed_ids(), &gone, &gone);
+            window.data().remove(&gone);
             state.forget_pictures_of(&items, &window.data().items);
             state.refresh_upload_history();
             window.deleted(state, next);
+            tell_others(state, &Change::Deleted(&gone));
         }
         PromptAction::OpenFile(path) => state.effects.push(Effect::OpenFile(PathBuf::from(path))),
     }
 }
 
-/// `OnSaveEditClick`.
-fn save_edit<W: HistoryHost>(window: &mut W, state: &mut AppState, form: &EditForm) {
-    if let Some(item) = window.data().find_mut(form.id) {
-        item.file_name = form.file_name.clone();
-        item.file_path = form.file_path.clone();
-        item.kind = form.kind.clone();
-        item.host = form.host.clone();
-        item.url = form.url.clone();
-        item.thumbnail_url = form.thumbnail_url.clone();
-        item.deletion_url = form.deletion_url.clone();
-        item.shortened_url = form.shortened_url.clone();
-        item.tags = Some(logic::parse_tags(&form.tags));
-    }
-    window.data().save_item(state, form.id);
-    window.edited(state, false);
+/// `OnSaveEditClick`; whether the dialog is done with.
+fn save_edit<W: HistoryHost>(window: &mut W, state: &mut AppState, form: &EditForm) -> bool {
+    let Some(item) = window.data().find(form.id).cloned() else {
+        return true;
+    };
+    let item = HistoryItem {
+        id: item.id,
+        date_time: item.date_time,
+        file_name: form.file_name.clone(),
+        file_path: form.file_path.clone(),
+        kind: form.kind.clone(),
+        host: form.host.clone(),
+        url: form.url.clone(),
+        thumbnail_url: form.thumbnail_url.clone(),
+        deletion_url: form.deletion_url.clone(),
+        shortened_url: form.shortened_url.clone(),
+        tags: Some(logic::parse_tags(&form.tags)),
+    };
+    save(window, state, &[item], false)
 }
 
 /// `OnImportConfirmClick`: the files read and appended off the UI thread.
@@ -1281,7 +1393,13 @@ pub fn toggle_button(
 pub fn state_message(ui: &Ui, colors: &Colors, rect: Rect, icon: char, text: &str, accent: bool) {
     let galley = crate::widgets::layout(
         ui,
-        crate::widgets::job(text, 13.0, Weight::Normal, colors.text_secondary()),
+        crate::widgets::wrapped(
+            text,
+            13.0,
+            Weight::Normal,
+            colors.text_secondary(),
+            (rect.width() - 40.0).max(100.0),
+        ),
     );
     let total = 44.0 + 8.0 + galley.size().y;
     let top = rect.center().y - total / 2.0;
@@ -1605,8 +1723,7 @@ pub fn modals<W: HistoryHost>(
                 window.data().modal = Some(Modal::Edit(form.clone()));
             }
             if kit::button_at(ui, &colors, rects[0], None, items[0].1, true).clicked() {
-                save_edit(window, state, &form);
-                close = true;
+                close = save_edit(window, state, &form);
             }
             if kit::button_at(ui, &colors, rects[1], None, items[1].1, true).clicked() {
                 close = true;
@@ -2205,6 +2322,389 @@ mod tests {
             1,
             "imported by the import that was closed"
         );
+    }
+
+    /// The prompt of `action`, answered with `text`.
+    fn answered(action: PromptAction, text: &str) -> Prompt {
+        Prompt {
+            input: Some(text.into()),
+            action,
+            ..rename_prompt(0, "")
+        }
+    }
+
+    /// The list and the pictures open side by side, both with what History.db has.
+    fn two_windows(state: &mut AppState, store: &Arc<HistoryStore>) -> (u64, u64) {
+        let items = store.load().unwrap();
+        let settings = modlight_tools::settings::HistorySettings::default();
+        let list = state
+            .tools
+            .open_keyed(|key| Box::new(HistoryWindow::new(key, Some(store.clone()), settings)));
+        super::super::with_window::<HistoryWindow, _>(state, list, |window, state| {
+            window.qa_load(state, items.clone())
+        });
+        let settings = modlight_tools::settings::ImageHistorySettings::default();
+        let pictures = state.tools.open_keyed(|key| {
+            Box::new(ImageHistoryWindow::new(key, Some(store.clone()), settings))
+        });
+        super::super::with_window::<ImageHistoryWindow, _>(state, pictures, |window, state| {
+            window.qa_load(state, items)
+        });
+        (list, pictures)
+    }
+
+    /// Each window has its rows from when it was opened, and an edit writes the whole row: a
+    /// tag given in one window was gone after the entry was marked in the other, a renamed
+    /// file had its old name again and could not be found, a deleted entry was still listed.
+    #[test]
+    fn what_one_window_changed_the_other_does_not_undo() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let folder = tempfile::tempdir().unwrap();
+        let (window, _) = one_entry(&mut state, folder.path(), "a.png");
+        let store = window.data.store.clone().unwrap();
+        for name in ["b.png", "c.png"] {
+            std::fs::write(folder.path().join(name), "x").unwrap();
+            store
+                .append_item(&mut HistoryItem {
+                    file_name: name.into(),
+                    file_path: folder.path().join(name).to_string_lossy().into_owned(),
+                    date_time: Some(chrono::Utc::now()),
+                    ..HistoryItem::default()
+                })
+                .unwrap();
+        }
+        let (list, pictures) = two_windows(&mut state, &store);
+        let in_list = |state: &mut AppState, prompt: Prompt| {
+            super::super::with_window::<HistoryWindow, _>(state, list, |window, state| {
+                confirm(window, state, prompt)
+            })
+            .unwrap()
+        };
+        let mark = |state: &mut AppState| {
+            super::super::with_window::<ImageHistoryWindow, _>(state, pictures, |window, state| {
+                window.selected = vec![1, 2];
+                run(window, state, Act::Favorite);
+            })
+            .unwrap()
+        };
+        in_list(&mut state, answered(PromptAction::Tag(1), "holiday"));
+        in_list(&mut state, answered(PromptAction::Rename(1), "beach"));
+        mark(&mut state);
+        let first = &store.load().unwrap()[0];
+        assert_eq!(first.tag(), Some("holiday"));
+        assert_eq!(first.file_name, "beach.png");
+        assert!(Path::new(&first.file_path).is_file(), "{}", first.file_path);
+        assert!(first.favorite());
+        let listed = state.tools.window_mut::<HistoryWindow>(list).unwrap();
+        assert!(listed.data.find(1).unwrap().favorite(), "shown at once");
+
+        // Entry 1 goes: the other window has it no more, and keeps what is left selected.
+        let delete = |ids| PromptAction::Delete { ids, files: false };
+        in_list(&mut state, answered(delete(vec![1]), ""));
+        let shown = state.tools.window_mut::<ImageHistoryWindow>(pictures);
+        let shown = shown.unwrap();
+        assert!(shown.data.find(1).is_none());
+        assert_eq!(
+            (shown.listed_ids(), &shown.selected[..]),
+            (vec![3, 2], &[2][..])
+        );
+        // All that was selected there goes: the entry beside it is.
+        in_list(&mut state, answered(delete(vec![2]), ""));
+        let shown = state.tools.window_mut::<ImageHistoryWindow>(pictures);
+        assert_eq!(shown.unwrap().selected, [3]);
+    }
+
+    /// The history read (a long one, or "Hide missing files" on a slow drive) while an entry
+    /// is deleted and another one gets a tag: the entry was back and the tag gone, and the
+    /// next edit wrote the row without it.
+    #[test]
+    fn a_change_made_while_the_history_is_read_stays() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let folder = tempfile::tempdir().unwrap();
+        let (window, _) = one_entry(&mut state, folder.path(), "a.png");
+        let store = window.data.store.clone().unwrap();
+        store
+            .append_item(&mut HistoryItem {
+                file_name: "b.png".into(),
+                url: "https://x/b.png".into(),
+                date_time: Some(chrono::Utc::now()),
+                ..HistoryItem::default()
+            })
+            .unwrap();
+        let (list, _) = two_windows(&mut state, &store);
+        let within = |state: &mut AppState, what: &dyn Fn(&mut HistoryWindow, &mut AppState)| {
+            super::super::with_window::<HistoryWindow, _>(state, list, |window, state| {
+                what(window, state)
+            })
+            .unwrap()
+        };
+        within(&mut state, &|window, state| refresh(window, state));
+        // Read, and not yet handed over.
+        let ctx = egui::Context::default();
+        let mut read = Vec::new();
+        while read.is_empty() {
+            read = state.rt.drain();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let delete = PromptAction::Delete {
+            ids: vec![2],
+            files: false,
+        };
+        within(&mut state, &|window, state| {
+            confirm(window, state, answered(PromptAction::Tag(1), "holiday"));
+            confirm(window, state, answered(delete.clone(), ""));
+        });
+        for done in read {
+            done(&mut state, &ctx);
+        }
+        settle(&mut state);
+        let window = state.tools.window_mut::<HistoryWindow>(list).unwrap();
+        assert!(window.data.find(2).is_none(), "deleted, and back again");
+        assert_eq!(window.data.find(1).unwrap().tag(), Some("holiday"));
+    }
+
+    /// What History.db refused was shown as done until the window was opened again: the tag was
+    /// there, the deleted entry gone, and a renamed file could not be found from then on, as
+    /// its entry had the old name.
+    #[test]
+    fn what_could_not_be_saved_is_not_shown_as_done() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let folder = tempfile::tempdir().unwrap();
+        let (mut window, id) = one_entry(&mut state, folder.path(), "a.png");
+        std::fs::write(folder.path().join("History.db"), vec![0x5a; 8192]).unwrap();
+        let before = window.data.items.clone();
+        let delete = PromptAction::Delete {
+            ids: vec![id],
+            files: false,
+        };
+        let messages = |state: &AppState| state.uploads.windows.messages.len();
+        for (action, text) in [
+            (PromptAction::Tag(id), "x"),
+            (PromptAction::Rename(id), "b"),
+            (delete, ""),
+        ] {
+            let said = messages(&state);
+            confirm(&mut window, &mut state, answered(action.clone(), text));
+            assert_eq!(window.data.items, before, "{action:?}");
+            assert_eq!(messages(&state), said + 1, "{action:?}");
+        }
+        assert!(folder.path().join("a.png").is_file(), "the old name again");
+        let form = EditForm {
+            id,
+            file_name: "c.png".into(),
+            ..EditForm::default()
+        };
+        assert!(
+            !save_edit(&mut window, &mut state, &form),
+            "the dialog stays, with what was typed"
+        );
+        assert_eq!(window.data.items, before);
+    }
+
+    /// A History.db that cannot be read was "No history items".
+    #[test]
+    fn a_history_that_cannot_be_read_says_so() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let folder = tempfile::tempdir().unwrap();
+        let (window, _) = one_entry(&mut state, folder.path(), "a.png");
+        let file = folder.path().join("History.db");
+        std::fs::write(&file, vec![0x5a; 8192]).unwrap();
+        let messages = state.uploads.windows.messages.len();
+        let store = window.data.store.clone();
+        let settings = modlight_tools::settings::HistorySettings::default();
+        let list = state
+            .tools
+            .open_keyed(|key| Box::new(HistoryWindow::new(key, store, settings)));
+        super::super::with_window::<HistoryWindow, _>(&mut state, list, |window, state| {
+            refresh(window, state)
+        });
+        settle(&mut state);
+        assert_eq!(state.uploads.windows.messages.len(), messages + 1);
+        let window = state.tools.window_mut::<HistoryWindow>(list).unwrap();
+        let error = window.data.load_error.clone().unwrap();
+        assert!(error.contains(&*file.to_string_lossy()), "{error}");
+    }
+
+    /// History.db could not even be opened: the window was empty without a word, whatever it
+    /// was, until the app was started again.
+    #[test]
+    fn a_history_that_cannot_be_opened_says_so_and_is_tried_again() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let folder = tempfile::tempdir().unwrap();
+        state.env.profile = folder.path().to_path_buf();
+        let file = folder.path().join("History.db");
+        std::fs::write(&file, vec![0x5a; 8192]).unwrap();
+        state.open_history_file();
+        assert!(
+            state.upload_tab.has_history_error(),
+            "said in the Upload tab"
+        );
+        state.open_history();
+        let key = state.tools.windows.last().unwrap().key;
+        let read = |state: &mut AppState| {
+            super::super::with_window::<HistoryWindow, _>(state, key, |window, state| {
+                refresh(window, state)
+            });
+            settle(state);
+            let window = state.tools.window_mut::<HistoryWindow>(key).unwrap();
+            (window.data.load_error.clone(), window.data.store.is_some())
+        };
+        let (error, open) = read(&mut state);
+        assert!(error.is_some_and(|e| !e.is_empty()) && !open);
+        // The other program is done with it.
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(read(&mut state), (None, true));
+        assert!(state.history_store().is_some(), "for the uploads too");
+    }
+
+    /// "Copy text" of a text from an older Windows copied nothing, "Copy image" of a damaged
+    /// picture neither, and nothing was said.
+    #[test]
+    fn copying_from_a_file_copies_or_says_why_not() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let folder = tempfile::tempdir().unwrap();
+        let (mut window, id) = one_entry(&mut state, folder.path(), "notes.txt");
+        std::fs::write(folder.path().join("notes.txt"), b"caf\xE9").unwrap();
+        window.selected = vec![id];
+        run(&mut window, &mut state, Act::CopyText);
+        settle(&mut state);
+        let copied = |state: &AppState| {
+            let texts = state.effects.iter().filter_map(|effect| match effect {
+                Effect::CopyText(text) => Some(text.clone()),
+                _ => None,
+            });
+            texts.collect::<Vec<_>>()
+        };
+        assert_eq!(copied(&state), ["café"]);
+
+        let (mut window, id) = one_entry(&mut state, &folder.path().join("."), "broken.png");
+        window.selected = window.listed_ids();
+        assert!(window.selected.contains(&id));
+        let messages = state.uploads.windows.messages.len();
+        run(&mut window, &mut state, Act::CopyImage);
+        settle(&mut state);
+        assert_eq!(state.uploads.windows.messages.len(), messages + 1);
+    }
+
+    /// Escape with the menu of an entry open closed the whole window: the search and what
+    /// was selected were gone.
+    #[test]
+    fn escape_closes_an_open_menu_and_not_the_window() {
+        fn closes_the_menu_first<W: super::super::ToolWindow + 'static>(
+            window: W,
+            state: AppState,
+            size: egui::Vec2,
+        ) {
+            let mut harness = super::super::tests::drawn(window, state, size);
+            // A right click finds the entry somewhere in the window.
+            let opened = (0..12)
+                .flat_map(|y| (0..12).map(move |x| (x, y)))
+                .any(|(x, y)| {
+                    let at = pos2(30.0 + x as f32 * 60.0, 100.0 + y as f32 * 40.0);
+                    harness.hover_at(at);
+                    for pressed in [true, false] {
+                        harness.event(egui::Event::PointerButton {
+                            pos: at,
+                            button: egui::PointerButton::Secondary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                        harness.step();
+                    }
+                    harness.run_steps(2);
+                    egui::Popup::is_any_open(&harness.ctx)
+                });
+            assert!(opened, "the entry's menu");
+            harness.key_press(egui::Key::Escape);
+            harness.run_steps(2);
+            assert!(!egui::Popup::is_any_open(&harness.ctx));
+            assert!(!harness.state().2, "the menu only");
+            harness.key_press(egui::Key::Escape);
+            harness.run_steps(2);
+            assert!(harness.state().2);
+        }
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let folder = tempfile::tempdir().unwrap();
+        let (window, _) = one_entry(&mut state, folder.path(), "Screenshot 12.png");
+        let items = window.data.items.clone();
+        closes_the_menu_first(window, state, vec2(1300.0, 700.0));
+
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let settings = modlight_tools::settings::ImageHistorySettings::default();
+        let mut window = ImageHistoryWindow::new(2, None, settings);
+        window.qa_load(&mut state, items);
+        closes_the_menu_first(window, state, vec2(1100.0, 720.0));
+    }
+
+    /// "Favorites" on: a search in the list still found every favourite, and in "Advanced"
+    /// the button was lit and did nothing.
+    #[test]
+    fn favourites_are_searched_like_everything_else() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let item = |id, name: &str, favorite| {
+            let mut item = HistoryItem {
+                id,
+                file_name: name.into(),
+                file_path: format!("/nowhere/{name}"),
+                kind: "Image".into(),
+                ..HistoryItem::default()
+            };
+            item.set_favorite(favorite);
+            item
+        };
+        let items = vec![
+            item(1, "cat.png", true),
+            item(2, "dog.png", true),
+            item(3, "cat 2.png", false),
+        ];
+        let settings = modlight_tools::settings::HistorySettings {
+            favorites: true,
+            ..Default::default()
+        };
+        let mut list = HistoryWindow::new(1, None, settings);
+        list.search = "cat".into();
+        list.qa_load(&mut state, items.clone());
+        assert_eq!(list.listed_ids(), [1], "the search");
+        list.advanced = true;
+        list.adv.file_name = "dog".into();
+        list.refilter(&mut state);
+        assert_eq!(list.listed_ids(), [2], "Advanced");
+        list.adv.file_name.clear();
+        list.refilter(&mut state);
+        assert_eq!(list.listed_ids().len(), 2, "Advanced, all favourites");
+
+        let settings = modlight_tools::settings::ImageHistorySettings {
+            favorites: true,
+            ..Default::default()
+        };
+        let mut pictures = ImageHistoryWindow::new(2, None, settings);
+        pictures.search = "cat".into();
+        pictures.qa_load(&mut state, items);
+        assert_eq!(pictures.listed_ids(), [1], "the pictures");
+    }
+
+    /// Everything selected in a long history and marked: each row was looked for from the
+    /// start of the list. 50,000 took 10 s in a debug build, and 5 s in a release one.
+    #[test]
+    fn marking_the_whole_history_is_quick() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let mut window = HistoryWindow::new(
+            1,
+            None,
+            modlight_tools::settings::HistorySettings::default(),
+        );
+        let items = (1..=50_000).map(|id| HistoryItem {
+            id,
+            file_name: format!("{id}.png"),
+            ..HistoryItem::default()
+        });
+        window.qa_load(&mut state, items.collect());
+        window.selected = window.listed_ids();
+        let began = std::time::Instant::now();
+        run(&mut window, &mut state, Act::Favorite);
+        let took = began.elapsed();
+        assert!(window.data.items.iter().all(|item| item.favorite()));
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     }
 
     /// Marking many rows at once is one change of History.db, not one for each row on the

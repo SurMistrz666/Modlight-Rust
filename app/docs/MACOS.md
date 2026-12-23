@@ -764,6 +764,12 @@ own output and two Developer ID apps.
   time the app runs. A capture that waits for its turn is saved and queued. A custom uploader
   resumes nothing: what it was sending is kept in the screenshots folder if it has no file.
   A task that waits for an answer is not waited for (`tasks/worker.rs leave`, `quit.rs`).
+- **Quitting over a video conversion or unfinished downloads is asked for twice**
+  (`quit.rs` `puts_off`). The first time a notice says what is not done, and the app goes on; a
+  second time within a minute stops ffmpeg, which still finishes the file it is in, and closes.
+  Upstream closes its windows and hangs unseen until ffmpeg is through, and drops the
+  downloads. The tool windows close as with their own button then (`tools::close_all`), so
+  their options are kept and a capture that waits for the Image effects window goes on.
 - **Error texts** keep upstream's shape (the readable sentence, then the request URL,
   status, headers and response) without the .NET stack trace section; transport errors
   are Rust's wording, and the HTTP reason phrase is the standard one for the status.
@@ -947,7 +953,13 @@ own output and two Developer ID apps.
   Home, End; Space shows the picture, as in the Finder), and Enter answers their questions.
   After a deletion the next entry is selected and nothing moves; upstream goes back to the top,
   where a second Delete takes the newest entry. A rename selects the old name and may change
-  only its capitals. An import leaves out names that begin with a dot.
+  only its capitals. An import leaves out names that begin with a dot. Upstream's windows have
+  rows of their own and undo each other's edits; here one that changes something tells the
+  others (`tools/history.rs` `tell_others`), and what `History.db` refuses is said and stays
+  as it was. A file of it that cannot be read is said to be, where "No history items" stood,
+  and F5 opens it again. "Favorites" narrows a search (upstream's shows all of them, whatever
+  is searched for), also in "Advanced". With "Load the next batch near the end" off, a button
+  shows the next pictures. "Copy > Text" reads files of an older Windows, too.
 - **A picture of the history is found by the text on it** (not upstream, which searches names
   and tags). The words may be in any order and partly in the name; the list shows the line it was
   found by in place of the link, and the image history over the foot of the picture. The system
@@ -960,6 +972,19 @@ own output and two Developer ID apps.
   "Copy > Text" copies what is on a picture. The advanced filters go by the name alone, as their
   field says. `modlight-core/src/picture_texts.rs`, `modlight-tools/src/history_search.rs`,
   `modlight-app/src/tools/picture_texts.rs`.
+- **Image effects on a capture**: "Cancel" in their window leaves the picture as it is
+  (upstream puts them on it whichever button closes it), and effects that fail, or that leave
+  nothing of a small picture, leave the capture without them and a message says so; upstream
+  drops the capture.
+- **Windows that keep options write only what was changed in them** (`save_changed_options`):
+  two windows for text recognition or for analyzing a picture, or one and the settings, wrote
+  all of theirs over what the other one had saved. Two color pickers share their recent colors.
+- **The QR code window says why there is no code**: the scan found none, or the text is too
+  long. Upstream knows and shows it nowhere.
+- **The image combiner makes one preview at a time**, the newest wish next: each step of an
+  arrow held down made one more beside the others, with all the pictures in memory.
+- **`{outputbox:...}` in the URL field of a custom uploader** needs no link, as `{output:...}`
+  does: the answer was shown, and then the upload was an error, "URL is empty".
 - **Custom uploaders can send pictures without their metadata** (off by default, "Remove
   metadata from pictures before sending" on their page): where a photo was taken, with what and when, for JPEG,
   PNG, WebP, GIF, HEIC and AVIF, by the rewriters the server uses for its own uploads

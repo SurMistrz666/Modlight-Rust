@@ -52,33 +52,31 @@ pub struct Filter {
 }
 
 impl Filter {
-    /// `ApplyFilter`: the indices of the items kept, in order. Not upstream: `texts` is
-    /// what can be read on the pictures, and is searched with the names.
+    /// `ApplyFilter`: the indices of the items kept, in order. Not upstream, whose
+    /// favourites come whatever else is asked for: a search among them did nothing. Nor is
+    /// `texts`, what can be read on the pictures, which is searched with the names.
     pub fn apply(&self, items: &[HistoryItem], texts: &Texts) -> Vec<usize> {
-        let search = Search::new(&self.file_name).filter(|_| !self.favorites);
+        let search = Search::new(&self.file_name);
         let host = self.host.to_lowercase();
         let url = self.url.to_lowercase();
         let mut out = Vec::new();
         for (index, item) in items.iter().enumerate() {
-            let keep = if self.favorites {
-                item.favorite()
-            } else {
-                (!self.filter_type
+            let keep = (!self.favorites || item.favorite())
+                && (!self.filter_type
                     || self.kind.as_deref().is_none_or(str::is_empty)
                     || (!item.kind.is_empty()
                         && Some(item.kind.to_lowercase())
                             == self.kind.as_ref().map(|k| k.to_lowercase())))
-                    && (!self.filter_host
-                        || host.is_empty()
-                        || (!item.host.is_empty() && item.host.to_lowercase().contains(&host)))
-                    && search.as_ref().is_none_or(|s| s.finds(item, texts))
-                    && (url.is_empty() || item.url.to_lowercase().contains(&url))
-                    && (!self.filter_date || {
-                        let date = local_date(item).unwrap_or(NaiveDate::MIN);
-                        self.from_date.is_none_or(|from| date >= from)
-                            && self.to_date.is_none_or(|to| date <= to)
-                    })
-            };
+                && (!self.filter_host
+                    || host.is_empty()
+                    || (!item.host.is_empty() && item.host.to_lowercase().contains(&host)))
+                && search.as_ref().is_none_or(|s| s.finds(item, texts))
+                && (url.is_empty() || item.url.to_lowercase().contains(&url))
+                && (!self.filter_date || {
+                    let date = local_date(item).unwrap_or(NaiveDate::MIN);
+                    self.from_date.is_none_or(|from| date >= from)
+                        && self.to_date.is_none_or(|to| date <= to)
+                });
             if keep {
                 out.push(index);
                 if self.max_item_count > 0 && out.len() >= self.max_item_count {
@@ -757,14 +755,15 @@ mod tests {
             }),
             [1]
         );
-        assert_eq!(
-            f(Filter {
-                favorites: true,
-                file_name: "beach".into(),
-                ..Filter::default()
-            }),
-            [2]
-        );
+        // The favourites were all there whatever was searched for.
+        let favorites = |file_name: &str| Filter {
+            favorites: true,
+            file_name: file_name.into(),
+            ..Filter::default()
+        };
+        assert_eq!(f(favorites("")), [2]);
+        assert_eq!(f(favorites("clip")), [2]);
+        assert_eq!(f(favorites("beach")), [0; 0]);
         assert_eq!(
             f(Filter {
                 filter_type: true,
