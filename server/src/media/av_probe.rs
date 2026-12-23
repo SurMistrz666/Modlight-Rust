@@ -86,6 +86,18 @@ pub struct AvStream {
     /// reports it as a video stream, and treating it as one turns "extract the
     /// audio from this MP3" into "this file already has video".
     pub attached_picture: bool,
+    /// Not upstream: by how many degrees the display matrix turns the picture when it is
+    /// played, 90 one way or the other in every upright recording of a phone. `width` and
+    /// `height` are those of the encoded picture.
+    pub rotation: f64,
+}
+
+impl AvStream {
+    /// Not upstream: width and height as the picture is shown.
+    pub fn shown_size(&self) -> (Option<f64>, Option<f64>) {
+        let sideways = (self.rotation.abs() % 180.0 - 90.0).abs() < 1.0;
+        if sideways { (self.height, self.width) } else { (self.width, self.height) }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -144,6 +156,12 @@ pub fn parse_rational(v: Option<&Value>) -> Option<f64> {
     }
 }
 
+/// `side_data_list[].rotation`, which ffprobe reads off a stream's display matrix; 0 without.
+fn rotation_of(entry: &serde_json::Map<String, Value>) -> f64 {
+    let sides = entry.get("side_data_list").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    sides.iter().find_map(|s| num(s.get("rotation"))).unwrap_or(0.0)
+}
+
 /// Turn ffprobe's JSON into something with a type, or None when the file is not
 /// one we are prepared to touch.
 ///
@@ -177,6 +195,7 @@ pub fn parse_av_probe(raw: &Value) -> Option<AvProbe> {
                 frames: positive(entry.get("nb_frames")),
                 fps: parse_rational(entry.get("avg_frame_rate")),
                 attached_picture: disposition.get("attached_pic").and_then(Value::as_f64) == Some(1.0),
+                rotation: rotation_of(entry),
             }
         })
         .collect();
@@ -207,8 +226,9 @@ pub fn parse_av_probe(raw: &Value) -> Option<AvProbe> {
 /// then every MP3 with cover art looks like a file that has video in it.
 /// `avg_frame_rate` rides along for free: it is one more field in a request
 /// that is already being made, and it is the only frame-rate answer some
-/// containers give (see AvStream.fps).
-pub const SHOW_ENTRIES: &str = "format=format_name,duration:stream=codec_type,codec_name,width,height,nb_frames,avg_frame_rate,duration:stream_disposition=attached_pic";
+/// containers give (see AvStream.fps). Not upstream: `stream_side_data=rotation`, for
+/// AvStream.rotation.
+pub const SHOW_ENTRIES: &str = "format=format_name,duration:stream=codec_type,codec_name,width,height,nb_frames,avg_frame_rate,duration:stream_disposition=attached_pic:stream_side_data=rotation";
 
 /// The exact argument vector of `probeAv`.
 pub fn probe_av_args(path: &str) -> Vec<String> {
@@ -315,6 +335,21 @@ mod tests {
     }
 
     #[test]
+    fn an_upright_recording_is_higher_than_wide() {
+        let turned = |side_data: Value| {
+            let mut raw = real_video();
+            raw["streams"][0]["side_data_list"] = side_data;
+            parse_av_probe(&raw).unwrap().video.unwrap().shown_size()
+        };
+        assert_eq!(turned(json!([{"rotation": -90}])), (Some(720.0), Some(1280.0)));
+        assert_eq!(turned(json!([{}, {"rotation": 90}])), (Some(720.0), Some(1280.0)));
+        assert_eq!(turned(json!([{"rotation": -270}])), (Some(720.0), Some(1280.0)));
+        for level in [json!([]), json!([{"rotation": 0}]), json!([{"rotation": 180}]), json!([{"rotation": -180}])] {
+            assert_eq!(turned(level), (Some(1280.0), Some(720.0)));
+        }
+    }
+
+    #[test]
     fn sees_all_43_frames_of_the_avif_sequence_libvips_reports_as_one() {
         let probe = parse_av_probe(&real_avif()).unwrap();
         assert_eq!(probe.video.as_ref().unwrap().frames, Some(43.0));
@@ -407,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn asks_ffprobe_exactly_what_upstream_asks() {
+    fn asks_ffprobe_what_upstream_asks_and_for_the_rotation() {
         assert_eq!(
             probe_av_args("/data/a.mp4"),
             [
@@ -418,7 +453,7 @@ mod tests {
                 "-i",
                 "/data/a.mp4",
                 "-show_entries",
-                "format=format_name,duration:stream=codec_type,codec_name,width,height,nb_frames,avg_frame_rate,duration:stream_disposition=attached_pic",
+                "format=format_name,duration:stream=codec_type,codec_name,width,height,nb_frames,avg_frame_rate,duration:stream_disposition=attached_pic:stream_side_data=rotation",
                 "-of",
                 "json"
             ]

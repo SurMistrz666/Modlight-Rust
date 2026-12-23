@@ -435,6 +435,7 @@
       "failed": "That did not finish. Try again in a moment.",
       "empty": "Nothing was selected.",
       "malformed": "That selection is out of date. Scan again.",
+      "changed": "Your library has changed since this list was made, and this would have taken the last copy of something. Nothing was removed. Look at the new list.",
       "too-many": "Too many files in one go. Clear some of them first, then scan again."
     }
   },

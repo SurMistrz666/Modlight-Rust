@@ -21,7 +21,7 @@ export interface AlbumPageProps {
   owner: { name: string | null; theme: string | null };
   /** owner.userCode ?? userCode */
   ownerCode: string;
-  /** userBaseUrl(owner.preferredDomain) */
+  /** userBaseUrl(owner.preferredDomain): not for what the page itself loads. */
   ownerBase: string;
   /** backgroundStyle(owner.userCode, owner.backgroundKey, owner.backgroundDim) */
   background: BackgroundStyle | null;
@@ -33,7 +33,7 @@ export interface AlbumPageProps {
 
 export default function PublicFolderPage({ props }: { props: AlbumPageProps }) {
   const t = useTranslations("public");
-  const { album, owner, ownerCode, ownerBase, tiles } = props;
+  const { album, owner, ownerCode, tiles } = props;
   const ownerName = owner.name || t("album.anonymous");
   const count = tiles.length;
 
@@ -118,7 +118,8 @@ export default function PublicFolderPage({ props }: { props: AlbumPageProps }) {
             <PublicGallery
               items={tiles}
               userCode={ownerCode}
-              base={ownerBase}
+              // Not upstream: this page's own host, see src/library/here.ts.
+              base=""
               label={t("gallery.folderLabel", { name: album.name })}
             />
           </div>

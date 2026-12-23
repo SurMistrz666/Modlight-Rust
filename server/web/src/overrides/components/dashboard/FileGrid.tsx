@@ -718,7 +718,6 @@ export function FileGrid({
         items={visible}
         userCode={userCode}
         appUrl={appUrl}
-        currentFolderId={currentFolderId}
         mode={mode}
         onClear={clearSelection}
         onTrashed={onBulkTrashed}

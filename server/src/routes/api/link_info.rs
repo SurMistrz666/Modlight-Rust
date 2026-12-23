@@ -304,11 +304,7 @@ async fn describe_media(
         notes.push("This file moves, so a moving tile is offered as well: motionThumbnail is an animated WebP of frames sampled across the whole file, not a clip of its opening seconds. Like the still thumbnail it is a preview, so fetching it spends no view and burns no one-time link.");
     }
 
-    let checksum = match &etag {
-        Some(e) => Some(e.replace('"', "")),
-        None if privileged => media.checksum.clone(),
-        None => None,
-    };
+    let checksum = if public_bytes || privileged { media.checksum.clone() } else { None };
     let size_human = human_file_size(media.size as f64, 1);
 
     let mut body = Map::new();

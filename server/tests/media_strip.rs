@@ -215,6 +215,18 @@ fn phone_jpeg(orientation: u16) -> Vec<u8> {
     out
 }
 
+/// The first bytes of an upload that is in the storage already say what it is. A storage that
+/// does not answer gave none, and that read as "a format with nothing to remove": the photo
+/// kept its place, and nobody was told.
+#[tokio::test]
+async fn a_file_that_cannot_be_read_is_not_said_to_be_clean() {
+    let b = Bench::new();
+    let outcome = strip_upload(&b.config, &b.storage, Source::Stored("ana/gone.jpg"), 4096, None).await;
+    assert!(matches!(outcome, Outcome::Kept(KeptReason::Tool)));
+    // An empty file has nothing to read, and nothing to remove.
+    assert_eq!(b.clean("empty.jpg", b"").await, Ok(None));
+}
+
 #[tokio::test]
 async fn jpeg_loses_exif_xmp_iptc_and_comments_but_keeps_pixels_orientation_and_profile() {
     let bench = Bench::new();
@@ -549,6 +561,71 @@ async fn tiff_loses_its_tags_losslessly_and_keeps_its_orientation() {
         assert_no_planted(name, &out);
         assert_eq!(metadata(&out).orientation, Some(6), "{name}");
         assert_eq!(pixels(&planted), pixels(&out), "{name}: the same pixels, losslessly");
+    }
+}
+
+/// A grey TIFF of 8 by 8 pixels; with `layers`, as Photoshop writes one: the flat picture, and
+/// the layers it was made of in a tag of their own.
+fn grey_tiff(layers: Option<&[u8]>) -> Vec<u8> {
+    let pixels: Vec<u8> = (0..64).map(|i| i * 4).collect();
+    let mut out = b"II*\0".to_vec();
+    let data = layers.unwrap_or_default();
+    out.extend_from_slice(&((8 + pixels.len() + data.len()) as u32).to_le_bytes());
+    out.extend_from_slice(&pixels);
+    out.extend_from_slice(data);
+    let mut tags: Vec<(u16, u16, u32, u32)> = vec![
+        (256, 3, 1, 8),
+        (257, 3, 1, 8),
+        (258, 3, 1, 8),
+        (259, 3, 1, 1),
+        (262, 3, 1, 1),
+        (273, 4, 1, 8),
+        (277, 3, 1, 1),
+        (278, 3, 1, 8),
+        (279, 4, 1, 64),
+    ];
+    if layers.is_some() {
+        tags.push((37724, 7, data.len() as u32, 72));
+    }
+    out.extend_from_slice(&(tags.len() as u16).to_le_bytes());
+    for (tag, kind, count, value) in tags {
+        out.extend_from_slice(&tag.to_le_bytes());
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out
+}
+
+/// "Remove metadata" on a TIFF with layers left the flat picture in its place, and the file
+/// with the layers was gone. It is kept as it came, as a camera raw is, and said to be.
+#[tokio::test]
+async fn a_tiff_with_layers_is_not_flattened() {
+    let bench = Bench::new();
+    let flat = bench.cleaned("flat.tif", &grey_tiff(None)).await;
+    assert_eq!(pixels(&flat), pixels(&grey_tiff(None)));
+    let layered = grey_tiff(Some(b"Adobe Photoshop Document Data Block\08BIMLayr"));
+    assert_eq!(bench.clean("layers.tif", &layered).await, Err(KeptReason::Format));
+}
+
+/// A `.drawio.png` or an Excalidraw picture is opened and edited again from a text in it: the
+/// diagram went with the metadata, and what was stored was a picture of it.
+#[tokio::test]
+async fn a_diagram_in_a_picture_is_not_lost() {
+    let bench = Bench::new();
+    let grey = Sharp::raw(Bytes::from(vec![120u8; 64]), 8, 8, 1);
+    let picture = grey.png(PngOptions::default()).to_buffer_blocking().unwrap();
+    let with = |text: &[u8]| {
+        // Right after the IHDR.
+        let mut out = picture[..33].to_vec();
+        out.extend(png_chunk(b"tEXt", text));
+        out.extend_from_slice(&picture[33..]);
+        out
+    };
+    bench.cleaned("shot.png", &with(b"Software\0Paint")).await;
+    for diagram in [&b"mxfile\0%3Cmxfile%3E"[..], b"application/vnd.excalidraw+json\0{}"] {
+        assert_eq!(bench.clean("plan.drawio.png", &with(diagram)).await, Err(KeptReason::Format));
     }
 }
 

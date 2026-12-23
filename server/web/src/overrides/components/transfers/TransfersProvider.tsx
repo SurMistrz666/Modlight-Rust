@@ -5,8 +5,11 @@
 // in Uppy's own Dashboard go to the folder the page names, two questions about
 // duplicates are asked one after the other, and an engine that did not arrive is
 // reported and asked for again. And the folders are there for the upload
-// page's own choice (src/library/UploadFolder.tsx), and Uppy speaks the panel's
-// language (src/library/uppy-words.ts).
+// page's own choice (src/library/UploadFolder.tsx), an upload that is picked up
+// again goes to the folder of now, no file goes to another account than the page's,
+// one that has arrived can be sent again and one that failed says why
+// (src/library/upload-engine.ts), a drop that did not come in whole is reported
+// (drag.ts), and Uppy speaks the panel's language (src/library/uppy-words.ts).
 // @upstream components/transfers/TransfersProvider.tsx
 
 import {
@@ -25,6 +28,7 @@ import type { UppyEventMap, UppyFile } from "@uppy/core";
 import type { TusBody } from "@uppy/tus";
 import { ROOT_FOLDER_META, FOLDER_META_KEY, MEDIA_URL_HEADER } from "@/components/upload/protocol";
 import { copyText } from "@/components/transfers/clipboard";
+import { onLeftOut, placeOf } from "@/components/transfers/drag";
 import { preflightDuplicates } from "@/components/upload/duplicate-preflight";
 import {
   DuplicateDialog,
@@ -33,6 +37,7 @@ import {
 } from "@/components/upload/DuplicateDialog";
 import { RateMeter } from "@/lib/transfer-rate";
 import type { ModlightMeta, ModlightUppy } from "@/components/upload/uppy-client";
+import { adaptEngine, whyNot } from "../../../library/upload-engine";
 import { useUppyWords } from "../../../library/uppy-words";
 
 /** Uppy's own event signatures, narrowed to the two generics we use. */
@@ -108,6 +113,8 @@ interface TransfersContextValue {
   /** Add files and start uploading them into the currently open folder. */
   startFiles: (files: File[]) => Promise<void>;
   target: UploadTarget;
+  /** Not upstream: the id of who is signed in. */
+  account: string;
   /** Not upstream: every folder of the account, parents before children. */
   folders: TransferFolder[];
   items: TransferItem[];
@@ -193,7 +200,14 @@ function readBytes(uppy: ModlightUppy): { uploaded: number; total: number } {
   return { uploaded, total };
 }
 
-function readItems(uppy: ModlightUppy, urls: Map<string, string>): TransferItem[] {
+/** From this many files on the dock is drawn twice a second. */
+const LONG_QUEUE = 300;
+
+function readItems(
+  uppy: ModlightUppy,
+  urls: Map<string, string>,
+  words: (key: string) => string,
+): TransferItem[] {
   return uppy.getFiles().map((file) => {
     const progress = file.progress;
     const size = progress.bytesTotal ?? file.size ?? 0;
@@ -226,7 +240,7 @@ function readItems(uppy: ModlightUppy, urls: Map<string, string>): TransferItem[
       uploaded: sentBytes(size, uploaded, status === "done"),
       percent,
       status,
-      error: file.error ?? undefined,
+      error: file.error ? whyNot(file.error, words) : undefined,
       url: urls.get(file.id),
     };
   });
@@ -277,11 +291,14 @@ function summarize(items: TransferItem[], running: boolean): TransferStats {
 /* -------------------------------------------------------------------------- */
 
 export function TransfersProvider({
+  account,
   folders,
   defaultFolderId,
   chunkSize,
   children,
 }: {
+  /** Not upstream: the id of who is signed in, whose files these are. */
+  account: string;
   /** Flat folder list, only used to name the drop target in the UI. */
   folders: TransferFolder[];
   /** Account default, applied whenever the URL does not pin a folder. */
@@ -310,7 +327,8 @@ export function TransfersProvider({
   const instance = useRef<ModlightUppy | null>(null);
   const loading = useRef<Promise<ModlightUppy> | null>(null);
   const urls = useRef(new Map<string, string>());
-  const frame = useRef<number | null>(null);
+  /** The drawing that is due: how to call it off. */
+  const frame = useRef<(() => void) | null>(null);
   /** Latest byte totals, sampled by the rate ticker without re-rendering. */
   const bytes = useRef({ uploaded: 0, total: 0 });
 
@@ -325,6 +343,7 @@ export function TransfersProvider({
       // down would also break React's double-invoked effects in development.
       loading.current = import("@/components/upload/uppy-client").then((mod) => {
         const created = mod.createUppy(chunkSize);
+        adaptEngine(created, account);
         instance.current = created;
         setUppy(created);
         return created;
@@ -343,7 +362,7 @@ export function TransfersProvider({
       });
     }
     return loading.current;
-  }, [chunkSize, words]);
+  }, [account, chunkSize, words]);
 
   /* ---- state mirroring -------------------------------------------------- */
 
@@ -362,11 +381,20 @@ export function TransfersProvider({
       // tus reports progress many times a second per chunk; coalescing the
       // RENDER into one frame keeps a 20-file queue from re-rendering the dock
       // into the ground. Skipping frames while hidden is fine: nobody is looking.
-      frame.current = requestAnimationFrame(() => {
+      const draw = () => {
         frame.current = null;
-        setItems(readItems(uppy, urls.current));
+        setItems(readItems(uppy, urls.current, words));
         setRunning(Object.keys(uppy.getState().currentUploads).length > 0);
-      });
+      };
+      // Not upstream: the dock has a row for every file, and a queue is no longer cut off at
+      // 500. Drawn with each frame, some thousands of rows left the page no time to answer.
+      if (Object.keys(uppy.getState().files).length > LONG_QUEUE) {
+        const timer = window.setTimeout(draw, 500);
+        frame.current = () => window.clearTimeout(timer);
+      } else {
+        const next = requestAnimationFrame(draw);
+        frame.current = () => cancelAnimationFrame(next);
+      }
     };
 
     const onSuccess: Events["upload-success"] = (file, response) => {
@@ -422,13 +450,13 @@ export function TransfersProvider({
       uppy.off("upload-success", onSuccess);
       uppy.off("complete", onComplete);
       if (frame.current != null) {
-        cancelAnimationFrame(frame.current);
+        frame.current();
         frame.current = null;
       }
     };
     // `t` is memoized per locale by next-intl, so this subscription is stable
     // in practice; listing it keeps the toasts honest if that ever changes.
-  }, [uppy, router, t]);
+  }, [uppy, router, t, words]);
 
   /* ---- duplicate preflight ---------------------------------------------- */
 
@@ -482,7 +510,10 @@ export function TransfersProvider({
     // Forgetting a removed file means re-adding it asks again, which is what
     // somebody who just took it out of the queue would expect.
     const forget = (file?: { id: string }) => {
-      if (file) checkedIds.current.delete(file.id);
+      if (!file) return;
+      checkedIds.current.delete(file.id);
+      // Not upstream: a file sent again has the id it had, and not the old one's link.
+      urls.current.delete(file.id);
     };
     uppy.on("file-removed", forget);
 
@@ -588,7 +619,9 @@ export function TransfersProvider({
     const tick = () => {
       meter.sample(bytes.current.uploaded, performance.now());
       const left = Math.max(0, bytes.current.total - bytes.current.uploaded);
-      setRate({ speed: meter.current, average: meter.average, eta: meter.eta(left) });
+      // Not upstream, where a slow line made "225.79224331 B/s" of it.
+      const [speed, average] = [Math.round(meter.current), Math.round(meter.average)];
+      setRate({ speed, average, eta: meter.eta(left) });
     };
     tick();
 
@@ -684,6 +717,22 @@ export function TransfersProvider({
     }
   }, [uppy, target, choosing]);
 
+  // Not upstream, where nobody was told.
+  useEffect(
+    () =>
+      onLeftOut((left) => {
+        if ("tooMany" in left) {
+          toast.error(words("dropTooMany", { limit: left.tooMany }), { duration: 30_000 });
+          return;
+        }
+        toast.error(words("dropUnread", { count: left.unread.length }), {
+          description: left.unread.slice(0, 5).join(", "),
+          duration: 30_000,
+        });
+      }),
+    [words],
+  );
+
   /* ---- actions ---------------------------------------------------------- */
 
   const startFiles = useCallback(
@@ -696,26 +745,32 @@ export function TransfersProvider({
       // the server does for ShareX. Only an explicit choice is transmitted.
       const folderMeta = target.isDefault ? undefined : (target.folderId ?? ROOT_FOLDER_META);
 
+      // Not upstream, where they were added one by one: at some thousands of files that kept
+      // the page busy for seconds. What Uppy refuses (a file that is in the queue already) it
+      // has said why; the others come in.
       let added = 0;
-      let rejected = 0;
-      for (const file of files) {
-        try {
-          engine.addFile({
+      const count: Events["files-added"] = (taken) => {
+        added = taken.length;
+      };
+      engine.on("files-added", count);
+      try {
+        engine.addFiles(
+          files.map((file) => ({
             name: file.name,
             type: file.type,
             data: file,
-            meta: folderMeta ? { [FOLDER_META_KEY]: folderMeta } : {},
-          });
-          added++;
-        } catch {
-          // Duplicates and restriction failures both land here; Uppy has
-          // already surfaced its own reason, so just keep count.
-          rejected++;
-        }
+            meta: {
+              ...(folderMeta ? { [FOLDER_META_KEY]: folderMeta } : {}),
+              // Not upstream: as Uppy's own window has it, a part of the file's id.
+              relativePath: placeOf(file) ?? null,
+            },
+          })),
+        );
+      } finally {
+        engine.off("files-added", count);
       }
-
       if (added === 0) {
-        if (rejected > 0) toast.error(t("dock.noneAdded"));
+        toast.error(t("dock.noneAdded"));
         return;
       }
 
@@ -748,14 +803,14 @@ export function TransfersProvider({
 
   const clearFinished = useCallback(() => {
     if (!uppy) return;
-    const settled = readItems(uppy, urls.current).filter(
+    const settled = readItems(uppy, urls.current, words).filter(
       (item) => item.status === "done" || item.status === "error",
     );
     for (const item of settled) {
       uppy.removeFile(item.id);
       urls.current.delete(item.id);
     }
-  }, [uppy]);
+  }, [uppy, words]);
 
   /* ---- value ------------------------------------------------------------ */
 
@@ -773,6 +828,7 @@ export function TransfersProvider({
       ensure,
       startFiles,
       target,
+      account,
       folders,
       items,
       stats,
@@ -794,6 +850,7 @@ export function TransfersProvider({
       ensure,
       startFiles,
       target,
+      account,
       folders,
       items,
       stats,

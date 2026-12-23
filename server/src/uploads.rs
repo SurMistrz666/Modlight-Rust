@@ -13,7 +13,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::db::models::{Columns, JsDate, Upload};
-use crate::media::actions::{DeletableMedia, delete_media_bulk};
+use crate::media::actions::{DeletableMedia, delete_trashed_bulk};
 use crate::storage::StorageDriver;
 use crate::upload::folder_target::is_uuid;
 
@@ -541,16 +541,18 @@ pub async fn empty_trash_for(
         if batch.is_empty() {
             break;
         }
-        let result = delete_media_bulk(db, storage, &batch).await?;
+        let result = delete_trashed_bulk(db, storage, &batch).await?;
         files += result.deleted;
         bytes += result.bytes;
         if result.failed > 0 {
             let ids: Vec<Uuid> = batch.iter().map(|r| r.id).collect();
-            let survivors: Vec<Uuid> =
-                sqlx::query_scalar(r#"select "id" from "uploads" where "uploads"."id" = any($1)"#)
-                    .bind(&ids)
-                    .fetch_all(db)
-                    .await?;
+            // (Not the ones somebody took out of the trash meanwhile.)
+            let survivors: Vec<Uuid> = sqlx::query_scalar(
+                r#"select "id" from "uploads" where "uploads"."id" = any($1) and "uploads"."deleted_at" is not null"#,
+            )
+            .bind(&ids)
+            .fetch_all(db)
+            .await?;
             stuck.extend(survivors);
         }
     }

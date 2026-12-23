@@ -13,7 +13,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::auth::session::AuthSession;
-use crate::media::actions::{DeletableMedia, delete_media_hard, restore_media, soft_delete_media_lazy};
+use crate::media::actions::{DeletableMedia, delete_trashed_bulk, restore_media, soft_delete_media_lazy};
 use crate::rpc::{ActionCtx, ActionError, ActionResult, RpcRegistry};
 use crate::uploads::{
     UploadActor, UploadError, audit_foreign_upload, empty_trash_for, get_actionable_upload, not_found, set_expiry_for,
@@ -119,7 +119,14 @@ async fn delete_upload_forever(ctx: ActionCtx) -> ActionResult {
         return Err(ActionError::thrown("Not found"));
     }
     let storage = ctx.state.storage.get()?;
-    delete_media_hard(&ctx.state.db, storage.as_ref(), &DeletableMedia::from(&media)).await?;
+    let result = delete_trashed_bulk(&ctx.state.db, storage.as_ref(), &[DeletableMedia::from(&media)]).await?;
+    if result.failed > 0 {
+        return Err(ActionError::Internal(anyhow::anyhow!("the storage would not delete {}", media.storage_key)));
+    }
+    // Taken out of the trash, or gone, since it was read.
+    if result.deleted == 0 {
+        return Err(ActionError::thrown("Not found"));
+    }
     let mut detail = Map::new();
     detail.insert("size".into(), json!(media.size));
     audit_foreign_upload(&ctx.state.db, &a, &media, "admin.upload.deleted", detail).await;

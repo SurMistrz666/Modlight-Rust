@@ -1,5 +1,11 @@
 "use client";
 
+// Port of upstream components/public/PublicFileTile.tsx. Everything is upstream's, line for
+// line, except that a file no browser can draw (HEIC, SVG, PSD, MKV) has the mark of its type,
+// as in the library, and nothing is loaded for it. Upstream asked for a thumbnail the server does
+// not make, got the whole original and drew an empty rectangle.
+// @upstream components/public/PublicFileTile.tsx
+
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Play } from "lucide-react";
@@ -15,15 +21,15 @@ import { Thumbnail, useInView } from "@/components/dashboard/Thumbnail";
 import {
   buildPublicUrl,
   buildRawUrl,
+  canPlayVideo,
+  canShowImage,
   extLabel,
   isGif,
-  isImage,
-  isVideo,
   KindIcon,
   kindTint,
 } from "@/components/dashboard/media";
-import { usePrefersReducedMotion } from "./motion";
-import type { PublicTileItem } from "./types";
+import { usePrefersReducedMotion } from "@/components/public/motion";
+import type { PublicTileItem } from "@/components/public/types";
 
 /**
  * Thumbnail width. The serving route only renders a fixed set of sizes
@@ -60,9 +66,19 @@ export function PublicFileTile({
   // 200 items would otherwise open 200 media connections at once and stall the tab.
   const nearViewport = useInView(rootRef, { rootMargin: "400px" });
 
-  const video = isVideo(item.mimeType, item.ext);
+  const video = canPlayVideo(item.mimeType, item.ext);
   const gif = isGif(item.mimeType, item.ext);
-  const image = isImage(item.mimeType, item.ext);
+  const image = canShowImage(item.mimeType, item.ext);
+  const mark = (
+    <div
+      className={cn(
+        "grid size-16 place-items-center rounded-2xl transition-transform group-hover/file:scale-105",
+        kindTint(item.mimeType),
+      )}
+    >
+      <KindIcon kind={item.mimeType} mime={item.mimeType} className="size-7" />
+    </div>
+  );
 
   const href = buildPublicUrl(base, userCode, item.code, item.ext);
   const raw = buildRawUrl(base, userCode, item.code, item.ext);
@@ -144,6 +160,7 @@ export function PublicFileTile({
               blurhash={item.blurhash}
               className="size-full"
               imgClassName="transition-transform duration-500 group-hover/file:scale-105"
+              fallback={mark}
             />
             <span className="bg-background/80 text-foreground ring-foreground/10 absolute right-2 bottom-2 z-[2] rounded-md px-1.5 py-0.5 text-[10px] font-semibold tracking-wider uppercase ring-1 backdrop-blur">
               GIF
@@ -156,18 +173,10 @@ export function PublicFileTile({
             blurhash={item.blurhash}
             className="size-full"
             imgClassName="transition-transform duration-500 group-hover/file:scale-105"
+            fallback={mark}
           />
         ) : (
-          <div className="grid size-full place-items-center">
-            <div
-              className={cn(
-                "grid size-16 place-items-center rounded-2xl transition-transform group-hover/file:scale-105",
-                kindTint(item.mimeType),
-              )}
-            >
-              <KindIcon kind={item.mimeType} mime={item.mimeType} className="size-7" />
-            </div>
-          </div>
+          <div className="grid size-full place-items-center">{mark}</div>
         )}
       </div>
 

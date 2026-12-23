@@ -1,8 +1,9 @@
 "use client";
 
 // Port of upstream components/dashboard/DetailsDrawer.tsx. Everything is upstream's,
-// line for line, except that "Moved to trash" can be undone (src/library/undo-trash.ts) and
-// that "Make private" does that, whatever the file has become since (src/library/publish.ts).
+// line for line, except that "Moved to trash" can be undone (src/library/undo-trash.ts),
+// that "Make private" does that, whatever the file has become since (src/library/publish.ts),
+// and that previews and downloads stay on the panel's own host (src/library/here.ts).
 // @upstream components/dashboard/DetailsDrawer.tsx
 
 import { useRouter } from "next/navigation";
@@ -51,14 +52,16 @@ import {
   buildOpenUrl,
   buildPublicUrl,
   buildRawUrl,
+  canPlayVideo,
+  canShowImage,
   extLabel,
   isAudio,
   isImage,
-  isVideo,
   KindIcon,
   kindTint,
 } from "@/components/dashboard/media";
 import type { FileItem, FileViewMode } from "@/components/dashboard/types";
+import { here } from "../../../library/here";
 import { publishFile } from "../../../library/publish";
 import { useUndoTrash } from "../../../library/undo-trash";
 
@@ -123,11 +126,11 @@ export function DetailsDrawer({
     const rawUrl = buildRawUrl(appUrl, userCode, item.code, item.ext);
     return {
       publicUrl,
-      rawUrl,
+      rawSrc: here(rawUrl),
       // Opening keeps the owner on the host they are signed in on; the copied
       // links keep their chosen hostname. See buildOpenUrl.
       openUrl: buildOpenUrl(userCode, item.code, item.ext),
-      downloadUrl: buildDownloadUrl(appUrl, userCode, item.code),
+      downloadUrl: here(buildDownloadUrl(appUrl, userCode, item.code)),
       formats: buildLinkFormats({
         url: publicUrl,
         rawUrl,
@@ -260,16 +263,18 @@ export function DetailsDrawer({
           <div className="flex-1 overflow-y-auto">
             {/* Preview */}
             <div className="bg-muted/40 ring-foreground/10 relative m-4 grid aspect-video place-items-center overflow-hidden rounded-lg ring-1">
-              {isImage(item.mimeType, item.ext) ? (
+              {/* Not upstream: what can be drawn, not what is called a picture or a film (a
+                  HEIC, an SVG and an MKV had an empty box here). */}
+              {canShowImage(item.mimeType, item.ext) ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
-                  src={`${urls.rawUrl}?w=1024&h=1024`}
+                  src={`${urls.rawSrc}?w=1024&h=1024`}
                   alt={item.filename}
                   className="size-full object-contain"
                 />
-              ) : isVideo(item.mimeType, item.ext) ? (
+              ) : canPlayVideo(item.mimeType, item.ext) ? (
                 <video
-                  src={urls.rawUrl}
+                  src={urls.rawSrc}
                   controls
                   preload="metadata"
                   playsInline
@@ -280,7 +285,7 @@ export function DetailsDrawer({
                   <div className={cn("grid size-14 place-items-center rounded-2xl", kindTint(item.kind))}>
                     <KindIcon kind={item.kind} mime={item.mimeType} className="size-6" />
                   </div>
-                  <audio src={urls.rawUrl} controls className="w-full" />
+                  <audio src={urls.rawSrc} controls className="w-full" />
                 </div>
               ) : (
                 <div className="flex flex-col items-center gap-2">

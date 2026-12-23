@@ -103,6 +103,9 @@ impl KeptReason {
 pub enum RewriteError {
     #[error("{0}")]
     Malformed(&'static str),
+    /// What would go is not about the file: it is the file.
+    #[error("{0}")]
+    Content(&'static str),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -111,6 +114,7 @@ impl RewriteError {
     fn reason(&self) -> KeptReason {
         match self {
             RewriteError::Malformed(_) => KeptReason::Damaged,
+            RewriteError::Content(_) => KeptReason::Format,
             RewriteError::Io(_) => KeptReason::Tool,
         }
     }
@@ -418,6 +422,11 @@ pub async fn strip_upload(
         Some(head) => head.clone(),
         None => read_source_head(storage, &source).await,
     };
+    // Not read, which is not "nothing to remove": a bucket that did not answer for a moment
+    // left a photo its place, and the list of files that kept theirs did not have it.
+    if head.is_empty() && size > 0 {
+        return Outcome::Kept(KeptReason::Tool);
+    }
     let Some(kind) = kind_of(&head) else {
         return Outcome::Untouched;
     };

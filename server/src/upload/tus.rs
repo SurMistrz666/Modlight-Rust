@@ -21,7 +21,7 @@ use futures_util::future::BoxFuture;
 use sqlx::PgPool;
 
 use super::finalize::{FinalizeError, FinalizeInput, FinalizeResult, finalize_upload, remaining_quota};
-use super::folder_target::{FOLDER_KEY, FolderTarget, ROOT_FOLDER, resolve_folder_from_metadata};
+use super::folder_target::{FOLDER_KEY, ROOT_FOLDER, resolve_folder_from_metadata, resolve_folder_target};
 use super::tus_server::file_store::FileStore;
 use super::tus_server::s3_store::S3Store;
 use super::tus_server::server::{FinishPatch, ServerOptions, StoredUpload, TusHooks, TusRequest, TusServer};
@@ -49,6 +49,16 @@ const ORPHAN_GRACE_MS: i64 = 5 * 60 * 1000;
 pub const FOLDER_META_KEY: &str = FOLDER_KEY;
 /// Sentinel meaning "no folder", as opposed to an absent key.
 pub const ROOT_FOLDER_META: &str = ROOT_FOLDER;
+/// Not upstream: the folder named with the request that ends an upload (the panel sends it
+/// with each of them); it goes before the one of the metadata, and means what that means. A
+/// client picks an interrupted upload of the same file up where it stopped, and all that was
+/// known was the folder it had been begun for: dropped into another one the second time, the
+/// file went to the first, which may be a public one.
+pub const FOLDER_HEADER: &str = "x-modlight-folder";
+/// Not upstream: the id of the account whose page sends the file. A page goes on sending
+/// with whatever session the browser has by then: signed out and in again as somebody else,
+/// in the same tab or in another, the files that waited in its queue went to that account.
+pub const ACCOUNT_META_KEY: &str = "account";
 
 /// The tus server, built on first use from the application's configuration.
 pub fn tus_server(state: &AppState) -> &TusServer {
@@ -127,6 +137,7 @@ pub enum TusAuth {
 }
 
 const SIGN_IN: &str = "Sign in or send a valid API token.";
+const ANOTHER_ACCOUNT: &str = "Another account has signed in since.";
 
 /// `ownerFromRequest(req)`: an API token first, the browser session second.
 pub async fn owner_from_request(state: &AppState, headers: &axum::http::HeaderMap) -> anyhow::Result<TusAuth> {
@@ -193,6 +204,12 @@ impl TusHooks for ModlightHooks {
                 TusAuth::Ok(user) => user,
                 TusAuth::Refused(status, body) => return Err(refusal(status, &body)),
             };
+            if let Some(meant) = upload.meta(ACCOUNT_META_KEY)
+                && !meant.is_empty()
+                && owner.id != meant
+            {
+                return Err(refusal(403, ANOTHER_ACCOUNT));
+            }
             // Refuse `Upload-Defer-Length: 1`: an unknown size cannot be quota-checked.
             let Some(size) = upload.size else {
                 return Err(refusal(411, "Upload-Length is required."));
@@ -235,6 +252,14 @@ impl TusHooks for ModlightHooks {
                     .fetch_optional(&self.state.db)
                     .await
                     .map_err(anyhow::Error::from)?;
+            // It arrived, and the client was never told: the same file again, into
+            // another folder, is this one.
+            if found.is_some()
+                && let Some(folder) = req.header(FOLDER_HEADER)
+            {
+                let default = user.default_folder_id;
+                apply_target_folder(&self.state.db, &user.id, stored.id, Some(&folder), Some(default)).await?;
+            }
             Ok(found.is_some())
         })
     }
@@ -292,7 +317,8 @@ impl TusHooks for ModlightHooks {
             // fails the request, since the file is stored by now; the client
             // would only have retried into a duplicate or a success without
             // links.
-            if let Err(e) = apply_target_folder(&state.db, &owner.id, result.id, upload.metadata.as_ref()).await {
+            let folder = req.header(FOLDER_HEADER).or_else(|| upload.meta(FOLDER_KEY).map(str::to_string));
+            if let Err(e) = apply_target_folder(&state.db, &owner.id, result.id, folder.as_deref(), None).await {
                 tracing::warn!("[tus] could not move upload {} into its folder: {e:#}", result.id);
             }
             // FileStore still holds a sidecar .json describing a finished upload.
@@ -432,24 +458,24 @@ impl ModlightHooks {
 
 /// Move a freshly finalized upload into the folder the drop targeted.
 /// Ownership is re-checked and folded into the WHERE clause, so the worst a
-/// race can do is leave the file where it was.
+/// race can do is leave the file where it was. `default` is the account's own
+/// folder for a drop that names none, where the file may not be there yet.
 async fn apply_target_folder(
     db: &PgPool,
     owner_id: &str,
     upload_id: uuid::Uuid,
-    metadata: Option<&Metadata>,
+    folder: Option<&str>,
+    default: Option<Option<uuid::Uuid>>,
 ) -> anyhow::Result<()> {
-    let target = match resolve_folder_from_metadata(db, owner_id, metadata).await {
+    let target = match resolve_folder_target(db, owner_id, folder).await {
         Ok(t) => t,
         Err(_) => return Ok(()), // vanished between create and finish
     };
-    let folder = match target {
-        FolderTarget::Default => return Ok(()),
-        FolderTarget::Root => None,
-        FolderTarget::Folder(id) => Some(id),
+    let Some(folder) = target.explicit().or(default) else {
+        return Ok(());
     };
     sqlx::query(
-        r#"update "uploads" set "folder_id" = $1, "updated_at" = $2 where ("uploads"."id" = $3 and "uploads"."owner_id" = $4)"#,
+        r#"update "uploads" set "folder_id" = $1, "updated_at" = $2 where ("uploads"."id" = $3 and "uploads"."owner_id" = $4) and "folder_id" is distinct from $1"#,
     )
     .bind(folder)
     .bind(JsDate::now())

@@ -218,6 +218,22 @@ describe("the engine of encrypted uploads", () => {
     for (const metadata of server.created) expect(metadata).not.toContain(btoa("passport.pdf"));
   });
 
+  // Of a file in a dropped folder Uppy also knows the path. The server was told that as well,
+  // and with it the name, which this page says is encrypted with the contents.
+  it("does not tell the server where in a folder a file was", async () => {
+    const server = tusServer();
+    const uppy = engine(server);
+    uppy.setMeta({ account: "u1" });
+    const meta = { relativePath: "Papers/passport.pdf" };
+    uppy.addFile({ name: "passport.pdf", type: "application/pdf", data: passport(), meta });
+    await uppy.upload();
+    const told = server.created[0].split(",").map((pair) => pair.trim().split(" "));
+    const keys = ["account", "filename", "filetype", "folderId", "name", "type"];
+    expect(told.map(([key]) => key).sort()).toEqual(keys);
+    expect(told.map(([, value]) => atob(value ?? "")).join()).not.toMatch(/passport|Papers|pdf/);
+    expect(uploads().links).toMatchObject([{ name: "passport.pdf" }]);
+  });
+
   // The upload was dropped without a word, and the only copy of its key with it.
   it("keeps the key of a file whose address did not arrive", async () => {
     const uppy = engine(tusServer({ address: false }));

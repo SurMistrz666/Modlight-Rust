@@ -2,8 +2,9 @@
 
 // Port of upstream components/dashboard/BulkBar.tsx. Everything is upstream's,
 // line for line, except that "Moved to trash" can be undone (src/library/undo-trash.ts),
-// that several files can be downloaded as one ZIP (src/library/download-zip.ts), and that
-// an action is one request, not one for every file (src/library/actions.ts).
+// that several files can be downloaded as one ZIP (src/library/download-zip.ts), that an
+// action is one request, not one for every file (src/library/actions.ts), and that one file
+// is downloaded from the panel's own host (src/library/here.ts).
 // @upstream components/dashboard/BulkBar.tsx
 
 import { useRouter } from "next/navigation";
@@ -32,11 +33,12 @@ import {
 import { trashFiles } from "../../../library/actions";
 import { bulkTargetSummary } from "@/lib/media/convert-plan";
 import { downloadLabelKey } from "@/lib/media/download-menu";
-import { MoveToFolderDialog } from "@/components/dashboard/FileMenu";
+import { MoveToFolderDialog, sharedFolder } from "@/components/dashboard/FileMenu";
 import { ConvertDialog, fileToCandidate } from "@/components/dashboard/ConvertDialog";
 import { buildDownloadUrl } from "@/components/dashboard/media";
 import type { FileItem, FileViewMode } from "@/components/dashboard/types";
 import { useZipDownload } from "../../../library/download-zip";
+import { here } from "../../../library/here";
 import { usePublishFiles } from "../../../library/publish";
 import { useUndoTrash } from "../../../library/undo-trash";
 
@@ -53,7 +55,6 @@ export function BulkBar({
   items,
   userCode,
   appUrl,
-  currentFolderId,
   mode = "owner",
   onClear,
   onTrashed,
@@ -67,8 +68,6 @@ export function BulkBar({
   userCode: string;
   /** Base app URL for building per-file download URLs. */
   appUrl: string;
-  /** Folder being browsed, so a move can empty the view optimistically. */
-  currentFolderId?: string | null;
   /** Owner's own library, or an administrator reviewing it. See types.ts. */
   mode?: FileViewMode;
   /** Clear the selection. */
@@ -116,13 +115,6 @@ export function BulkBar({
     [selectedItems],
   );
 
-  // All selected files already share a folder → pre-select it in the dialog.
-  const sharedFolderId = selectedItems.every(
-    (i) => i.folderId === (selectedItems[0]?.folderId ?? null),
-  )
-    ? (selectedItems[0]?.folderId ?? null)
-    : undefined;
-
   function runPublish(target: boolean) {
     // Only flip files that aren't already in the target state.
     const toFlip = selectedItems.filter((i) => i.published !== target);
@@ -141,7 +133,7 @@ export function BulkBar({
     // Trigger each file's download endpoint via a transient anchor. Sequenced
     // with a small stagger so browsers don't drop the queued navigations.
     selectedItems.forEach((item, idx) => {
-      const href = buildDownloadUrl(appUrl, userCode, item.code);
+      const href = here(buildDownloadUrl(appUrl, userCode, item.code));
       setTimeout(() => {
         const a = document.createElement("a");
         a.href = href;
@@ -312,7 +304,7 @@ export function BulkBar({
           open={moveOpen}
           onOpenChange={setMoveOpen}
           ids={selectedIds}
-          currentFolderId={sharedFolderId ?? currentFolderId ?? null}
+          currentFolderId={sharedFolder(selectedItems)}
           onMoved={(ids, folderId) => {
             onMoved?.(ids, folderId);
             onClear();

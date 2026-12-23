@@ -679,6 +679,10 @@ impl S3Store {
     /// `retrieveParts(id)`: every uploaded part, sorted by number.
     async fn retrieve_parts(&self, id: &str) -> anyhow::Result<Vec<Part>> {
         let metadata = self.get_metadata(id).await?;
+        self.parts_of(id, metadata.upload_id).await
+    }
+
+    async fn parts_of(&self, key: &str, upload_id: Option<String>) -> anyhow::Result<Vec<Part>> {
         let mut parts = Vec::new();
         let mut marker: Option<String> = None;
         loop {
@@ -686,8 +690,8 @@ impl S3Store {
                 .client
                 .list_parts()
                 .bucket(&self.bucket)
-                .key(id)
-                .set_upload_id(metadata.upload_id.clone())
+                .key(key)
+                .set_upload_id(upload_id.clone())
                 .set_part_number_marker(marker.take())
                 .send()
                 .await
@@ -980,15 +984,23 @@ impl DataStore for S3Store {
                     .await
                     .map_err(sdk_err)?;
                 let now = chrono::Utc::now().timestamp_millis();
-                let expired: Vec<_> = list
-                    .uploads()
-                    .iter()
-                    .filter(|u| {
-                        u.initiated()
-                            .and_then(|d| d.to_millis().ok())
-                            .is_some_and(|initiated| now > self.expiration_millis(initiated))
-                    })
-                    .collect();
+                let old = |at: i64| now > self.expiration_millis(at);
+                let mut expired = Vec::new();
+                for upload in list.uploads() {
+                    if !upload.initiated().and_then(|d| d.to_millis().ok()).is_some_and(old) {
+                        continue;
+                    }
+                    // Not upstream: only when nothing has come of it for as long either (see
+                    // `TusServer::has_expired`). A bucket that does not say is asked again.
+                    let id = upload.upload_id().map(str::to_string);
+                    let abandoned = match self.parts_of(upload.key().unwrap_or_default(), id).await {
+                        Ok(parts) => newest(&parts).is_none_or(old),
+                        Err(err) => is_completed(&err),
+                    };
+                    if abandoned {
+                        expired.push(upload);
+                    }
+                }
                 let objects_to_delete: Vec<String> = expired
                     .iter()
                     .flat_map(|u| {
@@ -1057,6 +1069,15 @@ impl DataStore for S3Store {
     fn get_expiration(&self) -> u64 {
         self.expiration_period_in_milliseconds
     }
+
+    fn last_written<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Option<i64>> {
+        Box::pin(async move { newest(&self.retrieve_parts(id).await.ok()?) })
+    }
+}
+
+/// When the last of these parts was written, in epoch milliseconds.
+fn newest(parts: &[Part]) -> Option<i64> {
+    parts.iter().filter_map(|part| part.last_modified()?.to_millis().ok()).max()
 }
 
 #[cfg(test)]

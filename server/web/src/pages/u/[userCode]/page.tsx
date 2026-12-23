@@ -23,7 +23,7 @@ export interface UserGalleryPageProps {
   owner: { name: string; userCode: string; theme: string | null };
   /** The public uploads (at most 200) */
   items: PublicTileItem[];
-  /** userBaseUrl(owner.preferredDomain) */
+  /** userBaseUrl(owner.preferredDomain): not for what the page itself loads. */
   ownerBase: string;
   /** avatarUrl(owner.userCode, owner.image) */
   ownerAvatar: string | null;
@@ -35,7 +35,7 @@ export interface UserGalleryPageProps {
 
 export default function UserGalleryPage({ props }: { props: UserGalleryPageProps }) {
   const t = useTranslations("public");
-  const { owner, items, ownerBase, ownerAvatar } = props;
+  const { owner, items, ownerAvatar } = props;
   const count = items.length;
 
   if (props.vault?.locked) {
@@ -108,7 +108,8 @@ export default function UserGalleryPage({ props }: { props: UserGalleryPageProps
             <PublicGallery
               items={items}
               userCode={owner.userCode}
-              base={ownerBase}
+              // Not upstream: this page's own host, see src/library/here.ts.
+              base=""
               label={t("gallery.profileLabel", { name: owner.name })}
             />
           </div>

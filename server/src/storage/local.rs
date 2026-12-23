@@ -186,14 +186,17 @@ impl StorageDriver for LocalDriver {
     }
 
     fn stat<'a>(&'a self, path: &'a str) -> BoxFuture<'a, anyhow::Result<Option<StatResult>>> {
-        // Any failure (missing file, traversal) is "no such object", as upstream.
+        // Not upstream, where any failure was "no such object": a disk that does not answer
+        // (a network share that went away) has not lost its files.
         Box::pin(async move {
+            use std::io::ErrorKind::{InvalidFilename, NotADirectory, NotFound};
             let Ok(target) = self.full(path) else {
                 return Ok(None);
             };
             match tokio::fs::metadata(&target).await {
                 Ok(m) => Ok(Some(StatResult { size: m.len() })),
-                Err(_) => Ok(None),
+                Err(e) if matches!(e.kind(), NotFound | NotADirectory | InvalidFilename) => Ok(None),
+                Err(e) => Err(e.into()),
             }
         })
     }

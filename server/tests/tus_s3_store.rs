@@ -289,6 +289,29 @@ async fn termination_and_expiration() {
     });
 }
 
+/// The day an unfinished upload has was counted from its beginning: one that takes longer was
+/// aborted, with all that had come of it, while it was being sent. Counted from the last part.
+#[tokio::test]
+async fn an_upload_that_is_still_coming_does_not_expire() {
+    with_bucket!(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut options = S3StoreOptions::new(b.config.clone());
+        options.part_size = Some(6 * MIB);
+        options.expiration_period_in_milliseconds = Some(3000);
+        options.tmp_dir = Some(tmp.path().to_path_buf());
+        let store = S3Store::new(options);
+        let id = new_id();
+        store.create(Upload::new(id.clone(), Some(20 * MIB), 0, None)).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(3500)).await;
+        assert_eq!(store.write(body(0, 6 * MIB), &id, 0).await.unwrap(), 6 * MIB);
+        assert_eq!(store.delete_expired().await.unwrap(), 0);
+        assert_eq!(store.get_upload(&id).await.unwrap().offset, 6 * MIB);
+        tokio::time::sleep(std::time::Duration::from_millis(4500)).await;
+        assert!(store.delete_expired().await.unwrap() > 0);
+        assert!(b.pending_multipart_uploads().await.is_empty());
+    });
+}
+
 /// Hunt round 2 (SRVF-N4): a complete upload whose finish failed goes whole
 /// (object, record, a parked part), with no multipart upload left to abort,
 /// also from a store that never saw it and when it is already gone.

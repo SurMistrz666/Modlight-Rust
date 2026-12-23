@@ -98,6 +98,10 @@ pub enum ConvertFailure {
     Conflict,
     Storage,
     Encoder,
+    /// Not upstream: the result would lack sound the original has, and was to take its place.
+    Sound,
+    /// Not upstream: the result would lie on its side ([`super::av_convert::RefuseReason`]).
+    Rotation,
 }
 
 impl ConvertFailure {
@@ -115,6 +119,8 @@ impl ConvertFailure {
             ConvertFailure::Conflict => "conflict",
             ConvertFailure::Storage => "storage",
             ConvertFailure::Encoder => "encoder",
+            ConvertFailure::Sound => "sound",
+            ConvertFailure::Rotation => "rotation",
         }
     }
 }

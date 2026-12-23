@@ -29,6 +29,7 @@ use crate::db::models::{Columns, Upload};
 use crate::db::types::JsDate;
 use crate::http::cookies::{encode_uri_component, parse_cookies_next};
 use crate::http::set_cookie::{SameSite, SetCookie};
+use crate::media::derived_cache::content_hash;
 use crate::media::mime::serve_decision;
 use crate::media::paste_type::row_mime_type;
 use crate::media::paths::code_from_media_code;
@@ -360,9 +361,17 @@ pub fn view_budget(media: &Upload, privileged: bool, upstream_counts: bool, has_
 
 // ── Caching ─────────────────────────────────────────────────────────────────
 
+/// How long a cache may keep a public file, or a picture made of it, before it has to ask
+/// whether it still may.
+///
+/// Not upstream, which sent `public, max-age=31536000, immutable`. A cache in front of the
+/// server went on handing a file to strangers for up to a year after its owner had hidden or
+/// deleted it, or had given it a password or an end, and a browser that knew the file showed
+/// the old one after "Replace this file". Asking costs a query and no bytes (`If-None-Match`).
+const PUBLIC_CACHE: &str = "public, max-age=300, must-revalidate";
+
 /// `cacheHeadersFor(media)`: nothing restricted lands in a shared cache; a
-/// public file gets its checksum as the ETag and `immutable` unless it was
-/// ever converted in place.
+/// public file gets a validator ([`version_tag`]).
 pub fn cache_headers_for(media: &Upload) -> IndexMap<&'static str, String> {
     let mut headers = IndexMap::new();
     let restricted = !media.published
@@ -376,22 +385,34 @@ pub fn cache_headers_for(media: &Upload) -> IndexMap<&'static str, String> {
         headers.insert("Vary", "Cookie".to_string());
         return headers;
     }
-    // A validator, always. The checksum changes with the bytes.
-    if let Some(sum) = media.checksum.as_deref().filter(|c| !c.is_empty()) {
-        headers.insert("ETag", format!("\"{sum}\""));
-    }
-    // `immutable` is a promise that these bytes will never change at this URL,
-    // and in-place conversion is the one thing in this app that breaks it.
-    headers.insert(
-        "Cache-Control",
-        if media.converted_at.is_some() {
-            "public, max-age=300, must-revalidate"
-        } else {
-            "public, max-age=31536000, immutable"
-        }
-        .to_string(),
-    );
+    headers.insert("ETag", version_tag(media));
+    headers.insert("Cache-Control", PUBLIC_CACHE.to_string());
     headers
+}
+
+/// The ETag of a file: its checksum, which changes with the bytes. Not upstream: a file that
+/// has none yet (a large one, until a scan reads it) had no ETag either, and without one no
+/// browser carries on a download that broke off. Where it is stored tells it from its next
+/// version as well: every version has a key of its own.
+fn version_tag(media: &Upload) -> String {
+    match media.checksum.as_deref().filter(|c| !c.is_empty()) {
+        Some(sum) => format!("\"{sum}\""),
+        None => format!("\"{}\"", content_hash(format!("{}|{}", media.storage_key, media.size).as_bytes())),
+    }
+}
+
+/// Whether the one who asks has this version already (`If-None-Match`).
+pub fn has_version(headers: &HeaderMap, etag: &str) -> bool {
+    joined_header(headers, "if-none-match")
+        .is_some_and(|known| known.split(',').map(str::trim).any(|t| t == "*" || t.trim_start_matches("W/") == etag))
+}
+
+/// `304 Not Modified`, with the headers the whole answer would have had.
+pub fn not_modified(pairs: impl IntoIterator<Item = (&'static str, String)>) -> Response {
+    let mut res = Response::new(Body::empty());
+    *res.status_mut() = StatusCode::NOT_MODIFIED;
+    put_headers(&mut res, pairs);
+    res
 }
 
 // ── Streaming ───────────────────────────────────────────────────────────────
@@ -443,9 +464,26 @@ pub fn first_header(headers: &HeaderMap, name: &str) -> Option<String> {
 
 pub use crate::http::web_response::{plain_text, put_headers};
 
+/// Not upstream, which said "Not found" (404) when a bucket did not answer, or a bare 500: the
+/// file is there, and whoever asks again in a moment gets it.
+fn unreadable(err: &anyhow::Error) -> Response {
+    if crate::storage::is_not_found(err) {
+        return plain_text(StatusCode::NOT_FOUND, "Not found");
+    }
+    tracing::error!(error = ?err, "the storage did not give a file");
+    let mut res =
+        plain_text(StatusCode::SERVICE_UNAVAILABLE, "This file cannot be read right now. Try again in a moment.");
+    put_headers(&mut res, [("Retry-After", "30".to_string()), ("Cache-Control", "no-store".to_string())]);
+    res
+}
+
 /// `streamMedia(media, { rangeHeader, download })`: a streaming response for a
 /// media file, with HTTP Range / 206 support.
-pub async fn stream_media(state: &AppState, media: &Upload, range_header: Option<&str>, download: bool) -> Response {
+///
+/// Not upstream: `If-None-Match` (304), and `If-Range`. That one was not looked at, so a
+/// download carried on after the file had been replaced got the rest of the new file, and the
+/// two halves were one damaged file.
+pub async fn stream_media(state: &AppState, media: &Upload, headers: &HeaderMap, download: bool) -> Response {
     let storage = match state.storage.get() {
         Ok(s) => s,
         Err(err) => {
@@ -453,13 +491,17 @@ pub async fn stream_media(state: &AppState, media: &Upload, range_header: Option
             return plain_text(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
         }
     };
+    let etag = version_tag(media);
+    let mut cache = cache_headers_for(media);
+    // Not upstream: a private file's too, or its download cannot be carried on.
+    cache.insert("ETag", etag.clone());
+    if has_version(headers, &etag) {
+        return not_modified(cache);
+    }
     let stat = match storage.stat(&media.storage_key).await {
         Ok(Some(stat)) => stat,
         Ok(None) => return plain_text(StatusCode::NOT_FOUND, "Not found"),
-        Err(err) => {
-            tracing::error!(error = ?err, "stat failed");
-            return plain_text(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
-        }
+        Err(err) => return unreadable(&err),
     };
     let size = stat.size;
 
@@ -475,15 +517,14 @@ pub async fn stream_media(state: &AppState, media: &Upload, range_header: Option
         ("X-Content-Type-Options", "nosniff".to_string()),
         ("Content-Disposition", format!("{disposition}; filename*=UTF-8''{}", encode_uri_component(&media.filename))),
     ];
-    pairs.extend(cache_headers_for(media));
+    pairs.extend(cache);
 
-    let range = parse_range(range_header, size);
+    // The rest of another version is no rest at all. (A date names no version: none is sent.)
+    let same = joined_header(headers, "if-range").is_none_or(|version| version.trim() == etag);
+    let range = if same { parse_range(joined_header(headers, "range").as_deref(), size) } else { None };
     let stream = match storage.read_stream(&media.storage_key, range).await {
         Ok(s) => s,
-        Err(err) => {
-            tracing::error!(error = ?err, "read failed");
-            return plain_text(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
-        }
+        Err(err) => return unreadable(&err),
     };
     let mut res = Response::new(Body::from_stream(stream));
     match range {
@@ -549,9 +590,8 @@ mod tests {
         let open = upload();
         let h = cache_headers_for(&open);
         assert_eq!(h["ETag"], "\"ff\"");
-        assert_eq!(h["Cache-Control"], "public, max-age=31536000, immutable");
-        let converted = Upload { converted_at: Some(JsDate::now()), ..upload() };
-        assert_eq!(cache_headers_for(&converted)["Cache-Control"], "public, max-age=300, must-revalidate");
+        assert_eq!(h["Cache-Control"], "public, max-age=300, must-revalidate");
+        assert!(cache_headers_for(&Upload { checksum: None, ..upload() }).contains_key("ETag"));
         for restricted in [
             Upload { published: false, ..upload() },
             Upload { password_hash: Some("x".into()), ..upload() },
@@ -563,6 +603,23 @@ mod tests {
             assert_eq!(h["Vary"], "Cookie");
             assert!(!h.contains_key("ETag"));
         }
+    }
+
+    #[test]
+    fn every_version_of_a_file_has_a_tag_of_its_own() {
+        assert_eq!(version_tag(&upload()), "\"ff\"");
+        let unsummed = Upload { checksum: None, ..upload() };
+        let replaced = Upload { storage_key: "t/abc.0a1b.png".into(), ..unsummed.clone() };
+        assert_ne!(version_tag(&unsummed), version_tag(&replaced));
+        assert_eq!(version_tag(&unsummed), version_tag(&unsummed.clone()));
+
+        let asked = |value: &str| {
+            let headers = HeaderMap::from_iter([(axum::http::header::IF_NONE_MATCH, value.parse().unwrap())]);
+            has_version(&headers, "\"ff\"")
+        };
+        assert!(asked("\"ff\"") && asked("W/\"ff\"") && asked("\"a\", \"ff\"") && asked("*"));
+        assert!(!asked("\"f\"") && !asked("ff") && !asked(""));
+        assert!(!has_version(&HeaderMap::new(), "\"ff\""));
     }
 
     #[test]

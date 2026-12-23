@@ -338,7 +338,7 @@ async fn raw_ranges_thumbnails_and_cache_policy() {
     let a = w.get("/rw/img/raw.png", &[]).await;
     assert_eq!(a.status, StatusCode::OK);
     assert_eq!(a.header("content-disposition").as_deref(), Some("inline; filename*=UTF-8''Zdj%C4%99cie%201.png"));
-    assert_eq!(a.header("cache-control").as_deref(), Some("public, max-age=31536000, immutable"));
+    assert_eq!(a.header("cache-control").as_deref(), Some("public, max-age=300, must-revalidate"));
     assert!(a.header("etag").is_some());
     assert_eq!(a.header("content-security-policy").unwrap().rsplit("; ").next(), Some("sandbox"));
     let a = w.get("/rw/img/raw", &[("range", "bytes=2-9")]).await;

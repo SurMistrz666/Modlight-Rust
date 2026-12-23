@@ -2,7 +2,8 @@
 // @upstream components/profile/DuplicatesSection.tsx
 // Fix (2026-12-23, as WEB-08): a request that gets no answer is said in a toast. The
 // error left the transition, and the whole page gave way to "Something went wrong",
-// with everything typed on it.
+// with everything typed on it. And the clean-up says which sets it knows to be emptied
+// (src/library/emptied-sets.ts).
 "use client";
 
 import { useMemo, useState, useTransition } from "react";
@@ -36,7 +37,7 @@ import { Separator } from "@/components/ui/separator";
 import { KindIcon, extLabel, kindFromMime, kindTint } from "@/components/dashboard/media";
 import { humanFileSize } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { scanMyDuplicates, trashDuplicates } from "@/app/actions/duplicates";
+import { scanMyDuplicates } from "@/app/actions/duplicates";
 import type { DuplicateGroup, DuplicateScan } from "@/lib/data/duplicates";
 import {
   defaultSelection,
@@ -45,6 +46,8 @@ import {
   selectionTotals,
   toggleSelection,
 } from "@/components/profile/duplicate-selection";
+import { trashCopies } from "../../../library/actions";
+import { emptiedSets } from "../../../library/emptied-sets";
 
 /**
  * "Find duplicates" — retroactive, by checksum, on files that are already here.
@@ -90,13 +93,14 @@ export function DuplicatesSection() {
     if (ids.length === 0 || busy) return;
 
     startDelete(async () => {
-      const result = await trashDuplicates(ids).catch(() => null);
+      const result = await trashCopies(ids, emptiedSets(groups, selected)).catch(() => null);
       if (!result) {
         toast.error(tCommon("error"));
         return;
       }
       if (!result.ok) {
         toast.error(t(`error.${result.error}`));
+        if (result.error === "changed") run();
         return;
       }
       toast.success(

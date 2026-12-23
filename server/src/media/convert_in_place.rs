@@ -41,12 +41,12 @@ use crate::file_hash::FileHash;
 use crate::ids::secure_token;
 use crate::media::abort::AbortSignal;
 use crate::media::av_action::source_kind_of;
-use crate::media::av_convert::{PlanInput, plan_av, run_av_plan};
+use crate::media::av_convert::{PlanInput, RefuseReason, plan_av, run_av_plan};
 use crate::media::av_cost::{
     AV_MAX_INPUT_BYTES, AV_PROBE_TIMEOUT_MS, AV_WEIGHT, AvBudget, AvBudgetInput, av_budget, av_timeout_for,
 };
 use crate::media::av_meta::total_source_pixels;
-use crate::media::av_probe::probe_av;
+use crate::media::av_probe::{AvStream, probe_av};
 use crate::media::av_targets::{AvCost, AvOption, AvSourceSize, VideoContainer, audio_copyable_to, av_option_for};
 use crate::media::av_workspace::{AvWorkspace, OpenedWorkspace, open_av_workspace};
 use crate::media::convert::{ConvertOptions, conversion_budget_for, convert_image_buffer};
@@ -188,7 +188,7 @@ pub async fn convert_upload_in_place(state: &AppState, input: ConvertInPlaceInpu
         .run(
             move |signal| async move {
                 Ok(match option {
-                    Some(option) => produce_av(&job_state, &job_media, option, signal).await?,
+                    Some(option) => produce_av(&job_state, &job_media, option, mode, signal).await?,
                     None => produce_image(&job_state, &job_media, image_target.expect("checked above"), signal).await?,
                 })
             },
@@ -309,6 +309,7 @@ async fn produce_av(
     state: &AppState,
     media: &Upload,
     option: AvOption,
+    mode: ConvertMode,
     signal: AbortSignal,
 ) -> anyhow::Result<Result<Produced, ConvertFailure>> {
     if !ffmpeg_available().await {
@@ -356,8 +357,14 @@ async fn produce_av(
         offset_seconds: None,
     })? {
         Ok(plan) => plan,
+        Err(RefuseReason::Rotation) => return Ok(Err(ConvertFailure::Rotation)),
         Err(_) => return Ok(Err(ConvertFailure::Encoder)),
     };
+    // Not upstream, which said afterwards, and only of the first track, that the sound was
+    // gone: by then the only file that had it was gone as well.
+    if plan.loses_sound && mode != ConvertMode::Copy {
+        return Ok(Err(ConvertFailure::Sound));
+    }
 
     run_av_plan(&plan, Some(signal.clone())).await?;
 
@@ -391,8 +398,9 @@ async fn produce_av(
         }
     } else if plan.mime.starts_with("video/") {
         let shape = remeasured.as_ref().and_then(|r| r.video.as_ref()).or(probe.video.as_ref());
-        width = f64_to_i32(shape.and_then(|s| s.width));
-        height = f64_to_i32(shape.and_then(|s| s.height));
+        let (shown_width, shown_height) = shape.map(AvStream::shown_size).unwrap_or_default();
+        width = f64_to_i32(shown_width);
+        height = f64_to_i32(shown_height);
     }
 
     // Playing time survives every audio/video target on the menu; the only

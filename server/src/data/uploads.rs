@@ -61,8 +61,12 @@ fn quoted_list(items: &[&str]) -> String {
 }
 
 /// SQL predicate for a file kind (on the RAW `mime_type`).
+///
+/// Not upstream, where a paste is a document as well (it is text), though [`kind_of`] calls
+/// it a paste only: "Documents 2" in the sidebar opened a list of four.
 fn kind_filter(kind: &str) -> Option<String> {
-    Some(match kind {
+    let of_type = match kind {
+        "paste" => return Some(r#""uploads"."kind" = 'paste'"#.to_string()),
         "image" => r#""uploads"."mime_type" like 'image/%'"#.to_string(),
         "video" => r#""uploads"."mime_type" like 'video/%'"#.to_string(),
         "audio" => r#""uploads"."mime_type" like 'audio/%'"#.to_string(),
@@ -71,7 +75,6 @@ fn kind_filter(kind: &str) -> Option<String> {
             quoted_list(DOCUMENT_MIMES)
         ),
         "archive" => format!(r#""uploads"."mime_type" in ({})"#, quoted_list(ARCHIVE_MIMES)),
-        "paste" => r#""uploads"."kind" = 'paste'"#.to_string(),
         "other" => {
             let all: Vec<&str> = DOCUMENT_MIMES.iter().chain(ARCHIVE_MIMES).copied().collect();
             format!(
@@ -80,7 +83,8 @@ fn kind_filter(kind: &str) -> Option<String> {
             )
         }
         _ => return None,
-    })
+    };
+    Some(format!(r#"({of_type} and "uploads"."kind" <> 'paste')"#))
 }
 
 /// `folderId` of `ListParams`: `undefined` (no filter), `null` (loose files)

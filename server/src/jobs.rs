@@ -4,6 +4,7 @@
 //! |---|---|---|---|
 //! | tus sweep | immediately at boot | every hour from boot | `sweepTusUploads` (lib/upload/tus.ts) |
 //! | trash purge | 60 s after boot | every 6 hours from boot | `purgeExpiredTrash` (lib/maintenance/trash.ts) |
+//! | temp sweep | immediately at boot | every hour from boot | none ([`crate::maintenance::temp_files`]) |
 //! | mail settings warm-up | once, before listening (not awaited) | - | `warmMailSettings` (lib/mail-settings.ts) |
 //!
 //! Like `setInterval(...).unref()` upstream, the timers never keep the process
@@ -58,6 +59,16 @@ fn trash_purge(state: AppState) -> BoxFuture<'static, ()> {
     })
 }
 
+fn temp_sweep(state: AppState) -> BoxFuture<'static, ()> {
+    Box::pin(async move {
+        let dir = std::path::Path::new(&state.config.uploads.tmp_path);
+        let swept = crate::maintenance::temp_files::sweep(dir, std::time::SystemTime::now()).await;
+        if swept > 0 {
+            tracing::info!("[tmp] removed {swept} unfinished file(s) of a server that was stopped");
+        }
+    })
+}
+
 /// Every periodic job. ONE ENTRY PER JOB.
 pub fn jobs() -> Vec<Job> {
     vec![
@@ -75,6 +86,12 @@ pub fn jobs() -> Vec<Job> {
             first_run: Some(crate::maintenance::trash::TRASH_FIRST_SWEEP_DELAY),
             every: crate::maintenance::trash::TRASH_SWEEP_INTERVAL,
             run: trash_purge,
+        },
+        Job {
+            name: "temp-sweep",
+            first_run: Some(Duration::ZERO),
+            every: crate::maintenance::temp_files::TEMP_SWEEP_INTERVAL,
+            run: temp_sweep,
         },
     ]
 }
@@ -136,5 +153,9 @@ mod tests {
         let trash = jobs.iter().find(|j| j.name == "trash-purge").unwrap();
         assert_eq!(trash.first_run, Some(Duration::from_secs(60)));
         assert_eq!(trash.every, Duration::from_secs(6 * 3600));
+        // Not upstream: what a stopped server left of its uploads and conversions.
+        let temp = jobs.iter().find(|j| j.name == "temp-sweep").unwrap();
+        assert_eq!(temp.first_run, Some(Duration::ZERO));
+        assert_eq!(temp.every, Duration::from_secs(3600));
     }
 }

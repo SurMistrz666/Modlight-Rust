@@ -4,7 +4,9 @@
 // line for line, except that "Moved to trash" can be undone (src/library/undo-trash.ts) and
 // is one request, not one for every file (src/library/actions.ts), and that in the menu of
 // a selection "Copy link", "Download" and "Make private" are of the selection. Upstream's
-// took the one file under the pointer, under a heading that says "30 files".
+// took the one file under the pointer, under a heading that says "30 files". "Download"
+// asks the panel's own host (src/library/here.ts), and a selection can be moved out of its
+// folder from any view (sharedFolder).
 // @upstream components/dashboard/FileMenu.tsx
 
 import { useRouter } from "next/navigation";
@@ -67,6 +69,7 @@ import { buildLinkFormats, type LinkFormats } from "@/lib/media/link-formats";
 import { setVanity } from "@/app/actions/uploads";
 import { trashFiles } from "../../../library/actions";
 import { useZipDownload } from "../../../library/download-zip";
+import { here } from "../../../library/here";
 import { publishFile, usePublishFiles } from "../../../library/publish";
 import { listFolders, moveUploadsToFolder, createFolder } from "@/app/actions/folders";
 import {
@@ -243,7 +246,7 @@ function useFileActions({
   const publicUrl = buildPublicUrl(appUrl, userCode, item.code, item.ext);
   const openUrl = buildOpenUrl(userCode, item.code, item.ext);
   const rawUrl = buildRawUrl(appUrl, userCode, item.code, item.ext);
-  const downloadHref = buildDownloadUrl(appUrl, userCode, item.code);
+  const downloadHref = here(buildDownloadUrl(appUrl, userCode, item.code));
   const image = isImage(item.mimeType, item.ext);
   // What the server can actually produce from THIS file. The dashboard is the
   // owner's own view, so the encoder-backed targets are all on offer here.
@@ -682,8 +685,8 @@ function FileDialogs({
           onOpenChange={actions.setMoveOpen}
           ids={actions.ids}
           // For one file the truthful "current" folder is the file's own, even in
-          // an unscoped view; for a selection fall back to the folder on screen.
-          currentFolderId={actions.many ? (props.currentFolderId ?? null) : props.item.folderId}
+          // an unscoped view. Not upstream: for a selection it is theirs as well.
+          currentFolderId={actions.many ? sharedFolder(props.targetItems ?? []) : props.item.folderId}
           label={actions.many ? undefined : props.item.filename}
           onMoved={props.onMoved}
         />
@@ -827,6 +830,12 @@ function flattenFolders(rows: FolderOption[]): FolderTreeRow[] {
 
 const ROOT = "__root__";
 
+/** Not upstream: the folder these files are in; undefined when they are in several. */
+export function sharedFolder(items: Pick<FileItem, "folderId">[]): string | null | undefined {
+  const [first, ...rest] = items;
+  return first && rest.every((i) => i.folderId === first.folderId) ? first.folderId : undefined;
+}
+
 export function MoveToFolderDialog({
   open,
   onOpenChange,
@@ -839,8 +848,12 @@ export function MoveToFolderDialog({
   onOpenChange: (v: boolean) => void;
   /** Uploads to move. */
   ids: string[];
-  /** Folder they're in now — pre-selected and marked, so the target is obvious. */
-  currentFolderId?: string | null;
+  /**
+   * Folder they're in now — pre-selected and marked, so the target is obvious. Not upstream:
+   * undefined for files of several folders, and then nothing is chosen yet. Upstream took
+   * them for loose files: "No folder" was where they already were, and could not be chosen.
+   */
+  currentFolderId: string | null | undefined;
   /** Single-file name shown in the description. */
   label?: string;
   onMoved?: (ids: string[], folderId: string | null) => void;
@@ -852,7 +865,8 @@ export function MoveToFolderDialog({
   const [rows, setRows] = useState<FolderOption[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState("");
-  const [target, setTarget] = useState<string>(currentFolderId ?? ROOT);
+  const start = currentFolderId === undefined ? null : (currentFolderId ?? ROOT);
+  const [target, setTarget] = useState<string | null>(start);
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
 
@@ -861,7 +875,7 @@ export function MoveToFolderDialog({
     setQuery("");
     setCreating(false);
     setNewName("");
-    setTarget(currentFolderId ?? ROOT);
+    setTarget(start);
     setLoading(true);
     listFolders()
       .then((data) =>
@@ -877,7 +891,7 @@ export function MoveToFolderDialog({
       )
       .catch(() => toast.error(t("move.couldntLoad")))
       .finally(() => setLoading(false));
-  }, [open, currentFolderId, t]);
+  }, [open, start, t]);
 
   const tree = useMemo(() => flattenFolders(rows ?? []), [rows]);
 
@@ -917,6 +931,7 @@ export function MoveToFolderDialog({
   }
 
   function onConfirm() {
+    if (target === null) return;
     const folderId = target === ROOT ? null : target;
     onOpenChange(false);
     onMoved?.(ids, folderId);
@@ -937,7 +952,7 @@ export function MoveToFolderDialog({
     });
   }
 
-  const unchanged = (currentFolderId ?? ROOT) === target;
+  const unchanged = target === start;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -968,7 +983,7 @@ export function MoveToFolderDialog({
               hint={t("move.noFolderHint")}
               depth={0}
               selected={target === ROOT}
-              current={(currentFolderId ?? null) === null}
+              current={currentFolderId === null}
               onSelect={() => setTarget(ROOT)}
               onConfirm={onConfirm}
               currentLabel={t("move.currentBadge")}
@@ -1010,7 +1025,7 @@ export function MoveToFolderDialog({
             <div className="flex items-end gap-2">
               <div className="flex flex-1 flex-col gap-1.5">
                 <Label htmlFor="move-new-folder" className="text-xs">
-                  {target === ROOT
+                  {target === ROOT || target === null
                     ? t("move.newFolderAtRoot")
                     : t("move.newFolderInside", {
                         name: rows?.find((r) => r.id === target)?.name ?? "",

@@ -1,8 +1,8 @@
 "use client";
 
 // Port of upstream components/dashboard/FileCard.tsx: upstream's, line for line, except
-// that its checkbox can be clicked. It is here for its import of FileMenu too, which is
-// a port as well.
+// that its checkbox can be clicked and that its picture comes from the panel's own host
+// (src/library/here.ts). It is here for its import of FileMenu too, which is a port as well.
 // @upstream components/dashboard/FileCard.tsx
 
 import { useEffect, useRef, useState } from "react";
@@ -43,6 +43,7 @@ import {
   isGif,
 } from "@/components/dashboard/media";
 import type { FileItem, FileViewMode } from "@/components/dashboard/types";
+import { here } from "../../../library/here";
 
 /** Stop a control inside the tile from also triggering the tile's own click. */
 function swallow(e: React.MouseEvent | React.KeyboardEvent) {
@@ -122,6 +123,7 @@ export function FileCard({
   const typeBadge = <TypeBadge mime={item.mimeType} ext={item.ext} />;
   const publicUrl = buildPublicUrl(appUrl, userCode, item.code, item.ext);
   const rawUrl = buildRawUrl(appUrl, userCode, item.code, item.ext);
+  const rawSrc = here(rawUrl);
   // Opening stays on the host the panel is being read on, so the owner arrives
   // with their session and sees the full menu. See buildOpenUrl.
   const openUrl = buildOpenUrl(userCode, item.code, item.ext);
@@ -185,7 +187,7 @@ export function FileCard({
                 <video>, because the image endpoint can't rasterize video. */}
             {nearViewport ? (
               <video
-                src={rawUrl}
+                src={rawSrc}
                 muted
                 playsInline
                 preload="metadata"
@@ -203,7 +205,7 @@ export function FileCard({
             {previewActive ? (
               <video
                 ref={videoRef}
-                src={rawUrl}
+                src={rawSrc}
                 muted
                 loop
                 playsInline
@@ -223,10 +225,10 @@ export function FileCard({
         ) : image ? (
           <>
             <Thumbnail
-              src={`${rawUrl}?w=480&h=480`}
+              src={`${rawSrc}?w=480&h=480`}
               /* Only a GIF swaps in the full file on hover; an animated WebP or
                  AVIF needs the motion endpoint, which is a separate concern. */
-              hoverSrc={gif && previewActive ? rawUrl : undefined}
+              hoverSrc={gif && previewActive ? rawSrc : undefined}
               active={previewActive}
               alt={item.filename}
               blurhash={item.blurhash}

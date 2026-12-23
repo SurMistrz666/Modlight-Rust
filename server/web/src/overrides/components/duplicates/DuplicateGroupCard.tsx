@@ -1,5 +1,10 @@
 "use client";
 
+// Port of upstream components/duplicates/DuplicateGroupCard.tsx. Everything is upstream's, line
+// for line, except that a file no browser can draw has the mark of its type and not an empty
+// square for which the whole original was loaded.
+// @upstream components/duplicates/DuplicateGroupCard.tsx
+
 import { useRef } from "react";
 import {
   BadgeCheck,
@@ -20,15 +25,15 @@ import {
   KindIcon,
   buildOpenUrl,
   buildRawUrl,
+  canPlayVideo,
+  canShowImage,
   extLabel,
-  isImage,
-  isVideo,
   kindFromMime,
   kindTint,
 } from "@/components/dashboard/media";
 import { humanFileSize } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { keptId } from "./selection";
+import { keptId } from "@/components/duplicates/selection";
 import type { DuplicateGroup } from "@/lib/data/duplicates";
 
 /**
@@ -247,20 +252,26 @@ function GroupPreview({ group, userCode }: { group: DuplicateGroup; userCode: st
   const kind = kindFromMime(file.mimeType, file.ext);
   // Relative on purpose - see the component comment.
   const raw = buildRawUrl("", userCode, file.code, file.ext);
+  const mark = (
+    <div className={cn("grid size-11 place-items-center rounded-xl", kindTint(kind))}>
+      <KindIcon kind={kind} mime={file.mimeType} className="size-5" />
+    </div>
+  );
 
   return (
     <div
       ref={ref}
       className="bg-muted/40 relative size-20 shrink-0 overflow-hidden rounded-lg sm:size-24"
     >
-      {isImage(file.mimeType, file.ext) ? (
+      {canShowImage(file.mimeType, file.ext) ? (
         <Thumbnail
           src={`${raw}?w=240&h=240`}
           alt={file.filename}
           blurhash={file.blurhash}
           className="size-full"
+          fallback={mark}
         />
-      ) : isVideo(file.mimeType, file.ext) ? (
+      ) : canPlayVideo(file.mimeType, file.ext) ? (
         <>
           {near && (
             // A metadata-only <video> is the only way to a real first frame:
@@ -280,11 +291,7 @@ function GroupPreview({ group, userCode }: { group: DuplicateGroup; userCode: st
           </span>
         </>
       ) : (
-        <div className="grid size-full place-items-center">
-          <div className={cn("grid size-11 place-items-center rounded-xl", kindTint(kind))}>
-            <KindIcon kind={kind} mime={file.mimeType} className="size-5" />
-          </div>
-        </div>
+        <div className="grid size-full place-items-center">{mark}</div>
       )}
     </div>
   );

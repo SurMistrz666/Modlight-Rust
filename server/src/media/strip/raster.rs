@@ -39,7 +39,8 @@ const VIPS_TIMEOUT_SECONDS: u32 = 25;
 pub struct TiffLook {
     /// `Compression` (259), 1 when absent.
     pub compression: u32,
-    /// A camera raw: sensor data under a preview.
+    /// More than the picture libvips reads and would write again: a camera raw (sensor data
+    /// under a preview), or a picture of layers.
     pub raw: bool,
 }
 
@@ -77,6 +78,9 @@ pub fn tiff_look(head: &[u8]) -> Option<TiffLook> {
             259 => look.compression = u16_at(entry + 8).unwrap_or(1),
             // SubIFDs, DNGVersion.
             330 | 0xC612 => look.raw = true,
+            // ImageSourceData, the layers of Photoshop and Affinity Photo beside the flat
+            // picture. "Remove metadata" left only that one, and the work was gone.
+            37724 => look.raw = true,
             _ => {}
         }
     }
@@ -267,6 +271,7 @@ mod tests {
         assert!(!tiff_look(&tiff(&[(254, 4, 0)])).unwrap().raw);
         assert!(tiff_look(&tiff(&[(330, 4, 100)])).unwrap().raw);
         assert!(tiff_look(&tiff(&[(0xC612, 1, 1)])).unwrap().raw);
+        assert!(tiff_look(&tiff(&[(37724, 7, 1)])).unwrap().raw);
     }
 
     #[test]

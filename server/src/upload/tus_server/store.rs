@@ -226,6 +226,12 @@ pub trait DataStore: Send + Sync {
     /// Milliseconds an unfinished upload lives (0 = forever).
     fn get_expiration(&self) -> u64;
 
+    /// Not in `@tus/server`: when the last bytes of an unfinished upload came, in epoch
+    /// milliseconds. None where the store cannot tell.
+    fn last_written<'a>(&'a self, _id: &'a str) -> BoxFuture<'a, Option<i64>> {
+        Box::pin(async { None })
+    }
+
     /// The file store's scratch directory (`FileStore.directory`), for the
     /// orphaned-record sweep of lib/upload/tus.ts. `None` for other stores.
     fn directory(&self) -> Option<&Path> {

@@ -732,6 +732,17 @@ impl TusServer {
         self.datastore.has_extension(EXT_EXPIRATION) && self.datastore.get_expiration() > 0
     }
 
+    /// Nothing has come of it for a day. Not upstream, which counted the day from the
+    /// beginning: a file that takes longer than that (300 GB at 20 Mbit/s, or half as much on
+    /// a computer that sleeps at night) was refused, and deleted, in the middle of its upload.
+    async fn has_expired(&self, upload: &Upload) -> bool {
+        let Some(created) = upload.creation_millis().filter(|_| self.expiration_on()) else {
+            return false;
+        };
+        let oldest = crate::db::types::JsDate::now().millis() - self.datastore.get_expiration() as i64;
+        created < oldest && self.datastore.last_written(&upload.id).await.is_none_or(|at| at < oldest)
+    }
+
     // ── Handlers ──
 
     async fn options_handler(&self, req: &TusRequest, mut headers: Headers) -> Result<Response, StoreError> {
@@ -890,10 +901,7 @@ impl TusServer {
             // The client then starts an upload of its own.
             return Err(errors::FILE_NOT_FOUND.into());
         }
-        if self.expiration_on()
-            && let Some(created) = file.creation_millis()
-            && crate::db::types::JsDate::now().millis() > created + self.datastore.get_expiration() as i64
-        {
+        if self.has_expired(&file).await {
             return Err(errors::FILE_NO_LONGER_EXISTS.into());
         }
         if complete && ends_here {
@@ -950,9 +958,7 @@ impl TusServer {
         let lock = self.locker.lock(&id, ctx).await?;
         let outcome: Result<(Upload, u64), StoreError> = async {
             let mut upload = self.datastore.get_upload(&id).await?;
-            let now = crate::db::types::JsDate::now().millis();
-            let creation = upload.creation_millis().unwrap_or(now);
-            if self.expiration_on() && now > creation + self.datastore.get_expiration() as i64 {
+            if self.has_expired(&upload).await {
                 return Err(errors::FILE_NO_LONGER_EXISTS.into());
             }
             if upload.offset as f64 != offset {
@@ -1013,11 +1019,9 @@ impl TusServer {
                 response_headers.set(&k, v);
             }
         }
-        if self.expiration_on()
-            && let Some(ms) = upload.creation_millis()
-            && upload.size.is_none_or(|s| new_offset < s)
-        {
-            response_headers.set("Upload-Expires", utc_string(ms + self.datastore.get_expiration() as i64));
+        if self.expiration_on() && upload.size.is_none_or(|s| new_offset < s) {
+            let now = crate::db::types::JsDate::now().millis();
+            response_headers.set("Upload-Expires", utc_string(now + self.datastore.get_expiration() as i64));
         }
         Ok(base_write(status, response_headers, &response_body))
     }

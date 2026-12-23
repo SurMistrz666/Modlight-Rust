@@ -57,6 +57,29 @@ async fn probes_a_stored_video_into_the_rows_columns() {
     assert!((audio.duration_seconds.unwrap() - 1.0).abs() < 0.05);
 }
 
+/// A phone writes an upright recording lying on its side, with a matrix that turns it. Its
+/// row had the size of what lies there, and a chat makes its player of that size. Not
+/// upstream.
+#[tokio::test]
+async fn an_upright_recording_is_recorded_as_higher_than_wide() {
+    if !ffmpeg_available().await {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    assert!(make_fixtures(root.path()), "ffmpeg could not make the fixtures");
+    let (lying, upright) = (root.path().join("u/clip.mp4"), root.path().join("u/phone.mp4"));
+    let (lying, upright) = (lying.to_str().unwrap(), upright.to_str().unwrap());
+    // The option is ffmpeg 6's; before that a tag did it.
+    assert!(
+        ffmpeg(&["-display_rotation:v:0", "270", "-i", lying, "-c", "copy", upright])
+            || ffmpeg(&["-i", lying, "-c", "copy", "-metadata:s:v:0", "rotate=90", upright]),
+        "ffmpeg could not turn the recording"
+    );
+    let storage = LocalDriver::new(root.path().to_str().unwrap());
+    let meta = probe_stored_av_meta(&storage, "u/phone.mp4").await.expect("a video");
+    assert_eq!((meta.width, meta.height), (Some(48), Some(64)));
+}
+
 #[tokio::test]
 async fn never_fails_the_caller() {
     if !ffmpeg_available().await {

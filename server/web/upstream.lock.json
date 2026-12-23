@@ -17,7 +17,6 @@
     "components/auth/form-bits.tsx": "bd6d8b25daf44c0366767a5fe500ed570a9067c2861fc26093b181eb37e1773b",
     "components/auth/password-input.tsx": "a96eb968f4c6886b8b6df9e2df27e8ef711da83a0f5dac3701a8417c5eec28fa",
     "components/auth/submit-button.tsx": "98ca0ed7bfb05376bccfc25138d898b27053e78aaf964cb418ebc379669b6614",
-    "components/dashboard/ConvertDialog.tsx": "3570644dee20bed28aed6f146ed4b0ef01632b14b36c5afcf3e6348171021d01",
     "components/dashboard/DeleteFolderDialog.tsx": "34bf276c5d5f2eb85e5ff44b2d3dd7cfc9bfdd45fd4ea8be4093bca88be9d345",
     "components/dashboard/FolderCard.tsx": "997e1156a65583714e4bdfba1b9f59958b9aff479054b0400f97809526bae3cd",
     "components/dashboard/Pagination.tsx": "adca35c99b1f91a921965c19048eb1865276659477d8b5d53b2e8bf45da16493",
@@ -25,7 +24,6 @@
     "components/dashboard/media.ts": "e6a25d4f61aba21bd3d605bab09cad66ccd38ac02d2b0d3525df13d9d20d3288",
     "components/dashboard/types.ts": "3b25155d41da3c1527ae13a621603687fa67d10aed473625a867eddced86b169",
     "components/dashboard/use-convert-download.ts": "ed2ced2a1e2676f87004f7fade97d44a33af04904bd044d243ea04e3bf5a5d02",
-    "components/duplicates/DuplicateGroupCard.tsx": "3da79ad9d447ea6eeb0e440c170faf576b24f16bf79859f67616b80382adbb0f",
     "components/duplicates/DuplicateReminder.tsx": "0d75ad7680e99c1fc6c3b381976693ed08739f04d5d7ee9f0d253383cda4b61a",
     "components/duplicates/selection.ts": "62551d28c3e853342d54096cafbf55bbbbbd8a4c643d51f280feaab35dccc49a",
     "components/duplicates/snooze.ts": "74fc6362effd236827519438d8a413f9e8ee3efd891e6d0333132acb5262f5d0",
@@ -38,8 +36,6 @@
     "components/profile/duplicate-selection.ts": "4cc9953707e3497b502962d4656e3958fecd4e4ccb6aedb22ef528d6f123a698",
     "components/profile/naming-preview.ts": "ab3372bd36620db982400d955d98dd7d1d95cb9d28ef298a557bb677131716a9",
     "components/profile/qr.ts": "ddd25708146eb934b6fb662ff88a726e7054716c643d3a179af99eaf65727a6e",
-    "components/public/PublicFileTile.tsx": "1fe928c036de56b57e810f4df12bf6d8401acd71fcee0442220954a173c8da07",
-    "components/public/PublicGallery.tsx": "02f3a726762906247aa7e0c4d6c781ca7f17f7d1bf374823fbaf6edbcbdef5de",
     "components/public/motion.ts": "3d597085232b116a24d498cacd3ed71bc4e85519c444b8d82f183a5085d214b7",
     "components/public/types.ts": "d3aa315b0baf96387dbf2dd9cae353e3f48ffaaadb1f95546b0c8d3327975941",
     "components/theme-applier.tsx": "8d4d70b229d39e69ece4391c899769d446c262b399e365c79df48c03d6a88a1b",
@@ -49,7 +45,6 @@
     "components/transfers/GlobalDropZone.tsx": "6b7772b78d53868ea348bafae3324901bfb102b339fe6c3d2f87d3656688afaf",
     "components/transfers/TransferDock.tsx": "498bb7f469b52458f760f478fa050b504eb5679fc6d5ae323917bd85b0242208",
     "components/transfers/clipboard.ts": "ddf4516e63e13205cbad8134a62485c0a756344c67d1c5e9cb7b4a3eb30ede1e",
-    "components/transfers/drag.ts": "2b810fd641ed297caae31b5e5b7bf2831714f69a07638e6a2530bc18b5db1b1e",
     "components/ui/alert.tsx": "126a26b401ab2cd3f3855551d012b5dca7a96b7d6984a921add3ce2d441af4b6",
     "components/ui/avatar.tsx": "fd03e439ae00bf718834132df24072b58a6019538329d4db47f874f247d428fc",
     "components/ui/badge.tsx": "1b292cd64608eef62eab1e43621071b32f794988a8c4e40fd1086cfbf8d9ef5d",
@@ -88,7 +83,6 @@
     "components/viewer/EncryptedViewer.tsx": "8d5035309cbdf31147cd23e4e606062439b87e60dc02ab02e1a9e2cbb6bc991b",
     "components/viewer/FloatingBar.tsx": "38234a88225e7856dad59d6feeb47ea7e747bc68e937a057eac22e94414f1df0",
     "components/viewer/ImageView.tsx": "f50bb1eb1dc94273c3de7653a604a938f7669511367bb2edd632636ccf98678e",
-    "components/viewer/MediaActions.tsx": "1e7dadb5699fb8c1b64234146f67a389be7870a4d0dd8fb314809b6c24c0879e",
     "components/viewer/MediaPlayer.tsx": "fddc8b0d6e3d414b372e8957443d7d67507b65bc5e720419b3e1bc2a55a257dd",
     "components/viewer/PasswordGate.tsx": "a9257935dbf96843685dcdef530a7e2eb5380d1c9a674d1e7db65358c6b5c6c2",
     "components/viewer/PlaybackNote.tsx": "9ed057c81c3a59b019dc24a8f9cfb8e55f8a66f57f15a84ecd1cf5727bb78b8a",
@@ -107,7 +101,6 @@
     "lib/data/upload-query.ts": "6c8ae90fba3ad59f8e18c98e9c657c64d36b3457ed838f97cf73d235a25f18a8",
     "lib/format.ts": "b9b908283b8598e199f97f1a8fd8db488555cb83a38d3911e994fe9cdafddbe2",
     "lib/media/av-targets.ts": "346d791eded264fd694ba18381a55fe7626340deb7170f69832c445aa5b65ab1",
-    "lib/media/convert-notes.ts": "ccf2f01c98a7e052e363a5569f1f91dd4f07bc797dc2b9ce9ad934e580b965bc",
     "lib/media/convert-plan.ts": "17b157a8e229130204fa98a0f216debbb3ab0a75788c656a847be0ed759d59f6",
     "lib/media/convert-size.ts": "d34db02d7fbb7f87941e212b214534be34cf866f28ffde5a5ce1ccb13858a9a7",
     "lib/media/convert-targets.ts": "01d528a46d2557ff089d3e5238caf49fbb382bb97699623e1745b194635cf565",
@@ -523,6 +516,12 @@
         "src/overrides/components/dashboard/BulkBar.tsx"
       ]
     },
+    "components/dashboard/ConvertDialog.tsx": {
+      "sha256": "3570644dee20bed28aed6f146ed4b0ef01632b14b36c5afcf3e6348171021d01",
+      "ports": [
+        "src/overrides/components/dashboard/ConvertDialog.tsx"
+      ]
+    },
     "components/dashboard/DetailsDrawer.tsx": {
       "sha256": "18e305cb0d14f3853e231dd3b0437052bed253a429860f6317598b5174935f77",
       "ports": [
@@ -587,6 +586,12 @@
       "sha256": "e52dbba46a76082ee8efdb2a7202928cc0c457ae9056ddfa4efcc27f868cf548",
       "ports": [
         "src/overrides/components/dashboard/TrashList.tsx"
+      ]
+    },
+    "components/duplicates/DuplicateGroupCard.tsx": {
+      "sha256": "3da79ad9d447ea6eeb0e440c170faf576b24f16bf79859f67616b80382adbb0f",
+      "ports": [
+        "src/overrides/components/duplicates/DuplicateGroupCard.tsx"
       ]
     },
     "components/duplicates/DuplicateReminderSlot.tsx": {
@@ -685,6 +690,18 @@
         "src/overrides/components/profile/TagSection.tsx"
       ]
     },
+    "components/public/PublicFileTile.tsx": {
+      "sha256": "1fe928c036de56b57e810f4df12bf6d8401acd71fcee0442220954a173c8da07",
+      "ports": [
+        "src/overrides/components/public/PublicFileTile.tsx"
+      ]
+    },
+    "components/public/PublicGallery.tsx": {
+      "sha256": "02f3a726762906247aa7e0c4d6c781ca7f17f7d1bf374823fbaf6edbcbdef5de",
+      "ports": [
+        "src/overrides/components/public/PublicGallery.tsx"
+      ]
+    },
     "components/tokens/AppCard.tsx": {
       "sha256": "655c66741fed550e8161e1492743dd26c0aba05c18e9ccb68b4e55aafe400d65",
       "ports": [
@@ -715,6 +732,12 @@
         "src/overrides/components/transfers/TransfersProvider.tsx"
       ]
     },
+    "components/transfers/drag.ts": {
+      "sha256": "2b810fd641ed297caae31b5e5b7bf2831714f69a07638e6a2530bc18b5db1b1e",
+      "ports": [
+        "src/overrides/components/transfers/drag.ts"
+      ]
+    },
     "components/ui/dialog.tsx": {
       "sha256": "13a5cddf294c6aa56391ebd5d474ee13e70cf9eebdd1ecf10c100c6555c8745a",
       "ports": [
@@ -737,6 +760,12 @@
       "sha256": "1fe47660a82447ae879d51e55ae8f416747642911a669660d4cae7da1d5d0208",
       "ports": [
         "src/overrides/components/upload/Uploader.tsx"
+      ]
+    },
+    "components/viewer/MediaActions.tsx": {
+      "sha256": "1e7dadb5699fb8c1b64234146f67a389be7870a4d0dd8fb314809b6c24c0879e",
+      "ports": [
+        "src/overrides/components/viewer/MediaActions.tsx"
       ]
     },
     "components/viewer/MediaViewer.tsx": {
@@ -851,6 +880,12 @@
       "sha256": "bb0fafd9f9be634e4d4a70fa4e4f2776e4ab22818b0c5368b92d554a5ef47004",
       "ports": [
         "src/overrides/lib/media/avatar.ts"
+      ]
+    },
+    "lib/media/convert-notes.ts": {
+      "sha256": "ccf2f01c98a7e052e363a5569f1f91dd4f07bc797dc2b9ce9ad934e580b965bc",
+      "ports": [
+        "src/overrides/lib/media/convert-notes.ts"
       ]
     },
     "lib/media/render-ticket.ts": {

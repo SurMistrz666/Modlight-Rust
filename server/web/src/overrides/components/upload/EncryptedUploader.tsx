@@ -9,7 +9,8 @@
 // again starts over, with a key of its own (see createEngine), and a key whose file
 // came without an address is shown all the same. The files go to the folder the page was
 // opened for, which the page says and lets be chosen, as with the standard uploader:
-// upstream put them in the account's default folder. A file dropped or pasted anywhere on
+// upstream put them in the account's default folder. The server is told that and whose they
+// are, and nothing else that Uppy knows of a file. A file dropped or pasted anywhere on
 // the page is encrypted as well (src/library/bring-files.ts): beside Uppy's window it was
 // sent as it was. And Uppy speaks the panel's language (src/library/uppy-words.ts), and its
 // window stays below the panel's dialogs.
@@ -28,6 +29,7 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { copyText } from "@/components/transfers/clipboard";
+import { placeOf } from "@/components/transfers/drag";
 import { useTransfers } from "@/components/transfers/TransfersProvider";
 import { FOLDER_META_KEY, MEDIA_URL_HEADER, ROOT_FOLDER_META } from "@/components/upload/protocol";
 import {
@@ -48,6 +50,7 @@ import {
   useEncryptedUploads,
 } from "../../../encrypted-uploads/store";
 import { useEveryFile } from "../../../library/bring-files";
+import { ACCOUNT_META_KEY } from "../../../library/upload-engine";
 import { UploadDestination } from "../../../library/UploadFolder";
 import { useUppyWords } from "../../../library/uppy-words";
 
@@ -127,6 +130,9 @@ export function createEngine() {
     withCredentials: true,
     removeFingerprintOnSuccess: true,
     storeFingerprintForResuming: false,
+    // Not upstream, where the server was told all that Uppy knows: of a file that came in a
+    // folder that is its path, and with it the very name that is encrypted here.
+    allowedMetaFields: ["name", "type", FOLDER_META_KEY, ACCOUNT_META_KEY],
     // The seam. See components/upload/encrypted-source.ts.
     fileReader: encryptingFileReader(byBlob),
   });
@@ -158,7 +164,8 @@ export function createEngine() {
       // selection time so the visitor sees the real name while choosing and
       // the opaque one the instant it becomes the truth.
       const visible = serverVisibleMeta(plan);
-      uppy.setFileMeta(id, { name: visible.name, type: visible.type });
+      const folder = file.meta[FOLDER_META_KEY] ?? "";
+      uppy.setFileMeta(id, { name: visible.name, type: visible.type, [FOLDER_META_KEY]: folder });
     }
   });
 
@@ -207,12 +214,12 @@ function EncryptedPanel() {
 
   // Of the files that wait here and those to come. One that is being sent has told the
   // server its folder as it began.
-  const { target } = useTransfers();
+  const { target, account } = useTransfers();
   React.useEffect(() => {
     // Empty is the account's default to the server, like nothing at all.
     const folder = target.isDefault ? "" : (target.folderId ?? ROOT_FOLDER_META);
-    uppy.setMeta({ [FOLDER_META_KEY]: folder });
-  }, [uppy, target]);
+    uppy.setMeta({ [FOLDER_META_KEY]: folder, [ACCOUNT_META_KEY]: account });
+  }, [uppy, target, account]);
 
   const copyOne = React.useCallback(
     async (id: string, link: string, name: string) => {
@@ -350,7 +357,15 @@ export function EncryptedUploader() {
   useEveryFile((files) => {
     const uppy = encryptedEngine(createEngine);
     try {
-      uppy.addFiles(files.map((file) => ({ name: file.name, type: file.type, data: file, source: "Dashboard" })));
+      uppy.addFiles(
+        files.map((file) => ({
+          name: file.name,
+          type: file.type,
+          data: file,
+          source: "Dashboard",
+          meta: { relativePath: placeOf(file) ?? null },
+        })),
+      );
     } catch {
       // Uppy has said why (the same file twice).
     }

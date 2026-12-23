@@ -84,6 +84,8 @@ pub fn flatten_folders(nodes: &[FolderNode], depth: usize, out: &mut Vec<Transfe
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellUser {
+    /// Not upstream: whose page it is, for the uploads it sends (upload/tus.rs).
+    pub id: String,
     pub name: String,
     pub email: String,
     /// Already resolved through `avatarUrl`: never the storage key.
@@ -172,6 +174,7 @@ pub async fn load(ctx: PageCtx) -> LayoutResult {
     flatten_folders(&tree, 0, &mut transfer_folders);
 
     let user = ShellUser {
+        id: session.user.id.clone(),
         name: session.user.name.clone(),
         email: session.user.email.clone(),
         // `user.image` holds a storage key, not a URL (see lib/avatar.ts). The
@@ -278,6 +281,7 @@ mod tests {
             transfer_folders: vec![],
             default_folder_id: None,
             user: ShellUser {
+                id: "u".into(),
                 name: "n".into(),
                 email: "e@x".into(),
                 image: None,
@@ -310,7 +314,7 @@ mod tests {
             ]
         );
         let user_keys: Vec<&String> = v["user"].as_object().unwrap().keys().collect();
-        assert_eq!(user_keys, vec!["name", "email", "image", "role", "userCode"]);
+        assert_eq!(user_keys, vec!["id", "name", "email", "image", "role", "userCode"]);
         let sidebar_keys: Vec<&String> = v["sidebar"].as_object().unwrap().keys().collect();
         assert_eq!(sidebar_keys, vec!["folders", "counts", "totalFiles", "unsortedCount", "storage"]);
         assert_eq!(v["duplicateReminder"], serde_json::json!({ "redundant": 11, "reclaimable": 5 }));

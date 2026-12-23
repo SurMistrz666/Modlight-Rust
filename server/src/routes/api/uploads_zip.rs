@@ -548,7 +548,7 @@ fn directories(rows: &[(Uuid, Option<Uuid>, String)], top: Option<Uuid>) -> Hash
 
 /// The paths of an archive, each once.
 #[derive(Default)]
-struct Names {
+pub(crate) struct Names {
     taken: HashSet<String>,
     /// The next number, by the path it goes into. (Tried from the start for every file, ten
     /// thousand of one name took minutes.)
@@ -566,7 +566,7 @@ impl Names {
         Names { taken: folders.values().map(|path| one_name(path)).collect(), next: HashMap::new() }
     }
 
-    fn file(&mut self, folder: Option<&String>, filename: &str, code: &str) -> String {
+    pub(crate) fn file(&mut self, folder: Option<&String>, filename: &str, code: &str) -> String {
         self.take(folder.map_or("", String::as_str), filename, code, true)
     }
 

@@ -3,7 +3,7 @@
 mod media_common;
 
 use bytes::Bytes;
-use media_common::{animated_gif, avif_sequence_brand, still};
+use media_common::{animated_gif, avif_sequence_brand, jpeg_with_exif, still};
 use modlight_server::media::avif_brand::with_still_avif_brand;
 use modlight_server::media::image::{
     ImageMeta, ThumbnailFit, ThumbnailOptions, image_meta_from_buffer, make_thumbnail,
@@ -24,6 +24,22 @@ async fn reports_dimensions_and_a_blurhash_for_an_ordinary_image() {
     assert_eq!(meta.width, Some(24));
     assert_eq!(meta.height, Some(16));
     assert!(meta.blurhash.as_deref().is_some_and(|h| !h.is_empty()));
+}
+
+/// The pixels of an upright phone photo lie on their side, and EXIF says so. Its page, its
+/// details and its link preview gave the size of the pixels: "4032 × 3024" of a photo that is
+/// 3024 wide. Not upstream.
+#[tokio::test]
+async fn the_size_of_an_upright_photo_is_the_one_it_is_shown_in() {
+    for (orientation, size) in [(None, (40, 30)), (Some(3), (40, 30)), (Some(6), (30, 40)), (Some(8), (30, 40))] {
+        let photo = jpeg_with_exif(40, 30, orientation);
+        let meta = image_meta_from_buffer(photo.clone()).await;
+        assert_eq!((meta.width, meta.height), (Some(size.0), Some(size.1)), "{orientation:?}");
+        let thumb =
+            make_thumbnail(photo, ThumbnailOptions { width: Some(size.0), ..Default::default() }).await.unwrap();
+        let shown = Sharp::new(Bytes::from(thumb)).metadata().await.unwrap();
+        assert_eq!((shown.width, shown.height), size, "{orientation:?}");
+    }
 }
 
 #[tokio::test]

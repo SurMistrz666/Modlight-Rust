@@ -3,7 +3,8 @@
 // Port of upstream components/dashboard/FileList.tsx. Everything is upstream's,
 // line for line, except that the details drawer holds on to its file and a menu closed
 // with Escape keeps the selection (see useOpenDetails and forAnotherLayer in the grid's
-// port, whose selection it shares).
+// port, whose selection it shares), and that its pictures come from the panel's own host
+// (src/library/here.ts).
 // @upstream components/dashboard/FileList.tsx
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -34,8 +35,16 @@ import {
   useOpenDetails,
   useSingleClickGuard,
 } from "@/components/dashboard/FileGrid";
-import { buildOpenUrl, buildRawUrl, extLabel, isImage, KindIcon, kindTint } from "@/components/dashboard/media";
+import {
+  buildOpenUrl,
+  buildRawUrl,
+  canShowImage,
+  extLabel,
+  KindIcon,
+  kindTint,
+} from "@/components/dashboard/media";
 import { setUploadDragPayload, type FileItem, type FileViewMode } from "@/components/dashboard/types";
+import { here } from "../../../library/here";
 
 export function FileList({
   items,
@@ -211,8 +220,15 @@ export function FileList({
           </TableHeader>
           <TableBody>
             {visible.map((item, index) => {
-              const image = isImage(item.mimeType, item.ext);
-              const rawUrl = buildRawUrl(appUrl, userCode, item.code, item.ext);
+              // Not upstream: `isImage` is also true of a HEIC or an SVG, which stayed an
+              // empty square after the whole original was loaded for it.
+              const image = canShowImage(item.mimeType, item.ext);
+              const mark = (
+                <div className={cn("grid size-10 place-items-center", kindTint(item.kind))}>
+                  <KindIcon kind={item.kind} mime={item.mimeType} className="size-4" />
+                </div>
+              );
+              const rawSrc = here(buildRawUrl(appUrl, userCode, item.code, item.ext));
               const isSelected = selected.has(item.id);
               const targets = targetsFor(item.id);
               // Conversion reads the rows, not just their ids: a mixed selection
@@ -291,20 +307,14 @@ export function FileList({
                         >
                           {image ? (
                             <Thumbnail
-                              src={`${rawUrl}?w=120&h=120`}
+                              src={`${rawSrc}?w=120&h=120`}
                               alt={item.filename}
                               blurhash={item.blurhash}
                               className="size-10"
+                              fallback={mark}
                             />
                           ) : (
-                            <div
-                              className={cn(
-                                "grid size-10 place-items-center",
-                                kindTint(item.kind),
-                              )}
-                            >
-                              <KindIcon kind={item.kind} mime={item.mimeType} className="size-4" />
-                            </div>
+                            mark
                           )}
                           {isSelected ? (
                             <span className="bg-primary/70 text-primary-foreground absolute inset-0 grid place-items-center backdrop-blur-[1px]">
@@ -410,7 +420,6 @@ export function FileList({
         items={visible}
         userCode={userCode}
         appUrl={appUrl}
-        currentFolderId={currentFolderId}
         mode={mode}
         onClear={clearSelection}
         onTrashed={onBulkTrashed}

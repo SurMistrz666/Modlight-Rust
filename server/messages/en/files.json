@@ -263,7 +263,9 @@
       "aborted": "The conversion was stopped.",
       "conflict": "The file changed while it was being converted.",
       "storage": "The result could not be saved.",
-      "encoder": "The converter could not read this file."
+      "encoder": "The converter could not read this file.",
+      "sound": "Sound would be lost in this format. Keep the original and make a copy.",
+      "rotation": "This recording is turned when it is played, and MKV would lose that: it would lie on its side. MP4 and MOV keep it."
     },
     "note": {
       "clipped": "only the first few seconds, without sound",
@@ -280,6 +282,7 @@
       "audio-codec": "This file's sound cannot go into that format unchanged.",
       "no-video": "This file has no picture to take.",
       "no-audio": "This file has no sound to take.",
+      "rotation": "This recording is turned when it is played, and MKV would lose that: it would lie on its side. MP4 and MOV keep it.",
       "unreadable": "This file could not be opened.",
       "too-large": "This file is too big to convert.",
       "too-long": "This file is too long to convert.",

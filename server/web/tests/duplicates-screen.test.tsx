@@ -8,7 +8,7 @@ import { act, fireEvent, screen } from "@testing-library/react";
 import type { DuplicateGroup } from "@/lib/data/duplicates";
 import { carryOver } from "@/components/duplicates/DuplicatesScreen";
 import { httpTransport, setActionTransport } from "../src/runtime/rpc";
-import { openPanel, page } from "./panel";
+import { openPanel, page, pause } from "./panel";
 
 afterEach(() => setActionTransport(httpTransport));
 
@@ -79,6 +79,62 @@ describe("Scan again", () => {
     expect(asked).toEqual(["duplicates.scanMyDuplicates"]);
     await act(async () => answer());
     await vi.waitFor(() => expect(asked).toEqual(["duplicates.scanMyDuplicates", "page"]));
+    view.unmount();
+  });
+});
+
+// Two windows on the same page, "keep the oldest" in one and "keep the newest" in the other:
+// each left a copy, as far as it knew, and together they threw all of them away.
+describe("The clean-up", () => {
+  const ID = (n: number) => `dddddddd-0000-4000-8000-00000000000${n}`;
+  const CHECKSUM = "ab".repeat(32);
+
+  async function open(answer: () => unknown) {
+    const asked: unknown[][] = [];
+    let loaded = 0;
+    setActionTransport(async (_module, name, args) => {
+      asked.push([name, ...args]);
+      return { ok: answer() };
+    });
+    const panel = await openPanel("/dashboard/duplicates", () => {
+      loaded += 1;
+      return page("dashboard-duplicates");
+    });
+    const trash = async () => {
+      loaded = 0;
+      await act(async () => void fireEvent.click(screen.getByRole("button", { name: /^Move .* to trash$/ })));
+      await pause();
+    };
+    return { ...panel, asked, trash, loaded: () => loaded };
+  }
+
+  it("says which sets it leaves without a copy", async () => {
+    const { view, asked, trash } = await open(() => ({ ok: true, trashed: 2, bytes: 1, skipped: 0 }));
+    await trash();
+    expect(asked).toEqual([["trashDuplicates", [ID(2), ID(3)], []]]);
+    // The one it proposed to keep as well: it warns, and it is what was asked for.
+    fireEvent.click(screen.getAllByRole("checkbox", { name: /photo\.jpg/ })[0]);
+    asked.length = 0;
+    await trash();
+    expect(asked).toEqual([["trashDuplicates", [ID(1), ID(2), ID(3)], [CHECKSUM]]]);
+    view.unmount();
+  });
+
+  it("shows the list of today when it was refused for an old one", async () => {
+    const { view, trash, loaded } = await open(() => ({ ok: false, error: "changed" }));
+    await trash();
+    await screen.findByText(/^Your library has changed since this list was made/);
+    expect(loaded()).toBe(1);
+    view.unmount();
+  });
+
+  it("leaves the page alone when no answer comes", async () => {
+    const { view, trash } = await open(() => {
+      throw new TypeError("Failed to fetch");
+    });
+    await trash();
+    await screen.findByText("Something went wrong. Please try again.");
+    expect(screen.getAllByRole("checkbox", { name: /photo\.jpg/ })).toHaveLength(3);
     view.unmount();
   });
 });

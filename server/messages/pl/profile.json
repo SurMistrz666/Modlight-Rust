@@ -435,6 +435,7 @@
       "failed": "Nie udało się tego dokończyć. Spróbuj za chwilę.",
       "empty": "Nic nie zaznaczono.",
       "malformed": "To zaznaczenie jest już nieaktualne. Przeskanuj ponownie.",
+      "changed": "Biblioteka zmieniła się od czasu, gdy powstała ta lista, i przepadłaby ostatnia kopia któregoś pliku. Nic nie zostało usunięte. Sprawdź nową listę.",
       "too-many": "Za dużo plików naraz. Usuń najpierw część z nich, potem przeskanuj ponownie."
     }
   },

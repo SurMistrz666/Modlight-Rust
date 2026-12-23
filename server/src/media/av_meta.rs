@@ -23,7 +23,7 @@
 use crate::config::Config;
 use crate::media::abort::AbortSignal;
 use crate::media::av_cost::{AV_MAX_INPUT_BYTES, AV_PROBE_TIMEOUT_MS};
-use crate::media::av_probe::{AvProbe, probe_av};
+use crate::media::av_probe::{AvProbe, AvStream, probe_av};
 use crate::media::av_workspace::{OpenedWorkspace, open_av_workspace};
 use crate::media::ffmpeg::ffmpeg_available;
 use crate::media::playback_health::{PlaybackSource, frame_total};
@@ -70,9 +70,12 @@ fn whole(v: Option<f64>) -> Option<u32> {
 /// picture to every consumer that asks the row whether it has dimensions.
 pub fn av_meta_from(probe: &AvProbe) -> AvMeta {
     let video = probe.video.as_ref();
+    // Not upstream: as the picture is shown. A chat makes its player of the size the page
+    // gives, and an upright recording of a phone got a box lying on its side.
+    let (width, height) = video.map(AvStream::shown_size).unwrap_or_default();
     AvMeta {
-        width: whole(video.and_then(|v| v.width)),
-        height: whole(video.and_then(|v| v.height)),
+        width: whole(width),
+        height: whole(height),
         frames: whole(video.and_then(|v| v.frames)),
         duration_seconds: probe.duration,
         fps: video.and_then(|v| v.fps),

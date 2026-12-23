@@ -223,7 +223,10 @@ impl DataStore for FileStore {
                 let Some(created) = info.creation_millis() else {
                     continue;
                 };
-                if now > created + self.expiration_ms as i64 {
+                // Not upstream, which counted from the creation alone: after a day it took
+                // the file from under an upload that was still being sent.
+                let last = self.last_written(&id).await.unwrap_or(created).max(created);
+                if now > last + self.expiration_ms as i64 {
                     // Not upstream: one that cannot be removed (finished in this
                     // moment, or a file of another owner) ended the sweep, every
                     // hour at the same place, and the ones after it stayed.
@@ -239,6 +242,14 @@ impl DataStore for FileStore {
 
     fn get_expiration(&self) -> u64 {
         self.expiration_ms
+    }
+
+    fn last_written<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Option<i64>> {
+        Box::pin(async move {
+            let modified = tokio::fs::metadata(self.joined(id)).await.ok()?.modified().ok()?;
+            let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+            Some(since.as_millis() as i64)
+        })
     }
 
     fn directory(&self) -> Option<&Path> {
@@ -289,10 +300,14 @@ mod tests {
         assert_eq!((got.offset, got.size), (3, Some(5)));
         assert_eq!(store.list().await.unwrap(), vec!["abc".to_string()]);
         assert_eq!(store.delete_expired().await.unwrap(), 0);
-        // An old record expires.
+        // An old record expires, but not while there are bytes coming (not upstream).
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_577_836_800);
+        let untouched = |id: &str| std::fs::File::open(dir.path().join(id)).unwrap().set_modified(long_ago).unwrap();
         let mut old = Upload::new("old".into(), Some(5), 0, None);
         old.creation_date = Some("2020-01-01T00:00:00.000Z".into());
         store.create(old).await.unwrap();
+        assert_eq!(store.delete_expired().await.unwrap(), 0);
+        untouched("old");
         assert_eq!(store.delete_expired().await.unwrap(), 1);
         // One that cannot be removed (a folder in its place) does not keep the
         // others: the sweep ended there.
@@ -303,6 +318,8 @@ mod tests {
         }
         std::fs::remove_file(dir.path().join("old1")).unwrap();
         std::fs::create_dir(dir.path().join("old1")).unwrap();
+        untouched("old1");
+        untouched("old2");
         assert_eq!(store.delete_expired().await.unwrap(), 1);
         assert!(!dir.path().join("old2").exists());
         store.remove("abc").await.unwrap();

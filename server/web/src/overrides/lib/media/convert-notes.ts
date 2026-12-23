@@ -1,3 +1,7 @@
+// Port of upstream lib/media/convert-notes.ts. Everything is upstream's, line for line,
+// except for one more refusal ("rotation").
+// @upstream lib/media/convert-notes.ts
+
 /**
  * The vocabulary the conversion endpoints speak, and its translation keys.
  *
@@ -42,6 +46,8 @@ export const REFUSAL_KEYS = new Set([
   "audio-codec",
   "no-video",
   "no-audio",
+  // Not upstream: a recording that is turned when it is played, and MKV.
+  "rotation",
   "unreadable",
   "too-large",
   "too-long",

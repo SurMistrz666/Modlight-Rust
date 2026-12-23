@@ -434,7 +434,8 @@ async fn sharex_uploads_are_cleaned_before_they_are_described() {
     assert!(stored.len() < photo.len());
     assert_eq!(first.size, stored.len() as i64);
     assert_eq!(first.checksum.as_deref(), Some(sha256(&stored).as_str()));
-    assert_eq!((first.width, first.height), (Some(40), Some(30)));
+    // As it is shown: the sensor's 40 by 30, turned upright by the orientation it keeps.
+    assert_eq!((first.width, first.height), (Some(30), Some(40)));
     assert_eq!(first.metadata_kept, None);
     assert_eq!(w.used_quota(&owner).await - quota_before, stored.len() as i64, "the quota counts the stored file");
     // The same photo again: a duplicate of the CLEANED first copy.

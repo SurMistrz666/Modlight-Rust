@@ -27,6 +27,9 @@ pub struct ImageProbe {
     /// True when only the cover frame is reachable, so no target can keep the
     /// animation however capable the encoder is.
     pub cover_only: bool,
+    /// Not upstream: its EXIF Orientation lays the picture on its side, so what is
+    /// shown is `height` wide and `width` high. Every upright photo of a phone.
+    pub sideways: bool,
 }
 
 fn read_metadata(buf: &Bytes) -> Option<Metadata> {
@@ -74,5 +77,6 @@ pub fn probe_image_blocking(buf: &Bytes) -> Option<ImageProbe> {
         frame_pixels,
         total_pixels: frame_pixels * pages as u64,
         cover_only,
+        sideways: meta.orientation.is_some_and(|o| (5..=8).contains(&o)),
     })
 }

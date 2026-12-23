@@ -408,10 +408,10 @@ Deliberate, each for a reason:
     file is not counted (as upstream) and gets no content (no inlined text, no
     render ticket), the card of a capped text file carries no excerpt, and a
     capped item travels in an album ZIP only by spending a view (as a download).
-    Costs: a cross-host page (owner's preferred domain different from the host
-    the page was opened on) cannot carry the cookie, so its `<img>` pays a view;
-    public gallery tiles of a capped file pay a view each; resuming a capped
-    download with `Range` pays a view.
+    Costs: public gallery tiles of a capped file pay a view each; resuming a
+    capped download with `Range` pays a view. (The cookie is of one host, so a page
+    loads its file from the host it was opened on, `web/src/library/here.ts`, not
+    from the owner's preferred domain, which stays in what is copied.)
 27. **Security fix 5**: the delete-by-link token is compared in constant time.
 28. **Security fix 6**: `/oembed` describes a published file with a view cap as
     `{version, title, provider_name, provider_url, cache_age, type: "link"}`:
@@ -1323,6 +1323,52 @@ Deliberate, each for a reason:
       database. The password is still asked for, the browsers that skipped the code are
       forgotten. One's own is switched off in the profile, with the password.
     - *Revoking an API token asks first*, with the token's name and when it was last used.
+56. **Fixes of 2026-12-23 in the life of a file** (upstream has every one of these faults). No
+    migration, no new setting. Tests: `tests/files_life_db.rs`, `tests/media_{av,image_meta,strip}.rs`,
+    `web/tests/{own-host,no-picture,duplicates-screen,convert-dialog,transfers}.test.tsx`.
+    - *"Replace this file"* took the first sound track of a recording and left the others out
+      (OBS and NVIDIA keep the microphone on the second), left sound out that MP4 cannot hold, and
+      in MKV an upright recording lay on its side; the original was gone by then. Every track comes
+      along now, and what would lose sound or its upright position is refused
+      (`ConvertFailure::{Sound, Rotation}`); a copy beside the original that lacks sound says so.
+    - *Caches* (`serve::PUBLIC_CACHE`): a public file went out as `public, max-age=31536000,
+      immutable`, so a cache in front of the server handed it to strangers for up to a year after
+      it had been hidden, deleted or locked. Five minutes now, then the cache asks
+      (`If-None-Match`, 304), which costs a query and no bytes. Private files have an `ETag` too.
+    - *A download carried on* after the file was replaced got the rest of the new one, and the two
+      halves were one damaged file: `If-Range` is honoured (`serve::version_tag`).
+    - *A storage that does not answer* is not one without the file: 503 with `Retry-After`, not
+      404, and `/api/health` says so (`S3Driver::stat`, `LocalDriver::stat`).
+    - *Deleting for good* (`media::actions::delete_claimed`): the rows are claimed first, a few at
+      a time, so a file taken out of the trash while it was being emptied is kept or said to be
+      gone; when the storage refuses, the file stays in the trash and whoever asked is told. It
+      was forgotten, with its bytes left behind.
+    - *Duplicates* (`duplicates::trash_copies`): the clean-up of a page loaded earlier could take
+      the last copy. The panel names the sets it knows to be emptied; for any other the server
+      answers `changed` and takes nothing. A checksum read from an old version of a file is not
+      written on the new one.
+    - *Uploads*: one that takes more than a day is not thrown away while bytes are coming
+      (`TusServer::has_expired`, both stores); one that is picked up again goes to the folder of
+      now (`X-Modlight-Folder`); one that waited in the queue does not go to whoever signs in next
+      (`account` in the metadata; signing out asks first); a folder deleted meanwhile does not
+      cost the file. What a stopped server left in `UPLOAD_TMP_PATH` is swept after a day
+      (`maintenance::temp_files`); for accounts with encrypted files that was plain content.
+    - *A dropped folder* comes in whole (upstream stopped without a word at 500 files and at the
+      eighth folder down); more than 5000 files are refused with a message, and what the browser
+      could not read is named. The end-to-end mode no longer tells the server the names and paths
+      of its files.
+    - *"Remove metadata"* leaves a TIFF with layers and a diagram inside a PNG (draw.io,
+      Excalidraw) as they came, and says so, and a file it could not read is not called clean.
+    - *A panel on several addresses* loads files from the address it was opened on
+      (`web/src/library/here.ts`). From another one every picture was a stranger's request: private
+      files had none, and one-time links were used up by their own thumbnails.
+    - *The size of an upright photo or recording* is the one it is shown in. Rows written before
+      keep what they have.
+    - *Smaller*: `IMG.PNG` and `img.png` are two files in the ZIP of a public folder; HEIC, SVG and
+      PSD have the mark of their type, not an empty rectangle for which the original was loaded;
+      a selection from several folders can be moved out of them; "Convert" shows what became of a
+      replaced file; the same file can be sent again; the dock says why a file did not arrive; the
+      number beside "Documents" does not differ from its list.
 
 ## 10. Verified on 2026-10-18
 

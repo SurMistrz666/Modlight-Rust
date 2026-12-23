@@ -5,6 +5,8 @@
 //! what it is about to delete and why it refused. No session is
 //! `{ok: false, error: "unauthorized"}`.
 
+use std::collections::HashSet;
+
 use serde_json::{Value, json};
 
 use crate::data::duplicates::{
@@ -14,7 +16,7 @@ use crate::db::types::JsDate;
 use crate::js_value::{prop, to_number};
 use crate::media::derived_cache::purge_derived_lazy;
 use crate::rpc::{ActionCtx, ActionResult, RpcRegistry};
-use crate::upload::duplicate_check::parse_checksums;
+use crate::upload::duplicate_check::{ChecksumListIssue, parse_checksums};
 
 pub fn register(reg: &mut RpcRegistry) {
     reg.register("duplicates", "scanMyDuplicates", scan_my_duplicates);
@@ -51,9 +53,12 @@ async fn scan_my_duplicates(ctx: ActionCtx) -> ActionResult {
 }
 
 /// Move a caller-supplied list of uploads to the trash: a soft delete, never
-/// a hard one. Ownership lives in the WHERE clause of ONE statement, and its
-/// RETURNING is the authoritative record of what happened (the byte total
+/// a hard one. Ownership lives in the WHERE clause, and the RETURNING of the
+/// UPDATE is the authoritative record of what happened (the byte total
 /// included), not what the client believed it was selecting.
+///
+/// Not upstream: the second argument, the checksums of the sets that are to be
+/// left without a copy, as the page warned (see [`trash_copies`]).
 async fn trash_duplicates(ctx: ActionCtx) -> ActionResult {
     let Some(session) = ctx.get_session().await? else {
         return refusal("unauthorized");
@@ -62,20 +67,16 @@ async fn trash_duplicates(ctx: ActionCtx) -> ActionResult {
         Ok(ids) => ids,
         Err(issue) => return refusal(issue.as_str()),
     };
+    let emptied = match parse_checksums(ctx.args.raw(1)) {
+        Ok(checksums) => checksums,
+        Err(ChecksumListIssue::Empty) => Vec::new(),
+        Err(issue) => return refusal(issue.as_str()),
+    };
     let user_id = &session.user.id;
 
-    let trashed: Vec<(uuid::Uuid, i64, String)> = match sqlx::query_as(
-        r#"update "uploads" set "deleted_at" = $1
-           where ("uploads"."id" = any($2::uuid[]) and "uploads"."owner_id" = $3 and "uploads"."deleted_at" is null)
-           returning "id", "size", "code""#,
-    )
-    .bind(JsDate::now())
-    .bind(&ids)
-    .bind(user_id)
-    .fetch_all(&ctx.state.db)
-    .await
-    {
-        Ok(rows) => rows,
+    let trashed = match trash_copies(&ctx.state.db, user_id, &ids, &emptied).await {
+        Ok(Some(rows)) => rows,
+        Ok(None) => return refusal("changed"),
         Err(err) => {
             tracing::error!(error = ?err, "[duplicates] trash failed");
             return refusal("failed");
@@ -119,6 +120,48 @@ async fn trash_duplicates(ctx: ActionCtx) -> ActionResult {
         "bytes": bytes,
         "skipped": ids.len() as i64 - trashed.len() as i64,
     }))
+}
+
+/// Into the trash with `ids`, unless that takes the last copy of something and its checksum
+/// is not in `emptied`: None then, and nothing has changed.
+///
+/// Not upstream, which trashed whatever it was sent. The page counts copies as they were when
+/// it was loaded: with the one that was to stay deleted since (another window, the app, a
+/// phone), the button that promises to keep a copy of everything took the last ones too. The
+/// owner's copies are locked first, so two such pages do not each keep what the other deletes.
+async fn trash_copies(
+    db: &sqlx::PgPool,
+    user_id: &str,
+    ids: &[String],
+    emptied: &[String],
+) -> sqlx::Result<Option<Vec<(uuid::Uuid, i64, String)>>> {
+    let mut tx = db.begin().await?;
+    let copies: Vec<(bool, String)> = sqlx::query_as(
+        r#"select "id" = any($2::uuid[]), "checksum" from "uploads"
+           where "owner_id" = $1 and "deleted_at" is null and "checksum" in
+             (select "checksum" from "uploads" where "id" = any($2::uuid[]) and "owner_id" = $1 and "deleted_at" is null)
+           order by "id" for update"#,
+    )
+    .bind(user_id)
+    .bind(ids)
+    .fetch_all(&mut *tx)
+    .await?;
+    let kept: HashSet<&str> = copies.iter().filter(|(goes, _)| !goes).map(|(_, sum)| sum.as_str()).collect();
+    if copies.iter().any(|(_, sum)| !kept.contains(sum.as_str()) && !emptied.contains(sum)) {
+        return Ok(None);
+    }
+    let trashed = sqlx::query_as(
+        r#"update "uploads" set "deleted_at" = $1
+           where ("uploads"."id" = any($2::uuid[]) and "uploads"."owner_id" = $3 and "uploads"."deleted_at" is null)
+           returning "id", "size", "code""#,
+    )
+    .bind(JsDate::now())
+    .bind(ids)
+    .bind(user_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some(trashed))
 }
 
 /// `typeof set?.checksum === "string" ? set.checksum.trim().toLowerCase() : ""`

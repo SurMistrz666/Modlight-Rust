@@ -1,3 +1,11 @@
+// Port of upstream components/transfers/drag.ts. What differs is that a drop comes in whole, or
+// somebody is told. Upstream stopped without a word at the 500th file, at the eighth folder down
+// and at whatever the browser could not read: of 620 photos 500 arrived, "500 of 500", and the
+// same 500 when the folder was dropped once more. And the place of a file in a dropped folder is
+// known (`placeOf`): Uppy tells files apart by name, size and date, so of two that are alike in
+// two folders one was left out.
+// @upstream components/transfers/drag.ts
+
 import { hasUploadDrag } from "@/components/dashboard/types";
 
 /**
@@ -10,11 +18,26 @@ import { hasUploadDrag } from "@/components/dashboard/types";
  * wrong and alarming — so every check here starts by excluding our own type.
  */
 
-/** Hard cap on a single dropped folder, so a stray ~/Downloads cannot hang the tab. */
-const MAX_ENTRIES = 500;
+/** More than this in one drop is a stray ~/Downloads, which would hang the tab: none is taken. */
+const MAX_ENTRIES = 5000;
 
-/** How deep into a dropped folder tree we walk. */
-const MAX_DEPTH = 8;
+/** What did not come in with a drop: all of it, being too much, or the files named. */
+export type LeftOut = { tooMany: number } | { unread: string[] };
+
+let tell: (left: LeftOut) => void = () => {};
+
+/** Who is told of it: the panel (TransfersProvider), until the returned call. */
+export function onLeftOut(listener: (left: LeftOut) => void): () => void {
+  tell = listener;
+  return () => {
+    if (tell === listener) tell = () => {};
+  };
+}
+
+const places = new WeakMap<File, string>();
+
+/** `Holidays/Rome/1.jpg`, of a file that came in a dropped folder. */
+export const placeOf = (file: File): string | undefined => places.get(file);
 
 /**
  * True when this drag carries files from the operating system.
@@ -45,6 +68,7 @@ export function isExemptTarget(target: EventTarget | null): boolean {
 type EntryLike = {
   isFile: boolean;
   isDirectory: boolean;
+  name: string;
   file?: (cb: (f: File) => void, err: (e: unknown) => void) => void;
   createReader?: () => {
     readEntries: (cb: (entries: EntryLike[]) => void, err: (e: unknown) => void) => void;
@@ -63,37 +87,39 @@ function entryFile(entry: EntryLike): Promise<File | null> {
 
 /**
  * `readEntries` returns at most ~100 entries per call and signals the end with
- * an empty batch, so a large folder has to be drained in a loop.
+ * an empty batch, so a large folder has to be drained in a loop. `null` when the
+ * folder cannot be read.
  */
 function readBatch(
   reader: ReturnType<NonNullable<EntryLike["createReader"]>>,
-): Promise<EntryLike[]> {
+): Promise<EntryLike[] | null> {
   return new Promise((resolve) => {
     reader.readEntries(
       (entries) => resolve(entries),
-      () => resolve([]),
+      () => resolve(null),
     );
   });
 }
 
-async function walkEntry(entry: EntryLike, out: File[], depth: number): Promise<void> {
-  if (out.length >= MAX_ENTRIES) return;
+async function walkEntry(entry: EntryLike, folder: string, out: File[], unread: string[]): Promise<void> {
+  if (out.length > MAX_ENTRIES) return;
+  const place = folder + entry.name;
 
   if (entry.isFile) {
     const file = await entryFile(entry);
-    if (file) out.push(file);
+    if (!file) return void unread.push(place);
+    if (folder) places.set(file, place);
+    out.push(file);
     return;
   }
 
-  if (!entry.isDirectory || depth >= MAX_DEPTH || !entry.createReader) return;
+  if (!entry.isDirectory || !entry.createReader) return;
   const reader = entry.createReader();
   for (;;) {
     const batch = await readBatch(reader);
-    if (batch.length === 0) break;
-    for (const child of batch) {
-      if (out.length >= MAX_ENTRIES) return;
-      await walkEntry(child, out, depth + 1);
-    }
+    if (!batch) unread.push(place);
+    if (!batch?.length) break;
+    for (const child of batch) await walkEntry(child, `${place}/`, out, unread);
   }
 }
 
@@ -132,9 +158,12 @@ export async function filesFromDrop(dt: DataTransfer | null): Promise<File[]> {
   }
 
   const out: File[] = [...plain];
-  for (const entry of entries) {
-    if (out.length >= MAX_ENTRIES) break;
-    await walkEntry(entry, out, 0);
+  const unread: string[] = [];
+  for (const entry of entries) await walkEntry(entry, "", out, unread);
+  if (out.length > MAX_ENTRIES) {
+    tell({ tooMany: MAX_ENTRIES });
+    return [];
   }
+  if (unread.length > 0) tell({ unread });
   return out;
 }

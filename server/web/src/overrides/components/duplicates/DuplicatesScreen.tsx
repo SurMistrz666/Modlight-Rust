@@ -3,8 +3,11 @@
 // Port of upstream components/duplicates/DuplicatesScreen.tsx. Everything is
 // upstream's, line for line, except that a new scan keeps the choices already
 // made (`carryOver`): every action on this screen ends in one. The clean-up can be
-// undone (src/library/undo-trash.ts). And "Scan again" asks for a scan that also reads
-// the files without a checksum, instead of only loading the page once more.
+// undone (src/library/undo-trash.ts), and says which sets it knows to be emptied
+// (src/library/emptied-sets.ts). "Scan again" asks for a scan that also reads the
+// files without a checksum, instead of only loading the page once more. And (as WEB-08)
+// a request that gets no answer is said in a toast: the error left the transition, and
+// "Something went wrong" took the place of the page, with all that was ticked on it.
 // @upstream components/duplicates/DuplicatesScreen.tsx
 
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
@@ -15,6 +18,8 @@ import { useTranslations } from "next-intl";
 import { Button } from "@/components/ui/button";
 import { humanFileSize } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { trashCopies } from "../../../library/actions";
+import { emptiedSets } from "../../../library/emptied-sets";
 import { useUndoTrash } from "../../../library/undo-trash";
 import {
   defaultSelection,
@@ -26,7 +31,6 @@ import {
   countDuplicateSetsAgain,
   keepDuplicateSets,
   scanMyDuplicates,
-  trashDuplicates,
 } from "@/app/actions/duplicates";
 import { DuplicateGroupCard } from "@/components/duplicates/DuplicateGroupCard";
 import { dismissalsFor, keepEverything, keepOnly, splitByDismissed } from "@/components/duplicates/selection";
@@ -61,6 +65,7 @@ export function DuplicatesScreen({
   userCode: string;
 }) {
   const t = useTranslations("profile.duplicates");
+  const tCommon = useTranslations("common");
   const router = useRouter();
   const undoTrash = useUndoTrash();
 
@@ -107,9 +112,14 @@ export function DuplicatesScreen({
     if (ids.length === 0 || busy) return;
 
     start(async () => {
-      const result = await trashDuplicates(ids);
+      const result = await trashCopies(ids, emptiedSets(scan.groups, selected)).catch(() => null);
+      if (!result) {
+        toast.error(tCommon("error"));
+        return;
+      }
       if (!result.ok) {
         toast.error(t(`error.${result.error}`));
+        if (result.error === "changed") router.refresh();
         return;
       }
       toast.success(
@@ -124,7 +134,11 @@ export function DuplicatesScreen({
     if (groups.length === 0 || busy) return;
 
     start(async () => {
-      const result = await keepDuplicateSets(dismissalsFor(groups));
+      const result = await keepDuplicateSets(dismissalsFor(groups)).catch(() => null);
+      if (!result) {
+        toast.error(tCommon("error"));
+        return;
+      }
       if (!result.ok) {
         toast.error(t(`error.${result.error}`));
         return;
@@ -155,7 +169,11 @@ export function DuplicatesScreen({
     if (checksums.length === 0) return;
 
     start(async () => {
-      const result = await countDuplicateSetsAgain(checksums);
+      const result = await countDuplicateSetsAgain(checksums).catch(() => null);
+      if (!result) {
+        toast.error(tCommon("error"));
+        return;
+      }
       if (!result.ok) {
         toast.error(t(`error.${result.error}`));
         return;

@@ -46,9 +46,6 @@ pub struct BulkDeleteResult {
 /// How many storage objects we delete at once.
 const STORAGE_CONCURRENCY: usize = 16;
 
-/// Rows deleted per DELETE statement.
-const ROW_BATCH: usize = 500;
-
 /// Local ENOENT / S3 NoSuchKey: the object is already gone, which is success.
 pub fn is_missing_object_error(err: &anyhow::Error) -> bool {
     crate::storage::is_not_found(err)
@@ -71,7 +68,10 @@ async fn refund_quota(db: &mut sqlx::PgConnection, owner_id: &str, amount: i64) 
 /// Not upstream: the objects of `rows` that a row outside them points at too.
 /// Uploads stored before keys were unique (`urls::new_storage_key`) may share
 /// one, and deleting one of them took the other's file. One query for them all.
-async fn shared_objects(db: &PgPool, rows: &[DeletableMedia]) -> sqlx::Result<std::collections::HashSet<String>> {
+async fn shared_objects(
+    db: &mut sqlx::PgConnection,
+    rows: &[DeletableMedia],
+) -> sqlx::Result<std::collections::HashSet<String>> {
     let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
     let keys: Vec<&str> = rows.iter().map(|r| r.storage_key.as_str()).collect();
     let shared: Vec<String> = sqlx::query_scalar(
@@ -95,58 +95,60 @@ pub async fn delete_media_bulk(
     storage: &dyn StorageDriver,
     rows: &[DeletableMedia],
 ) -> anyhow::Result<BulkDeleteResult> {
-    if rows.is_empty() {
-        return Ok(BulkDeleteResult::default());
-    }
-    let shared = shared_objects(db, rows).await?;
-    let shared = &shared;
-    let mut removable: Vec<Uuid> = Vec::new();
-    let mut bytes = 0i64;
-    let mut failed = 0i64;
+    delete_claimed(db, storage, rows, false).await
+}
+
+/// Not upstream: [`delete_media_bulk`] of the rows that are still in the trash when their
+/// turn comes, for whoever empties one.
+pub async fn delete_trashed_bulk(
+    db: &PgPool,
+    storage: &dyn StorageDriver,
+    rows: &[DeletableMedia],
+) -> anyhow::Result<BulkDeleteResult> {
+    delete_claimed(db, storage, rows, true).await
+}
+
+/// A few rows at a time, their locks held from the moment they are claimed until they are
+/// gone. Not upstream, which deleted every object of what it had read and then every row: a
+/// file taken out of the trash in between was "restored" and gone, one that had moved to
+/// another object (encryption, a conversion) left that one behind, and two deletes of the same
+/// files refunded them twice. Here a restore that came first leaves nothing to claim and one
+/// that comes later finds the file gone, and a refund is in the transaction of the rows it is
+/// for: a quota recount (which locks the account row first) sees either both or neither.
+async fn delete_claimed(
+    db: &PgPool,
+    storage: &dyn StorageDriver,
+    rows: &[DeletableMedia],
+    only_trashed: bool,
+) -> anyhow::Result<BulkDeleteResult> {
+    let mut result = BulkDeleteResult::default();
     for slice in rows.chunks(STORAGE_CONCURRENCY) {
-        let outcomes = futures_util::future::join_all(slice.iter().map(|row| async move {
-            if !shared.contains(&row.storage_key)
-                && let Err(err) = storage.delete(&row.storage_key).await
-                && !is_missing_object_error(&err)
-            {
-                return false;
-            }
-            if let Some(thumb) = row.thumb_key.as_deref() {
-                // A stale thumbnail is cosmetic - never block reclaiming the row.
-                let _ = storage.delete(thumb).await;
-            }
-            // Cached conversions live under derived/{id}/ and belong to this file.
-            purge_derived(storage, &row.id.to_string()).await;
-            true
-        }))
-        .await;
-        for (ok, row) in outcomes.into_iter().zip(slice) {
-            if !ok {
-                failed += 1;
-                continue;
-            }
-            removable.push(row.id);
-            bytes += row.size;
-        }
-    }
-    // Refunds follow the rows THIS statement removed, never the rows the caller
-    // read: two deletes of the same files at once (a double-clicked "Empty
-    // trash", two API calls) both get this far, and refunding what was read
-    // credited the owner twice, a quota that went down by more than was freed.
-    // Each batch's rows and their refunds go in ONE transaction: a quota
-    // recount (which locks the account row first) sees either both or neither.
-    let handed: std::collections::HashMap<Uuid, &DeletableMedia> = rows.iter().map(|r| (r.id, r)).collect();
-    for batch in removable.chunks(ROW_BATCH) {
+        let ids: Vec<Uuid> = slice.iter().map(|r| r.id).collect();
         let mut tx = db.begin().await?;
-        let gone: Vec<GoneRow> = sqlx::query_as(
-            r#"delete from "uploads" where "uploads"."id" = any($1)
-               returning "id", "owner_id", "size", "storage_key", "thumb_key""#,
+        let claimed: Vec<DeletableMedia> = sqlx::query_as(
+            r#"select "id", "owner_id", "size", "storage_key", "thumb_key" from "uploads"
+               where "id" = any($1) and ("deleted_at" is not null or not $2) order by "id" for update"#,
         )
-        .bind(batch)
+        .bind(&ids)
+        .bind(only_trashed)
         .fetch_all(&mut *tx)
         .await?;
+        let shared = shared_objects(&mut tx, &claimed).await?;
+        let taken = futures_util::future::join_all(
+            claimed.iter().map(|row| delete_objects(storage, row, shared.contains(&row.storage_key))),
+        )
+        .await;
+        let gone: Vec<&DeletableMedia> = claimed.iter().zip(taken).filter_map(|(row, ok)| ok.then_some(row)).collect();
+        result.failed += (claimed.len() - gone.len()) as i64;
+
+        let removable: Vec<Uuid> = gone.iter().map(|r| r.id).collect();
+        sqlx::query(r#"delete from "uploads" where "uploads"."id" = any($1)"#)
+            .bind(&removable)
+            .execute(&mut *tx)
+            .await?;
         // owner id -> bytes to refund; in one order, so two of these never
-        // wait on each other's accounts.
+        // wait on each other's accounts. No owner means the file outlived its
+        // account: no quota counter to credit.
         let mut refunds: std::collections::BTreeMap<&str, i64> = std::collections::BTreeMap::new();
         for row in &gone {
             if let Some(owner) = row.owner_id.as_deref() {
@@ -157,47 +159,46 @@ pub async fn delete_media_bulk(
             refund_quota(&mut tx, owner, *amount).await?;
         }
         tx.commit().await?;
+        result.deleted += gone.len() as i64;
+        result.bytes += gone.iter().map(|r| r.size).sum::<i64>();
+
         for row in &gone {
-            if let Some(read) = handed.get(&row.id) {
-                delete_moved_objects(db, storage, read, row).await;
+            if let Some(read) = slice.iter().find(|r| r.id == row.id) {
+                delete_former_objects(db, storage, read, row).await;
             }
         }
-        clear_late_derivatives(storage, gone.iter().map(|row| row.id)).await;
+        clear_late_derivatives(storage, removable).await;
     }
-    Ok(BulkDeleteResult { deleted: removable.len() as i64, bytes, failed })
+    Ok(result)
+}
+
+/// The bytes of one file and what was made of them. False when the storage would not give up
+/// the file itself.
+async fn delete_objects(storage: &dyn StorageDriver, row: &DeletableMedia, shared: bool) -> bool {
+    if !shared
+        && let Err(err) = storage.delete(&row.storage_key).await
+        && !is_missing_object_error(&err)
+    {
+        tracing::warn!("[delete] the storage would not delete {}: {err:#}", row.storage_key);
+        return false;
+    }
+    if let Some(thumb) = row.thumb_key.as_deref() {
+        // A stale thumbnail is cosmetic - never block reclaiming the row.
+        let _ = storage.delete(thumb).await;
+    }
+    // Cached conversions live under derived/{id}/ and belong to this file.
+    purge_derived(storage, &row.id.to_string()).await;
+    true
 }
 
 /// Permanently delete a single media: storage object + row, and refund quota.
+///
+/// Not upstream, which took any refusal of the storage for "already gone": the row and its
+/// refund went, and the bytes stayed where nothing in the panel lists them, for ever. An
+/// error now, and the file is still there to be deleted again.
 pub async fn delete_media_hard(db: &PgPool, storage: &dyn StorageDriver, media: &DeletableMedia) -> anyhow::Result<()> {
-    // The file may already be gone.
-    if shared_objects(db, std::slice::from_ref(media)).await?.is_empty() {
-        let _ = storage.delete(&media.storage_key).await;
-    }
-    if let Some(thumb) = media.thumb_key.as_deref() {
-        let _ = storage.delete(thumb).await;
-    }
-    purge_derived(storage, &media.id.to_string()).await;
-    // Refunded only when this call removed the row (see `delete_media_bulk`):
-    // a second delete of the same file credits nothing.
-    // The row and its refund in one transaction (see `delete_media_bulk`).
-    let mut tx = db.begin().await?;
-    let gone: Option<GoneRow> = sqlx::query_as(
-        r#"delete from "uploads" where "uploads"."id" = $1
-           returning "id", "owner_id", "size", "storage_key", "thumb_key""#,
-    )
-    .bind(media.id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some(gone) = gone else {
-        return Ok(());
-    };
-    // No owner means the file outlived its account: no quota counter to credit.
-    if let Some(owner) = gone.owner_id.as_deref() {
-        refund_quota(&mut tx, owner, gone.size).await?;
-    }
-    tx.commit().await?;
-    delete_moved_objects(db, storage, media, &gone).await;
-    clear_late_derivatives(storage, [media.id]).await;
+    let result = delete_media_bulk(db, storage, std::slice::from_ref(media)).await?;
+    anyhow::ensure!(result.failed == 0, "the storage would not delete {}", media.storage_key);
     Ok(())
 }
 
@@ -212,27 +213,14 @@ pub(crate) async fn clear_late_derivatives(storage: &dyn StorageDriver, ids: imp
     }
 }
 
-/// A row as its permanent delete removed it.
-#[derive(sqlx::FromRow)]
-struct GoneRow {
-    id: Uuid,
-    owner_id: Option<String>,
-    size: i64,
-    storage_key: String,
-    thumb_key: Option<String>,
-}
-
-/// The objects of the row the delete REMOVED, when they are no longer the
-/// ones the caller read (and already deleted). Between that read and the
-/// delete, the file-vault pass (switching encryption on or off) or an in-place
-/// conversion may have pointed the row at a new object and retired the old
-/// one; deleting only the old key left the new one in storage with nothing
-/// pointing at it: the bytes of a file deleted "forever", in plaintext after a
-/// pass that decrypts. A key some other row still points at is never touched.
-async fn delete_moved_objects(db: &PgPool, storage: &dyn StorageDriver, read: &DeletableMedia, gone: &GoneRow) {
+/// The objects the caller read about, where the row it deleted had moved on to others: the
+/// file-vault pass (switching encryption on or off) and an in-place conversion write a new
+/// object and retire the old one after that, unless they were stopped in between. A key some
+/// other row points at is never touched.
+async fn delete_former_objects(db: &PgPool, storage: &dyn StorageDriver, read: &DeletableMedia, gone: &DeletableMedia) {
     let moved = [
-        Some(gone.storage_key.as_str()).filter(|k| *k != read.storage_key),
-        gone.thumb_key.as_deref().filter(|k| !k.is_empty() && Some(*k) != read.thumb_key.as_deref()),
+        Some(read.storage_key.as_str()).filter(|k| *k != gone.storage_key),
+        read.thumb_key.as_deref().filter(|k| !k.is_empty() && Some(*k) != gone.thumb_key.as_deref()),
     ];
     for key in moved.into_iter().flatten() {
         match crate::vault::store::is_referenced(db, key).await {

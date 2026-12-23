@@ -4,6 +4,7 @@
  * scripts/gen-actions.mjs; written the same way. Each answers the ids that went through.
  */
 import { callAction } from "../runtime/rpc";
+import type { TrashResult } from "@/app/actions/duplicates";
 
 /* eslint-disable @typescript-eslint/no-unused-vars */
 export async function trashFiles(ids: readonly string[]): Promise<string[]> {
@@ -22,4 +23,13 @@ export async function publishFiles(ids: readonly string[], published: boolean): 
  *  adds the views it has by then: the page may have been open for an hour. */
 export async function setViewsLeft(id: string, views: number | null): Promise<void> {
   return callAction("uploads", "setUploadMaxViews", [id, views, { fromNow: true }]);
+}
+
+/** The duplicates' clean-up, told which sets it is to leave without a copy (./emptied-sets.ts).
+ *  "changed": it would have taken the last copy of another one, so it took nothing. */
+export async function trashCopies(
+  ids: readonly string[],
+  emptied: readonly string[],
+): Promise<TrashResult | { ok: false; error: "changed" }> {
+  return callAction("duplicates", "trashDuplicates", arguments);
 }

@@ -19,12 +19,14 @@
 //! file, and nobody could download the folder: the connection was cut every time, and
 //! nothing in the log said why.
 //!
+//! Not upstream either: the names in the archive ([`Names`]). `IMG.PNG` and `img.png` were two
+//! entries there and one file on a Mac or on Windows, whichever was unpacked last; and one of
+//! more than 255 bytes (130 Cyrillic letters) was not unpacked at all.
+//!
 //! Not upstream: what is compressed already (a JPEG, an MP4) is stored as it is.
 //! Level 6 made such an album no smaller, and held its download to what one core of
 //! the server deflates: 28 MB a second on an Apple M chip. Nor is what the head of a file
 //! over 4 GiB says ([`crate::archiver`]): a Mac could not unpack an album beyond it.
-
-use std::collections::HashSet;
 
 use axum::Router;
 use axum::body::Body;
@@ -43,6 +45,7 @@ use crate::db::models::{Columns, Upload};
 use crate::error::AppResult;
 use crate::media::mime::gets_smaller;
 use crate::media::serve::{consume_view, plain_text, put_headers, viewer_relation};
+use crate::routes::api::uploads_zip::Names;
 use crate::state::AppState;
 use crate::storage::is_not_found;
 
@@ -166,14 +169,14 @@ async fn build_archive(
         tx.send(Ok(bytes)).await.map_err(|_| anyhow::anyhow!("client went away"))
     };
     let driver = storage.get()?;
-    let mut used = HashSet::new();
+    let mut names = Names::default();
     let mut missing = Vec::new();
     // Every entry is dated when it is appended, which upstream did for all of
     // them in one loop before the first byte flowed.
     let appended = chrono::Utc::now();
     let mut zip = ZipWriter::new(ZLIB_LEVEL);
     for item in items {
-        let name = entry_name(&unique_name(&mut used, &item.filename, &item.code));
+        let name = entry_name(&names.file(None, &sanitize_entry_name(&item.filename), &item.code));
         if name.is_empty() {
             anyhow::bail!("entry name must be a non-empty string value");
         }
@@ -195,36 +198,13 @@ async fn build_archive(
     if !missing.is_empty() {
         tracing::warn!("[album-zip] the storage has no data for {}", missing.join(", "));
         let text = format!("{}\r\n\r\n{}\r\n", note[1], missing.join("\r\n"));
-        let name = unique_name(&mut used, &note[0], "");
+        let name = names.file(None, &note[0], "");
         send(zip.begin_entry(&name, appended, true, text.len() as u64)).await?;
         send(zip.write(text.as_bytes())?).await?;
         send(zip.end_entry()?).await?;
     }
     send(zip.finish()).await?;
     Ok(())
-}
-
-/// `uniqueName(used, filename, code)`: on a collision the upload's short
-/// `code` (which is unique) is prefixed.
-fn unique_name(used: &mut HashSet<String>, filename: &str, code: &str) -> String {
-    let sanitized = sanitize_entry_name(filename);
-    let base = if !sanitized.is_empty() {
-        sanitized
-    } else if !code.is_empty() {
-        code.to_string()
-    } else {
-        "file".to_string()
-    };
-    if used.insert(base.clone()) {
-        return base;
-    }
-    let mut candidate = format!("{code}-{base}");
-    let mut n = 1;
-    while !used.insert(candidate.clone()) {
-        candidate = format!("{code}-{n}-{base}");
-        n += 1;
-    }
-    candidate
 }
 
 /// `sanitizeEntryName(name)`: path separators become `_`, control characters
@@ -278,13 +258,15 @@ mod tests {
 
     #[test]
     fn entry_names_are_flat_and_unique() {
-        let mut used = HashSet::new();
-        assert_eq!(unique_name(&mut used, "a.png", "c1"), "a.png");
-        assert_eq!(unique_name(&mut used, "a.png", "c2"), "c2-a.png");
-        assert_eq!(unique_name(&mut used, "a.png", "c2"), "c2-1-a.png");
-        assert_eq!(unique_name(&mut used, "../../etc/passwd", "c3"), "_.._etc_passwd");
-        assert_eq!(unique_name(&mut used, "...", "c4"), "c4");
-        assert_eq!(unique_name(&mut used, "", ""), "file");
+        let mut names = Names::default();
+        let mut taken = |filename: &str, code: &str| names.file(None, &sanitize_entry_name(filename), code);
+        assert_eq!(taken("a.png", "c1"), "a.png");
+        // Upstream: `c2-a.png`, and `A.PNG` as it is.
+        assert_eq!(taken("a.png", "c2"), "a (2).png");
+        assert_eq!(taken("A.PNG", "c3"), "A (3).PNG");
+        assert_eq!(taken("../../etc/passwd", "c3"), "_.._etc_passwd");
+        assert_eq!(taken("...", "c4"), "c4");
+        assert_eq!(taken("", ""), "file");
         assert_eq!(sanitize_entry_name("  a\u{0}b\tc\u{7f}.txt  "), "abc.txt");
         assert_eq!(sanitize_entry_name(". hidden"), "hidden");
         assert_eq!(sanitize_entry_name("x\\\\/y"), "x_y");

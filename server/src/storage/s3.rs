@@ -215,6 +215,15 @@ pub fn is_not_found(err: &anyhow::Error) -> bool {
     })
 }
 
+/// No answer at all, or that of a bucket in trouble ("slow down", 5xx): nothing about the
+/// object. A refusal (403) is what a key that may not list the bucket gets for a missing one.
+fn knows_nothing<E>(err: &SdkError<E, aws_sdk_s3::config::http::HttpResponse>) -> bool {
+    match err.raw_response() {
+        Some(answer) => matches!(answer.status().as_u16(), 429 | 500..),
+        None => true,
+    }
+}
+
 // ── The driver ──────────────────────────────────────────────────────────────
 
 pub struct S3Driver {
@@ -346,12 +355,14 @@ impl StorageDriver for S3Driver {
     }
 
     fn stat<'a>(&'a self, path: &'a str) -> BoxFuture<'a, anyhow::Result<Option<StatResult>>> {
-        // Upstream catches every error (`catch { return null; }`): a missing
-        // object, but also an unreachable endpoint, reads as "no such object".
+        // Upstream catches every error (`catch { return null; }`). Not so here: with a bucket
+        // that does not answer, "no such object" was the word about every file there is, on
+        // every link (404), and /api/health called that healthy.
         Box::pin(async move {
             let key = self.key(path);
             match self.client.head_object().bucket(&self.bucket).key(&key).send().await {
                 Ok(res) => Ok(Some(StatResult { size: res.content_length().unwrap_or(0).max(0) as u64 })),
+                Err(err) if knows_nothing(&err) => Err(sdk_err(err)),
                 Err(err) => {
                     tracing::debug!(key = %key, error = %DisplayErrorContext(&err), "S3 HeadObject failed");
                     Ok(None)
@@ -552,8 +563,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stat_swallows_every_error_like_upstream() {
-        // Nothing listens on port 1: upstream's `catch { return null; }`.
+    async fn a_bucket_that_does_not_answer_is_not_an_empty_one() {
+        // Nothing listens on port 1. Upstream: `catch { return null; }`.
         let d = S3Driver::new(S3Config {
             endpoint: Some("http://127.0.0.1:1".into()),
             region: "auto".into(),
@@ -563,8 +574,8 @@ mod tests {
             force_path_style: true,
             prefix: None,
         });
-        assert_eq!(d.stat("__healthcheck__").await.unwrap(), None);
-        assert!(!d.exists("__healthcheck__").await.unwrap());
+        assert!(!is_not_found(&d.stat("__healthcheck__").await.unwrap_err()));
+        assert!(d.exists("__healthcheck__").await.is_err());
         assert!(d.delete_prefix("/").await.unwrap_err().to_string().contains("refusing to empty the bucket"));
         assert!(d.delete_prefix("").await.unwrap_err().to_string().contains("refusing to empty the bucket"));
     }

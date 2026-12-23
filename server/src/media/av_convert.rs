@@ -21,7 +21,7 @@ use crate::format::js_to_fixed;
 use crate::i18n::format::js_number_to_string;
 use crate::media::abort::AbortSignal;
 use crate::media::av_cost::{AV_ANIMATION_FPS, AV_STILL_FPS, animation_width, av_timeout_for};
-use crate::media::av_probe::AvProbe;
+use crate::media::av_probe::{AvProbe, AvStreamKind};
 use crate::media::av_targets::{
     AvOption, AvSourceKind, AvSourceSize, AvTarget, VideoContainer, WEB_MAX_EDGE, audio_copyable_to, av_output,
     container_muxer, container_verdict, is_iso_bmff, needs_web_rescue,
@@ -66,6 +66,9 @@ pub struct AvPlan {
     /// describe the result and a caller storing them would be recording a lie
     /// (`convert_in_place` re-probes the output when this is set).
     pub remeasure: bool,
+    /// Not upstream: the video comes out without sound it has, a track of it or all, because
+    /// the container cannot hold it. Nothing to put in the original's place.
+    pub loses_sound: bool,
 }
 
 /// `RefuseReason`
@@ -75,6 +78,9 @@ pub enum RefuseReason {
     AudioCodec,
     NoVideo,
     NoAudio,
+    /// Not upstream: the picture is turned when it is played, and the new container cannot
+    /// say so.
+    Rotation,
 }
 
 impl RefuseReason {
@@ -84,6 +90,7 @@ impl RefuseReason {
             RefuseReason::AudioCodec => "audio-codec",
             RefuseReason::NoVideo => "no-video",
             RefuseReason::NoAudio => "no-audio",
+            RefuseReason::Rotation => "rotation",
         }
     }
 }
@@ -188,6 +195,7 @@ impl Common {
             timeout_ms: self.timeout_ms,
             note,
             remeasure,
+            loses_sound: false,
         }
     }
 }
@@ -261,19 +269,26 @@ fn plan_container(
             crate::media::av_targets::ContainerRefusal::NoVideo => RefuseReason::NoVideo,
         });
     }
-    let keep_audio = audio_copyable_to(to, probe.audio.as_ref().map(|a| a.codec.as_str()));
+    // Not upstream. The matrix that turns a phone's recording has its place in MP4 and MOV;
+    // the Matroska writer of ffmpeg 5.1 leaves it out. "Same picture, no re-encoding" lay on
+    // its side then, for good where it had replaced the original.
+    if to == VideoContainer::Mkv && probe.video.as_ref().is_some_and(|v| v.rotation % 360.0 != 0.0) {
+        return Err(RefuseReason::Rotation);
+    }
+    let tracks = sound_tracks(probe);
+    let kept: Vec<usize> = (0..tracks.len()).filter(|&i| audio_copyable_to(to, Some(tracks[i]))).collect();
 
     let mut args = s(&["-v", "error"]);
     args.extend(input_args(&ws.input_path(), Some(&probe.container), &[]));
     args.extend(s(&["-map", "0:v:0"]));
-    if keep_audio {
-        args.extend(s(&["-map", "0:a:0"]));
+    for track in &kept {
+        args.extend(s(&["-map", &format!("0:a:{track}")]));
     }
     // Subtitles and data streams have no home in MP4 or MOV and abort the mux.
     args.extend(s(&["-dn", "-sn", "-c", "copy"]));
     // Container metadata can carry the recording device, the software, and on
     // phone footage sometimes a location. Rotation survives: it lives in the
-    // track matrix, which `-c copy` keeps.
+    // track matrix, which `-c copy` keeps (in MP4 and MOV, see above).
     args.extend(s(&["-map_metadata", "-1"]));
     // Move the index to the front so the result can start playing before it
     // has finished downloading. Matroska rejects the flag.
@@ -282,8 +297,17 @@ fn plan_container(
     }
     args.extend(s(&["-f", container_muxer(to), "-y"]));
     args.push(common.output.clone());
-    let note = (probe.audio.is_some() && !keep_audio).then_some("audio-dropped");
-    Ok(common.plan(args, note, false))
+    let loses_sound = kept.len() < tracks.len();
+    Ok(AvPlan { loses_sound, ..common.plan(args, loses_sound.then_some("audio-dropped"), false) })
+}
+
+/// The codec of every sound track, in the order ffmpeg counts them (`0:a:0`, `0:a:1`).
+///
+/// Not upstream, which took the first alone: a recording with the computer on one track and
+/// the microphone on another (OBS, NVIDIA and AMD write them) lost its second track in every
+/// conversion, for good where the original was replaced, and nothing said so.
+fn sound_tracks(probe: &AvProbe) -> Vec<&str> {
+    probe.streams.iter().filter(|s| s.kind == AvStreamKind::Audio).map(|s| s.codec.as_str()).collect()
 }
 
 /// Re-encode a recording into something a browser can actually play.
@@ -297,22 +321,22 @@ fn plan_web_video(probe: &AvProbe, ws: &dyn PlanWorkspace, common: &Common) -> R
     let Some(video) = probe.video.as_ref() else {
         return Err(RefuseReason::NoVideo);
     };
-    let audio = probe.audio.as_ref();
-    let copy_audio = audio.is_some_and(|a| audio_copyable_to(VideoContainer::Mp4, Some(&a.codec)));
+    let tracks = sound_tracks(probe);
+    let copy_audio = tracks.iter().all(|codec| audio_copyable_to(VideoContainer::Mp4, Some(codec)));
 
     let mut args = s(&["-v", "error"]);
     args.extend(input_args(&ws.input_path(), Some(&probe.container), &[]));
     args.extend(thread_args());
     args.extend(s(&["-map", "0:v:0"]));
-    if audio.is_some() {
-        args.extend(s(&["-map", "0:a:0"]));
+    for track in 0..tracks.len() {
+        args.extend(s(&["-map", &format!("0:a:{track}")]));
     }
     args.extend(s(&["-dn", "-sn", "-vf"]));
     args.push(web_scale_filter(video.width, video.height));
     args.extend(s(&["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-profile:v", "high"]));
     // Every browser decodes 4:2:0 planar YUV; Safari refuses 4:4:4 outright.
     args.extend(s(&["-pix_fmt", "yuv420p"]));
-    if audio.is_some() {
+    if !tracks.is_empty() {
         if copy_audio {
             args.extend(s(&["-c:a", "copy"]));
         } else {
@@ -321,7 +345,7 @@ fn plan_web_video(probe: &AvProbe, ws: &dyn PlanWorkspace, common: &Common) -> R
     }
     args.extend(s(&["-map_metadata", "-1", "-movflags", "+faststart", "-f", "mp4", "-y"]));
     args.push(common.output.clone());
-    let note = (audio.is_some() && !copy_audio).then_some("audio-reencoded");
+    let note = (!copy_audio).then_some("audio-reencoded");
     Ok(common.plan(args, note, true))
 }
 
@@ -427,7 +451,8 @@ fn plan_audio_encode(
     args.extend(codec);
     args.extend(s(&["-map_metadata", "-1", "-f", to.as_str(), "-y"]));
     args.push(common.output.clone());
-    Ok(common.plan(args, None, false))
+    // These three hold one track.
+    Ok(AvPlan { loses_sound: sound_tracks(probe).len() > 1, ..common.plan(args, None, false) })
 }
 
 fn plan_animation(
@@ -543,6 +568,7 @@ mod tests {
             frames: None,
             fps: None,
             attached_picture: false,
+            rotation: 0.0,
         }
     }
 
@@ -570,6 +596,9 @@ mod tests {
     }
 
     fn try_plan(option: AvOption, p: AvProbe, kind: AvSourceKind, clip: Option<f64>) -> Result<AvPlan, RefuseReason> {
+        // As ffprobe's answer is read: `audio` is the first sound track of `streams`.
+        let streams = if p.streams.is_empty() { p.audio.iter().cloned().collect() } else { p.streams.clone() };
+        let p = AvProbe { streams, ..p };
         plan_av(&PlanInput {
             option,
             probe: &p,
@@ -649,6 +678,60 @@ mod tests {
         let vp9 = AvProbe { video: Some(video("vp9", 640.0, 480.0)), ..probe() };
         assert_eq!(try_plan(copy(Mp4), vp9.clone(), AvSourceKind::Video, None), Err(RefuseReason::VideoCodec));
         assert!(plan(copy(Mkv), vp9).args.contains(&"copy".to_string()));
+    }
+
+    /// Not upstream: an upright recording of a phone, or one held upside down, came out of
+    /// "MKV: same picture and sound" lying on its side.
+    #[test]
+    fn a_turned_recording_goes_only_where_it_stays_turned() {
+        use VideoContainer::*;
+        let turned = |rotation: f64| {
+            let picture = AvStream { rotation, ..video("h264", 1920.0, 1080.0) };
+            AvProbe { video: Some(picture), ..probe() }
+        };
+        for degrees in [-90.0, 90.0, 180.0, -180.0, 270.0] {
+            assert_eq!(try_plan(copy(Mkv), turned(degrees), AvSourceKind::Video, None), Err(RefuseReason::Rotation));
+            assert!(try_plan(copy(Mp4), turned(degrees), AvSourceKind::Video, None).is_ok());
+            assert!(try_plan(copy(Mov), turned(degrees), AvSourceKind::Video, None).is_ok());
+        }
+        for degrees in [0.0, -0.0, 360.0] {
+            assert!(try_plan(copy(Mkv), turned(degrees), AvSourceKind::Video, None).is_ok());
+        }
+    }
+
+    /// Not upstream, which mapped `0:a:0` alone: the microphone of a recording with the
+    /// computer's sound beside it was gone, and no note said so.
+    #[test]
+    fn every_sound_track_comes_along_or_is_missed() {
+        use VideoContainer::*;
+        let with = |codecs: &[&str]| {
+            let sound: Vec<AvStream> = codecs.iter().map(|c| stream(AvStreamKind::Audio, c)).collect();
+            let picture = video("h264", 1280.0, 720.0);
+            AvProbe { audio: sound.first().cloned(), streams: [picture].into_iter().chain(sound).collect(), ..probe() }
+        };
+        let maps = |p: &AvPlan| -> Vec<String> {
+            p.args.windows(2).filter(|w| w[0] == "-map").map(|w| w[1].clone()).collect()
+        };
+        let both = plan(copy(Mp4), with(&["aac", "aac"]));
+        assert_eq!(maps(&both), ["0:v:0", "0:a:0", "0:a:1"]);
+        assert!(both.note.is_none() && !both.loses_sound);
+        // One of them has no home in MP4: said, whichever it is.
+        for (codecs, kept) in [(["opus", "aac"], "0:a:1"), (["aac", "flac"], "0:a:0")] {
+            let part = plan(copy(Mp4), with(&codecs));
+            assert_eq!(maps(&part), ["0:v:0", kept]);
+            assert_eq!(part.note, Some("audio-dropped"));
+            assert!(part.loses_sound);
+        }
+        assert!(plan(copy(Mp4), with(&["opus"])).loses_sound);
+        assert!(!plan(copy(Mp4), with(&[])).loses_sound);
+        assert!(plan(opt(AvTarget::Mp3, AvCost::Encode), with(&["aac", "aac"])).loses_sound);
+        assert!(!plan(opt(AvTarget::Mp3, AvCost::Encode), with(&["aac"])).loses_sound);
+
+        let encoded = web(with(&["aac", "opus"])).unwrap();
+        assert_eq!(maps(&encoded), ["0:v:0", "0:a:0", "0:a:1"]);
+        assert_eq!(after(&encoded.args, "-c:a"), "aac");
+        assert_eq!(encoded.note, Some("audio-reencoded"));
+        assert!(!encoded.loses_sound);
     }
 
     fn audio_plan(audio: Option<AvStream>) -> Result<AvPlan, RefuseReason> {

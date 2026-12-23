@@ -14,6 +14,7 @@ import Uppy from "@uppy/core";
 import type { ModlightUppy } from "@/components/upload/uppy-client";
 import { createEngine } from "../src/overrides/components/upload/EncryptedUploader";
 import { encryptedEngine, forgetEncryptedUploads } from "../src/encrypted-uploads/store";
+import { adaptEngine, whyNot } from "../src/library/upload-engine";
 import { httpTransport, setActionTransport } from "../src/runtime/rpc";
 import { openPanel, page, pause } from "./panel";
 
@@ -28,6 +29,11 @@ vi.mock("@/components/upload/uppy-client", async (original) => ({
     engines.push(uppy);
     return uppy;
   },
+}));
+const signOut = vi.hoisted(() => vi.fn(async () => ({})));
+vi.mock("@/lib/auth-client", async (original) => ({
+  ...(await original<typeof import("@/lib/auth-client")>()),
+  signOut,
 }));
 vi.mock("@/components/upload/duplicate-preflight", () => ({
   preflightDuplicates: async (files: { id: string; name: string; size: number }[]) => ({
@@ -73,6 +79,93 @@ describe("a file picked in the Dashboard", () => {
   });
 });
 
+/**
+ * An upload that was interrupted is picked up where it stopped, and the server knew only the
+ * folder it had been begun for: the file dropped into another one went to the first.
+ */
+describe("the requests of an upload", () => {
+  it("name the folder the file is meant for", async () => {
+    const { createUppy } = await vi.importActual<typeof import("@/components/upload/uppy-client")>(
+      "@/components/upload/uppy-client",
+    );
+    const uppy = createUppy();
+    adaptEngine(uppy, "u1");
+    const { headers } = uppy.getPlugin("Tus")!.opts as { headers: (file: unknown) => object };
+    const file = add(uppy, "a.txt");
+    expect(headers(uppy.getFile(file))).toEqual({ "X-Modlight-Folder": "" });
+    uppy.setFileMeta(file, { folderId: FOLDER });
+    expect(headers(uppy.getFile(file))).toEqual({ "X-Modlight-Folder": FOLDER });
+    uppy.destroy();
+  });
+});
+
+/**
+ * The queue goes on under the login page, with the session of whoever signs in there: the
+ * files that waited for their turn went into that account.
+ */
+describe("a queue and its account", () => {
+  const signedIn = (id: string) => () => {
+    const payload = page("dashboard-upload");
+    (payload as { layouts: Record<string, any> }).layouts["(app)"].user.id = id;
+    return payload;
+  };
+
+  it("belong together", async () => {
+    setActionTransport(async () => ({ ok: null }));
+    let now = signedIn("u1");
+    const { view, refresh } = await openPanel("/dashboard/upload", () => now());
+    for (let i = 0; i < 1000 && engines.length === 0; i++) await pause(20);
+    const first = engines[0] as ModlightUppy;
+    const file = add(first, "a.txt");
+    expect(first.getFile(file).meta).toMatchObject({ account: "u1" });
+    // Somebody else has signed in, in another tab.
+    now = signedIn("u2");
+    await refresh();
+    for (let i = 0; i < 1000 && engines.length === 1; i++) await pause(20);
+    const second = engines[1] as ModlightUppy;
+    expect(second.getFiles()).toEqual([]);
+    expect(second.getFile(add(second, "b.txt")).meta).toMatchObject({ account: "u2" });
+    expect(first.getFile(file).meta).toMatchObject({ account: "u1" });
+    view.unmount();
+  });
+
+  it("are asked about before signing out, which stops it", async () => {
+    const { uppy, view } = await uploadPage("/dashboard/upload");
+    add(uppy, "a.txt");
+    await pause(100);
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("button", { name: "Alicja" }), { key: "Enter" });
+    });
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out" }));
+    });
+    expect(await screen.findByText(/^Files are still being uploaded/)).toBeTruthy();
+    expect([signOut.mock.calls.length, uppy.getFiles().length]).toEqual([0, 1]);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    });
+    expect([signOut.mock.calls.length, uppy.getFiles().length]).toEqual([1, 0]);
+    view.unmount();
+  });
+});
+
+describe("a file that did not arrive", () => {
+  /** All that could be read of it in the dock was "tus: unexpected response while creating…". */
+  it("says why, not what was asked", async () => {
+    const said = (status: string, answer: string) =>
+      `tus: unexpected response while creating upload, originated from request (method: POST, url: /api/files, response code: ${status}, response text: ${answer}, request id: n/a)`;
+    const words = (key: string) => key;
+    expect(whyNot(said("413", "Maximum size exceeded\n"), words)).toBe("whyNotBig");
+    expect(whyNot(said("507", "Quota exceeded."), words)).toBe("whyNotRoom");
+    expect(whyNot(said("507", "Server is low on disk space; upload rejected."), words)).toBe("whyNotDisk");
+    expect(whyNot(said("403", "Folder not found."), words)).toBe("whyNotFolder");
+    expect(whyNot(said("403", "Another account has signed in since."), words)).toBe("whyNotAccount");
+    expect(whyNot(said("401", "Sign in or send a valid API token."), words)).toBe("whyNotSignedIn");
+    expect(whyNot(said("n/a", "n/a"), words)).toBe("whyNotLine");
+    expect(whyNot("something else", words)).toBe("something else");
+  });
+});
+
 describe("files dropped anywhere in the panel", () => {
   /**
    * The engine is loaded with the first of them. In a tab left open over an update of the
@@ -101,6 +194,102 @@ describe("files dropped anywhere in the panel", () => {
     await drop("taken.txt");
     expect((engines[0] as ModlightUppy).getFiles().map((f) => f.name)).toEqual(["taken.txt"]);
     quiet.mockRestore();
+    view.unmount();
+  });
+});
+
+/**
+ * A row of the queue stays when its file has arrived, and Uppy takes no file it has a row of:
+ * deleted, or wanted in another folder too, it was "already in the queue", and in a drop with
+ * other files it was left out without a word.
+ */
+describe("a file that was sent before", () => {
+  it("is sent again once it has arrived or failed", async () => {
+    const { uppy, view, go } = await uploadPage(`/dashboard/upload?folder=${FOLDER}`);
+    // As a file on the disk: the same name, size and date.
+    const pick = (name: string) => new File([name], name, { type: "text/plain", lastModified: 1 });
+    const added = (name: string) => uppy.addFile({ name, type: "text/plain", data: pick(name) });
+    const [arrived, failed, waits] = ["a.txt", "b.txt", "c.txt"].map(added);
+    const done = { uploadStarted: 1, uploadComplete: true, percentage: 100, bytesUploaded: 5, bytesTotal: 5 };
+    uppy.setFileState(arrived, { progress: done });
+    uppy.setFileState(failed, { error: "Quota exceeded." });
+    await go("/dashboard/upload?folder=none");
+    expect([added("a.txt"), added("b.txt")]).toEqual([arrived, failed]);
+    for (const id of [arrived, failed]) {
+      const { error, meta, progress: now } = uppy.getFile(id);
+      expect([error, now.uploadComplete, meta.folderId]).toEqual([undefined, false, "root"]);
+    }
+    // One that has not been sent yet is still there once.
+    expect(() => added("c.txt")).toThrow();
+    expect(uppy.getFiles().map((f) => f.id)).toHaveLength(3);
+    expect(uppy.getFile(waits)).toBeTruthy();
+    view.unmount();
+  });
+});
+
+type Dropped = { name: string } & ({ file: File | null } | { inside: Dropped[] | null });
+/** A thing on the disk, as a browser hands it over in a drop. `null` cannot be read. */
+function entry(thing: Dropped): object {
+  if ("file" in thing) {
+    const file = (ok: (file: File) => void, fail: () => void) => (thing.file ? ok(thing.file) : fail());
+    return { name: thing.name, isFile: true, isDirectory: false, file };
+  }
+  // A hundred at a time, and then none.
+  const createReader = () => {
+    const left = thing.inside?.map(entry);
+    return { readEntries: (ok: (some: object[]) => void, fail: () => void) => (left ? ok(left.splice(0, 100)) : fail()) };
+  };
+  return { name: thing.name, isFile: false, isDirectory: true, createReader };
+}
+
+/**
+ * A dropped folder ended without a word at its 500th file ("500 of 500", and the same 500 when
+ * it was dropped once more), at the eighth folder down and at whatever could not be read; and
+ * of two files that are alike in name, size and date, in two of its folders, one was left out.
+ */
+describe("a dropped folder", () => {
+  const photo = (name: string): Dropped => ({ name, file: new File(["x"], name, { type: "image/jpeg", lastModified: 1 }) });
+  const photos = (count: number) => Array.from({ length: count }, (_, i) => photo(`${i}.jpg`));
+
+  async function dropped(inside: Dropped[]) {
+    setActionTransport(async () => ({ ok: null }));
+    const { view } = await openPanel(`/dashboard?folder=${FOLDER}`, () => page("dashboard"));
+    const event = new Event("drop", { bubbles: true, cancelable: true });
+    const item = { kind: "file", webkitGetAsEntry: () => entry({ name: "Rome", inside }) };
+    Object.assign(event, { dataTransfer: { types: ["Files"], files: [], items: [item] } });
+    await act(async () => {
+      document.body.dispatchEvent(event);
+    });
+    await pause(300);
+    return { files: (engines[0] as ModlightUppy | undefined)?.getFiles() ?? [], view };
+  }
+
+  it("comes in whole", async () => {
+    let deep = [photo("deep.jpg")];
+    for (let i = 0; i < 12; i++) deep = [{ name: `${i}`, inside: deep }];
+    const twins = ["a", "b"].map((name) => ({ name, inside: [photo("cover.jpg")] }));
+    const { files, view } = await dropped([...photos(620), ...deep, ...twins]);
+    expect(files).toHaveLength(620 + 1 + 2);
+    expect(files.filter((file) => file.name === "cover.jpg").map((file) => file.meta.relativePath)).toEqual([
+      "Rome/a/cover.jpg",
+      "Rome/b/cover.jpg",
+    ]);
+    expect(new Set(files.map((file) => file.meta.folderId))).toEqual(new Set([FOLDER]));
+    view.unmount();
+  });
+
+  it("is not begun when it is far too much, and says so", async () => {
+    const { files, view } = await dropped(photos(5001));
+    expect(await screen.findByText(/^Nothing was uploaded: that is more than 5,000 files/)).toBeTruthy();
+    expect(files).toEqual([]);
+    view.unmount();
+  });
+
+  it("names what could not be read, and brings the rest", async () => {
+    const { files, view } = await dropped([photo("1.jpg"), { name: "2.jpg", file: null }, { name: "locked", inside: null }]);
+    expect(await screen.findByText(/^2 items could not be read/)).toBeTruthy();
+    expect(screen.getByText("Rome/2.jpg, Rome/locked")).toBeTruthy();
+    expect(files.map((file) => file.name)).toEqual(["1.jpg"]);
     view.unmount();
   });
 });

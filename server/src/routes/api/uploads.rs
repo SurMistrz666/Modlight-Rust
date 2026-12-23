@@ -33,7 +33,7 @@ use crate::data::uploads::{FileItem, FolderFilter, ListParams, list_uploads, to_
 use crate::db::models::{Columns, Upload};
 use crate::error::{AppError, AppResult};
 use crate::folders::{FolderError, move_uploads_to_folder_for};
-use crate::media::actions::{DeletableMedia, delete_media_hard, restore_media, soft_delete_media};
+use crate::media::actions::{DeletableMedia, delete_media_bulk, restore_media, soft_delete_media};
 use crate::media::mime::{MediaKind, media_kind};
 use crate::media::motion_preview::{
     AV_MAX_INPUT_BYTES, MAX_TRANSFORM_BYTES, MOTION_PARAM, MotionCandidate, can_motion_preview, clamp_motion_edge,
@@ -524,23 +524,26 @@ async fn delete(State(state): State<AppState>, Sessions(session): Sessions, req:
     let rows: Vec<Upload> = sqlx::query_as(&sql).bind(&uuids).bind(&owner.id).fetch_all(&state.db).await?;
 
     let mut done = 0usize;
-    for row in &rows {
-        match mode {
-            DeleteMode::Permanent => {
-                let storage = state.storage.get().map_err(AppError::Internal)?;
-                delete_media_hard(&state.db, storage.as_ref(), &DeletableMedia::from(row)).await?
-            }
-            DeleteMode::Restore => {
-                if !restore_media(&state.db, row.id).await? {
-                    continue;
-                }
-            }
-            DeleteMode::Trash => {
-                let storage = state.storage.get().map_err(AppError::Internal)?;
-                soft_delete_media(&state.db, storage.as_ref(), row.id).await?
+    match mode {
+        DeleteMode::Permanent if rows.is_empty() => {}
+        // The ones the storage would not give up are not counted: they are still there.
+        DeleteMode::Permanent => {
+            let storage = state.storage.get().map_err(AppError::Internal)?;
+            let doomed: Vec<DeletableMedia> = rows.iter().map(DeletableMedia::from).collect();
+            done = delete_media_bulk(&state.db, storage.as_ref(), &doomed).await?.deleted as usize;
+        }
+        DeleteMode::Restore => {
+            for row in &rows {
+                done += usize::from(restore_media(&state.db, row.id).await?);
             }
         }
-        done += 1;
+        DeleteMode::Trash => {
+            for row in &rows {
+                let storage = state.storage.get().map_err(AppError::Internal)?;
+                soft_delete_media(&state.db, storage.as_ref(), row.id).await?;
+                done += 1;
+            }
+        }
     }
 
     Ok(json(

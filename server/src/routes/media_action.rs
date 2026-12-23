@@ -54,9 +54,9 @@ use crate::media::render_ticket::{
     sandbox_shape,
 };
 use crate::media::serve::{
-    Lookup, ViewBudget, cache_headers_for, consume_view, first_header, has_view_grant, is_privileged_viewer,
-    joined_header, lookup_media, plain_text, put_headers, stream_media, view_budget, view_grant_cookie,
-    viewer_relation,
+    Lookup, ViewBudget, cache_headers_for, consume_view, first_header, has_version, has_view_grant,
+    is_privileged_viewer, joined_header, lookup_media, not_modified, plain_text, put_headers, stream_media,
+    view_budget, view_grant_cookie, viewer_relation,
 };
 use crate::media::transform_cost::{
     CONVERT_TIMEOUT_MS, CONVERT_WEIGHT, MAX_THUMBNAIL_PIXELS, MAX_TRANSFORM_BYTES, MOTION_TIMEOUT_MS, MOTION_WEIGHT,
@@ -298,7 +298,7 @@ async fn dispatch(
             if !gate.admit_content(true).await? {
                 return Ok(not_found());
             }
-            Ok(stream_media(state, media, range.as_deref(), true).await)
+            Ok(stream_media(state, media, &ask.headers, true).await)
         }
         // The scrub-bar preview, in two halves. Neither spends a view: both are
         // fetched by the player while the page is loading or while a pointer is
@@ -314,7 +314,7 @@ async fn dispatch(
             }
             Ok(res)
         }
-        ActionKind::Raw => raw_action(&gate, ask, range.as_deref()).await,
+        ActionKind::Raw => raw_action(&gate, ask).await,
         // On-the-fly conversion / "download as…". The set of targets depends
         // entirely on the file: media::download_menu is what the UI renders.
         ActionKind::Convert => convert_action(state, media, privileged, ask).await,
@@ -418,7 +418,7 @@ impl Gate<'_> {
     }
 }
 
-async fn raw_action(gate: &Gate<'_>, ask: &Ask, range: Option<&str>) -> AppResult<Response> {
+async fn raw_action(gate: &Gate<'_>, ask: &Ask) -> AppResult<Response> {
     let state = gate.state;
     let media = gate.media;
     // The opening request is counted first, exactly where upstream counts it.
@@ -437,6 +437,11 @@ async fn raw_action(gate: &Gate<'_>, ask: &Ask, range: Option<&str>) -> AppResul
     let thumbnailable =
         kind == MediaKind::Video || (kind == MediaKind::Image && media.size as u64 <= MAX_TRANSFORM_BYTES);
     let inside = ask.query.get("fit") == Some("inside");
+
+    let picture = wants_motion(&ask.query.0) || ((width.is_some() || height.is_some()) && thumbnailable);
+    if picture && let Some(same) = unchanged(ask, media) {
+        return Ok(same);
+    }
 
     // A tile that MOVES: never falls back to a still or to the original.
     if wants_motion(&ask.query.0) {
@@ -526,7 +531,15 @@ async fn raw_action(gate: &Gate<'_>, ask: &Ask, range: Option<&str>) -> AppResul
     if !counted_upfront && !gate.admit_content(false).await? {
         return Ok(not_found());
     }
-    Ok(stream_media(state, media, range, false).await)
+    Ok(stream_media(state, media, &ask.headers, false).await)
+}
+
+/// Not upstream: "still the one I have?" about a picture made of a public file
+/// (`If-None-Match`). Yes, and nothing is rendered or sent again.
+fn unchanged(ask: &Ask, media: &Upload) -> Option<Response> {
+    let headers = cache_headers_for(media);
+    let known = headers.get("ETag").is_some_and(|etag| has_version(&ask.headers, etag));
+    known.then(|| not_modified(headers))
 }
 
 /// Not upstream, whose trash asks for the same tiles as the library and got a 404 for each:
@@ -668,23 +681,28 @@ async fn render_thumbnail(
 /// `remember(media, facts)`: record a fact we only learn by opening the file,
 /// and only where the row has none. Never awaited: a row that stays unfilled
 /// simply gets asked again next time.
+///
+/// Not upstream: only while the row still has the bytes that were read. A file replaced in
+/// the meantime got the checksum of the version before, and was then a "copy" of a file it
+/// had nothing in common with, on the page that throws copies away.
 fn remember(state: &AppState, media: &Upload, checksum: Option<&str>, frames: Option<i32>) {
     let checksum = checksum.filter(|c| !c.is_empty() && media.checksum.is_none()).map(str::to_string);
     let frames = frames.filter(|f| *f != 0 && media.frames.is_none());
-    let (db, id) = (state.db.clone(), media.id);
-    let query = match (checksum, frames) {
-        (None, None) => return,
-        (Some(c), Some(f)) => {
-            sqlx::query(r#"update "uploads" set "checksum" = $1, "frames" = $2 where "uploads"."id" = $3"#)
-                .bind(c)
-                .bind(f)
-        }
-        (Some(c), None) => sqlx::query(r#"update "uploads" set "checksum" = $1 where "uploads"."id" = $2"#).bind(c),
-        (None, Some(f)) => sqlx::query(r#"update "uploads" set "frames" = $1 where "uploads"."id" = $2"#).bind(f),
-    };
-    let query = query.bind(id);
+    if checksum.is_none() && frames.is_none() {
+        return;
+    }
+    let (db, id, key) = (state.db.clone(), media.id, media.storage_key.clone());
     tokio::spawn(async move {
-        let _ = query.execute(&db).await;
+        let _ = sqlx::query(
+            r#"update "uploads" set "checksum" = coalesce("checksum", $1), "frames" = coalesce("frames", $2)
+               where "uploads"."id" = $3 and "uploads"."storage_key" = $4"#,
+        )
+        .bind(checksum)
+        .bind(frames)
+        .bind(id)
+        .bind(key)
+        .execute(&db)
+        .await;
     });
 }
 
@@ -825,7 +843,7 @@ async fn timeline_track_action(state: &AppState, media: &Upload, ask: &Ask) -> R
                     ("X-Content-Type-Options", "nosniff".to_string()),
                 ]
                 .into_iter()
-                .chain(derived_cache_headers(media)),
+                .chain(cache_headers_for(media)),
             );
             res
         }
@@ -855,21 +873,11 @@ async fn timeline_sheet_action(state: &AppState, media: &Upload, ask: &Ask) -> R
                 &mut res,
                 [("Content-Type", "image/jpeg".to_string()), ("X-Content-Type-Options", "nosniff".to_string())]
                     .into_iter()
-                    .chain(derived_cache_headers(media)),
+                    .chain(cache_headers_for(media)),
             );
             res
         }
     }
-}
-
-/// `derivedCacheHeaders(media)`: a day, revalidated, for an artefact whose
-/// SHAPE is decided by our code; the restricted case is untouched.
-fn derived_cache_headers(media: &Upload) -> indexmap::IndexMap<&'static str, String> {
-    let mut headers = cache_headers_for(media);
-    if headers.get("Cache-Control").is_some_and(|v| v.starts_with("public")) {
-        headers.insert("Cache-Control", "public, max-age=86400, must-revalidate".to_string());
-    }
-    headers
 }
 
 /// `timelineRefusal(reason)`

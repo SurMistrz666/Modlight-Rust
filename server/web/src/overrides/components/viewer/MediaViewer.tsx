@@ -3,6 +3,8 @@
 // Deviations: `async` dropped; getTranslations/getFormatter/getLocale ->
 // useTranslations/useFormatter/useLocale. `config` and `sandboxShape` resolve to
 // their browser versions (src/overrides/lib/config.ts, the render-ticket mirror).
+// The file itself is loaded from the host the page was opened on (src/library/here.ts);
+// what is copied names the owner's.
 import {
   FileText,
   FileAudio,
@@ -45,6 +47,7 @@ import { CopyButton } from "@/components/viewer/CopyButton";
 import { FloatingBar } from "@/components/viewer/FloatingBar";
 import { PlaybackNote, type PlaybackRepair } from "@/components/viewer/PlaybackNote";
 import type { PlaybackDiagnosis } from "@/lib/media/playback-health";
+import { here } from "../../../library/here";
 
 export interface MediaViewerProps {
   filename: string;
@@ -388,7 +391,7 @@ function Stage({
   }
 
   if (kind === "image") {
-    return <ImageView rawUrl={rawUrl} filename={filename} width={width} height={height} />;
+    return <ImageView rawUrl={here(rawUrl)} filename={filename} width={width} height={height} />;
   }
 
   if (kind === "video") {
@@ -421,7 +424,7 @@ function Stage({
     return (
       <div className="flex h-full w-full items-center justify-center px-2 py-2 sm:px-4">
         <MediaPlayer
-          src={rawUrl}
+          src={here(rawUrl)}
           type={playType}
           unsupported={videoUnsupported}
           timelineTrack={timelineTrack}
@@ -442,7 +445,7 @@ function Stage({
             like everything else instead of showing the browser's own bar. */}
         <div className="w-full max-w-md">
           <MediaPlayer
-            src={rawUrl}
+            src={here(rawUrl)}
             type={playableAudioType(mimeType, ext) ?? mimeType}
             variant="audio"
             unsupported={audioUnsupported}
@@ -467,8 +470,8 @@ function Stage({
           size={size}
           unavailable={textUnavailable}
           filename={filename}
-          rawUrl={rawUrl}
-          readings={sourceReadings({ rawUrl, renderPath })}
+          rawUrl={here(rawUrl)}
+          readings={sourceReadings({ rawUrl: here(rawUrl), renderPath })}
           language={codeLanguageLabel({ mimeType, ext })}
           // Narrowed rather than widened: SourceView is a client component, and
           // giving it the full SandboxShape would mean importing the sandbox
@@ -484,7 +487,7 @@ function Stage({
     return (
       <div className="h-full w-full px-3 py-3 sm:px-4">
         <iframe
-          src={rawUrl}
+          src={here(rawUrl)}
           title={filename}
           className="mx-auto h-full w-full max-w-5xl rounded-xl border border-border/60 bg-card"
         />

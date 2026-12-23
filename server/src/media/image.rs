@@ -51,9 +51,13 @@ pub fn image_meta_from_buffer_blocking(buf: &Bytes) -> ImageMeta {
         // ignore blurhash failures
         .and_then(|(data, info)| blurhash::encode(&data, info.width, info.height, 4, 4).ok());
 
+    // Not upstream: the size the picture is shown in, as every thumbnail of it has. The
+    // pixels of an upright phone photo lie on their side, and the page, the details and
+    // the link preview all said "4032 × 3024" of a photo that is 3024 wide.
+    let (width, height) = if probe.sideways { (probe.height, probe.width) } else { (probe.width, probe.height) };
     ImageMeta {
-        width: Some(probe.width),
-        height: Some(probe.height),
+        width: Some(width),
+        height: Some(height),
         // `coverOnly` is set in exactly one situation: an AVIF SEQUENCE whose frames
         // libvips refuses to enumerate, reachable only through the brand-swap
         // workaround that yields its cover. Recording 1 there was true of libvips

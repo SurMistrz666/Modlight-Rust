@@ -58,6 +58,33 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   It took somebody with access to the database.
 - **Revoking an API token asks first**, and says what stops working. One press beside "Narrow" cut
   a program off for good.
+- **"Replace this file" does not lose anything.** A recording with the microphone on a track of its
+  own (OBS, NVIDIA) came out without it, one with sound that MP4 cannot hold came out silent, and
+  an upright one turned into MKV lay on its side, with the original gone. All tracks come along,
+  and what cannot is refused with the reason.
+- **A link that was withdrawn stops working everywhere within five minutes.** Caches (Cloudflare, a
+  browser) were allowed to hand out a hidden, deleted or locked file for up to a year.
+- **A dropped folder comes in whole.** It ended without a word at the 500th file. More than 5000 at
+  once are refused, with a message, and what could not be read is named.
+- **Files that waited to be sent do not go to somebody else's account** when another person signs in
+  on the same computer; signing out during an upload asks first.
+- **Uploads.** One that takes more than a day is no longer thrown away while it is being sent; one
+  picked up again goes to the folder it was dropped into now; one whose folder was deleted
+  meanwhile is kept. The dock says why a file did not arrive ("Not enough room left on your
+  account"). The same file can be sent again.
+- **Trash and duplicates.** Emptying the trash no longer takes a file that is being restored; "Delete
+  forever" says when the storage would not; cleaning up duplicates from a page left open cannot
+  take the last copy.
+- **A download carried on after the file was replaced** starts over; it was half of one file and half
+  of the other.
+- **A storage that does not answer for a moment** is an error that passes (503), not "Not found".
+- **"Remove metadata"** leaves TIFFs with layers and diagrams kept inside a PNG (draw.io, Excalidraw)
+  alone; it flattened them. The end-to-end mode no longer sends the names of a folder's files in
+  the clear.
+- **A server with several addresses**: the panel shows private pictures on every one of them, and its
+  thumbnails do not use one-time links up.
+- **Photos and recordings held upright** have the size they are shown in. HEIC, SVG and PSD files have
+  a mark in public folders, lists and the trash, not an empty rectangle.
 
 ## 0.12.0 (2026-12-23)
 

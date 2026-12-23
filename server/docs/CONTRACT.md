@@ -663,7 +663,7 @@ Gate: `requireUser()` (`app/(app)/layout.tsx:40`) -> `{redirect:"/login",status:
 | `background` | `{url: string; dim: number} \| null` | `backgroundStyle(prefs?.userCode, prefs?.backgroundKey, prefs?.backgroundDim)` (`:68`, `lib/background.ts:115-123`) |
 | `transferFolders` | `{id: string; name: string; depth: number}[]` | `flattenFolders(tree)` (`:31-37,76`): pre-order depth-first walk of `tree`; `depth` (0 at the top) is not upstream |
 | `defaultFolderId` | `string \| null` | `prefs?.defaultFolderId ?? null` (`:77`) |
-| `user` | `ShellUser` | `{name: session.user.name, email: session.user.email, image: avatarUrl(prefs?.userCode ?? session.user.userCode, session.user.image), role: session.user.role, userCode: session.user.userCode}` (`:80-89`); type `components/app-shell.tsx:72-85` (`name?`, `image?`, `role?`, `userCode?` are `string \| null`) |
+| `user` | `ShellUser` | `{id: session.user.id` (not upstream: whose uploads the page sends)`, name: session.user.name, email: session.user.email, image: avatarUrl(prefs?.userCode ?? session.user.userCode, session.user.image), role: session.user.role, userCode: session.user.userCode}` (`:80-89`); type `components/app-shell.tsx:72-85` (`name?`, `image?`, `role?`, `userCode?` are `string \| null`) |
 | `sidebar` | `ShellSidebarData` | `{folders: toTreeNodes(tree), counts, totalFiles: stats.count, unsortedCount: Math.max(0, stats.count - inFolders), storage: {used: stats.totalSize, max: session.user.maxQuota ?? -1}}` (`:54-62`); type `components/app-shell.tsx:91-98` |
 | `defaultCollapsed` | `boolean` | cookie `ml_sidebar` `=== "collapsed"` (`:91`) |
 | `duplicateReminder` | `{redundant: number; reclaimable: number} \| null` | DuplicateReminderSlot decision, below |
@@ -3514,6 +3514,8 @@ Every action here is session-or-data: no session returns `{ok:false, error:"unau
   2. `UPDATE uploads SET deleted_at = now WHERE id IN (ids) AND owner_id = me AND deleted_at IS NULL RETURNING id, size, code`. `updated_at` is untouched. A DB exception gives `failed`.
   3. `purgeDerived` for each returned id, 16 at a time.
   4. Only when at least one row changed: audit `uploads.duplicates_trashed {count, bytes, requested: ids.length, codes: first 50 codes}`.
+- Not upstream: a second argument, the checksums of the sets that are to be left without a copy
+  (absent: none), and the error `changed` when another one would be. Nothing is trashed then.
 - Returns: `{ok:true, trashed, bytes (sum of returned sizes), skipped: requested - trashed}`.
 - Errors: none thrown; a DB exception in the UPDATE is returned as `failed`, and derived-cache and audit failures are swallowed.
 - Redirect / notFound: none (no session is a result value). Never notFound.
@@ -4525,7 +4527,7 @@ components call them directly:
 
 | Endpoint | Caller | Notes |
 |---|---|---|
-| tus protocol on `/api/files` and `/api/files/<id>` (`POST`, `HEAD`, `PATCH`, `DELETE`, `OPTIONS`) | components/upload/uppy-client.ts, EncryptedUploader.tsx (`@uppy/tus`, `withCredentials`, chunk size `NEXT_PUBLIC_TUS_CHUNK_SIZE` at build time, else `DEFAULT_CHUNK_SIZE` in uppy-client.ts) | metadata key `folderId` (`components/upload/protocol.ts`: a folder id, `"root"`, or absent for the account default); the finished upload's link comes back in the `X-Media-Url` and `X-Media-Copy-Url` response headers |
+| tus protocol on `/api/files` and `/api/files/<id>` (`POST`, `HEAD`, `PATCH`, `DELETE`, `OPTIONS`) | components/upload/uppy-client.ts, EncryptedUploader.tsx (`@uppy/tus`, `withCredentials`, chunk size `NEXT_PUBLIC_TUS_CHUNK_SIZE` at build time, else `DEFAULT_CHUNK_SIZE` in uppy-client.ts) | metadata key `folderId` (`components/upload/protocol.ts`: a folder id, `"root"`, or absent for the account default), not upstream also `account` (the id of the page's account; another one's session gets 403) and the header `X-Modlight-Folder` (as `folderId`, of this request); the finished upload's link comes back in the `X-Media-Url` and `X-Media-Copy-Url` response headers |
 | `POST /api/uploads/check` | components/upload/duplicate-preflight.ts | checksum preflight (`lib/upload/duplicate-check.ts` request/response types) |
 | `HEAD`, then `GET /api/uploads/zip?...` | src/library/download-zip.ts | not upstream: several files, a folder or the library as one ZIP (section 11) |
 | `POST /api/avatar`, `DELETE /api/avatar` | components/profile/AvatarSection.tsx | then `router.refresh()` |
@@ -4863,6 +4865,22 @@ one-click button that upstream meant to show (12.18).
   `src/admin/TwoFactorOff.tsx`; `components/tokens/TokenManager.tsx` asks before it revokes.
 - Translations: `audit`, `twoFactor` and `tokens` in `server/messages/<locale>/library.json`,
   `tabs.log` in `admin.json`.
+
+**Not upstream: fixes in the life of a file** (SKELETON.md section 9 item 56). What other
+clients can see of them:
+
+- `/{tag}/{code}/raw...`, `/download`, the thumbnails and the timeline of a public file:
+  `Cache-Control: public, max-age=300, must-revalidate` (upstream: a year, `immutable`). Every
+  file has an `ETag`; `If-None-Match` is answered 304, and a `Range` whose `If-Range` names
+  another version gets the whole file (200).
+- 503 with `Retry-After` when the storage does not answer; 404 means that the file is not there.
+- `DELETE /api/uploads` with `mode: "permanent"`: `affected` counts what is gone. A file that the
+  storage would not give up is not counted and stays in the trash.
+- `POST /api/upload`: `folder: null` with `folder_warning: "unknown-folder"` also when the folder
+  was deleted while the file was being stored.
+- `convertUpload` answers `failed` with `sound` or `rotation` (`X-Convert-Refused: rotation` on
+  `/convert`).
+- `Upload-Expires` of tus is a day from the last bytes, not from the beginning.
 
 **Not upstream: the Graphite skin and layout** (the default skin).
 

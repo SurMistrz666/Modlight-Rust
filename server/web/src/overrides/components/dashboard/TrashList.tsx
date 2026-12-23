@@ -2,7 +2,8 @@
 
 // Port of upstream components/dashboard/TrashList.tsx. Everything is upstream's, line for
 // line, except that several files can be selected and restored with one request
-// (src/library/actions.ts). Upstream restores them one at a time.
+// (src/library/actions.ts), which upstream does one at a time, and that its pictures come
+// from the panel's own host (src/library/here.ts).
 // @upstream components/dashboard/TrashList.tsx
 
 import { useRouter } from "next/navigation";
@@ -30,9 +31,10 @@ import {
   trashSummary,
 } from "@/app/actions/uploads";
 import { Thumbnail } from "@/components/dashboard/Thumbnail";
-import { buildRawUrl, isImage, kindIcon, kindTint } from "@/components/dashboard/media";
+import { buildRawUrl, canShowImage, kindIcon, kindTint } from "@/components/dashboard/media";
 import type { FileItem } from "@/components/dashboard/types";
 import { restoreFiles } from "../../../library/actions";
+import { here } from "../../../library/here";
 
 /**
  * A trashed file carries one extra fact the library view doesn't need: how long
@@ -238,10 +240,16 @@ export function TrashList({
           </label>
         </div>
         {visible.map((item) => {
-          const image = isImage(item.mimeType, item.ext);
-          const rawUrl = buildRawUrl(appUrl, userCode, item.code, item.ext);
+          // Not upstream: `isImage` is also true of a HEIC or an SVG, see FileList.tsx.
+          const image = canShowImage(item.mimeType, item.ext);
+          const rawSrc = here(buildRawUrl(appUrl, userCode, item.code, item.ext));
           const Icon = kindIcon(item.mimeType);
           const urgent = item.daysLeft != null && item.daysLeft <= 3;
+          const mark = (
+            <div className={cn("grid size-10 place-items-center rounded-md", kindTint(item.mimeType))}>
+              <Icon className="size-4" />
+            </div>
+          );
           return (
             <div
               key={item.id}
@@ -255,20 +263,14 @@ export function TrashList({
               <div className="size-10 shrink-0 overflow-hidden rounded-md">
                 {image ? (
                   <Thumbnail
-                    src={`${rawUrl}?w=120&h=120`}
+                    src={`${rawSrc}?w=120&h=120`}
                     alt={item.filename}
                     blurhash={item.blurhash}
                     className="size-10"
+                    fallback={mark}
                   />
                 ) : (
-                  <div
-                    className={cn(
-                      "grid size-10 place-items-center rounded-md",
-                      kindTint(item.mimeType),
-                    )}
-                  >
-                    <Icon className="size-4" />
-                  </div>
+                  mark
                 )}
               </div>
 

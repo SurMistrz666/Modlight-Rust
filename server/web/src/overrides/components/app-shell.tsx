@@ -8,7 +8,8 @@
 // a drawer) and names the page; the theme toggle and the account menu that sat
 // at its right are in the drawer, and a link followed from the account menu or
 // the app name there closes the drawer, as its navigation rows do. Not upstream:
-// Downloads (/dashboard/downloads) in the Account section.
+// Downloads (/dashboard/downloads) in the Account section, and signing out asks
+// first while files are being sent, and stops them.
 "use client";
 
 import Link from "next/link";
@@ -74,7 +75,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { signOut } from "@/lib/auth-client";
-import { forgetEncryptedUploads } from "../../encrypted-uploads/store";
+import { useTransfers } from "@/components/transfers/TransfersProvider";
+import { forgetEncryptedUploads, useEncryptedUploads } from "../../encrypted-uploads/store";
 import { emptyTrash } from "@/app/actions/uploads";
 import {
   FolderTree,
@@ -85,6 +87,8 @@ import {
 } from "@/components/dashboard/FolderTree";
 
 export interface ShellUser {
+  /** Not upstream: whose uploads the page sends. Absent from an older server. */
+  id?: string;
   name?: string | null;
   email: string;
   /**
@@ -844,8 +848,11 @@ export function AppShell({
 }) {
   const t = useTranslations("nav");
   const tCommon = useTranslations("common");
+  const tLibrary = useTranslations("library");
   const router = useRouter();
   const pathname = usePathname();
+  const { stats, cancelAll } = useTransfers();
+  const encryptedUploads = useEncryptedUploads();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const isAdmin = user.role === "admin";
@@ -868,7 +875,17 @@ export function AppShell({
     document.cookie = `${SIDEBAR_COOKIE}=${next ? "collapsed" : "expanded"};path=/;max-age=31536000;samesite=lax`;
   }, []);
 
-  async function handleSignOut() {
+  // Not upstream: what was still being sent went on under the login page, and the files that
+  // waited for their turn went to whoever signed in there next.
+  const uploading = stats.running || encryptedUploads.busy;
+  async function handleSignOut(anyway: boolean) {
+    if (uploading && !anyway) {
+      toast.warning(tLibrary("signOutUploading"), {
+        duration: 15_000,
+        action: { label: t("signOut"), onClick: () => void handleSignOut(true) },
+      });
+      return;
+    }
     // Not upstream: without an answer nobody was signed out, and nothing said so.
     const left = await signOut().then(
       (answer) => !answer.error,
@@ -878,6 +895,7 @@ export function AppShell({
       toast.error(tCommon("error"));
       return;
     }
+    cancelAll();
     // The links of encrypted uploads carry their keys: not for whoever signs in next.
     forgetEncryptedUploads();
     router.push("/login");
@@ -904,7 +922,7 @@ export function AppShell({
         </DropdownMenuItem>
       )}
       <DropdownMenuSeparator />
-      <DropdownMenuItem onClick={handleSignOut} variant="destructive">
+      <DropdownMenuItem onClick={() => void handleSignOut(false)} variant="destructive">
         <LogOut className="size-4" /> {t("signOut")}
       </DropdownMenuItem>
     </>

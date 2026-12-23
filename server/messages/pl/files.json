@@ -263,7 +263,9 @@
       "aborted": "Konwersja została przerwana.",
       "conflict": "Plik zmienił się w trakcie konwersji.",
       "storage": "Nie udało się zapisać wyniku.",
-      "encoder": "Konwerter nie potrafi odczytać tego pliku."
+      "encoder": "Konwerter nie potrafi odczytać tego pliku.",
+      "sound": "W tym formacie przepadłby dźwięk. Zachowaj oryginał i utwórz kopię.",
+      "rotation": "To nagranie jest obracane przy odtwarzaniu, a w MKV przepadłoby to i leżałoby na boku. MP4 i MOV to zachowują."
     },
     "note": {
       "clipped": "tylko pierwsze kilka sekund, bez dźwięku",
@@ -280,6 +282,7 @@
       "audio-codec": "Dźwięku z tego pliku nie da się włożyć w ten format bez zmian.",
       "no-video": "Ten plik nie ma obrazu, który można by wyjąć.",
       "no-audio": "Ten plik nie ma dźwięku, który można by wyjąć.",
+      "rotation": "To nagranie jest obracane przy odtwarzaniu, a w MKV przepadłoby to i leżałoby na boku. MP4 i MOV to zachowują.",
       "unreadable": "Nie udało się otworzyć tego pliku.",
       "too-large": "Ten plik jest za duży do konwersji.",
       "too-long": "Ten plik jest za długi do konwersji.",

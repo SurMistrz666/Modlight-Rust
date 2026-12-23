@@ -25,8 +25,15 @@ export default function AppLayout({ data, children }: { data: AppLayoutData; chi
         The transfers provider wraps the whole panel so an upload outlives the
         page it started on: the queue, its progress and the floating dock all
         hang off one Uppy instance mounted here, not on /dashboard/upload.
+        Not upstream: one for each account (the key). Whoever signs in next, here or in
+        another tab, finds nothing of the queue before them.
       */}
-      <TransfersProvider folders={data.transferFolders} defaultFolderId={data.defaultFolderId}>
+      <TransfersProvider
+        key={data.user.id}
+        account={data.user.id ?? ""}
+        folders={data.transferFolders}
+        defaultFolderId={data.defaultFolderId}
+      >
         <AppShell user={data.user} sidebar={data.sidebar} defaultCollapsed={data.defaultCollapsed}>
           {/*
             Mounted once, here, because the slot renders nothing on almost every

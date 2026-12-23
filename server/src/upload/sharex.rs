@@ -361,7 +361,9 @@ async fn upload(state: &AppState, req: axum::extract::Request) -> anyhow::Result
             body.insert("copy_url".into(), json!(result.copy_url));
             body.insert("deletionUrl".into(), json!(result.deletion_url));
             body.insert("folder".into(), json!(result.folder_id));
-            if let Some(w) = folder_warning {
+            // (Deleted while the file was being stored: the same to whoever named it.)
+            let gone = (folder_id.flatten().is_some() && result.folder_id.is_none()).then_some("unknown-folder");
+            if let Some(w) = folder_warning.or(gone) {
                 body.insert("folder_warning".into(), json!(w));
             }
             // Absent unless there really is an older copy.

@@ -550,8 +550,9 @@ pub async fn finalize_upload(
                                       "width", "height", "frames", "duration_seconds", "fps", "blurhash", "published",
                                       "delete_token", "password_hash", "password_version", "folder_id", "encryption",
                                       "metadata_kept")
-               values ($1, $2, $3, $4, $5, $6, $7, $8, $9::int, $10::int, $11::int, $12, $13, $14, $15, $16, $17, $18, $19, $20,
-                       $21)
+               values ($1, $2, $3, $4, $5, $6, $7, $8, $9::int, $10::int, $11::int, $12, $13, $14, $15, $16, $17, $18,
+                       -- Not upstream: deleted while the bytes were being stored, it is no reason to lose the file.
+                       (select "id" from "folders" where "id" = $19 and "owner_id" = $1 for key share), $20, $21)
                returning "id", "folder_id""#,
         )
         .bind(&owner.id)

@@ -91,6 +91,79 @@ describe("the menu of a selection", () => {
 });
 
 /**
+ * "All files", and a selection of files that are in folders: the window said that they were
+ * loose already, marked "No folder" as their place, and would not take them out of there.
+ */
+describe("moving a selection", () => {
+  const FOLDERS = ["f1", "f2"];
+  const openWith = async (folders: [string | null, string | null]) => {
+    setActionTransport(async (_module, name, args) => {
+      if (name === "listFolders") {
+        return { ok: FOLDERS.map((id) => ({ id, parentId: null, name: id, slug: id, isPublic: false, count: 1 })) };
+      }
+      calls.push([name, [...args]]);
+      return { ok: { moved: 2 } };
+    });
+    const { view } = await openPanel("/dashboard?all=1", () =>
+      page("dashboard", (props) => {
+        const names = ["screenshot-1.png", "clip.mp4"];
+        props.items = props.items.filter((i: { filename: string }) => names.includes(i.filename));
+        names.forEach((name, n) => {
+          props.items.find((i: { filename: string }) => i.filename === name).folderId = folders[n];
+        });
+      }),
+    );
+    fireEvent.click(tile("screenshot-1.png"), { metaKey: true });
+    fireEvent.click(tile("clip.mp4"), { metaKey: true });
+    return view;
+  };
+  const inTheWindow = async () => {
+    const window = await screen.findByRole("dialog");
+    await within(window).findByText("f1");
+    const move = () => within(window).getByRole("button", { name: "Move 2 files" }) as HTMLButtonElement;
+    const row = (name: RegExp) => within(window).getByRole("button", { name });
+    return { move, row };
+  };
+
+  it.each([
+    ["their folder", ["f1", "f1"]],
+    ["several folders", ["f1", "f2"]],
+  ] as const)("takes them out of %s, from the menu", async (_what, folders) => {
+    const view = await openWith([...folders]);
+    fireEvent.contextMenu(tile("clip.mp4"));
+    await choose("Move 2 files to folder…");
+    const { move, row } = await inTheWindow();
+    // Nothing to do until something else is chosen.
+    expect(move().disabled).toBe(true);
+    expect(row(/^No folder/).textContent).not.toContain("Current");
+    fireEvent.click(row(/^No folder/));
+    expect(move().disabled).toBe(false);
+    await act(async () => void fireEvent.click(move()));
+    await pause();
+    expect(calls).toEqual([["moveUploadsToFolder", [expect.any(Array), null]]]);
+    view.unmount();
+  });
+
+  it("takes them out of several folders, from the bar", async () => {
+    const view = await openWith(["f1", "f2"]);
+    await act(async () => void fireEvent.click(screen.getByRole("button", { name: /^Move/ })));
+    const { move, row } = await inTheWindow();
+    fireEvent.click(row(/^No folder/));
+    expect(move().disabled).toBe(false);
+    view.unmount();
+  });
+
+  it("still knows where loose files are", async () => {
+    const view = await openWith([null, null]);
+    fireEvent.contextMenu(tile("clip.mp4"));
+    await choose("Move 2 files to folder…");
+    const { move, row } = await inTheWindow();
+    expect([move().disabled, row(/^No folder/).textContent]).toEqual([true, expect.stringContaining("Current")]);
+    view.unmount();
+  });
+});
+
+/**
  * One file: upstream's "Make private" calls `togglePublish`, which turns round whatever it
  * finds. A file that the app, or another tab, had hidden since became public.
  */

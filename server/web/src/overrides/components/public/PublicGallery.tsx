@@ -1,7 +1,11 @@
 "use client";
 
-import { PublicFileTile } from "./PublicFileTile";
-import type { PublicTileItem } from "./types";
+// Port of upstream components/public/PublicGallery.tsx, unchanged but for its imports: it
+// draws the port of the tile.
+// @upstream components/public/PublicGallery.tsx
+
+import { PublicFileTile } from "@/components/public/PublicFileTile";
+import type { PublicTileItem } from "@/components/public/types";
 
 /**
  * The grid both public galleries render: a shared folder (/a/{tag}/{slug}) and
