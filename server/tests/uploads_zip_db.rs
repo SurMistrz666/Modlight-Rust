@@ -329,6 +329,32 @@ async fn what_the_server_does_not_have_is_named() {
     w.end().await;
 }
 
+/// The ZIP of a public folder: one file without its bytes, and nobody could download the
+/// others. The connection was cut, and the log said nothing.
+#[tokio::test]
+async fn an_album_is_not_lost_with_one_of_its_files() {
+    let w = world_or_skip!();
+    let trip = w.folder("me", "Trip", None).await;
+    sqlx::query(r#"update "folders" set "is_public" = true"#).execute(&w.db).await.unwrap();
+    for (name, bytes) in [("one.png", Some(b"one")), ("lost.png", None), ("two.png", Some(b"two"))] {
+        w.file("me", name, Some(trip), bytes.map(|b: &[u8; 3]| &b[..])).await;
+    }
+    let request = Request::builder()
+        .uri("/a/me/trip/zip")
+        .header("host", "host.example.com")
+        .header("accept-language", "pl")
+        .body(Body::empty())
+        .unwrap();
+    let zip = call(&w.app, request).await;
+    assert_eq!(zip.status.as_u16(), 200);
+    let files: BTreeMap<String, Vec<u8>> = unpack(&zip.body).into_iter().collect();
+    assert_eq!(files.len(), 3, "{:?}", files.keys());
+    assert_eq!((&files["one.png"][..], &files["two.png"][..]), (&b"one"[..], &b"two"[..]));
+    let text = String::from_utf8(files["brakujące pliki.txt"].clone()).unwrap();
+    assert!(text.starts_with("Serwer nie ma danych") && text.ends_with("\r\nlost.png\r\n"), "{text}");
+    w.end().await;
+}
+
 /// `stat` answers "none" for every error. A bucket that did not answer for a moment left its
 /// files out of an archive that looked whole.
 #[tokio::test]

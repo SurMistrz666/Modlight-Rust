@@ -16,7 +16,7 @@ use egui::{
 };
 use image::RgbaImage;
 use modlight_core::capture::geometry::{IRect, Point};
-use modlight_core::capture::region::{Button, Key, RegionKind, RegionSession};
+use modlight_core::capture::region::{Button, Held, Key, RegionKind, RegionSession};
 use modlight_core::capture::source::ScreenInfo;
 use modlight_core::icons;
 use modlight_core::recording::ScreenRecordOutput;
@@ -54,6 +54,8 @@ pub struct RegionOverlay {
     /// The first frame of each display was described in the debug log.
     logged: std::collections::HashSet<u32>,
     magnifier: Option<(TextureHandle, (i64, i64, i64))>,
+    /// When each display drew its frames of the last second (`ShowFPS`).
+    frames: std::collections::HashMap<u32, std::collections::VecDeque<f64>>,
     /// The press that opened a double click (UI seconds and image point).
     last_click: Option<(f64, Point)>,
     /// The image editor under the overlay (`EditorWorkspace`) when annotations are on.
@@ -68,8 +70,6 @@ pub struct RegionWorkspace {
     /// One of the displays' windows had an edit held down in this frame.
     edit_held: bool,
 }
-
-const MAGNIFIER_SIZE: f32 = 150.0;
 
 impl RegionOverlay {
     pub fn new(
@@ -86,6 +86,7 @@ impl RegionOverlay {
             textures: std::collections::HashMap::new(),
             logged: std::collections::HashSet::new(),
             magnifier: None,
+            frames: std::collections::HashMap::new(),
             last_click: None,
             workspace: None,
         }
@@ -267,6 +268,17 @@ impl RegionOverlay {
         let modifiers = ui.input(|i| i.modifiers);
         if let Some(w) = self.workspace.as_mut() {
             w.edit_held |= modlight_editor::ui::view::edit_is_held(ui);
+        }
+        // One window per display, and only the one in use knows what is held.
+        let in_use = ui.input(|i| i.focused)
+            || events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. }
+                )
+            });
+        if in_use {
+            self.session.hold(held_keys(ui));
         }
         // With an annotation tool the pointer belongs to the editor (its canvas reads the
         // events while drawing); keys go to the editor first.
@@ -506,37 +518,80 @@ impl RegionOverlay {
 
         // The HUD, in points.
         let pointer_local = self.to_local(screen, full.min, session.last_point);
+        if session.region_tool_active {
+            let px = 1.0 / scale;
+            // Both are settings that upstream's new overlay no longer reads; drawn as its
+            // older one (`RegionCaptureForm`) did.
+            if session.request.options.show_center_crosshair && session.selection.is_valid() {
+                let center = self.to_local(screen, full.min, session.selection.center());
+                center_crosshair(&painter, center, px);
+            }
+            if session.request.options.show_crosshair {
+                for line in crosshair(full, pointer_local) {
+                    painter.line_segment(line, Stroke::new(px, Color32::BLACK));
+                    let dash = 5.0 * px;
+                    painter.extend(Shape::dashed_line(
+                        &line,
+                        Stroke::new(px, Color32::WHITE),
+                        dash,
+                        dash,
+                    ));
+                }
+            }
+        }
         let pointer_here = full.contains(pointer_local);
         let show_magnifier = session.show_magnifier && session.region_tool_active;
         let show_info = session.request.options.show_info && session.region_tool_active;
         if (show_magnifier || show_info) && pointer_here {
-            let info_text = session.pointer_info();
+            let info_text = self.info_text();
+            let lines = info_text.lines().count().max(1);
             let info = layout(
                 ui,
-                trimmed(&info_text, 12.0, Weight::SemiBold, colors.text(), 400.0, 1),
+                trimmed(
+                    &info_text,
+                    12.0,
+                    Weight::SemiBold,
+                    colors.text(),
+                    400.0,
+                    lines,
+                ),
             );
             let info_size = vec2(info.size().x + 14.0 + 2.0, info.size().y + 8.0 + 2.0);
-            let width = if show_magnifier { 152.0 } else { info_size.x };
+            // The magnifier and the point of white around it.
+            let side = self.session.request.options.magnifier_side() as f32;
+            let outer = side + 2.0;
+            let width = if show_magnifier { outer } else { info_size.x };
             let height = if show_magnifier {
-                152.0 + if show_info { 10.0 + info_size.y } else { 0.0 }
+                outer + if show_info { 10.0 + info_size.y } else { 0.0 }
             } else {
                 info_size.y
             };
             let panel = position_near(full, pointer_local, vec2(width, height), 18.0);
             let mut y = panel.top();
             if show_magnifier {
-                let center = pos2(panel.left() + 76.0, y + 76.0);
-                painter.circle_filled(center, 76.0, Color32::WHITE);
+                let square = self.session.request.options.use_square_magnifier;
+                let around = Rect::from_min_size(pos2(panel.left(), y), vec2(outer, outer));
+                let center = around.center();
+                if square {
+                    painter.rect_filled(around, 0.0, Color32::WHITE);
+                } else {
+                    painter.circle_filled(center, outer / 2.0, Color32::WHITE);
+                }
                 if let Some(texture) = self.magnifier_texture(&ctx, scale) {
                     painter.image(
                         texture.id(),
-                        Rect::from_center_size(center, vec2(MAGNIFIER_SIZE, MAGNIFIER_SIZE)),
+                        Rect::from_center_size(center, vec2(side, side)),
                         Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                         Color32::WHITE,
                     );
                 }
-                painter.circle_stroke(center, 74.5, Stroke::new(1.0, Color32::BLACK));
-                y += 152.0 + 10.0;
+                let line = Stroke::new(1.0, Color32::BLACK);
+                if square {
+                    painter.rect_stroke(around.shrink(1.0), 0.0, line, StrokeKind::Inside);
+                } else {
+                    painter.circle_stroke(center, side / 2.0 - 0.5, line);
+                }
+                y += outer + 10.0;
             }
             if show_info {
                 let x = if show_magnifier {
@@ -545,19 +600,32 @@ impl RegionOverlay {
                     panel.left()
                 };
                 let r = Rect::from_min_size(pos2(x, y), info_size);
-                painter.rect_filled(r, 5.0, colors.background_main());
-                painter.rect_stroke(
-                    r,
-                    5.0,
-                    Stroke::new(1.0, colors.border()),
-                    StrokeKind::Inside,
-                );
+                panel_frame(&painter, colors, r);
                 painter.galley(
                     pos2(r.center().x - info.size().x / 2.0, r.top() + 1.0 + 4.0),
                     info,
                     colors.text(),
                 );
             }
+        }
+        if self.session.request.options.show_fps && pointer_here {
+            let now = ui.input(|i| i.time);
+            let frames = self.frames.entry(screen.id).or_default();
+            frames.push_back(now);
+            while frames.front().is_some_and(|at| now - at > 1.0) {
+                frames.pop_front();
+            }
+            let text = format!("FPS: {}", frames.len());
+            let galley = layout(
+                ui,
+                trimmed(&text, 12.0, Weight::SemiBold, colors.text(), 400.0, 1),
+            );
+            let r = Rect::from_min_size(
+                full.min + vec2(10.0, 10.0),
+                galley.size() + vec2(16.0, 10.0),
+            );
+            panel_frame(&painter, colors, r);
+            painter.galley(r.min + vec2(8.0, 5.0), galley, colors.text());
         }
         let session = &self.session;
         if let Some(text) = session.selection_info() {
@@ -577,13 +645,7 @@ impl RegionOverlay {
             }
             if full.contains(pos2(x, y)) || full.contains(pos2(x + size.x, y + size.y)) {
                 let r = Rect::from_min_size(pos2(x, y), size);
-                painter.rect_filled(r, 5.0, colors.background_main());
-                painter.rect_stroke(
-                    r,
-                    5.0,
-                    Stroke::new(1.0, colors.border()),
-                    StrokeKind::Inside,
-                );
+                panel_frame(&painter, colors, r);
                 painter.galley(r.min + vec2(8.0, 5.0), galley, colors.text());
             }
         }
@@ -661,7 +723,11 @@ impl RegionOverlay {
                 .icon(18.0, Some(colors.text()))
         };
         let clicked = button_at(ui, colors, &look, Content::icon(icons::SCAN), true, button)
-            .on_hover_text("Rectangle region")
+            .on_hover_text(modlight_core::l10n::enum_text(
+                "ShapeType",
+                "RegionRectangle",
+                None,
+            ))
             .clicked();
         if clicked {
             self.activate_region_tool();
@@ -729,7 +795,12 @@ impl RegionOverlay {
         {
             return Some(texture.clone());
         }
-        let picture = magnifier_picture(&image, cx, cy, count, render_scale.max(1.0));
+        let options = &self.session.request.options;
+        let look = MagnifierLook {
+            side: (options.magnifier_side() as f32 * render_scale.max(1.0)).round() as u32,
+            square: options.use_square_magnifier,
+        };
+        let picture = magnifier_picture(&image, cx, cy, count, look);
         let color = ColorImage::from_rgba_unmultiplied(
             [picture.width() as usize, picture.height() as usize],
             picture.as_raw(),
@@ -737,6 +808,31 @@ impl RegionOverlay {
         let texture = ctx.load_texture("region-magnifier", color, egui::TextureOptions::NEAREST);
         self.magnifier = Some((texture.clone(), key));
         Some(texture)
+    }
+
+    /// What the panel at the pointer says: the position, or the person's own text about the
+    /// pixel under the pointer (`GetInfoText`; upstream's new overlay kept the setting and
+    /// shows the position whatever it says). The transparent capture has no pixels to
+    /// read.
+    fn info_text(&self) -> String {
+        let session = &self.session;
+        let options = &session.request.options;
+        let own = options.custom_info_text.trim();
+        if options.use_custom_info_text
+            && !own.is_empty()
+            && let Some(image) = &session.request.image
+        {
+            let point = session.last_point;
+            let pixel = image.get_pixel(
+                (point.x.max(0.0) as u32).min(image.width() - 1),
+                (point.y.max(0.0) as u32).min(image.height() - 1),
+            );
+            let color = modlight_tools::color::Color::rgb(pixel.0[0], pixel.0[1], pixel.0[2]);
+            let (x, y) = session.to_screen(point);
+            return modlight_tools::color_format::pixel_info(own, color, x.into(), y.into())
+                .replace("\r\n", "\n");
+        }
+        session.pointer_info()
     }
 
     /// The area chosen, in desktop points, when the overlay completed.
@@ -750,9 +846,88 @@ impl RegionOverlay {
     }
 }
 
-/// The magnifier's pixels at `scale` display pixels per point.
-pub fn magnifier_picture(image: &RgbaImage, cx: i64, cy: i64, count: i64, scale: f32) -> RgbaImage {
-    let size = (MAGNIFIER_SIZE * scale).round() as u32;
+/// The panel behind a text of the HUD.
+fn panel_frame(painter: &egui::Painter, colors: &Colors, r: Rect) {
+    painter.rect_filled(r, 5.0, colors.background_main());
+    painter.rect_stroke(
+        r,
+        5.0,
+        Stroke::new(1.0, colors.border()),
+        StrokeKind::Inside,
+    );
+}
+
+/// The keys held in this window, as the region session names them.
+fn held_keys(ui: &Ui) -> Held {
+    ui.input(|i| Held {
+        square: i.modifiers.shift,
+        snap: i.modifiers.alt,
+        carry: i.key_down(egui::Key::Space) || (cfg!(windows) && i.modifiers.ctrl),
+    })
+}
+
+/// `DrawCrosshair`: from the pointer to the desktop's edges, with a gap around it. A
+/// display the pointer is not on shows the line that crosses it.
+fn crosshair(full: Rect, pointer: Pos2) -> Vec<[Pos2; 2]> {
+    const GAP: f32 = 5.0;
+    let mut lines = Vec::new();
+    if full.y_range().contains(pointer.y) {
+        lines.push([
+            pos2((pointer.x - GAP).min(full.right()), pointer.y),
+            pos2(full.left(), pointer.y),
+        ]);
+        lines.push([
+            pos2((pointer.x + GAP).max(full.left()), pointer.y),
+            pos2(full.right(), pointer.y),
+        ]);
+    }
+    if full.x_range().contains(pointer.x) {
+        lines.push([
+            pos2(pointer.x, (pointer.y - GAP).min(full.bottom())),
+            pos2(pointer.x, full.top()),
+        ]);
+        lines.push([
+            pos2(pointer.x, (pointer.y + GAP).max(full.top())),
+            pos2(pointer.x, full.bottom()),
+        ]);
+    }
+    // Outwards from the pointer, and long enough to be a line (`left.X - left2.X > 10`).
+    lines.retain(|[from, to]| {
+        let away = *to - *from;
+        away.length() > 10.0 && away.dot(*from - pointer) > 0.0
+    });
+    lines
+}
+
+/// `DrawCross`: ten pixels each way from the middle of the region, white on black.
+fn center_crosshair(painter: &egui::Painter, center: Pos2, px: f32) {
+    let arm = 10.0 * px;
+    for (offset, color) in [(-px, Color32::BLACK), (0.0, Color32::WHITE)] {
+        let c = center + vec2(offset, offset);
+        let stroke = Stroke::new(px, color);
+        painter.line_segment([c - vec2(arm, 0.0), c + vec2(arm, 0.0)], stroke);
+        painter.line_segment([c - vec2(0.0, arm), c + vec2(0.0, arm)], stroke);
+    }
+}
+
+/// What the magnifier's picture is to be.
+#[derive(Clone, Copy, Debug)]
+pub struct MagnifierLook {
+    /// Display pixels each way.
+    pub side: u32,
+    /// `UseSquareMagnifier`; round otherwise.
+    pub square: bool,
+}
+
+/// The magnifier's pixels.
+pub fn magnifier_picture(
+    image: &RgbaImage,
+    cx: i64,
+    cy: i64,
+    count: i64,
+    look: MagnifierLook,
+) -> RgbaImage {
+    let size = look.side.max(1);
     let radius = count / 2;
     let cell = size as f32 / count as f32;
     let (w, h) = (image.width() as i64, image.height() as i64);
@@ -806,6 +981,9 @@ pub fn magnifier_picture(image: &RgbaImage, cx: i64, cy: i64, count: i64, scale:
     };
     outline(left, top, right, bottom, [0, 0, 0]);
     outline(left + 1, top + 1, right - 1, bottom - 1, [255, 255, 255]);
+    if look.square {
+        return out;
+    }
     // Round: transparent outside the circle, with a soft edge.
     let r = size as f32 / 2.0;
     for py in 0..size {
@@ -927,13 +1105,94 @@ mod tests {
         let image = RgbaImage::from_fn(40, 40, |x, y| {
             image::Rgba([(x * 6) as u8, (y * 6) as u8, 0, 255])
         });
-        let picture = magnifier_picture(&image, 20, 20, 15, 1.0);
+        let look = MagnifierLook {
+            side: 150,
+            square: false,
+        };
+        let picture = magnifier_picture(&image, 20, 20, 15, look);
         assert_eq!(picture.dimensions(), (150, 150));
         assert_eq!(picture.get_pixel(0, 0).0[3], 0, "outside the circle");
+        let square = MagnifierLook {
+            side: 300,
+            square: true,
+        };
+        let square = magnifier_picture(&image, 20, 20, 15, square);
+        assert_eq!(square.dimensions(), (300, 300));
+        assert_eq!(square.get_pixel(0, 0).0, [78, 78, 0, 255]);
         assert_eq!(picture.get_pixel(75, 75).0[3], 255);
         // The centre cell (index 7 of 15, 10 px each) has a black outline at 69.
         assert_eq!(picture.get_pixel(69, 75).0[..3], [0, 0, 0]);
         assert_eq!(picture.get_pixel(70, 75).0[..3], [255, 255, 255]);
+    }
+
+    /// The crosshair reaches the edges of every display it crosses, leaves the pointer
+    /// free, and is nothing on a display it does not cross.
+    #[test]
+    fn a_crosshair_crosses_the_displays() {
+        let here = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let lines = crosshair(here, pos2(300.0, 200.0));
+        assert_eq!(
+            lines,
+            vec![
+                [pos2(295.0, 200.0), pos2(0.0, 200.0)],
+                [pos2(305.0, 200.0), pos2(800.0, 200.0)],
+                [pos2(300.0, 195.0), pos2(300.0, 0.0)],
+                [pos2(300.0, 205.0), pos2(300.0, 600.0)],
+            ]
+        );
+        // Too short to be a line at the edge.
+        assert_eq!(crosshair(here, pos2(8.0, 200.0)).len(), 3);
+        // The pointer is on the display to the left of this one.
+        assert_eq!(
+            crosshair(here, pos2(-100.0, 200.0)),
+            vec![[pos2(0.0, 200.0), pos2(800.0, 200.0)]]
+        );
+        assert!(crosshair(here, pos2(-100.0, -50.0)).is_empty());
+    }
+
+    /// The text of the settings, about the pixel under the pointer.
+    #[test]
+    fn the_panel_shows_the_text_from_the_settings() {
+        use modlight_core::capture::source::{CaptureSource, FakeSource};
+        let source = FakeSource::sample();
+        let bounds = source.screen_bounds();
+        let image = source.capture_rect(bounds, false).unwrap();
+        let mut settings = TaskSettings::default();
+        let options = &mut settings.capture_settings.surface_options;
+        options.use_custom_info_text = true;
+        let mut request = modlight_core::capture::region::RegionRequest {
+            kind: RegionKind::Default,
+            screen_bounds: bounds,
+            scale: 1.0,
+            image: Some(Arc::new(image)),
+            options: options.clone(),
+            enable_annotations: false,
+            windows: Vec::new(),
+            screens: source.screens(),
+            show_cursor: false,
+            leave_out: Default::default(),
+            last_region: IRect::default(),
+            pointer: (bounds.x + 30, bounds.y + 40),
+        };
+        let overlay = |request: &modlight_core::capture::region::RegionRequest| {
+            RegionOverlay::new(
+                RegionSession::new(request.clone()),
+                OverlayPurpose::Capture,
+                settings.clone(),
+                0.0,
+            )
+        };
+        let [r, g, b, _] = request.image.as_ref().unwrap().get_pixel(30, 40).0;
+        let (x, y) = (bounds.x + 30, bounds.y + 40);
+        assert_eq!(
+            overlay(&request).info_text(),
+            format!("X: {x}, Y: {y}\nR: {r}, G: {g}, B: {b}\nHex: {r:02x}{g:02x}{b:02x}")
+        );
+        request.options.custom_info_text = "  ".into();
+        assert_eq!(overlay(&request).info_text(), format!("X: {x} Y: {y}"));
+        request.options.custom_info_text = "$x".into();
+        request.image = None;
+        assert_eq!(overlay(&request).info_text(), format!("X: {x} Y: {y}"));
     }
 
     #[test]
@@ -982,6 +1241,7 @@ mod tests {
                 windows: Vec::new(),
                 screens: vec![screen(1), screen(2)],
                 show_cursor: false,
+                leave_out: Default::default(),
                 last_region: IRect::default(),
                 pointer: (10, 10),
             };
@@ -1056,6 +1316,7 @@ mod tests {
             windows: source.windows(),
             screens: source.screens(),
             show_cursor: false,
+            leave_out: Default::default(),
             last_region: IRect::default(),
             pointer: (10, 10),
         };

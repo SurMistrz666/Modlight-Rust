@@ -11,7 +11,7 @@ use image::RgbaImage;
 
 use super::geometry::{IRect, Point, Rect, ResizeHandle};
 use super::options::{RegionCaptureAction, RegionCaptureOptions};
-use super::source::{ScreenInfo, WindowInfo};
+use super::source::{LeaveOut, ScreenInfo, WindowInfo};
 
 /// `RegionCaptureType`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,6 +53,8 @@ pub struct RegionRequest {
     /// A capture that shows the pointer (`ShowCursor`): it is in the frozen picture, and
     /// the transparent kind takes the area with it.
     pub show_cursor: bool,
+    /// What the picture is taken without: the frozen one is, the transparent kind's is.
+    pub leave_out: LeaveOut,
     /// `RegionCaptureIntegration.LastRegionRectangle`, desktop points.
     pub last_region: IRect,
     /// Where the pointer is when the overlay opens, desktop points.
@@ -110,6 +112,20 @@ pub enum RegionOutcome {
     },
 }
 
+/// The keys held while a region is drawn or resized: upstream's older region capture
+/// (`ShapeManager`) has them, its new one does not and still lists the snap sizes in the
+/// settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    /// Shift: a square (`IsProportionalResizing`).
+    pub square: bool,
+    /// Alt: the size from the settings' list that is near (`IsSnapResizing`).
+    pub snap: bool,
+    /// The whole region goes with the pointer (`IsCornerMoving`). Control upstream, which
+    /// makes a click a right click on a Mac; Space there, as in the system's own tool.
+    pub carry: bool,
+}
+
 /// The overlay's state (`RegionCaptureWindow`'s fields).
 #[derive(Clone)]
 pub struct RegionSession {
@@ -122,6 +138,10 @@ pub struct RegionSession {
     pub interaction: Interaction,
     resize_handle: ResizeHandle,
     press_point: Point,
+    /// From the pointer to the corner being drawn: not zero once the region was carried
+    /// against an edge and the pointer went on without it.
+    corner_offset: (f64, f64),
+    held: Held,
     pub last_point: Point,
     interaction_start: Rect,
     pub region_tool_active: bool,
@@ -165,6 +185,8 @@ impl RegionSession {
             interaction: Interaction::None,
             resize_handle: ResizeHandle::None,
             press_point: Point::default(),
+            corner_offset: (0.0, 0.0),
+            held: Held::default(),
             last_point: Point::default(),
             interaction_start: Rect::default(),
             region_tool_active: true,
@@ -330,6 +352,7 @@ impl RegionSession {
         }
 
         self.press_point = point;
+        self.corner_offset = (0.0, 0.0);
         self.interaction_start = self.selection;
         self.resize_handle = ResizeHandle::hit_test(&self.selection, point);
 
@@ -364,6 +387,7 @@ impl RegionSession {
             return;
         }
         let point = self.clamp(point);
+        let before = self.last_point;
         self.last_point = point;
         if self.is_light() {
             if self.light_mouse_down {
@@ -377,14 +401,11 @@ impl RegionSession {
                 if self.press_point.distance(point) >= 4.0 {
                     self.interaction = Interaction::Creating;
                     self.selected_candidate = None;
-                    let rect = Rect::normalize_and_clamp(self.press_point, point, self.image_size);
-                    self.set_selection(rect, None);
+                    self.draw_to(point);
                 }
             }
-            Interaction::Creating => {
-                let rect = Rect::normalize_and_clamp(self.press_point, point, self.image_size);
-                self.set_selection(rect, None);
-            }
+            Interaction::Creating if self.held.carry => self.carry(before, point),
+            Interaction::Creating => self.draw_to(point),
             Interaction::Moving => {
                 let start = self.interaction_start;
                 self.move_selection_from(
@@ -396,6 +417,81 @@ impl RegionSession {
             Interaction::Resizing => self.resize_selection(point),
             Interaction::Fixed => {}
         }
+    }
+
+    /// The keys held now. A region being drawn follows them without a move of the pointer.
+    pub fn hold(&mut self, held: Held) {
+        if self.held == held {
+            return;
+        }
+        self.held = held;
+        if !self.is_light()
+            && matches!(
+                self.interaction,
+                Interaction::Creating | Interaction::Resizing
+            )
+        {
+            self.pointer_moved(self.last_point);
+        }
+    }
+
+    /// The region from the press to the pointer.
+    fn draw_to(&mut self, point: Point) {
+        let corner = self.clamp(Point::new(
+            point.x + self.corner_offset.0,
+            point.y + self.corner_offset.1,
+        ));
+        let rect = self.drawn_rect(self.press_point, corner);
+        self.set_selection(rect, None);
+    }
+
+    /// Move what was drawn so far, no further than the desktop's edge.
+    fn carry(&mut self, from: Point, to: Point) {
+        let r = self.selection;
+        let (wanted_x, wanted_y) = (to.x - from.x, to.y - from.y);
+        let dx = wanted_x.clamp(-r.left(), (self.image_size.0 - r.right()).max(-r.left()));
+        let dy = wanted_y.clamp(-r.top(), (self.image_size.1 - r.bottom()).max(-r.top()));
+        self.press_point = Point::new(self.press_point.x + dx, self.press_point.y + dy);
+        self.corner_offset.0 += dx - wanted_x;
+        self.corner_offset.1 += dy - wanted_y;
+        self.set_selection(Rect::new(r.x + dx, r.y + dy, r.width, r.height), None);
+    }
+
+    /// The rectangle between a corner that stays and one that moves, as the held keys
+    /// want it.
+    fn drawn_rect(&self, anchor: Point, corner: Point) -> Rect {
+        let mut corner = corner;
+        if self.held.square {
+            corner = squared(anchor, corner, self.image_size);
+        }
+        if self.held.snap
+            && let Some(snapped) = self.snapped(anchor, corner)
+        {
+            corner = snapped;
+        }
+        Rect::normalize_and_clamp(anchor, corner, self.image_size)
+    }
+
+    /// `SnapPosition`: the corner that makes the region one of the snap sizes, when its
+    /// size is near one and there is room for it.
+    fn snapped(&self, anchor: Point, corner: Point) -> Option<Point> {
+        let (dx, dy) = (corner.x - anchor.x, corner.y - anchor.y);
+        let near = RegionCaptureOptions::SNAP_DISTANCE as f64 * self.request.scale;
+        let (_, width, height) = self
+            .request
+            .options
+            .snap_sizes
+            .iter()
+            .filter(|size| size.width > 0 && size.height > 0)
+            .map(|size| (size.width as f64, size.height as f64))
+            .map(|(w, h)| ((w - dx.abs()).hypot(h - dy.abs()), w, h))
+            .filter(|(distance, ..)| *distance < near)
+            .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let snapped = Point::new(
+            anchor.x + width.copysign(dx),
+            anchor.y + height.copysign(dy),
+        );
+        (self.clamp(snapped) == snapped).then_some(snapped)
     }
 
     /// `OnRegionPointerReleased`.
@@ -519,14 +615,14 @@ impl RegionSession {
 
     /// `NormalizeMagnifierPixelCount`: odd, and at least 6 display pixels per cell.
     pub fn normalize_magnifier_pixel_count(&self, requested: i64) -> i64 {
-        const MAGNIFIER_SIZE: f64 = 150.0;
         const MINIMUM_PIXEL_SIZE: f64 = 6.0;
         let scale = if self.render_scale.is_finite() && self.render_scale > 0.0 {
             self.render_scale
         } else {
             1.0
         };
-        let size_limited = (MAGNIFIER_SIZE * scale / MINIMUM_PIXEL_SIZE).floor() as i64;
+        let size = self.request.options.magnifier_side();
+        let size_limited = (size * scale / MINIMUM_PIXEL_SIZE).floor() as i64;
         let mut maximum = size_limited.clamp(
             RegionCaptureOptions::MAGNIFIER_PIXEL_COUNT_MINIMUM,
             RegionCaptureOptions::MAGNIFIER_PIXEL_COUNT_MAXIMUM,
@@ -571,6 +667,8 @@ impl RegionSession {
         }
         match key {
             Key::Enter if self.has_valid_selection() => self.complete(self.selection, true),
+            // While the button is down Space carries the region ([`Held::carry`]).
+            Key::Space if self.interaction != Interaction::None => {}
             Key::Space => {
                 let all = self.image_bounds();
                 self.complete(all, false);
@@ -632,11 +730,22 @@ impl RegionSession {
             ResizeHandle::Left => left = point.x,
             ResizeHandle::None => {}
         }
-        let rect = Rect::normalize_and_clamp(
-            Point::new(left, top),
-            Point::new(right, bottom),
-            self.image_size,
-        );
+        // The corner across from the one that is dragged stays; an edge has no such corner.
+        let anchor = match self.resize_handle {
+            ResizeHandle::TopLeft => Some(Point::new(right, bottom)),
+            ResizeHandle::TopRight => Some(Point::new(left, bottom)),
+            ResizeHandle::BottomRight => Some(Point::new(left, top)),
+            ResizeHandle::BottomLeft => Some(Point::new(right, top)),
+            _ => None,
+        };
+        let rect = match anchor {
+            Some(anchor) => self.drawn_rect(anchor, point),
+            None => Rect::normalize_and_clamp(
+                Point::new(left, top),
+                Point::new(right, bottom),
+                self.image_size,
+            ),
+        };
         self.set_selection(rect, None);
     }
 
@@ -781,6 +890,19 @@ impl RegionSession {
     }
 }
 
+/// `SnapPositionToDegree` with a rectangle's 45 degrees: the corner of the square from
+/// `anchor` as wide as the longer side, or as there is room for.
+fn squared(anchor: Point, corner: Point, bounds: (f64, f64)) -> Point {
+    let (dx, dy) = (corner.x - anchor.x, corner.y - anchor.y);
+    let room = |d: f64, at: f64, bound: f64| if d < 0.0 { at } else { bound - at };
+    let side = dx
+        .abs()
+        .max(dy.abs())
+        .min(room(dx, anchor.x, bounds.0))
+        .min(room(dy, anchor.y, bounds.1));
+    Point::new(anchor.x + side.copysign(dx), anchor.y + side.copysign(dy))
+}
+
 /// Crop the frozen picture to a completed capture.
 pub fn crop(image: &RgbaImage, rect: IRect) -> RgbaImage {
     image::imageops::crop_imm(
@@ -796,6 +918,7 @@ pub fn crop(image: &RgbaImage, rect: IRect) -> RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::options::SnapSize;
     use crate::capture::source::{CaptureSource, FakeSource};
 
     fn request(kind: RegionKind) -> RegionRequest {
@@ -811,6 +934,7 @@ mod tests {
             windows: source.windows(),
             screens: source.screens(),
             show_cursor: false,
+            leave_out: LeaveOut::default(),
             last_region: IRect::default(),
             pointer: (10, 10),
         }
@@ -988,6 +1112,128 @@ mod tests {
         assert_eq!(s.selection, Rect::new(375.0, 375.0, 250.0, 250.0));
         s.pointer_released(Button::Left, Point::new(500.0, 500.0));
         assert_eq!(completed(&s).0, IRect::new(375, 375, 250, 250));
+    }
+
+    fn drawing(options: impl FnOnce(&mut RegionCaptureOptions)) -> RegionSession {
+        let mut req = request(RegionKind::Default);
+        req.options.detect_windows = false;
+        req.options.quick_crop = false;
+        options(&mut req.options);
+        RegionSession::new(req)
+    }
+
+    const SQUARE: Held = Held {
+        square: true,
+        snap: false,
+        carry: false,
+    };
+    const SNAP: Held = Held {
+        square: false,
+        snap: true,
+        carry: false,
+    };
+    const CARRY: Held = Held {
+        square: false,
+        snap: false,
+        carry: true,
+    };
+
+    /// The settings listed snap sizes and no key used them.
+    #[test]
+    fn alt_takes_a_snap_size_that_is_near() {
+        let mut s = drawing(|o| {
+            o.snap_sizes = vec![
+                SnapSize {
+                    width: 426,
+                    height: 240,
+                },
+                SnapSize {
+                    width: 0,
+                    height: 0,
+                },
+                SnapSize {
+                    width: 440,
+                    height: 250,
+                },
+            ];
+        });
+        let (w, h) = s.image_size;
+        s.pointer_pressed(Button::Left, Point::new(500.0, 400.0), 1);
+        s.pointer_moved(Point::new(500.0 + 420.0, 400.0 + 232.0));
+        assert_eq!((s.selection.width, s.selection.height), (420.0, 232.0));
+        // The key alone is enough, without a move of the pointer.
+        s.hold(SNAP);
+        assert_eq!(s.selection, Rect::new(500.0, 400.0, 426.0, 240.0));
+        // Up and to the left as well.
+        s.pointer_moved(Point::new(500.0 - 443.0, 400.0 - 251.0));
+        assert_eq!(s.selection, Rect::new(60.0, 150.0, 440.0, 250.0));
+        // Not near any of them: as drawn.
+        s.pointer_moved(Point::new(500.0 + 100.0, 400.0 + 100.0));
+        assert_eq!((s.selection.width, s.selection.height), (100.0, 100.0));
+        s.hold(Held::default());
+        s.pointer_released(Button::Left, Point::new(600.0, 500.0));
+        // No room for it: as drawn.
+        s.clear_selection();
+        s.hold(SNAP);
+        s.pointer_pressed(Button::Left, Point::new(w - 420.0, h - 232.0), 1);
+        s.pointer_moved(Point::new(w, h));
+        assert_eq!((s.selection.width, s.selection.height), (420.0, 232.0));
+    }
+
+    #[test]
+    fn shift_draws_a_square_that_stays_on_the_desktop() {
+        let mut s = drawing(|_| {});
+        s.hold(SQUARE);
+        s.pointer_pressed(Button::Left, Point::new(300.0, 100.0), 1);
+        s.pointer_moved(Point::new(380.0, 130.0));
+        assert_eq!(s.selection, Rect::new(300.0, 100.0, 80.0, 80.0));
+        s.pointer_moved(Point::new(100.0, 90.0));
+        assert_eq!(s.selection, Rect::new(200.0, 0.0, 100.0, 100.0));
+        s.hold(Held::default());
+        assert_eq!(s.selection, Rect::new(100.0, 90.0, 200.0, 10.0));
+        s.pointer_moved(Point::new(400.0, 150.0));
+        s.pointer_released(Button::Left, Point::new(400.0, 150.0));
+        assert_eq!(s.selection, Rect::new(300.0, 100.0, 100.0, 50.0));
+        // A corner resizes to a square, an edge moves alone.
+        s.hold(SQUARE);
+        s.pointer_pressed(Button::Left, Point::new(400.0, 150.0), 1);
+        s.pointer_moved(Point::new(420.0, 230.0));
+        assert_eq!(s.selection, Rect::new(300.0, 100.0, 130.0, 130.0));
+        s.pointer_released(Button::Left, Point::new(420.0, 230.0));
+        s.pointer_pressed(Button::Left, Point::new(430.0, 165.0), 1);
+        s.pointer_moved(Point::new(450.0, 165.0));
+        assert_eq!(s.selection, Rect::new(300.0, 100.0, 150.0, 130.0));
+    }
+
+    /// Space with the button down took the whole screen and closed the overlay; in the
+    /// system's own screenshots it moves what is being drawn.
+    #[test]
+    fn space_carries_the_region_being_drawn() {
+        let mut s = drawing(|_| {});
+        s.keyboard_enabled = true;
+        let (w, _) = s.image_size;
+        s.pointer_pressed(Button::Left, Point::new(100.0, 100.0), 1);
+        s.pointer_moved(Point::new(200.0, 150.0));
+        s.key(Key::Space, false);
+        assert!(!s.is_closed());
+        s.hold(CARRY);
+        s.pointer_moved(Point::new(230.0, 170.0));
+        assert_eq!(s.selection, Rect::new(130.0, 120.0, 100.0, 50.0));
+        // Against the right edge the region stops and the pointer goes on; the corner
+        // then keeps its distance from the pointer.
+        s.pointer_moved(Point::new(w - 10.0, 170.0));
+        assert_eq!(s.selection.right(), w - 10.0);
+        s.pointer_moved(Point::new(w, 170.0));
+        assert_eq!(s.selection, Rect::new(w - 100.0, 120.0, 100.0, 50.0));
+        s.hold(Held::default());
+        assert_eq!(s.selection, Rect::new(w - 100.0, 120.0, 100.0, 50.0));
+        s.pointer_moved(Point::new(w, 200.0));
+        assert_eq!(s.selection, Rect::new(w - 100.0, 120.0, 100.0, 80.0));
+        s.pointer_released(Button::Left, Point::new(w, 200.0));
+        assert!(!s.is_closed());
+        // Nothing is being drawn: Space is the whole screen, as before.
+        s.key(Key::Space, false);
+        assert!(s.is_closed());
     }
 
     #[test]

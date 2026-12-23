@@ -324,26 +324,6 @@ impl ModlightApp {
             }
         }
 
-        // The image editor selector (CenterOwner, height of its content).
-        if let Some(window) = state.windows.editor_selector.as_mut() {
-            use crate::first_run as f;
-            let height = window.content_height.max(220.0);
-            let (choice, close) = dialog(
-                ctx,
-                "editor-selector",
-                t(s::ImageEditorSelectorWindow_Title),
-                vec2(f::SELECTOR_WIDTH, height),
-                Placement::owner(main),
-                true,
-                |ui| f::selector_ui(ui, window, &colors),
-            );
-            if let Some(legacy) = choice {
-                state.editor_selector_finished(Some(legacy));
-            } else if close {
-                state.editor_selector_finished(None);
-            }
-        }
-
         // About (CenterScreen), saying what the last update check found.
         if state.windows.about.is_some() {
             let status = crate::about_window::status_of(state);

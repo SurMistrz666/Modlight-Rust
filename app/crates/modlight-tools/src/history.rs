@@ -669,7 +669,7 @@ pub const PREVIEW_LIMIT: usize = 32 * 1024 * 1024;
 /// and given up past the limit: an answer without a `Content-Length` (chunked) is not
 /// read whole first.
 pub async fn fetch_preview(url: &str) -> Option<image::RgbaImage> {
-    let client = reqwest::Client::builder()
+    let client = modlight_core::proxy::client_builder()
         .user_agent(modlight_core::components::net::user_agent())
         .timeout(std::time::Duration::from_secs(30))
         .build()

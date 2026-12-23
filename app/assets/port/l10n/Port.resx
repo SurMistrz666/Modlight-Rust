@@ -689,4 +689,25 @@ Would you like to save them before another picture takes the place of this one?<
   <data name="MySpaceZipNoneDetail" xml:space="preserve">
     <value>There are no files here, or the server is too old to pack them.</value>
   </data>
+  <data name="RegionDrawingKeys" xml:space="preserve">
+    <value>While you draw a region, {0} takes the nearest size from this list, Shift makes a square and Space moves the region.</value>
+  </data>
+  <data name="CustomInfoTextCodes" xml:space="preserve">
+    <value>$x and $y: the position. $r, $g, $b, $hex and $name: the color under the pointer. $n: a new line.</value>
+  </data>
+  <data name="ProxyAutomaticHint" xml:space="preserve">
+    <value>Uses the proxy from the system's network settings. This computer and names in the local network (nas, nas.local) are always reached directly.</value>
+  </data>
+  <data name="ProxyNoneHint" xml:space="preserve">
+    <value>Connects directly, even when the system has a proxy.</value>
+  </data>
+  <data name="ProxyManualHint" xml:space="preserve">
+    <value>An HTTP proxy; for SOCKS write socks5:// in front of the host. Without a host and a port the system's proxy is used. This computer and names in the local network (nas, nas.local) are always reached directly.</value>
+  </data>
+  <data name="BackupImportBrowserPath" xml:space="preserve">
+    <value>browser path {0}, now the default browser</value>
+  </data>
+  <data name="BrowserPathHint" xml:space="preserve">
+    <value>The name or the path of the app links are opened with, for example Firefox. Empty: the default browser.</value>
+  </data>
 </root>

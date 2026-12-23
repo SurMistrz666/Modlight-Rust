@@ -55,7 +55,7 @@ Snapshots of every screen below that is drawn live in
 | Navigation, search box, every page's header | done |
 | Account: profile, links, storage | done |
 | Appearance: theme and colours | done |
-| Application: language and tray (with tray actions and the updates card), macOS integration, components, local folders, backup and cleanup, print, proxy, advanced | done (print's "Image print settings" waits for printing; proxy settings are stored, not applied) |
+| Application: language and tray (with tray actions and the updates card), macOS integration, components, local folders, backup and cleanup, print, proxy, advanced | done. Settings that nothing reads are not shown (`MACOS.md`, "Settings that did nothing") |
 | Sharing: copy formats (with their editor), from clipboard, upload limits, history | done |
 | Not upstream: Sharing -> Limits and retries, the card "Metadata": the account's "Remove metadata from files on upload" switch, kept by the server (`GET`/`PUT /api/strip-metadata`, the server's `docs/SKELETON.md` 9.47) | done: read when the settings open, set at once, put back with the server's words when refused, greyed with the reason while signed out; both skins draw it (the page is the same function). Snapshot `settings-upload-limits`; tests `modlight-api/tests/strip_metadata.rs`, `modlight-app/tests/strip_switch.rs`. Not yet tried against a real server in a window. |
 | Capture: region, screenshots (preconfigured region through the overlay), image format, effects, thumbnails, file names (previews) | done ("Image effects configuration..." opens the presets window, see "Image effects") |
@@ -74,7 +74,7 @@ Snapshots of every screen below that is drawn live in
 | Desktop notice after a task, with its image, buttons and click actions | done (snapshot `notification-upload`) |
 | Before upload, after upload, large file warning, multi-upload confirmation, file exists, message box | done (snapshots) |
 | Drag and drop upload, clipboard upload, paste (text with language), text upload, shorten URL, URL upload | done (snapshots) |
-| After capture, auto capture, image editor selector, quick task menu and its editor | done (snapshots `after-capture*`, `auto-capture`, `editor-selector`, `quick-task-*`) |
+| After capture, auto capture, quick task menu and its editor | done (snapshots `after-capture*`, `auto-capture`, `quick-task-*`); no image editor selector, there is one editor (`MACOS.md`) |
 | First run (`FirstTimeConfig`), about, debug log, components | done (snapshots `first-run`, `about`, `debug-log*`, `components`) |
 | Region capture overlay, recording frame and toolbar, scrolling capture window | done in drawing and behaviour with the fake desktop; real-window checks listed in `docs/handoff/app-3.md` (snapshots `region-capture*`, `recording-toolbar*`, `scrolling-capture`) |
 | History and image history windows (`ShareX.HistoryLib` views) | done (phase 5; see "ShareX tools") |
@@ -141,7 +141,7 @@ The map of the crate and the effect registry contract are in `EDITOR.md`. Snapsh
 | Background panel (margin, padding, smart padding, corner, shadow, ratio, gradient presets, colour, image, wallpaper) | done | Wallpaper through `NSWorkspace`. |
 | Effect browser, schema-driven dialog, preview | done | All 230 effects of `modlight-effects`, registered at start (`EDITOR.md`). Snapshots `image-editor-effects`, `image-editor-effect-dialog`. |
 | Dialogs: start screen, new image, insert image, emoji picker, exit confirmation, toolbar customisation | done | |
-| Integration: Image editor hotkey and selector, after-capture "Annotate image" (task mode), "Beautify image" (Background panel open), the notice's "Annotate image", save, copy, upload, open, URL, clipboard, print, pin to screen, the screen colour picker | done | Print, pin and the screen colour picker are phase 5's tools. |
+| Integration: Image editor hotkey, after-capture "Annotate image" (task mode), "Beautify image" (Background panel open), the notice's "Annotate image", save, copy, upload, open, URL, clipboard, print, pin to screen, the screen colour picker | done | Print, pin and the screen colour picker are phase 5's tools. |
 | Region capture's annotation tools (`EditorView` as the overlay's workspace) | done | The editor under the overlay (one canvas per display), the tool strip beside the region tool with the options row, keys to the editor first; the annotations go with the captured picture. Snapshot `region-capture-annotate`. |
 
 ## Engine

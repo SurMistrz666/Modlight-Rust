@@ -137,4 +137,10 @@ Włącz Modlight w Ustawieniach systemowych, w sekcji Prywatność i ochrona, Na
   <data name="UpdatesNotChecked" xml:space="preserve">
     <value>Ta wersja nie sprawdza aktualizacji.</value>
   </data>
+  <data name="DockProgress" xml:space="preserve">
+    <value>Pokazuj postęp na ikonie w Docku</value>
+  </data>
+  <data name="DockOutOfWindowCaptures" xml:space="preserve">
+    <value>Nie pokazuj Docka na zrzutach okien</value>
+  </data>
 </root>

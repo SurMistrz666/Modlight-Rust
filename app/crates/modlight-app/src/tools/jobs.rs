@@ -13,7 +13,6 @@ use serde::de::DeserializeOwned;
 use modlight_core::l10n::{mac, t};
 use modlight_core::tasks::host::{MessageIcon, NotificationSound};
 
-use crate::commands::Command;
 use crate::state::AppState;
 
 /// Where a task's options live in the settings, for writing them back: the defaults, or
@@ -203,8 +202,8 @@ pub fn run(state: &mut AppState, job: HotkeyType, settings: TaskSettings, file: 
             None => state.open_video_converter(None, settings),
         },
         H::ImageEffects => state.open_image_effects(file, settings),
-        // The tray menu toggle: another part of the port.
-        _ => state.push(Command::NotYet),
+        // The rest is `capture_flow`'s.
+        _ => log::warn!("Modlight: {} is no job of the tools", job.name()),
     }
 }
 

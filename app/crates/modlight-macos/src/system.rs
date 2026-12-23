@@ -10,17 +10,61 @@ use std::process::{Command, Stdio};
 /// Open an http(s) link in the default browser (`URLHelpers.OpenURL`). Anything that is
 /// not an absolute http(s) URL is refused rather than handed to `open`.
 pub fn open_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+    let Some(url) = web_link(url) else {
         return false;
-    }
+    };
     Command::new("/usr/bin/open")
-        .arg(trimmed)
+        .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .is_ok()
+}
+
+fn web_link(url: &str) -> Option<&str> {
+    let url = url.trim();
+    (url.starts_with("https://") || url.starts_with("http://")).then_some(url)
+}
+
+/// [`open_url`] in the browser the settings name (`HelpersOptions.BrowserPath`): an app by
+/// its name or its path, or a plain program. In the default one when they name none.
+pub fn open_url_in(url: &str, browser: &str) -> bool {
+    let Some(mut command) = browser_command(url, browser) else {
+        return open_url(url);
+    };
+    let url = url.to_string();
+    // Not upstream: a browser that is not there (any more) is no reason not to open the
+    // link. `open` tells by its exit code, so somebody has to wait for it.
+    std::thread::spawn(move || {
+        let status = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if !status.is_ok_and(|status| status.success()) {
+            log::warn!("Modlight: the browser from the settings could not be started");
+            open_url(&url);
+        }
+    });
+    true
+}
+
+/// What starts the chosen browser; none without one, or for something that is no link.
+fn browser_command(url: &str, browser: &str) -> Option<Command> {
+    let url = web_link(url)?;
+    let browser = browser.trim().trim_matches('"').trim();
+    if browser.is_empty() {
+        return None;
+    }
+    if Path::new(browser).is_file() {
+        let mut command = Command::new(browser);
+        command.arg(url);
+        return Some(command);
+    }
+    let mut command = Command::new("/usr/bin/open");
+    command.args(["-a", browser, url]);
+    Some(command)
 }
 
 /// Show a file in Finder (`OpenFolderWithFile`).
@@ -205,6 +249,35 @@ mod tests {
         );
         super::set_working(false, false);
         assert_eq!(held(), Vec::<String>::new());
+    }
+
+    /// "Browser path" was stored and links went to the default browser all the same.
+    #[test]
+    fn a_link_goes_to_the_browser_the_settings_name() {
+        let line = |url: &str, browser: &str| {
+            super::browser_command(url, browser).map(|command| {
+                std::iter::once(command.get_program())
+                    .chain(command.get_args())
+                    .map(|part| part.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let link = "https://example.com/a?b=c";
+        assert_eq!(line(link, "  "), None);
+        assert_eq!(line("file:///etc/passwd", "Safari"), None);
+        assert_eq!(
+            line(link, "\"/Applications/Firefox.app\""),
+            Some(vec![
+                "/usr/bin/open".to_string(),
+                "-a".into(),
+                "/Applications/Firefox.app".into(),
+                link.into(),
+            ])
+        );
+        assert_eq!(
+            line(link, "/usr/bin/true"),
+            Some(vec!["/usr/bin/true".to_string(), link.into()])
+        );
     }
 
     #[test]

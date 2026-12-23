@@ -14,7 +14,7 @@ use std::time::Duration;
 use image::RgbaImage;
 use modlight_core::capture::geometry::IRect;
 use modlight_core::capture::source::{
-    CaptureError, CaptureSource, ScreenInfo, WindowCapture, WindowInfo,
+    CaptureError, CaptureSource, LeaveOut, ScreenInfo, WindowCapture, WindowInfo,
 };
 use modlight_core::recording::args::FrameFormat;
 use modlight_core::recording::session::FrameSource;
@@ -442,9 +442,44 @@ fn display_for(content: &SCShareableContent, id: u32) -> Option<Retained<SCDispl
         .find(|d| unsafe { d.displayID() } == id)
 }
 
+/// Whether a window is one that `leave_out` names: Finder draws the desktop's icons in a
+/// window of its own on each display, at the level made for them, and so does the Dock.
+#[cfg(target_os = "macos")]
+fn is_left_out(leave_out: LeaveOut, layer: i64, app: &str) -> bool {
+    use objc2_core_graphics::{CGWindowLevelForKey, CGWindowLevelKey};
+    let level = |key| CGWindowLevelForKey(key) as i64;
+    (leave_out.icons
+        && app == "com.apple.finder"
+        && layer == level(CGWindowLevelKey::DesktopIconWindowLevelKey))
+        || (leave_out.taskbar
+            && app == "com.apple.dock"
+            && layer == level(CGWindowLevelKey::DockWindowLevelKey))
+}
+
+/// The windows a picture is taken without. Nothing is hidden on the screen for it, which
+/// is what upstream has to do on Windows: ScreenCaptureKit leaves them out.
+#[cfg(target_os = "macos")]
+fn left_out(content: &SCShareableContent, leave_out: LeaveOut) -> Retained<NSArray<SCWindow>> {
+    if leave_out == LeaveOut::default() {
+        return NSArray::new();
+    }
+    // SAFETY: plain property reads.
+    let windows: Vec<Retained<SCWindow>> = unsafe { content.windows() }
+        .iter()
+        .filter(|window| {
+            let layer = unsafe { window.windowLayer() } as i64;
+            let app = unsafe { window.owningApplication() }
+                .map(|app| unsafe { app.bundleIdentifier() }.to_string());
+            app.is_some_and(|app| is_left_out(leave_out, layer, &app))
+        })
+        .collect();
+    NSArray::from_retained_slice(&windows)
+}
+
 impl MacSource {
     /// One display's part of a desktop rectangle, at `scale` pixels per point.
     #[cfg(target_os = "macos")]
+    #[allow(clippy::too_many_arguments)]
     fn capture_display_part(
         &self,
         content: &SCShareableContent,
@@ -453,15 +488,15 @@ impl MacSource {
         part: IRect,
         scale: f64,
         cursor: bool,
+        without: &NSArray<SCWindow>,
     ) -> Result<RgbaImage, CaptureError> {
         let display = display_for(content, id).ok_or(CaptureError::Nothing)?;
-        let empty: Retained<NSArray<SCWindow>> = NSArray::new();
-        // SAFETY: a valid display and an empty exclusion list.
+        // SAFETY: a valid display and windows of the same content.
         let filter = unsafe {
             SCContentFilter::initWithDisplay_excludingWindows(
                 SCContentFilter::alloc(),
                 &display,
-                &empty,
+                without,
             )
         };
         // SAFETY: plain setters on a fresh configuration.
@@ -538,6 +573,15 @@ impl CaptureSource for MacSource {
     }
 
     fn capture_rect(&self, rect: IRect, cursor: bool) -> Result<RgbaImage, CaptureError> {
+        self.capture_rect_without(rect, cursor, LeaveOut::default())
+    }
+
+    fn capture_rect_without(
+        &self,
+        rect: IRect,
+        cursor: bool,
+        leave_out: LeaveOut,
+    ) -> Result<RgbaImage, CaptureError> {
         #[cfg(target_os = "macos")]
         {
             let rect = rect.intersect(&self.screen_bounds());
@@ -546,6 +590,7 @@ impl CaptureSource for MacSource {
             }
             let scale = self.scale_for(rect);
             let content = shareable_content()?;
+            let without = left_out(&content, leave_out);
             let mut out = RgbaImage::new(
                 (rect.width as f64 * scale).round() as u32,
                 (rect.height as f64 * scale).round() as u32,
@@ -555,8 +600,15 @@ impl CaptureSource for MacSource {
                 if !part.has_area() {
                     continue;
                 }
-                let mut picture =
-                    self.capture_display_part(&content, id, bounds, part, display_scale, cursor)?;
+                let mut picture = self.capture_display_part(
+                    &content,
+                    id,
+                    bounds,
+                    part,
+                    display_scale,
+                    cursor,
+                    &without,
+                )?;
                 let (w, h) = (
                     (part.width as f64 * scale).round() as u32,
                     (part.height as f64 * scale).round() as u32,
@@ -582,7 +634,7 @@ impl CaptureSource for MacSource {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (rect, cursor);
+            let _ = (rect, cursor, leave_out);
             Err(CaptureError::NotPermitted)
         }
     }
@@ -985,6 +1037,31 @@ impl FrameSource for MacFrames {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only Finder's window with the desktop's icons goes, not its folders, and only the
+    /// Dock itself, not what the Dock puts over the screen (Mission Control, Launchpad).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_the_icons_and_the_dock_are_left_out() {
+        use objc2_core_graphics::{CGWindowLevelForKey, CGWindowLevelKey};
+        let icons = CGWindowLevelForKey(CGWindowLevelKey::DesktopIconWindowLevelKey) as i64;
+        let dock = CGWindowLevelForKey(CGWindowLevelKey::DockWindowLevelKey) as i64;
+        let all = LeaveOut {
+            icons: true,
+            taskbar: true,
+        };
+        assert!(is_left_out(all, icons, "com.apple.finder"));
+        assert!(is_left_out(all, dock, "com.apple.dock"));
+        assert!(!is_left_out(all, 0, "com.apple.finder"));
+        assert!(!is_left_out(all, 18, "com.apple.dock"));
+        assert!(!is_left_out(all, icons, "com.example.wallpaper"));
+        let only_icons = LeaveOut {
+            icons: true,
+            taskbar: false,
+        };
+        assert!(!is_left_out(only_icons, dock, "com.apple.dock"));
+        assert!(!is_left_out(LeaveOut::default(), icons, "com.apple.finder"));
+    }
 
     #[test]
     fn an_area_off_the_screens_comes_back_to_one() {

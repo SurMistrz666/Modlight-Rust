@@ -175,6 +175,8 @@ pub enum Effect {
         modlight_core::tasks::host::NotificationSound,
         Option<String>,
     ),
+    /// `MainWindowIntegration.ShowTrayMenu`.
+    TrayMenu,
     Quit,
 }
 
@@ -193,6 +195,7 @@ impl AppState {
         let rt = Runtime::new();
         let env_profile = env.profile.clone();
         let env_qa = env.qa;
+        modlight_core::proxy::choose(config.proxy_choice());
         let api = Api::new(env!("CARGO_PKG_VERSION")).expect("the HTTP client starts");
         let uploads = crate::uploads::Uploads::new(
             api.clone(),
@@ -335,6 +338,8 @@ impl AppState {
         if let Err(error) = self.config.save() {
             log::warn!("Modlight: settings could not be saved: {error}");
         }
+        // `HelpersOptions.CurrentProxy = Program.Settings.ProxySettings`.
+        modlight_core::proxy::choose(self.config.proxy_choice());
         self.schedule.nudge(Instant::now());
     }
 

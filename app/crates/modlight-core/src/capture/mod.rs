@@ -18,7 +18,7 @@ use geometry::IRect;
 use serde_json::{Value, json};
 
 use region::{RegionKind, RegionOutcome, RegionRequest};
-use source::{CaptureError, CaptureSource, WindowCapture, WindowInfo};
+use source::{CaptureError, CaptureSource, LeaveOut, WindowCapture, WindowInfo};
 
 use crate::tasks::info::TaskMetadata;
 use crate::tasks::settings::{AfterCaptureTasks, TaskSettings};
@@ -175,7 +175,7 @@ pub fn region_request(
     settings: &TaskSettings,
     source: &dyn CaptureSource,
 ) -> Result<RegionRequest, CaptureError> {
-    request_for(kind, settings, source, false)
+    request_for(kind, settings, source, false, LeaveOut::default())
 }
 
 /// The overlay's starting point for a region capture (`ExecuteRegionCaptureAvaloniaAsync`,
@@ -191,7 +191,16 @@ fn capture_request(
         settings,
         source,
         settings.capture_settings.show_cursor,
+        without(settings),
     )
+}
+
+/// What every capture leaves out of its picture (`CaptureBase.CaptureInternalAsync`).
+fn without(settings: &TaskSettings) -> LeaveOut {
+    LeaveOut {
+        icons: settings.capture_settings.capture_auto_hide_desktop_icons,
+        taskbar: false,
+    }
 }
 
 fn request_for(
@@ -199,6 +208,7 @@ fn request_for(
     settings: &TaskSettings,
     source: &dyn CaptureSource,
     show_cursor: bool,
+    leave_out: LeaveOut,
 ) -> Result<RegionRequest, CaptureError> {
     let capture = &settings.capture_settings;
     let active_monitor = capture.surface_options.active_monitor_mode;
@@ -211,6 +221,10 @@ fn request_for(
     // What the transparent capture's overlay shows instead of the live desktop is there to
     // aim by only, so the pointer is not drawn into it.
     let show_cursor_now = show_cursor && kind != RegionKind::Transparent;
+    let without_now = match kind {
+        RegionKind::Transparent => LeaveOut::default(),
+        _ => leave_out,
+    };
     let image = if kind == RegionKind::Transparent && source.see_through_overlay() {
         None
     } else {
@@ -223,7 +237,8 @@ fn request_for(
         } else {
             None
         };
-        let mut picture = source.capture_rect(bounds, show_cursor_now && own.is_none())?;
+        let with_cursor = show_cursor_now && own.is_none();
+        let mut picture = source.capture_rect_without(bounds, with_cursor, without_now)?;
         if let Some((pointer, (x, y))) = own {
             image::imageops::overlay(
                 &mut picture,
@@ -236,7 +251,7 @@ fn request_for(
     };
     let windows = if kind == RegionKind::Default && capture.surface_options.detect_windows {
         source
-            .windows()
+            .window_regions(capture.surface_options.detect_controls)
             .into_iter()
             .filter(|w| w.on_screen)
             .collect()
@@ -253,6 +268,7 @@ fn request_for(
         windows,
         screens: source.screens(),
         show_cursor,
+        leave_out,
         last_region: last_region().rect,
         pointer: source.cursor_position(),
     })
@@ -266,29 +282,24 @@ pub fn capture(
 ) -> CaptureStep {
     let capture = &settings.capture_settings;
     let cursor = capture.show_cursor;
+    let take = |rect: IRect| source.capture_rect_without(rect, cursor, without(settings));
     let result = match &kind {
         CaptureKind::Fullscreen => {
             // `CaptureFullscreen`: the whole desktop, named after the working area's owner.
             let bounds = source.screen_bounds();
             let metadata = metadata_for(source, Some(working_area(source)), Some(DESKTOP_PROCESS));
-            source
-                .capture_rect(bounds, cursor)
-                .map(|image| (metadata, image))
+            take(bounds).map(|image| (metadata, image))
         }
         CaptureKind::Monitor(bounds) => {
             let metadata = metadata_for(source, Some(*bounds), Some(DESKTOP_PROCESS));
-            source
-                .capture_rect(*bounds, cursor)
-                .map(|image| (metadata, image))
+            take(*bounds).map(|image| (metadata, image))
         }
         CaptureKind::ActiveMonitor => {
             let screen = source.active_screen();
             let bounds = screen.as_ref().map(|s| s.bounds).unwrap_or_default();
             let area = screen.map(|s| s.working_area).unwrap_or_default();
             let metadata = metadata_for(source, Some(area), Some(DESKTOP_PROCESS));
-            source
-                .capture_rect(bounds, cursor)
-                .map(|image| (metadata, image))
+            take(bounds).map(|image| (metadata, image))
         }
         CaptureKind::Window(window) => {
             source.activate_window(window);
@@ -324,9 +335,7 @@ pub fn capture(
         CaptureKind::CustomRegion => {
             let rect = capture.capture_custom_region;
             let metadata = metadata_for(source, Some(rect), Some(DESKTOP_PROCESS));
-            source
-                .capture_rect(rect, cursor)
-                .map(|image| (metadata, image))
+            take(rect).map(|image| (metadata, image))
         }
         CaptureKind::LastRegion => {
             let last = last_region();
@@ -344,9 +353,7 @@ pub fn capture(
                     Err(error) => CaptureStep::Nothing(Some(error)),
                 };
             }
-            source
-                .capture_rect(rect, cursor)
-                .map(|image| (TaskMetadata::default(), image))
+            take(rect).map(|image| (TaskMetadata::default(), image))
         }
         CaptureKind::Region(region_kind) => {
             return match capture_request(*region_kind, settings, source) {
@@ -377,23 +384,31 @@ fn working_area(source: &dyn CaptureSource) -> IRect {
 /// `Screenshot.CaptureWindow` does: it reads the window's rectangle again (a minimised
 /// window picked from the menu is restored first, and its old rectangle lies off
 /// screen) and honours "capture client area". On macOS a window that is not taken
-/// transparently is the area it covers.
+/// transparently is the area it covers; the system does not tell where a window's title
+/// bar ends, so "capture client area" (from a settings file made on Windows) counts for
+/// nothing there.
 fn capture_window(
     source: &dyn CaptureSource,
     window: &WindowInfo,
     settings: &TaskSettings,
 ) -> Result<image::RgbaImage, CaptureError> {
     let capture = &settings.capture_settings;
+    let client_area = cfg!(windows) && capture.capture_client_area;
     let how = WindowCapture {
-        transparent: capture.capture_transparent && !capture.capture_client_area,
+        transparent: capture.capture_transparent && !client_area,
         shadow: capture.capture_shadow,
-        client_area: capture.capture_client_area,
+        shadow_offset: capture.capture_shadow_offset.clamp(0, 1000) as i32,
+        client_area,
         cursor: capture.show_cursor,
+        leave_out: LeaveOut {
+            taskbar: capture.capture_auto_hide_taskbar,
+            ..without(settings)
+        },
     };
     if cfg!(windows) || how.transparent {
         source.capture_window(window, how)
     } else {
-        source.capture_rect(window.rect, capture.show_cursor)
+        source.capture_rect_without(window.rect, how.cursor, how.leave_out)
     }
 }
 
@@ -433,7 +448,9 @@ pub fn region_picture(
             Some(region::crop(frozen, *image_rect))
         }
         // The transparent capture takes the area after the overlay has gone.
-        _ => source.capture_rect(*screen_rect, request.show_cursor).ok(),
+        _ => source
+            .capture_rect_without(*screen_rect, request.show_cursor, request.leave_out)
+            .ok(),
     }
 }
 
@@ -794,6 +811,58 @@ mod tests {
         let taken = source.windows_taken.lock().unwrap().clone();
         let last = taken.last().unwrap();
         assert!(last.1.transparent && !last.1.client_area);
+    }
+
+    /// "Hide the desktop's icons" and "hide the task bar" were stored and nothing read
+    /// them. The icons go from every capture, the task bar from those of a window, and
+    /// choosing an area for a tool leaves the desktop alone (`RegionCaptureTasks`).
+    #[test]
+    fn pictures_are_taken_without_what_the_settings_leave_out() {
+        let _turn = LAST_REGION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let source = FakeSource::sample();
+        let left_out = || std::mem::take(&mut *source.left_out.lock().unwrap());
+        let mut settings = TaskSettings::default();
+        let window = CaptureKind::Window(source.windows()[1].clone());
+        let region = CaptureKind::Region(RegionKind::Default);
+        for kind in [CaptureKind::Fullscreen, region.clone(), window.clone()] {
+            capture(kind, &settings, &source);
+        }
+        assert!(left_out().iter().all(|l| *l == LeaveOut::default()));
+
+        settings.capture_settings.capture_auto_hide_desktop_icons = true;
+        settings.capture_settings.capture_auto_hide_taskbar = true;
+        let icons = LeaveOut {
+            icons: true,
+            taskbar: false,
+        };
+        let both = LeaveOut {
+            icons: true,
+            taskbar: true,
+        };
+        capture(CaptureKind::Fullscreen, &settings, &source);
+        overlay_request(capture(region, &settings, &source));
+        assert_eq!(left_out(), [icons, icons]);
+        capture(window, &settings, &source);
+        if cfg!(windows) {
+            let taken = source.windows_taken.lock().unwrap();
+            assert_eq!(taken.last().unwrap().1.leave_out, both);
+        } else {
+            assert_eq!(left_out(), [both]);
+        }
+        region_request(RegionKind::Default, &settings, &source).unwrap();
+        assert_eq!(left_out(), [LeaveOut::default()]);
+
+        // The transparent capture takes its area when the overlay has gone.
+        let transparent = CaptureKind::Region(RegionKind::Transparent);
+        let request = overlay_request(capture(transparent, &settings, &source));
+        assert_eq!(left_out(), []);
+        let outcome = RegionOutcome::Completed {
+            image_rect: IRect::new(10, 10, 40, 30),
+            screen_rect: IRect::new(10, 10, 40, 30),
+            window: None,
+        };
+        region_picture(&request, &outcome, &source).unwrap();
+        assert_eq!(left_out(), [icons]);
     }
 
     #[test]

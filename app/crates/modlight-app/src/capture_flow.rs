@@ -412,8 +412,12 @@ impl AppState {
             DisableHotkeys => self.toggle_hotkeys_with(&settings),
             OpenMainWindow => self.push(crate::commands::Command::ShowMainWindow),
             OpenScreenshotsFolder => self.open_screenshots_folder(),
+            ToggleTrayMenu => self.effects.push(crate::state::Effect::TrayMenu),
             ExitShareX => self.quit_requested = true,
-            ImageEditor => self.open_image_editor(),
+            // `TaskHelpers.OpenImageEditor`. Not upstream: no "choose an image editor"
+            // first (`ShowImageEditorSelector`). The legacy editor is not ported, so both of
+            // its choices opened this one.
+            ImageEditor => self.open_image_editor_window(),
             // The tools, pinning and the history windows (phase 5).
             _ => self.run_tool_job(job, settings),
         }
@@ -1557,6 +1561,20 @@ mod tests {
         }
 
         fn unregister(&mut self, _: u32) {}
+    }
+
+    /// "Toggle tray menu" answered that it comes later.
+    #[test]
+    fn the_hotkey_of_the_tray_menu_asks_for_it() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let settings = state.default_task_settings();
+        let toasts = state.toasts.len();
+        state.execute_job(HotkeyType::ToggleTrayMenu, settings);
+        assert!(matches!(
+            state.effects[..],
+            [crate::state::Effect::TrayMenu]
+        ));
+        assert_eq!(state.toasts.len(), toasts);
     }
 
     /// A capture macOS refused (the Screen Recording permission is off) asks to open the

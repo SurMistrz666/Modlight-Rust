@@ -209,6 +209,16 @@ impl IRect {
             && other.bottom() <= self.bottom()
     }
 
+    /// `Rectangle.Inflate`: `by` farther out on every side.
+    pub fn grown(&self, by: i32) -> IRect {
+        IRect::new(
+            self.x - by,
+            self.y - by,
+            self.width + 2 * by,
+            self.height + 2 * by,
+        )
+    }
+
     /// `Rectangle.Intersect`: `Empty` when they do not overlap.
     pub fn intersect(&self, other: &IRect) -> IRect {
         let left = self.x.max(other.x);

@@ -17,7 +17,7 @@ Everything not listed behaves as upstream does. The per-screen state is in
 | Main window bounds (`SaveWindowBounds`, `RestoreWindowBounds`: maximised as a state, the rest clamped to a screen's working area) | The same rules; zoom stands for maximised, full screen for Avalonia's full screen | egui reads a Mac window's zoom state only when the window opens: a zoom from the title band is remembered as maximised, one made with Option and the green button as a size. Bounds are written to disk a second after they stop changing (the menu bar's Exit leaves without `on_exit`). |
 | `Ctrl` shortcuts | `Cmd` | `Cmd` stands for `Ctrl` everywhere. Up a folder: Backspace, Alt+Left or Cmd+Up. Trash: Delete (Fn+Backspace) or Cmd+Backspace. Delete for good: Shift with those, Cmd+Option+Backspace, or the same keys in the trash view. |
 | Explorer drag and drop onto the window | Finder drag and drop (winit's dropped files) | Same overlay, same targets (the open folder, a folder tile). |
-| `Process.Start(url)` | `/usr/bin/open` with http and https links only | Anything else is refused rather than handed to the system. |
+| `Process.Start(url)`, `BrowserPath` | `/usr/bin/open` with http and https links only; `open -a <name or path>` when "Browser path" names an app, or that program itself when it is a plain one | Anything else is refused rather than handed to the system. A browser that is not there is no reason not to open the link: the default one does (not upstream). |
 | Region format (`CurrentCulture`) | `AppleLocale` region | en-US and pl-PL are modelled exactly as .NET formats them; other regions format like en-US. Interface language from `AppleLanguages`. |
 | "Reduce motion" (`SystemParameters`) | `com.apple.universalaccess reduceMotion` | Read once at start. |
 | Desktop notice placement (`NotificationWindow`, screen working area) | The visible frame of the main screen (menu bar and Dock excluded) | |
@@ -25,7 +25,7 @@ Everything not listed behaves as upstream does. The per-screen state is in
 | `NetworkChange` events + `NetworkInterface.GetIsNetworkAvailable` | `getifaddrs`: an interface other than loopback that is up, running and has an address that is not link-local IPv6, read before every pass of the queue (at least every 15 s) | Nothing is sent to find out. A Mac on no network keeps tunnels (`utun`) and AirDrop's `awdl0`/`llw0` up with only `fe80::` addresses (Windows leaves tunnels out too). There is no change event: the queue's 15 s poll and its wake-ups stand in for `NetworkAvailabilityChanged`. |
 | `FileSystemWatcher` (watch folders) | FSEvents through the `notify` crate | Same filter rules, 1 s duplicate timer and "wait until the size stops changing" timing. FSEvents repeats flags and does not pair renames, so files are tracked by device, inode and birth time; a rename inside one folder is ignored, a move between folders or from outside is reported (as Windows' Deleted + Created). Folders and symlinks are never reported. On SMB volumes only this Mac's own changes are seen. A watched folder's "move to the screenshots folder" takes a unique name when the name exists instead of asking (nobody is at the window). See "Watched folders" below for what differs on both systems. |
 | Clipboard (`ClipboardHelpers`) | NSPasteboard through `arboard` | Text, images and Finder file lists. Reading asks for the file list first: Finder also puts the file's icon and name on the pasteboard, which upstream's image-then-text order would upload instead of the file. A picture is read as its PNG or TIFF bytes (PNG first, as the pasteboard holds it) and decoded under the app's limits, not by arboard. QA and headless runs never read the real clipboard (macOS may ask for paste permission). |
-| Taskbar progress (`TaskbarManager`) | Not shown | macOS has no per-window taskbar progress; the tray icon's progress and the Upload tab carry it. The setting's check box is shown disabled, as upstream shows it where the platform does not support it. |
+| Taskbar progress (`TaskbarManager`, `TaskbarProgressEnabled`) | A bar over the Dock icon (`modlight-macos/src/dock.rs`, `NSDockTile`), with the average of the uploads under way, as the task bar button shows it on Windows | The switch is called "Show progress on the Dock icon". The icon is drawn again only when the percentage changes. |
 | Inno Setup installer | `scripts/build-app.sh`: release build, `Modlight.app` with `Info.plist`, `.icns` cut from `ShareX/Modlight_Icon.ico`, signed with the Keychain's Apple Development certificate when there is one (the same signature every build, so macOS keeps the app's permissions), ad hoc otherwise (`MODLIGHT_SIGN_IDENTITY` chooses); then `Modlight-<version>-<build>-macos-<arch>.zip`, published to the server's Downloads when configured (see "Updates and publishing") | Bundle id `org.modlight.Modlight` (to confirm with the owner). The script never starts the app. A DMG and components downloaded from the Components window come with phase 3. |
 | Start with Windows (`StartupManager`) | Login item through `SMAppService.mainApp` | Only a copy inside an app bundle can register; the check box says why it cannot change (turned off in System Settings, waiting for approval, not an app bundle) and offers System Settings' Login Items. |
 | Explorer context menu "Upload with Modlight" and "Send to" | Finder Services: `NSServices` in `Info.plist` (`uploadFiles`, any file or folder), provider installed at start | macOS lists the service by itself; it cannot be switched on or off from the app, so the integration page and the first-run window explain where it is and open the Services shortcuts. Files arrive through `uploadFiles:userData:error:` and go through the task flow. The Polish name is upstream's "Prześlij za pomocą Modlight" (`ServicesMenu.strings`). |
@@ -43,7 +43,7 @@ Everything not listed behaves as upstream does. The per-screen state is in
 | Installer's first-time configuration (`FirstTimeConfigWindow`) | Opens on the first launch of the app bundle (no settings file yet) | Its Windows options become the login item and the note on the Finder service. |
 | Settings backup (`.sxb`: ApplicationConfig, UploadersConfig, HotkeysConfig, History) | ApplicationConfig.json, HotkeysConfig.json and History.db | There is no UploadersConfig.json on a Mac (the token stays in the Keychain). Import restores exactly `ApplicationConfig.json` and `HotkeysConfig.json`, by name; `History.db` is passed over as upstream does. Upstream took any `.json`/`.xml` entry: every other entry (`UploadersConfig.json`, `Queue.json`, any name with a folder, `..` or a dot first) is left out and named in a message after the import. |
 | Personal folder setting (`PersonalPath.cfg` next to the exe) | Fixed at `~/Library/Application Support/Modlight` | The page shows it with Open; Browse stays off. |
-| Advanced paths: `UseMachineSpecificUploadersConfig`, `CustomUploadersConfigPath`, `CustomHotkeysConfigPath` | Stored, not applied | There is no `UploadersConfig.json` on a Mac (the token is in the Keychain). `HotkeysConfig.json` stays in the personal folder: a hotkeys file read from a path the settings name would bypass the checks a backup import makes on the hotkeys it restores (a backup could point it at a file that starts programs). `CustomScreenshotsPath2` is applied. |
+| Advanced paths: `UseMachineSpecificUploadersConfig`, `CustomUploadersConfigPath`, `CustomHotkeysConfigPath` | Not offered (see "Settings that did nothing") | There is no `UploadersConfig.json` on a Mac (the token is in the Keychain). `HotkeysConfig.json` stays in the personal folder: a hotkeys file read from a path the settings name would bypass the checks a backup import makes on the hotkeys it restores (a backup could point it at a file that starts programs). `CustomScreenshotsPath2` is applied. |
 | Windows OCR | Vision | See "ShareX tools". |
 | Import of ShareX settings | Not applicable | There is no ShareX on macOS. |
 | `CaptureHelpers.IsActiveWindowFullscreen` (`DisableNotificationsOnFullscreen`) | The active app's presentation options include full screen (`NSApplication.currentSystemPresentationOptions`) | Read on the main thread when a task finishes. |
@@ -52,7 +52,7 @@ Everything not listed behaves as upstream does. The per-screen state is in
 | `Ctrl+V` on the main window (`KeyDown`) | `Cmd+V` through an AppKit local key monitor | egui only reports a paste when the clipboard holds text; the monitor sees the key whatever is on the pasteboard. A local monitor needs no permission. |
 | `SystemSounds` / `SoundPlayer` (task sounds) | `NSSound` with upstream's WAV files | Normal mode only. |
 | Drag-and-drop upload window (`DragDropUploadWindow`) | An undecorated, always-on-top viewport at the configured screen corner | Text dragged onto it is not accepted: winit delivers only files. |
-| Proxy settings for uploads | Stored, not applied | The proxy page edits upstream's `ProxySettings`; uploads and downloads still go direct. |
+| Proxy settings (`ProxySettings`, `HelpersOptions.CurrentProxy`) | Applied to every request the app makes, and handed to the programs it starts (yt-dlp, FFmpeg) as `http_proxy`/`https_proxy`/`no_proxy` | "Automatic" (the default, also for "Manual" without a host or port): the environment's proxy, else the one of the Mac's network settings; a PAC script is not run. "Manual": the host and port given, `socks5://` in front of the host for a SOCKS proxy. "None": straight to the server, not even the Mac's proxy (not upstream, whose `None` still took the system's). Never through a proxy: this computer, names without a dot, `.local`. `modlight-api/src/proxy.rs`, tests `modlight-api/tests/proxy.rs`. |
 
 ## ShareX tools (phase 5)
 
@@ -238,9 +238,36 @@ own output and two Developer ID apps.
   is chosen, for a recording too (upstream's recording then does nothing).
 - **Image effects** is the effects branch's; until it lands its settings are edited and
   stored and its buttons say "later". Printing and OCR are phase 5's tools.
-- **The image editor selector** stores the choice the first time the editor is asked
-  for; both choices open the same editor, because the legacy (Greenshot) editor is a
-  WinForms program and is not ported.
+- **No image editor selector.** Upstream asks once which of its two editors to open. The
+  legacy (Greenshot) editor is a WinForms program and is not ported, so both answers
+  opened the same window: the question and its switch ("Use the legacy image editor") are
+  gone, and the editor opens at once.
+- **Settings that did nothing.** Every switch of the settings window does what it says, or
+  is not there. Upstream itself keeps some that nothing reads any more, and some belong to
+  Windows alone. What is left out keeps its value in the settings file and in the sync, so
+  a Windows installation of the same account does not lose it:
+  - read by nothing upstream either: the page "Main window and tiles", "Show the most
+    recent task first", "Show only edited workflows", "Ignore emoji when encoding URLs",
+    "Text format";
+  - without a counterpart in the port, on both systems: the legacy editor, the "HDR
+    screenshot color corrector" (a Mac's pictures are in sRGB whatever the display shows),
+    three about how WinForms puts pictures on the clipboard and takes them from it, the
+    paths of `UploadersConfig.json` and `HotkeysConfig.json`, the overlay's "FPS limit";
+  - on a Mac alone: "Use the white icon" (the menu bar colours the icon itself), "Capture
+    client area" (nothing tells where a window's title bar ends), "Shadow offset" (a window
+    is handed over with the whole of its shadow), "Also detect controls inside windows"
+    (it would need the Accessibility permission).
+- **What a capture leaves out** (`CaptureAutoHideDesktopIcons`, `CaptureAutoHideTaskbar`).
+  Upstream hides the real icons and the real task bar for the moment of the capture. Here
+  nothing on the screen moves: ScreenCaptureKit takes the display without Finder's window
+  of desktop icons, or without the Dock's (`modlight-macos/src/capture.rs`, `left_out`).
+  The icons are left out of every capture; the Dock, as upstream's task bar, out of
+  captures of a window only.
+- **The region overlay's keys and drawing**: Shift draws a square, Option snaps to the
+  sizes of the settings ("Snap sizes"), Space carries the area while it is drawn, as
+  upstream. The magnifier has upstream's square and round form and its pixel size, the
+  crosshair of the screen and of the magnifier follow their switches, and the information
+  text can be one's own (the codes stand below its field).
 - **Language** applies at once; upstream asks for a restart. Only Automatic, English and
   Polish are offered, because those are the two translations upstream ships.
 - **QA mode** (`--qa-profile <dir>`, `--qa-shot <screen> <out.png>`): settings, queue,
@@ -260,10 +287,11 @@ own output and two Developer ID apps.
   `ToolsSettings.AIOptions` (`OpenAICustomURL`, and any other `...URL` / `...Endpoint`
   member) that this task did not already use comes back to the provider's default
   (security review 2026-10-24, A1): otherwise the next "Analyze image" would send the
-  OpenAI key from the Keychain and the picture to the backup's host. The FFmpeg path
-  is the only path to a program the settings hold: yt-dlp and ExifTool are found in Tools and the usual places, never read from the settings, and
-  `BrowserPath` is stored but never started (links go through `/usr/bin/open`). A
-  message after the import names each one, and they are set again in the task
+  OpenAI key from the Keychain and the picture to the backup's host. The browser every
+  link is opened with (`BrowserPath`) comes back to the default one unless it was this
+  installation's already. These two are the only paths to a program the settings hold:
+  yt-dlp and ExifTool are found in Tools and the usual places, never read from the
+  settings. A message after the import names each one, and they are set again in the task
   settings. Upstream restores the file whole, so a backup from somebody else could start
   a program on the next capture or recording. Restoring one's own backup on the same Mac
   changes nothing; on another Mac these wait to be set again.

@@ -19,6 +19,7 @@ pub mod library;
 pub mod metadata;
 pub mod mime;
 pub mod models;
+pub mod proxy;
 pub mod signin;
 pub mod tus;
 pub mod upload;

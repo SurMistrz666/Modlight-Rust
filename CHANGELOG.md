@@ -5,6 +5,37 @@ own: what a version says about them is what they do when they are built from its
 The first version listed is the one after `dd8398d9` (2026-12-01), the last build that was
 published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](docs/audit/hunt-2026-12-22/README.md).
 
+## 0.7.9 (2026-12-23)
+
+Every setting does what it says, or is not there. Some thirty of them were stored and read by
+nothing.
+
+### App
+
+- **Proxy:** the proxy page works, for uploads, downloads and everything else the app asks
+  the network for: none, your own (HTTP or SOCKS), or the system's.
+- **Region capture:** Shift draws a square, Option (Alt) snaps to your sizes, Space carries
+  the area. The square magnifier, its pixel size, the crosshair, your own information text and
+  the frames per second follow their switches.
+- **Captures leave out** the desktop icons, and the Dock (the task bar) from pictures of a
+  window.
+- **New:** the progress of uploads on the Dock icon; a hotkey that opens the app's menu at the
+  pointer; links in the browser you name; the captures directly in the tray menu. On a Mac the
+  tray icon comes and goes with its switch, without a restart.
+- **Windows** (not run on a PC yet): controls inside windows are found in region capture, the
+  window's shadow reaches as far as set, a white tray icon for a dark task bar.
+- **Gone:** settings nothing reads, the page "Main window and tiles", and the question which
+  image editor to open, whose answers opened the same one. Their values stay in the file.
+- **Fixed:** cards that reached out of the settings window in Polish.
+- A backup cannot bring a browser of its own that every link would then be opened with.
+
+### Server and panel
+
+- Pages of a large library open faster: the search for duplicates behind each of them takes
+  21 ms instead of 120 with 100,000 files.
+- The ZIP of a public folder is no longer cut when one of its files is missing from the
+  storage. What is missing is named in the archive and in the log.
+
 ## 0.7.8 (2026-12-23)
 
 ### App

@@ -2,10 +2,8 @@
 //! notification area icon on Windows, the menu bar extra on a Mac.
 //!
 //! Only in the real app: QA runs never create it. The menu is built from the same
-//! [`Entry`] lists the window's menus use, in upstream's order, with what exists so far:
-//! the account, Upload, the after-capture and after-upload tasks, Settings, the
-//! screenshots folder, recent items, Show Modlight, Exit. Capture, Tools and the hotkey
-//! switch join it with phase 3.
+//! [`Entry`] lists the window's menus use, in upstream's order. The hotkey "Toggle tray
+//! menu" opens it at the pointer, with or without the icon ([`Tray::toggle_menu`]).
 //!
 //! On Windows the icon answers the mouse as upstream's `WinFormsTrayIconService`: the
 //! right button opens the menu, the left button runs "On tray icon left click", a double
@@ -110,6 +108,9 @@ pub struct Tray {
     icon: TrayIcon,
     /// The app's own icon, for when no upload is running.
     app_icon: Option<Icon>,
+    /// Windows: whether that icon is the white one.
+    #[cfg(windows)]
+    white: bool,
     /// The percentage the icon shows, -1 for the app icon (`lastIconStatus`).
     shown_progress: i32,
     /// What the menu was built from; a change rebuilds it.
@@ -128,8 +129,7 @@ pub struct Tray {
     /// Windows: an entry that shows the app's windows was chosen.
     #[cfg(windows)]
     showed: bool,
-    /// Windows: whether the icon is in the notification area (`ShowTray`).
-    #[cfg(windows)]
+    /// Whether the icon is there (`ShowTray`).
     visible: bool,
 }
 
@@ -152,6 +152,7 @@ struct Popup {
 thread_local! {
     /// On the main thread, where the icon's window reports the mouse.
     static POPUP: RefCell<Popup> = RefCell::default();
+    static POPUP_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(windows)]
@@ -166,9 +167,11 @@ impl Popup {
         });
         if window != 0 {
             use tray_icon::menu::ContextMenu;
+            POPUP_OPEN.set(true);
             // SAFETY: the icon's window; the tray lives as long as the app, and this runs
-            // in a message that window received.
+            // in a message of the thread that made the window.
             unsafe { menu.show_context_menu_for_hwnd(window, None) };
+            POPUP_OPEN.set(false);
         }
     }
 }
@@ -287,6 +290,12 @@ impl Clicks {
     }
 }
 
+/// A switch of the application's settings that is off unless set.
+fn flag(state: &AppState, member: &str) -> bool {
+    let value = state.config.get(member);
+    value.and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
 /// `BuildTrayMenu`, as entries.
 pub fn tray_entries(state: &AppState) -> Vec<Entry> {
     let uploads = !state.app_upload_settings().disable_upload;
@@ -327,12 +336,20 @@ pub fn tray_entries(state: &AppState) -> Vec<Entry> {
         ));
     }
     entries.push(Entry::Separator);
-    entries.push(Entry::submenu(
-        t(s::MainMenuBuilder_Capture),
-        icons::CAMERA,
-        true,
-        crate::capture_flow::capture_menu(state, true),
-    ));
+    let captures = crate::capture_flow::capture_menu(state, true);
+    if flag(state, "TrayAutoExpandCaptureMenu") {
+        // Not upstream, whose own menu opens this submenu along with itself: a system's
+        // menu cannot be told to, so what is in it stands in the menu.
+        entries.extend(captures);
+        entries.push(Entry::Separator);
+    } else {
+        entries.push(Entry::submenu(
+            t(s::MainMenuBuilder_Capture),
+            icons::CAMERA,
+            true,
+            captures,
+        ));
+    }
     entries.push(Entry::submenu(
         t(s::MainMenuBuilder_Upload),
         icons::UPLOAD,
@@ -513,7 +530,8 @@ fn build_menu(entries: &[Entry], commands: &mut MenuCommands) -> Menu {
 
 impl Tray {
     pub fn new(ctx: &egui::Context, state: &AppState) -> Option<Tray> {
-        let icon = app_tray_icon()?;
+        let white = flag(state, WHITE_ICON);
+        let icon = app_tray_icon(white)?;
         let (sender, events) = channel();
         let wake = ctx.clone();
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
@@ -567,6 +585,8 @@ impl Tray {
         Some(Tray {
             icon: tray,
             app_icon: Some(icon),
+            #[cfg(windows)]
+            white,
             shown_progress: -1,
             #[cfg(not(windows))]
             built_for: entries,
@@ -579,7 +599,6 @@ impl Tray {
             exit: false,
             #[cfg(windows)]
             showed: false,
-            #[cfg(windows)]
             visible: true,
         })
     }
@@ -595,9 +614,18 @@ impl Tray {
         }
     }
 
-    /// Windows: what the menu shows when it opens next.
+    /// Windows: what the menu shows when it opens next, and the icon's colour.
     #[cfg(windows)]
     pub fn update(&mut self, state: &AppState) {
+        let white = flag(state, WHITE_ICON);
+        if white != self.white {
+            self.white = white;
+            self.app_icon = app_tray_icon(white);
+            if self.shown_progress < 0 {
+                // Drawn again by the next `show_progress(-1)`.
+                self.shown_progress = -2;
+            }
+        }
         let entries = tray_entries(state);
         POPUP.with_borrow_mut(|popup| popup.entries = entries);
     }
@@ -662,9 +690,34 @@ impl Tray {
         std::mem::take(&mut self.exit)
     }
 
-    /// Windows: `ShowTray` switched: the icon leaves or comes back to the notification
-    /// area (`TrayIconService.Visible`).
-    #[cfg(windows)]
+    /// `MainWindow.ShowTrayMenu` (`HotkeyType.ToggleTrayMenu`): the menu at the pointer, or
+    /// away with it when it is open.
+    pub fn toggle_menu(&mut self, state: &AppState) {
+        #[cfg(windows)]
+        {
+            if POPUP_OPEN.get() {
+                crate::win32::end_menu();
+                return;
+            }
+            self.update(state);
+            crate::win32::soon(Popup::show);
+        }
+        #[cfg(not(windows))]
+        {
+            if crate::platform::menu::close() {
+                return;
+            }
+            let menu = build_menu(&tray_entries(state), &mut self.commands);
+            // The icon's own menu must not fall behind the last few that are answered.
+            self.built_for.clear();
+            let native = tray_icon::menu::ContextMenu::ns_menu(&menu);
+            // SAFETY: the menu goes along, and frames run on the main thread.
+            unsafe { crate::platform::menu::open_at_pointer(native, Box::new(menu)) };
+        }
+    }
+
+    /// `ShowTray` switched: the icon leaves or comes back to the notification area or the
+    /// menu bar (`TrayIconService.Visible`).
     pub fn set_visible(&mut self, visible: bool) {
         if visible != self.visible {
             if let Err(error) = self.icon.set_visible(visible) {
@@ -694,9 +747,15 @@ const ICON_SIZE: u32 = 32;
 /// the colours as they are.
 const TEMPLATE: bool = cfg!(not(windows));
 
-fn app_tray_icon() -> Option<Icon> {
+/// The setting of a white icon for a dark task bar (`ShareXResources.UseWhiteIcon`). A
+/// Mac's menu bar colours the icon itself.
+const WHITE_ICON: &str = "UseWhiteShareXIcon";
+
+fn app_tray_icon(white: bool) -> Option<Icon> {
     let image = if TEMPLATE {
         tray_glyph(ICON_SIZE)
+    } else if white {
+        white_glyph(ICON_SIZE)
     } else {
         // The hand-drawn 32 px frame of the app icon: the big artwork scaled down
         // smudges the corners and the arrow.
@@ -824,6 +883,15 @@ pub fn tray_glyph(size: u32) -> image::RgbaImage {
     let mut image = image::RgbaImage::new(size, size);
     stroke_into(&mut image, &g.corners(), g.stroke);
     stroke_into(&mut image, &g.arrow(), g.arrow);
+    image
+}
+
+/// The same glyph in white, for the notification area of a dark task bar.
+pub fn white_glyph(size: u32) -> image::RgbaImage {
+    let mut image = tray_glyph(size);
+    for pixel in image.pixels_mut() {
+        pixel.0[..3].fill(255);
+    }
     image
 }
 
@@ -1025,6 +1093,37 @@ mod tests {
         let mut state = crate::qa::state(&crate::qa::Look::default(), false);
         state.run(Command::Quit, &egui::Context::default());
         assert!(state.quit_requested, "the window saves and closes");
+    }
+
+    /// "Expand the capture menu by itself" was stored and nothing read it.
+    #[test]
+    fn the_captures_stand_in_the_menu_when_asked() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let captures = crate::capture_flow::capture_menu(&state, true);
+        let folded = tray_entries(&state);
+        state
+            .config
+            .set("TrayAutoExpandCaptureMenu", serde_json::json!(true));
+        let open = tray_entries(&state);
+        // The entries and a separator instead of the submenu.
+        assert_eq!(open.len(), folded.len() + captures.len());
+        let start = folded.iter().zip(&open).take_while(|(a, b)| a == b).count();
+        assert_eq!(open[start..start + captures.len()], captures[..]);
+        assert_eq!(open[start + captures.len()], Entry::Separator);
+        assert_eq!(open[start + captures.len() + 1..], folded[start + 1..]);
+    }
+
+    /// The same shape in both colours, so the white icon stands where the other one did.
+    #[test]
+    fn the_white_icon_is_the_glyph_in_white() {
+        let (black, white) = (tray_glyph(32), white_glyph(32));
+        assert!(white.pixels().any(|p| p.0 == [255, 255, 255, 255]));
+        assert!(
+            black
+                .pixels()
+                .zip(white.pixels())
+                .all(|(b, w)| b.0[3] == w.0[3] && w.0[..3] == [255; 3])
+        );
     }
 
     #[test]

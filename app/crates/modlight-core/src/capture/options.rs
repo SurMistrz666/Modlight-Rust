@@ -156,6 +156,18 @@ impl RegionCaptureOptions {
     pub const MOVE_SPEED_MINIMUM: f64 = 1.0;
     pub const MOVE_SPEED_MAXIMUM: f64 = 10.0;
 
+    /// The magnifier's width in points. Upstream's new region capture made it 150, which
+    /// is the older one's width with both settings as they come (15 pixels of 10 points).
+    /// Here the size of a pixel sets the width again; how many pixels fit in is their
+    /// count, which the wheel changes too.
+    pub fn magnifier_side(&self) -> f64 {
+        let size = self.magnifier_pixel_size.clamp(
+            Self::MAGNIFIER_PIXEL_SIZE_MINIMUM,
+            Self::MAGNIFIER_PIXEL_SIZE_MAXIMUM,
+        );
+        (15 * size) as f64
+    }
+
     /// `RegionCaptureWindow.GetDimAlpha`.
     pub fn dim_alpha(&self) -> u8 {
         if !self.use_dimming || self.background_dim_strength <= 0 {

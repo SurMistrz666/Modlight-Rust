@@ -33,7 +33,6 @@ pub const PAGES: &[(&str, &str)] = &[
     ("settings-integration", "application.integration"),
     ("settings-paths", "application.paths"),
     ("settings-backup", "application.settings"),
-    ("settings-main-window", "application.main-window"),
     ("settings-copy-formats", "application.clipboard-formats"),
     (
         "settings-copy-format-editor",
@@ -89,7 +88,6 @@ pub const SCREENS: &[&str] = &[
     "settings-integration",
     "settings-paths",
     "settings-backup",
-    "settings-main-window",
     "settings-copy-formats",
     "settings-copy-format-editor",
     "settings-upload-limits",
@@ -117,7 +115,6 @@ pub const SCREENS: &[&str] = &[
     "debug-log",
     "debug-log-upload",
     "first-run",
-    "editor-selector",
     "ffmpeg-options",
     "ffmpeg-options-video",
     "ffmpeg-options-audio",
@@ -255,10 +252,6 @@ pub fn prepare(screen: &str, state: &mut AppState) -> Option<Vec2> {
             crate::first_run::FIRST_RUN_SIZE.0,
             crate::first_run::FIRST_RUN_SIZE.1,
         ));
-    }
-    if screen == "editor-selector" {
-        state.windows.editor_selector = Some(crate::first_run::EditorSelector::default());
-        return Some(vec2(crate::first_run::SELECTOR_WIDTH, 300.0));
     }
     if screen == "about" {
         state.show_about();
@@ -414,14 +407,6 @@ pub fn draw(screen: &str, ui: &mut Ui, state: &mut AppState) -> Option<Option<f3
         let colors = state.colors.clone();
         if let Some(window) = state.windows.first_run.as_ref() {
             let _ = crate::first_run::first_run_ui(ui, window, &colors);
-        }
-        return Some(None);
-    }
-    if screen == "editor-selector" {
-        let colors = state.colors.clone();
-        if let Some(window) = state.windows.editor_selector.as_mut() {
-            let _ = crate::first_run::selector_ui(ui, window, &colors);
-            return Some(Some(window.content_height));
         }
         return Some(None);
     }

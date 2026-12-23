@@ -400,7 +400,7 @@ fn token_client(credential: &Credential) -> Result<reqwest::Client, String> {
     value.set_sensitive(true);
     let mut headers = HeaderMap::new();
     headers.insert(HeaderName::from_static(modlight_api::API_KEY_HEADER), value);
-    reqwest::Client::builder()
+    modlight_api::proxy::client_builder()
         .user_agent(net::user_agent())
         .default_headers(headers)
         .connect_timeout(Duration::from_secs(30))

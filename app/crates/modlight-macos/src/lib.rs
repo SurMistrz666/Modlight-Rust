@@ -15,12 +15,14 @@
 
 pub mod ax;
 pub mod capture;
+pub mod dock;
 pub mod editor;
 pub mod hotkeys;
 pub mod input;
 pub mod integration;
 pub mod keychain;
 pub mod keys;
+pub mod menu;
 pub mod network;
 pub mod pasteboard;
 pub mod print;

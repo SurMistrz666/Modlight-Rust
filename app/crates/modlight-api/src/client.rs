@@ -17,6 +17,7 @@ use reqwest::header::{CACHE_CONTROL, HeaderMap, HeaderValue, USER_AGENT};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 
 use crate::error::{ApiError, ApiResult, RefusalBody};
+use crate::proxy::{self, SharedClient};
 use crate::vault::{SharedGrantSlot, locked_from_text};
 
 /// Long enough for a cold server, short enough that nobody wonders whether it hung.
@@ -63,9 +64,9 @@ impl std::fmt::Debug for Credential {
 /// account whose files are encrypted ([`crate::vault`]).
 #[derive(Clone)]
 pub struct Api {
-    http: reqwest::Client,
+    http: SharedClient,
     /// The live upload's client: see [`transfer_client`].
-    transfer: reqwest::Client,
+    transfer: SharedClient,
     /// The file vault's grant, sent with the content requests of its credential only.
     grants: SharedGrantSlot,
 }
@@ -77,12 +78,14 @@ impl Api {
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
         headers.insert(USER_AGENT, user_agent(version));
 
-        let http = reqwest::Client::builder()
-            .default_headers(headers)
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(15))
-            .build()
-            .map_err(ApiError::from_reqwest)?;
+        let http = SharedClient::new(move || {
+            proxy::client_builder()
+                .default_headers(headers.clone())
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(15))
+                .build()
+        })
+        .map_err(ApiError::from_reqwest)?;
 
         Ok(Api {
             http,
@@ -96,8 +99,8 @@ impl Api {
     }
 
     /// The client the live upload goes through.
-    pub(crate) fn transfer(&self) -> &reqwest::Client {
-        &self.transfer
+    pub(crate) fn transfer(&self) -> reqwest::Client {
+        self.transfer.current()
     }
 
     /// A request to `url` carrying the credential in the header and nowhere else.
@@ -108,13 +111,14 @@ impl Api {
         credential: &Credential,
     ) -> RequestBuilder {
         self.http
+            .current()
             .request(method, url)
             .header(API_KEY_HEADER, credential.token.as_str())
     }
 
     /// The bare client, for the few calls that carry no credential.
-    pub(crate) fn http(&self) -> &reqwest::Client {
-        &self.http
+    pub(crate) fn http(&self) -> reqwest::Client {
+        self.http.current()
     }
 
     /// One JSON request, one JSON answer, with the refusals turned into errors
@@ -239,14 +243,16 @@ pub(crate) fn user_agent(version: &str) -> HeaderValue {
 /// a connect timeout neither of them has. A transfer gets no overall timeout because a
 /// four-gigabyte upload legitimately takes hours; what stops a dead one is the caller's
 /// cancellation, and for tus the stall watch.
-pub(crate) fn transfer_client(version: &str) -> ApiResult<reqwest::Client> {
+pub(crate) fn transfer_client(version: &str) -> ApiResult<SharedClient> {
     let mut headers = HeaderMap::new();
     headers.insert(USER_AGENT, user_agent(version));
-    reqwest::Client::builder()
-        .default_headers(headers)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(ApiError::from_reqwest)
+    SharedClient::new(move || {
+        proxy::client_builder()
+            .default_headers(headers.clone())
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+    })
+    .map_err(ApiError::from_reqwest)
 }
 
 pub(crate) fn absolute(path_or_url: &str, credential: &Credential) -> String {

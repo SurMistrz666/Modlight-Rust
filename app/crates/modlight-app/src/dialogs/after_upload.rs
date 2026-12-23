@@ -470,7 +470,7 @@ impl AfterUpload {
                     let entries = [crate::menus::Entry::item(
                         t(s::AfterUploadWindow_CopyPreviewImage),
                         icons::IMAGE,
-                        crate::commands::Command::NotYet,
+                        crate::commands::Command::Nothing,
                     )];
                     if crate::menus::entries(ui, colors, &entries).is_some() {
                         action = Some(AfterUploadAction::CopyImage);

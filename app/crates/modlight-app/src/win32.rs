@@ -111,6 +111,31 @@ pub fn double_click_time() -> Duration {
     Duration::from_millis(u64::from(ms.clamp(100, 5000)))
 }
 
+/// Run `what` from the message loop, outside the frame that asks for it: an open menu runs
+/// a loop of its own, and no frame comes while another one is being drawn.
+pub fn soon(what: fn()) {
+    use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+    thread_local! {
+        static WAITING: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+    }
+    unsafe extern "system" fn now(_: HWND, _: u32, id: usize, _: u32) {
+        // SAFETY: the timer that is calling, which belongs to no window.
+        let _ = unsafe { KillTimer(None, id) };
+        if let Some(what) = WAITING.take() {
+            what();
+        }
+    }
+    WAITING.set(Some(what));
+    // SAFETY: a timer of this thread without a window; `now` lives as long as the program.
+    unsafe { SetTimer(None, 0, 0, Some(now)) };
+}
+
+/// Close the menu this thread has open.
+pub fn end_menu() {
+    // SAFETY: no arguments.
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::EndMenu() };
+}
+
 /// `HotkeyProblemViewModel.IsShareXRunning`: ShareX's single-instance mutex exists.
 pub fn sharex_running() -> bool {
     use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};

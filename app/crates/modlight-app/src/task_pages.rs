@@ -8,13 +8,21 @@
 
 use serde_json::{Value, json};
 
-use modlight_core::l10n::{Arg, format, s, t};
+#[cfg(not(windows))]
+use modlight_core::l10n::mac;
+use modlight_core::l10n::{Arg, Key, format, port, s, t};
 
 use crate::settings_kit::{
-    Binder, card, check, check_inverted, compact_button, enum_combo, hint, list_frame, list_row,
-    number, override_card, row, text,
+    Binder, card, check, check_inverted, compact_button, enum_combo, hint, line, list_frame,
+    list_row, number, override_card, row, text,
 };
 use crate::theme::{Colors, Weight};
+
+/// The Dock plays the task bar's part on a Mac.
+#[cfg(windows)]
+const HIDE_TASKBAR: Key = s::TaskSettingsWindow_HideTaskbarWhenItIntersectsACapturedWindow;
+#[cfg(not(windows))]
+const HIDE_TASKBAR: Key = mac::DockOutOfWindowCaptures;
 
 /// What a page asks the app to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -928,41 +936,47 @@ fn capture(ui: &mut egui::Ui, ctx: &mut TaskPagesCtx, b: &mut Binder) {
                 true,
                 t(s::TaskSettingsWindow_CaptureWindowWithShadow),
             );
-            row(
+            // A Mac hands a window over with the whole of its shadow (MACOS.md).
+            if cfg!(windows) {
+                row(
+                    ui,
+                    colors,
+                    TASK_ROW,
+                    t(s::TaskSettingsWindow_ShadowOffset),
+                    |ui| {
+                        number(
+                            ui,
+                            colors,
+                            b,
+                            &c("CaptureShadowOffset"),
+                            100.0,
+                            0.0,
+                            1000.0,
+                            1.0,
+                            0,
+                        )
+                    },
+                );
+            }
+        });
+        // A Mac does not tell where a window's title bar ends (MACOS.md).
+        if cfg!(windows) {
+            check(
                 ui,
                 colors,
-                TASK_ROW,
-                t(s::TaskSettingsWindow_ShadowOffset),
-                |ui| {
-                    number(
-                        ui,
-                        colors,
-                        b,
-                        &c("CaptureShadowOffset"),
-                        100.0,
-                        0.0,
-                        1000.0,
-                        1.0,
-                        0,
-                    )
-                },
+                b,
+                &c("CaptureClientArea"),
+                false,
+                t(s::TaskSettingsWindow_CaptureClientAreaForWindowCaptures),
             );
-        });
-        check(
-            ui,
-            colors,
-            b,
-            &c("CaptureClientArea"),
-            false,
-            t(s::TaskSettingsWindow_CaptureClientAreaForWindowCaptures),
-        );
+        }
         check(
             ui,
             colors,
             b,
             &c("CaptureAutoHideTaskbar"),
             false,
-            t(s::TaskSettingsWindow_HideTaskbarWhenItIntersectsACapturedWindow),
+            t(HIDE_TASKBAR),
         );
         check(
             ui,
@@ -972,14 +986,8 @@ fn capture(ui: &mut egui::Ui, ctx: &mut TaskPagesCtx, b: &mut Binder) {
             false,
             t(s::TaskSettingsWindow_AutomaticallyHideDesktopIcons),
         );
-        check(
-            ui,
-            colors,
-            b,
-            &c("HDRScreenshotColorCorrection"),
-            false,
-            t(s::TaskSettingsWindow_HDRScreenshotColorCorrector),
-        );
+        // Not upstream: no "HDR screenshot color corrector". A Mac's pictures are in sRGB
+        // whatever the display shows; on Windows it is not ported (WINDOWS.md).
     });
     card(
         ui,
@@ -998,7 +1006,7 @@ fn capture(ui: &mut egui::Ui, ctx: &mut TaskPagesCtx, b: &mut Binder) {
                 rect.height as f64,
             ];
             let mut changed = false;
-            for (line, pair) in [
+            for (index_of_line, pair) in [
                 (
                     0usize,
                     [
@@ -1014,7 +1022,7 @@ fn capture(ui: &mut egui::Ui, ctx: &mut TaskPagesCtx, b: &mut Binder) {
                     ],
                 ),
             ] {
-                ui.horizontal(|ui| {
+                line(ui, |ui| {
                     for (label, index) in pair {
                         let (min, max) = if index < 2 {
                             (-100000.0, 100000.0)
@@ -1032,7 +1040,7 @@ fn capture(ui: &mut egui::Ui, ctx: &mut TaskPagesCtx, b: &mut Binder) {
                         if crate::settings_kit::number_value(
                             ui,
                             colors,
-                            &format!("custom-region-{line}-{index}"),
+                            &format!("custom-region-{index_of_line}-{index}"),
                             &mut values[index],
                             min,
                             max,
@@ -1103,16 +1111,19 @@ fn region(ui: &mut egui::Ui, ctx: &mut TaskPagesCtx, b: &mut Binder) {
             true,
             t(s::TaskSettingsWindow_DetectWindowRegions),
         );
-        ui.add_enabled_ui(detect, |ui| {
-            check(
-                ui,
-                colors,
-                b,
-                &o("DetectControls"),
-                true,
-                t(s::TaskSettingsWindow_AlsoDetectControlsInsideWindows),
-            );
-        });
+        // The controls of another app are known on Windows alone (MACOS.md).
+        if cfg!(windows) {
+            ui.add_enabled_ui(detect, |ui| {
+                check(
+                    ui,
+                    colors,
+                    b,
+                    &o("DetectControls"),
+                    true,
+                    t(s::TaskSettingsWindow_AlsoDetectControlsInsideWindows),
+                );
+            });
+        }
         check(
             ui,
             colors,
@@ -1219,6 +1230,9 @@ fn region(ui: &mut egui::Ui, ctx: &mut TaskPagesCtx, b: &mut Binder) {
                     "X: $x, Y: $y$nR: $r, G: $g, B: $b$nHex: $hex",
                 );
             });
+            if custom {
+                hint(ui, colors, t(port::CustomInfoTextCodes));
+            }
             let magnifier = check(
                 ui,
                 colors,
@@ -1352,16 +1366,21 @@ fn region(ui: &mut egui::Ui, ctx: &mut TaskPagesCtx, b: &mut Binder) {
                 false,
                 t(s::TaskSettingsWindow_ShowFPS),
             );
-            row(
-                ui,
-                colors,
-                TASK_ROW,
-                t(s::TaskSettingsWindow_FPSLimit),
-                |ui| number(ui, colors, b, &o("FPSLimit"), 100.0, 1.0, 1000.0, 1.0, 0),
-            );
+            // Not upstream: no "FPS limit". The overlay draws when something changes, at
+            // most once for each refresh of the display, so there is nothing to limit.
         },
     );
     card(ui, colors, t(s::TaskSettingsWindow_SnapSizes), on, |ui| {
+        let key = if cfg!(target_os = "macos") {
+            "Option (\u{2325})"
+        } else {
+            "Alt"
+        };
+        hint(
+            ui,
+            colors,
+            &format(t(port::RegionDrawingKeys), &[key.into()]),
+        );
         let path = ["CaptureSettings", "SurfaceOptions", "SnapSizes"];
         let mut sizes: Vec<(i64, i64)> = match b.get(&path) {
             Some(Value::Array(list)) => list
@@ -1413,8 +1432,11 @@ fn region(ui: &mut egui::Ui, ctx: &mut TaskPagesCtx, b: &mut Binder) {
             ctx.state.snap_height = 360.0;
         }
         let mut write = false;
-        ui.horizontal(|ui| {
-            crate::widgets::text(ui, "Width:", 13.0, Weight::Normal, colors.text_secondary());
+        line(ui, |ui| {
+            let label = |ui: &mut egui::Ui, text: &str| {
+                crate::widgets::text(ui, text, 13.0, Weight::Normal, colors.text_secondary());
+            };
+            label(ui, t(s::TaskSettingsWindow_Width));
             crate::settings_kit::number_value(
                 ui,
                 colors,
@@ -1425,7 +1447,7 @@ fn region(ui: &mut egui::Ui, ctx: &mut TaskPagesCtx, b: &mut Binder) {
                 1.0,
                 0,
             );
-            crate::widgets::text(ui, "Height:", 13.0, Weight::Normal, colors.text_secondary());
+            label(ui, t(s::TaskSettingsWindow_Height));
             crate::settings_kit::number_value(
                 ui,
                 colors,
@@ -1962,16 +1984,7 @@ fn tools(ui: &mut egui::Ui, ctx: &mut TaskPagesCtx, b: &mut Binder) {
         t(s::TaskSettingsWindow_OverrideToolsSettings),
     );
     let on = group_enabled(b, ctx, "UseDefaultToolsSettings");
-    card(ui, colors, t(s::TaskSettingsWindow_ImageEditor), on, |ui| {
-        check(
-            ui,
-            colors,
-            b,
-            &["ToolsSettings", "UseLegacyImageEditor"],
-            false,
-            t(s::TaskSettingsWindow_UseLegacyImageEditor),
-        );
-    });
+    // Not upstream: no "use the legacy image editor". There is one editor here.
     let p = |m: &'static str| ["ToolsSettings", "ScreenColorPickerOptions", m];
     card(
         ui,
@@ -2342,11 +2355,8 @@ fn advanced(ui: &mut egui::Ui, ctx: &mut TaskPagesCtx, b: &mut Binder) {
                     s::TaskSettingsWindow_TextFileExtension,
                     Kind::Text("txt"),
                 ),
-                (
-                    "TextFormat",
-                    s::TaskSettingsWindow_TextFormat,
-                    Kind::Text("text"),
-                ),
+                // Not upstream: no "TextFormat", which nothing reads there either. A
+                // text's language comes from its file's extension.
                 (
                     "TextCustom",
                     s::TaskSettingsWindow_TextCustom,

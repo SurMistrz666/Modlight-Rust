@@ -42,6 +42,9 @@ pub mod download;
 pub mod update;
 
 pub use folders::personal_folder;
+/// For the crates that make HTTP clients or read the system's proxy without knowing the
+/// server's protocol.
+pub use modlight_api::proxy;
 
 /// The product's name, as upstream's `Program.AppName`.
 pub const APP_NAME: &str = "Modlight";

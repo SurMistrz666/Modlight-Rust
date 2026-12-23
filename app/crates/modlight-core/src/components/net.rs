@@ -125,7 +125,7 @@ pub fn is_artefact_url(value: &str) -> bool {
 /// A client for fetching files: no overall timeout (the stall watchdog of the caller
 /// tells slow from dead), redirects followed only to https, no automatic decompression.
 pub fn file_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+    modlight_api::proxy::client_builder()
         .user_agent(user_agent())
         .connect_timeout(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -143,7 +143,7 @@ pub fn file_client() -> Result<reqwest::Client, String> {
 
 /// A client for small JSON and text answers (release documents, checksum files).
 pub fn api_client(timeout: Duration) -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+    modlight_api::proxy::client_builder()
         .user_agent(user_agent())
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::custom(|attempt| {

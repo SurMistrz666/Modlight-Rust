@@ -137,4 +137,10 @@ Turn Modlight on in System Settings, Privacy &amp; Security, Screen &amp; System
   <data name="UpdatesNotChecked" xml:space="preserve">
     <value>This build does not check for updates.</value>
   </data>
+  <data name="DockProgress" xml:space="preserve">
+    <value>Show progress on the Dock icon</value>
+  </data>
+  <data name="DockOutOfWindowCaptures" xml:space="preserve">
+    <value>Leave the Dock out of window captures</value>
+  </data>
 </root>

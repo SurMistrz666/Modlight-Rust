@@ -74,6 +74,7 @@ use crate::client::{API_KEY_HEADER, Credential, transfer_client};
 use crate::error::{ApiError, ApiResult};
 use crate::host::rewrite_to_host;
 use crate::mime::mime_type_from_file_name;
+use crate::proxy::SharedClient;
 use crate::upload::decode_text;
 
 /// The protocol version sent in `Tus-Resumable`.
@@ -340,7 +341,7 @@ struct Answer {
 /// Sends files over tus. Cheap to clone; one is enough for every account.
 #[derive(Clone)]
 pub struct TusClient {
-    http: reqwest::Client,
+    http: SharedClient,
     timings: TusTimings,
     chunk_size: u64,
 }
@@ -462,7 +463,7 @@ impl TusClient {
         let Some(target) = rewrite_to_host(url, &credential.host) else {
             return Ok(None);
         };
-        let request = decorate(self.http.delete(target), credential);
+        let request = decorate(self.http.current().delete(target), credential);
         let exchange = async {
             let response = request.send().await?;
             let status = response.status();
@@ -523,7 +524,7 @@ impl TusClient {
         cancel: &CancellationToken,
     ) -> Result<Head, Stop> {
         let answer = self
-            .handshake(decorate(self.http.head(url), credential), cancel)
+            .handshake(decorate(self.http.current().head(url), credential), cancel)
             .await?;
         let status = answer.status.as_u16();
         // The answers that mean the request never reached the application (the offline
@@ -588,13 +589,16 @@ impl TusClient {
         folder_id: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<Ensured, Stop> {
-        let request = decorate(self.http.post(credential.url(TUS_PATH)), credential)
-            .header("Upload-Length", file.length.to_string())
-            .header("Upload-Metadata", metadata(&file.name, folder_id))
-            // An empty body with its length stated: without it some proxies answer 411
-            // before the request reaches the application at all.
-            .header(CONTENT_LENGTH, "0")
-            .body(Vec::new());
+        let request = decorate(
+            self.http.current().post(credential.url(TUS_PATH)),
+            credential,
+        )
+        .header("Upload-Length", file.length.to_string())
+        .header("Upload-Metadata", metadata(&file.name, folder_id))
+        // An empty body with its length stated: without it some proxies answer 411
+        // before the request reaches the application at all.
+        .header(CONTENT_LENGTH, "0")
+        .body(Vec::new());
         let answer = self.handshake(request, cancel).await?;
 
         // An empty file is finished the moment it is created: the server runs its finish
@@ -777,7 +781,7 @@ impl TusClient {
             cancel: cancel.clone(),
         };
 
-        let request = decorate(self.http.patch(url), credential)
+        let request = decorate(self.http.current().patch(url), credential)
             .header("Upload-Offset", offset.to_string())
             .header(CONTENT_TYPE, OFFSET_CONTENT_TYPE)
             // Stated, so the body is never sent chunked (see the live upload).

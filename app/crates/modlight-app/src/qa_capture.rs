@@ -27,6 +27,7 @@ pub const SCREENS: &[&str] = &[
     "region-capture-hover",
     "region-capture-light",
     "region-capture-annotate",
+    "region-capture-crosshair",
     "recording-toolbar",
     "recording-toolbar-compact",
     "after-capture",
@@ -125,6 +126,7 @@ fn session(kind: RegionKind) -> RegionSession {
         windows: source.windows(),
         screens: source.screens(),
         show_cursor: false,
+        leave_out: Default::default(),
         last_region: IRect::default(),
         pointer: (300, 160),
     };
@@ -162,7 +164,8 @@ pub fn prepare(screen: &str, state: &mut AppState) -> Option<Vec2> {
         "region-capture"
         | "region-capture-hover"
         | "region-capture-light"
-        | "region-capture-annotate" => {
+        | "region-capture-annotate"
+        | "region-capture-crosshair" => {
             let kind = if screen == "region-capture-light" {
                 RegionKind::Light
             } else {
@@ -178,6 +181,19 @@ pub fn prepare(screen: &str, state: &mut AppState) -> Option<Vec2> {
                     session.request.options.quick_crop = false;
                     session.pointer_released(Button::Left, Point::new(800.0, 470.0));
                     session.pointer_moved(Point::new(640.0, 380.0));
+                }
+                // Everything of the "Information and magnifier" card that is off by default.
+                "region-capture-crosshair" => {
+                    let options = &mut session.request.options;
+                    options.use_square_magnifier = true;
+                    options.magnifier_pixel_size = 12;
+                    options.show_crosshair = true;
+                    options.show_center_crosshair = true;
+                    options.use_custom_info_text = true;
+                    options.detect_windows = false;
+                    session.clear_selection();
+                    session.pointer_pressed(Button::Left, Point::new(180.0, 110.0), 1);
+                    session.pointer_moved(Point::new(436.0, 312.0));
                 }
                 "region-capture-hover" => session.pointer_moved(Point::new(250.0, 160.0)),
                 "region-capture-annotate" => session.pointer_moved(Point::new(250.0, 160.0)),
@@ -345,7 +361,8 @@ pub fn draw(screen: &str, ui: &mut Ui, state: &mut AppState) -> Option<Option<f3
         "region-capture"
         | "region-capture-hover"
         | "region-capture-light"
-        | "region-capture-annotate" => {
+        | "region-capture-annotate"
+        | "region-capture-crosshair" => {
             if let Some(overlay) = state.captures.overlay.as_mut() {
                 let screen_info = overlay.screens()[0].clone();
                 overlay.ui(ui, &colors, &screen_info);

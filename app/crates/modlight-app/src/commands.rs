@@ -16,8 +16,8 @@ pub enum Command {
     SignOut,
     ShowMainWindow,
     Quit,
-    /// A tab or tool that arrives in a later phase was asked for.
-    NotYet,
+    /// An entry whose own window carries it out.
+    Nothing,
 
     // My space: where you are.
     Reload,
@@ -142,11 +142,7 @@ impl AppState {
                 self.refresh_folders();
             }
             Command::Quit => self.quit_requested = true,
-            Command::NotYet => {
-                let title = modlight_core::l10n::t(modlight_core::l10n::s::MainWindow_PlanLater)
-                    .to_string();
-                self.notice(modlight_core::icons::INFO, &title, "", false);
-            }
+            Command::Nothing => {}
             Command::Reload => self.space_reload(),
             Command::GoUp => self.space_go_up(),
             Command::NavigateTo(id) => self.space_navigate_to(id),

@@ -14,7 +14,7 @@ use modlight_core::hotkeys::HotkeyType;
 use modlight_core::icons;
 #[cfg(not(windows))]
 use modlight_core::l10n::mac;
-use modlight_core::l10n::{Arg, Key, LanguageSetting, format, helpers, s, t};
+use modlight_core::l10n::{Arg, Key, LanguageSetting, format, helpers, port, s, t};
 
 use crate::commands::Command;
 use crate::menus::Entry;
@@ -25,6 +25,12 @@ use crate::theme::{Colors, Weight};
 use crate::widgets::{
     Field, Look, button, checkbox_weighted, combo, layout, paint_icon, trimmed, wrapped,
 };
+
+/// The Dock plays the task bar's part on a Mac.
+#[cfg(windows)]
+const TASKBAR_PROGRESS: Key = s::ApplicationSettingsWindow_ShowProgressInTaskbarButton;
+#[cfg(not(windows))]
+const TASKBAR_PROGRESS: Key = mac::DockProgress;
 
 /// "Don't show the print dialog": upstream's on Windows, the Mac's own text elsewhere.
 #[cfg(windows)]
@@ -143,7 +149,6 @@ pub fn page(ui: &mut Ui, ctx: &mut AppPagesCtx, b: &mut Binder, section: &str) -
         "application.integration" => integration(ui, ctx),
         "application.paths" => paths(ui, ctx, b),
         "application.settings" => backup(ui, ctx, b),
-        "application.main-window" => main_window(ui, ctx, b),
         "application.clipboard-formats" => clipboard_formats(ui, ctx, b),
         "application.upload" => upload(ui, ctx, b),
         "application.history" => history(ui, ctx, b),
@@ -241,25 +246,25 @@ fn general(ui: &mut Ui, ctx: &mut AppPagesCtx, b: &mut Binder) {
                 true,
                 t(s::ApplicationSettingsWindow_ShowProgressInTrayIcon),
             );
-            // `TaskbarManager.IsPlatformSupported`: Windows only (MACOS.md).
-            ui.add_enabled_ui(cfg!(windows), |ui| {
-                check(
-                    ui,
-                    colors,
-                    b,
-                    &["TaskbarProgressEnabled"],
-                    true,
-                    t(s::ApplicationSettingsWindow_ShowProgressInTaskbarButton),
-                );
-            });
             check(
                 ui,
                 colors,
                 b,
-                &["UseWhiteShareXIcon"],
-                false,
-                t(s::ApplicationSettingsWindow_UseWhiteShareXIcon),
+                &["TaskbarProgressEnabled"],
+                true,
+                t(TASKBAR_PROGRESS),
             );
+            // A Mac's menu bar colours its icons itself.
+            if cfg!(windows) {
+                check(
+                    ui,
+                    colors,
+                    b,
+                    &["UseWhiteShareXIcon"],
+                    false,
+                    t(s::ApplicationSettingsWindow_UseWhiteShareXIcon),
+                );
+            }
             check(
                 ui,
                 colors,
@@ -835,118 +840,6 @@ fn backup(ui: &mut Ui, ctx: &mut AppPagesCtx, b: &mut Binder) {
     );
 }
 
-/// `System.Drawing.Size` ("200, 150").
-fn size_of(b: &Binder, member: &str, default: (i64, i64)) -> (i64, i64) {
-    b.get(&[member])
-        .and_then(|v| match v {
-            Value::String(text) => text
-                .split_once(',')
-                .and_then(|(w, h)| Some((w.trim().parse().ok()?, h.trim().parse().ok()?))),
-            Value::Object(map) => Some((
-                map.get("Width").and_then(Value::as_i64)?,
-                map.get("Height").and_then(Value::as_i64)?,
-            )),
-            _ => None,
-        })
-        .unwrap_or(default)
-}
-
-fn main_window(ui: &mut Ui, ctx: &mut AppPagesCtx, b: &mut Binder) {
-    let colors = ctx.colors;
-    card(
-        ui,
-        colors,
-        t(s::ApplicationSettingsWindow_ThumbnailView),
-        true,
-        |ui| {
-            check(
-                ui,
-                colors,
-                b,
-                &["ShowThumbnailTitle"],
-                true,
-                t(s::ApplicationSettingsWindow_ShowTitle),
-            );
-            row(
-                ui,
-                colors,
-                180.0,
-                t(s::ApplicationSettingsWindow_TitleLocationLabel),
-                |ui| {
-                    crate::settings_kit::enum_combo(
-                        ui,
-                        colors,
-                        b,
-                        &["ThumbnailTitleLocation"],
-                        &options("ThumbnailTitleLocation", &["Top", "Bottom"]),
-                        "Top",
-                    )
-                },
-            );
-            let (mut w, mut h) = size_of(b, "ThumbnailSize", (200, 150));
-            row(
-                ui,
-                colors,
-                180.0,
-                t(s::ApplicationSettingsWindow_ThumbnailSizeLabel),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let mut wf = w as f64;
-                    let mut hf = h as f64;
-                    let cw = crate::settings_kit::number_value(
-                        ui, colors, "thumb-w", &mut wf, 50.0, 500.0, 1.0, 0,
-                    );
-                    crate::widgets::text(
-                        ui,
-                        "\u{00D7}",
-                        13.0,
-                        Weight::Normal,
-                        colors.text_secondary(),
-                    );
-                    let ch = crate::settings_kit::number_value(
-                        ui, colors, "thumb-h", &mut hf, 50.0, 500.0, 1.0, 0,
-                    );
-                    if cw || ch {
-                        w = wf as i64;
-                        h = hf as i64;
-                        b.set(&["ThumbnailSize"], json!(format!("{w}, {h}")));
-                    }
-                    if compact_button(ui, colors, t(s::ApplicationSettingsWindow_Reset)).clicked() {
-                        b.set(&["ThumbnailSize"], json!("200, 150"));
-                    }
-                },
-            );
-            row(
-                ui,
-                colors,
-                180.0,
-                t(s::ApplicationSettingsWindow_ThumbnailClickActionLabel),
-                |ui| {
-                    crate::settings_kit::enum_combo(
-                        ui,
-                        colors,
-                        b,
-                        &["ThumbnailClickAction"],
-                        &options(
-                            "ThumbnailViewClickAction",
-                            &[
-                                "Default",
-                                "Select",
-                                "OpenImageViewer",
-                                "OpenFile",
-                                "OpenFolder",
-                                "OpenURL",
-                                "EditImage",
-                            ],
-                        ),
-                        "Default",
-                    )
-                },
-            );
-        },
-    );
-}
-
 fn formats(b: &Binder) -> Vec<Value> {
     match b.get(&["ClipboardContentFormats"]) {
         Some(Value::Array(list)) => list.clone(),
@@ -1363,14 +1256,14 @@ fn proxy(ui: &mut Ui, ctx: &mut AppPagesCtx, b: &mut Binder) {
                     b,
                     &["ProxySettings", "ProxyMethod"],
                     &options("ProxyMethod", &["None", "Manual", "Automatic"]),
-                    "None",
+                    "Automatic",
                 )
             },
         );
         let method = b.name(
             &["ProxySettings", "ProxyMethod"],
             &["None", "Manual", "Automatic"],
-            "None",
+            "Automatic",
         );
         let credentials = method != "None";
         let manual = method == "Manual";
@@ -1431,6 +1324,14 @@ fn proxy(ui: &mut Ui, ctx: &mut AppPagesCtx, b: &mut Binder) {
                 },
             );
         });
+        // Not upstream: what each choice does, "None" above all: there it is the same as
+        // "Automatic" (`modlight_api::proxy`).
+        let about = match method {
+            "None" => port::ProxyNoneHint,
+            "Manual" => port::ProxyManualHint,
+            _ => port::ProxyAutomaticHint,
+        };
+        crate::settings_kit::hint(ui, colors, t(about));
     });
 }
 
@@ -1466,22 +1367,6 @@ fn advanced(ui: &mut Ui, ctx: &mut AppPagesCtx, b: &mut Binder) {
                 ui,
                 colors,
                 b,
-                &["ShowMostRecentTaskFirst"],
-                false,
-                t(s::ApplicationSettingsWindow_ShowMostRecentTaskFirst),
-            );
-            check(
-                ui,
-                colors,
-                b,
-                &["WorkflowsOnlyShowEdited"],
-                false,
-                t(s::ApplicationSettingsWindow_WorkflowsOnlyShowEdited),
-            );
-            check(
-                ui,
-                colors,
-                b,
                 &["TrayAutoExpandCaptureMenu"],
                 false,
                 t(s::ApplicationSettingsWindow_TrayAutoExpandCaptureMenu),
@@ -1493,6 +1378,7 @@ fn advanced(ui: &mut Ui, ctx: &mut AppPagesCtx, b: &mut Binder) {
                 t(s::ApplicationSettingsWindow_BrowserPath),
                 |ui| text(ui, colors, b, &["BrowserPath"], ""),
             );
+            crate::settings_kit::hint(ui, colors, t(port::BrowserPathHint));
             check(
                 ui,
                 colors,
@@ -1564,30 +1450,6 @@ fn advanced(ui: &mut Ui, ctx: &mut AppPagesCtx, b: &mut Binder) {
                 true,
                 t(s::ApplicationSettingsWindow_ShowClipboardContentViewer),
             );
-            check(
-                ui,
-                colors,
-                b,
-                &["DefaultClipboardCopyImageFillBackground"],
-                true,
-                t(s::ApplicationSettingsWindow_DefaultClipboardCopyImageFillBackground),
-            );
-            check(
-                ui,
-                colors,
-                b,
-                &["UseAlternativeClipboardCopyImage"],
-                false,
-                t(s::ApplicationSettingsWindow_UseAlternativeClipboardCopyImage),
-            );
-            check(
-                ui,
-                colors,
-                b,
-                &["UseAlternativeClipboardGetImage"],
-                false,
-                t(s::ApplicationSettingsWindow_UseAlternativeClipboardGetImage),
-            );
         },
     );
     card(
@@ -1634,14 +1496,6 @@ fn advanced(ui: &mut Ui, ctx: &mut AppPagesCtx, b: &mut Binder) {
                 ui,
                 colors,
                 b,
-                &["URLEncodeIgnoreEmoji"],
-                true,
-                t(s::ApplicationSettingsWindow_URLEncodeIgnoreEmoji),
-            );
-            check(
-                ui,
-                colors,
-                b,
                 &["ShowMultiUploadWarning"],
                 true,
                 t(s::ApplicationSettingsWindow_ShowMultiUploadWarning),
@@ -1664,32 +1518,13 @@ fn advanced(ui: &mut Ui, ctx: &mut AppPagesCtx, b: &mut Binder) {
         true,
         |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
-            check(
+            row(
                 ui,
                 colors,
-                b,
-                &["UseMachineSpecificUploadersConfig"],
-                false,
-                t(s::ApplicationSettingsWindow_UseMachineSpecificUploadersConfig),
+                240.0,
+                t(s::ApplicationSettingsWindow_CustomScreenshotsPath2),
+                |ui| text(ui, colors, b, &["CustomScreenshotsPath2"], ""),
             );
-            for (label, member) in [
-                (
-                    s::ApplicationSettingsWindow_CustomUploadersConfigPath,
-                    "CustomUploadersConfigPath",
-                ),
-                (
-                    s::ApplicationSettingsWindow_CustomHotkeysConfigPath,
-                    "CustomHotkeysConfigPath",
-                ),
-                (
-                    s::ApplicationSettingsWindow_CustomScreenshotsPath2,
-                    "CustomScreenshotsPath2",
-                ),
-            ] {
-                row(ui, colors, 240.0, t(label), |ui| {
-                    text(ui, colors, b, &[member], "")
-                });
-            }
         },
     );
     card(
@@ -2107,7 +1942,7 @@ impl crate::state::AppState {
                 self.set_language_setting(language);
                 self.save_config();
             }
-            // The tray icon follows `ShowTray` on its own (on Windows from the next frame).
+            // The tray icon follows `ShowTray` on its own, from the next frame.
             AppPageAsk::ShowTray(_) => {}
             AppPageAsk::EditQuickTaskMenu => self.open_quick_task_menu_editor(),
             AppPageAsk::OpenPersonalFolder => {

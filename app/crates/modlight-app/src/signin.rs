@@ -338,6 +338,7 @@ impl AppState {
             Tone::Neutral,
         );
         let api = self.api.clone();
+        let browser = self.config.browser_path();
         self.rt.spawn(async move {
             let result = if manual {
                 signin::use_token(&api, &host, &token, &cancel).await
@@ -352,7 +353,7 @@ impl AppState {
                         if qa {
                             log::info!("QA mode: the authorize page is not opened");
                         } else {
-                            crate::platform::system::open_url(url);
+                            crate::platform::system::open_url_in(url, &browser);
                         }
                     },
                     &cancel,

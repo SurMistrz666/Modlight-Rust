@@ -276,7 +276,17 @@ pub fn enum_combo(
     }
 }
 
-/// The widest label decides (`MinWidth="250"`, `HorizontalAlignment="Left"`).
+/// Labels and fields in one line, all centred on the fields. In a plain `horizontal` the
+/// first label is placed before the line knows how tall it gets, and stood higher than
+/// the others.
+pub fn line<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let size = vec2(ui.available_width(), 32.0);
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), add)
+        .inner
+}
+
+/// The widest label decides (`MinWidth="250"`, `HorizontalAlignment="Left"`), as far as
+/// there is room: a long entry made the box and the card around it reach out of the window.
 pub fn combo_width(ui: &Ui, options: &[(String, String)]) -> f32 {
     let widest = options
         .iter()
@@ -289,7 +299,7 @@ pub fn combo_width(ui: &Ui, options: &[(String, String)]) -> f32 {
             .x
         })
         .fold(0.0_f32, f32::max);
-    (widest + 48.0).max(250.0)
+    (widest + 48.0).max(250.0).min(ui.available_width())
 }
 
 /// `TextBox.form-control` bound to a string member; returns whether it changed.

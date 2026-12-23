@@ -349,6 +349,7 @@ fn main() -> ExitCode {
         reduce_motion: platform::system::reduce_motion(),
         system_dark: None,
     };
+    modlight_core::proxy::ask_the_system_with(platform::network::system_proxy);
     let bounds = config.main_window();
     // `MainForm`: `-silent` or "Minimize to tray on start" keep the window hidden, when
     // there is a tray icon to bring it back from.

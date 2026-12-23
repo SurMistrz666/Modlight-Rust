@@ -17,6 +17,7 @@ pub(crate) mod desktop;
 mod duplication;
 mod frames;
 mod gdi;
+mod hide;
 mod transparent;
 pub(crate) mod winlist;
 
@@ -27,7 +28,7 @@ use std::time::Duration;
 use image::RgbaImage;
 use modlight_core::capture::geometry::IRect;
 use modlight_core::capture::source::{
-    CaptureError, CaptureSource, ScreenInfo, WindowCapture, WindowInfo,
+    CaptureError, CaptureSource, LeaveOut, ScreenInfo, WindowCapture, WindowInfo,
 };
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SW_RESTORE, ShowWindow};
@@ -38,7 +39,7 @@ use desktop::{
 };
 use winlist::{
     bring_to_front, client_rect, describe, foreground, id_hwnd, is_minimized, is_window, own_pid,
-    visible_windows, window_pid, window_rect,
+    visible_windows, window_pid, window_rect, window_regions,
 };
 
 pub use frames::ScreenFrames;
@@ -99,6 +100,11 @@ impl CaptureSource for ScreenSource {
         visible_windows(primary_scale())
     }
 
+    fn window_regions(&self, controls: bool) -> Vec<WindowInfo> {
+        let _pixels = PhysicalPixels::enter();
+        window_regions(primary_scale(), controls)
+    }
+
     /// The foreground window, as upstream's `GetForegroundWindow`. One of this app's own
     /// windows (the region overlay, the main window before it hides) is not an "active
     /// window" to capture or to name a capture after, as on macOS: `None` then.
@@ -115,12 +121,22 @@ impl CaptureSource for ScreenSource {
     /// `Screenshot.CaptureRectangle`: the part of `rect` on the desktop
     /// (`RemoveOutsideScreenArea`), physical pixels.
     fn capture_rect(&self, rect: IRect, cursor: bool) -> Result<RgbaImage, CaptureError> {
+        self.capture_rect_without(rect, cursor, LeaveOut::default())
+    }
+
+    fn capture_rect_without(
+        &self,
+        rect: IRect,
+        cursor: bool,
+        leave_out: LeaveOut,
+    ) -> Result<RgbaImage, CaptureError> {
         let _pixels = PhysicalPixels::enter();
         let pixels = rect_to_pixels(rect, primary_scale());
         let pixels = pixels.intersect(&virtual_bounds(&monitors()));
         if !pixels.has_area() {
             return Err(CaptureError::Nothing);
         }
+        let _hidden = hide::hide(leave_out, pixels);
         gdi::capture_pixels(pixels, cursor)
     }
 
@@ -137,9 +153,17 @@ impl CaptureSource for ScreenSource {
         if !is_window(hwnd) {
             return Err(CaptureError::Nothing);
         }
+        let shadow = how.shadow.then_some(how.shadow_offset);
+        let _hidden = if how.leave_out == LeaveOut::default() {
+            hide::Hidden::default()
+        } else {
+            let reach = shadow.filter(|_| how.transparent).unwrap_or(0);
+            let area = window_rect(hwnd).ok_or(CaptureError::Nothing)?;
+            hide::hide(how.leave_out, area.grown(reach))
+        };
         if how.transparent
             && !how.client_area
-            && let Some(result) = transparent::capture(hwnd, how.shadow, how.cursor)
+            && let Some(result) = transparent::capture(hwnd, shadow, how.cursor)
         {
             return result;
         }
@@ -318,8 +342,8 @@ mod tests {
         let how = WindowCapture {
             transparent: true,
             shadow: true,
-            client_area: false,
-            cursor: false,
+            shadow_offset: 100,
+            ..Default::default()
         };
         let picture = source.capture_window(&window, how).unwrap();
         let out = std::env::temp_dir().join("modlight-transparent-window.png");

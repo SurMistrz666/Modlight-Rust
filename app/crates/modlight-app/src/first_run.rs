@@ -1,4 +1,4 @@
-//! `FirstTimeConfigWindow` and `ImageEditorSelectorWindow`.
+//! `FirstTimeConfigWindow`.
 //!
 //! First run: upstream's installer opened it; the port has no installer, so it opens on
 //! the first launch of the app bundle or of the installed copy (no
@@ -6,13 +6,8 @@
 //! Windows, "Upload with Modlight" in Explorer's context menu, Modlight in "Send to". On a
 //! Mac they become the login item and a note on the Finder service, which macOS lists
 //! under Services by itself.
-//!
-//! The image editor selector opens the first time the image editor is asked for
-//! (`ShowImageEditorSelector`); the choice is stored and the editor opens (the legacy
-//! editor is not ported, so both choices open the same one).
 
-use egui::{Align, Layout, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
-use serde_json::json;
+use egui::{Align, Layout, Rect, Stroke, Ui, UiBuilder, pos2, vec2};
 
 use crate::platform::integration::StartupState;
 use modlight_core::icons;
@@ -22,10 +17,9 @@ use modlight_core::l10n::{Key, s, t};
 
 use crate::state::AppState;
 use crate::theme::{Colors, Weight};
-use crate::widgets::{Content, Look, button, button_at, layout, paint_icon, wrapped};
+use crate::widgets::{Content, Look, button_at, layout, paint_icon, wrapped};
 
 pub const FIRST_RUN_SIZE: (f32, f32) = (600.0, 390.0);
-pub const SELECTOR_WIDTH: f32 = 580.0;
 
 pub struct FirstRunWindow {
     pub startup: StartupState,
@@ -43,11 +37,6 @@ const SUBTITLE: Key = mac::FirstRunSubtitle;
 const OPTIONS_LATER: Key = s::FirstTimeConfigWindow_OptionsLater;
 #[cfg(not(windows))]
 const OPTIONS_LATER: Key = mac::FirstRunOptionsLater;
-
-#[derive(Default)]
-pub struct EditorSelector {
-    pub content_height: f32,
-}
 
 impl AppState {
     /// `FirstTimeConfigWindowIntegration.Show`.
@@ -74,44 +63,6 @@ impl AppState {
             explorer,
             status: String::new(),
         });
-    }
-
-    /// `TaskHelpers.OpenImageEditor`: the selector first, when it has not been answered.
-    pub fn open_image_editor(&mut self) {
-        let settings = self.default_task_settings();
-        let show = self
-            .config
-            .get("DefaultTaskSettings")
-            .and_then(|d| d.get("ToolsSettings"))
-            .and_then(|t| t.get("ShowImageEditorSelector"))
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(true);
-        let _ = settings;
-        if show {
-            self.windows.editor_selector = Some(EditorSelector::default());
-        } else {
-            self.open_image_editor_window();
-        }
-    }
-
-    /// The selector was answered (`None`: closed without a choice).
-    pub fn editor_selector_finished(&mut self, legacy: Option<bool>) {
-        self.windows.editor_selector = None;
-        if let Some(legacy) = legacy {
-            self.set_task_member(
-                crate::task_pages::TaskTarget::Defaults,
-                &["ToolsSettings", "UseLegacyImageEditor"],
-                json!(legacy),
-            );
-            self.set_task_member(
-                crate::task_pages::TaskTarget::Defaults,
-                &["ToolsSettings", "ShowImageEditorSelector"],
-                json!(false),
-            );
-        }
-        // The legacy editor (Greenshot's WinForms one) is not ported: either choice opens
-        // the editor (MACOS.md).
-        self.open_image_editor_window();
     }
 }
 
@@ -315,157 +266,4 @@ fn options(ui: &mut Ui, window: &FirstRunWindow, colors: &Colors, asks: &mut Vec
     {
         asks.push(FirstRunAsk::SendTo(send_to));
     }
-}
-
-/// The selector; `Some(legacy)` when a choice was made.
-pub fn selector_ui(ui: &mut Ui, window: &mut EditorSelector, colors: &Colors) -> Option<bool> {
-    let mut choice = None;
-    let full = ui.max_rect();
-    ui.painter()
-        .rect_filled(full, 0.0, colors.background_main());
-    let painter = ui.painter().clone();
-    // The band: a 40 square with the image icon, the heading and the subtitle.
-    let band = Rect::from_min_size(full.min, vec2(full.width(), 12.0 + 40.0 + 12.0));
-    painter.rect_filled(band, 0.0, colors.background_toolbar());
-    let square = Rect::from_min_size(
-        pos2(band.left() + 18.0, band.top() + 12.0),
-        vec2(40.0, 40.0),
-    );
-    painter.rect_filled(square, 6.0, colors.background_panel());
-    paint_icon(
-        ui,
-        &painter,
-        square.center(),
-        icons::IMAGE,
-        20.0,
-        colors.accent_start(),
-    );
-    let heading = layout(
-        ui,
-        crate::widgets::job(
-            t(s::ImageEditorSelectorWindow_Heading),
-            19.0,
-            Weight::SemiBold,
-            colors.heading(),
-        ),
-    );
-    let subtitle = layout(
-        ui,
-        crate::widgets::job(
-            t(s::ImageEditorSelectorWindow_Subtitle),
-            13.0,
-            Weight::Normal,
-            colors.text_secondary(),
-        ),
-    );
-    let text_h = heading.size().y + 1.0 + subtitle.size().y;
-    let top = square.center().y - text_h / 2.0;
-    let heading_h = heading.size().y;
-    painter.galley(pos2(square.right() + 10.0, top), heading, colors.heading());
-    painter.galley(
-        pos2(square.right() + 10.0, top + heading_h + 1.0),
-        subtitle,
-        colors.text_secondary(),
-    );
-    // The two choices, 104 tall, 10 apart.
-    let row = Rect::from_min_size(
-        pos2(full.left() + 18.0, band.bottom() + 14.0),
-        vec2(full.width() - 36.0, 104.0),
-    );
-    let half = (row.width() - 10.0) / 2.0;
-    let choices = [
-        (
-            Rect::from_min_size(row.min, vec2(half, 104.0)),
-            icons::WAND_SPARKLES,
-            t(s::ImageEditorSelectorWindow_ModernEditor),
-            Some(t(s::ImageEditorSelectorWindow_Recommended)),
-            t(s::ImageEditorSelectorWindow_ModernDescription),
-            false,
-        ),
-        (
-            Rect::from_min_size(pos2(row.left() + half + 10.0, row.top()), vec2(half, 104.0)),
-            icons::PAINTBRUSH,
-            t(s::ImageEditorSelectorWindow_LegacyEditor),
-            None,
-            t(s::ImageEditorSelectorWindow_LegacyDescription),
-            true,
-        ),
-    ];
-    for (index, (rect, glyph, title, badge, description, legacy)) in choices.into_iter().enumerate()
-    {
-        let response = ui.interact(rect, ui.id().with(("editor-choice", index)), Sense::click());
-        let (fill, border) = if response.hovered() {
-            (colors.control_background_hover(), colors.accent_start())
-        } else {
-            (colors.background_panel(), colors.border())
-        };
-        painter.rect_filled(rect, 6.0, fill);
-        painter.rect_stroke(rect, 6.0, Stroke::new(1.0, border), StrokeKind::Inside);
-        let inner = rect.shrink2(vec2(14.0, 12.0));
-        paint_icon(
-            ui,
-            &painter,
-            pos2(inner.left() + 12.0, inner.top() + 12.0),
-            glyph,
-            24.0,
-            colors.accent_start(),
-        );
-        let text_left = inner.left() + 24.0 + 12.0;
-        let text_w = inner.right() - text_left;
-        let mut y = inner.top();
-        let title = layout(
-            ui,
-            crate::widgets::job(title, 15.0, Weight::SemiBold, colors.text()),
-        );
-        let title_h = title.size().y;
-        painter.galley(pos2(text_left, y), title, colors.text());
-        y += title_h + 4.0;
-        if let Some(badge) = badge {
-            let badge = layout(
-                ui,
-                crate::widgets::job(badge, 11.0, Weight::Normal, colors.accent_start()),
-            );
-            let badge_h = badge.size().y;
-            painter.galley(pos2(text_left, y), badge, colors.accent_start());
-            y += badge_h + 4.0;
-        }
-        let description = layout(
-            ui,
-            wrapped(
-                description,
-                12.0,
-                Weight::Normal,
-                colors.text_secondary(),
-                text_w,
-            ),
-        );
-        painter.galley(pos2(text_left, y), description, colors.text_secondary());
-        if response.clicked() {
-            choice = Some(legacy);
-        }
-    }
-    // The note.
-    let note = layout(
-        ui,
-        wrapped(
-            t(s::ImageEditorSelectorWindow_ChangeLater),
-            12.0,
-            Weight::Normal,
-            colors.text_secondary(),
-            row.width() - 20.0,
-        ),
-    );
-    let note_rect = Rect::from_min_size(
-        pos2(row.left(), row.bottom() + 12.0),
-        vec2(row.width(), note.size().y + 16.0),
-    );
-    painter.rect_filled(note_rect, 5.0, colors.background_panel());
-    painter.galley(
-        note_rect.min + vec2(10.0, 8.0),
-        note,
-        colors.text_secondary(),
-    );
-    window.content_height = note_rect.bottom() - full.top() + 16.0;
-    let _ = button;
-    choice
 }

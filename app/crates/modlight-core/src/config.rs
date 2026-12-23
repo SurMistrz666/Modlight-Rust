@@ -394,6 +394,28 @@ impl AppConfig {
         self.set("Language", json!(language.as_str()));
     }
 
+    /// `ProxySettings`, for `modlight_api::proxy::choose`.
+    pub fn proxy_choice(&self) -> modlight_api::proxy::Choice {
+        let member = |name: &str| self.get("ProxySettings").and_then(|proxy| proxy.get(name));
+        let text = |name: &str| member(name).and_then(Value::as_str).unwrap_or_default();
+        // The members of `ProxyMethod`: written by name, by number in old files.
+        const METHODS: [&str; 3] = ["None", "Manual", "Automatic"];
+        let method = match member("ProxyMethod") {
+            Some(Value::String(name)) => METHODS.into_iter().find(|m| m.eq_ignore_ascii_case(name)),
+            Some(Value::Number(n)) => n
+                .as_u64()
+                .and_then(|index| METHODS.get(index as usize).copied()),
+            _ => None,
+        };
+        modlight_api::proxy::Choice::from_settings(
+            method.unwrap_or("Automatic"),
+            text("Host"),
+            member("Port").and_then(Value::as_i64).unwrap_or(0),
+            text("Username"),
+            text("Password"),
+        )
+    }
+
     pub fn show_tray(&self) -> bool {
         self.bool_or("ShowTray", true)
     }
@@ -497,6 +519,12 @@ impl AppConfig {
             "CloudSettings",
             json!({ "Account": marker.account, "Version": marker.version, "Digest": marker.digest }),
         );
+    }
+
+    /// `BrowserPath`: the browser links are opened with; empty for the default one.
+    pub fn browser_path(&self) -> String {
+        let path = self.get("BrowserPath").and_then(Value::as_str);
+        path.map(str::trim).unwrap_or_default().to_string()
     }
 
     /// The main window's remembered size and placement (`MainFormSize`, ...).

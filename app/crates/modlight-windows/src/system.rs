@@ -122,6 +122,25 @@ pub fn open_url(url: &str) -> bool {
     }
 }
 
+/// [`open_url`] in the browser the settings name (`HelpersOptions.BrowserPath`): a program
+/// by its path, or by the name it registered ("firefox"). In the default one when they
+/// name none, and (not upstream) when that one cannot be started.
+pub fn open_url_in(url: &str, browser: &str) -> bool {
+    let browser = browser.trim().trim_matches('"').trim();
+    if browser.is_empty() {
+        return open_url(url);
+    }
+    let Some(url) = shell_safe_url(url) else {
+        return false;
+    };
+    let browser = OsString::from(browser);
+    spawn_on_com_thread(move || {
+        if !shell_execute(&browser, Some("open"), Some(&url)) {
+            shell_execute(&OsString::from(&url), Some("open"), None);
+        }
+    })
+}
+
 /// `url` as it may be handed to the shell: an absolute http(s) URL without control
 /// characters. Browsers are registered as `"browser.exe" ... "%1"`, so a quote, a
 /// backslash before the closing quote or a space could end the argument early and add
@@ -151,25 +170,34 @@ fn shell_safe_url(url: &str) -> Option<String> {
 /// verb, what a double click does.
 pub(crate) fn shell_open(target: OsString, verb: Option<&'static str>) -> bool {
     spawn_on_com_thread(move || {
-        let file = wide(&target);
-        let verb = verb.map(wide);
-        // SAFETY: an all-zero SHELLEXECUTEINFOW is valid; the fields set below point at
-        // NUL-terminated strings that outlive the call.
-        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
-        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
-        info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
-        info.lpVerb = verb.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
-        info.lpFile = file.as_ptr();
-        info.nShow = SW_SHOWNORMAL;
-        // SAFETY: `info` is initialised as the function requires.
-        if unsafe { ShellExecuteExW(&mut info) } == 0 {
-            log::warn!(
-                "Modlight: the shell could not open {}: {}",
-                target.to_string_lossy(),
-                last_error_message()
-            );
-        }
+        shell_execute(&target, verb, None);
     })
+}
+
+/// `ShellExecuteEx` on this thread; whether the shell opened it.
+fn shell_execute(target: &OsString, verb: Option<&str>, parameters: Option<&str>) -> bool {
+    let file = wide(target);
+    let verb = verb.map(wide);
+    let parameters = parameters.map(wide);
+    // SAFETY: an all-zero SHELLEXECUTEINFOW is valid; the fields set below point at
+    // NUL-terminated strings that outlive the call.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+    info.lpVerb = verb.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
+    info.lpFile = file.as_ptr();
+    info.lpParameters = parameters.as_ref().map_or(std::ptr::null(), |p| p.as_ptr());
+    info.nShow = SW_SHOWNORMAL;
+    // SAFETY: `info` is initialised as the function requires.
+    let opened = unsafe { ShellExecuteExW(&mut info) } != 0;
+    if !opened {
+        log::warn!(
+            "Modlight: the shell could not open {}: {}",
+            target.to_string_lossy(),
+            last_error_message()
+        );
+    }
+    opened
 }
 
 /// The Windows folder (`C:\Windows`), where `explorer.exe` is.

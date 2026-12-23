@@ -256,6 +256,7 @@ pub fn command(program: &std::path::Path, arguments: &[String]) -> tokio::proces
         .args(arguments)
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUTF8", "1")
+        .envs(modlight_api::proxy::child_environment())
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     #[cfg(unix)]

@@ -40,9 +40,6 @@ use super::gdi::{AlphaRule, Cursor, Dib, ScreenDc, alpha_from_backgrounds};
 use super::winlist::{blend_over, window_rect};
 use crate::wide::{from_wide, wide};
 
-/// `Screenshot.ShadowOffset`: how far around the window its shadow is taken.
-const SHADOW_OFFSET: i32 = 20;
-
 const WHITE: u32 = 0x00FF_FFFF;
 const BLACK: u32 = 0x0000_0000;
 
@@ -243,22 +240,21 @@ fn same_colors(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// `Screenshot.CaptureWindowTransparent(handle)`: physical pixels, the window as it is
-/// in front of the desktop now. `None` when the backdrop could not be put behind it
-/// (upstream then takes the window's area as it is).
+/// in front of the desktop now; `shadow` is how far around it its shadow is looked for
+/// (`CaptureShadowOffset`), none to take the window without one. `None` when the backdrop
+/// could not be put behind it (upstream then takes the window's area as it is).
 pub(crate) fn capture(
     hwnd: HWND,
-    shadow: bool,
+    shadow: Option<i32>,
     cursor: bool,
 ) -> Option<Result<RgbaImage, CaptureError>> {
     let mut rect = window_rect(hwnd)?;
     // SAFETY: a plain query.
-    if shadow && unsafe { IsZoomed(hwnd) } == 0 && dwm_enabled() {
-        rect = IRect::new(
-            rect.x - SHADOW_OFFSET,
-            rect.y - SHADOW_OFFSET,
-            rect.width + 2 * SHADOW_OFFSET,
-            rect.height + 2 * SHADOW_OFFSET,
-        );
+    if let Some(reach) = shadow
+        && unsafe { IsZoomed(hwnd) } == 0
+        && dwm_enabled()
+    {
+        rect = rect.grown(reach);
         let screens = monitors()
             .into_iter()
             .map(|m| m.bounds)
@@ -316,7 +312,7 @@ pub(crate) fn capture(
     }
     if transparent {
         image = auto_crop(image);
-        if !shadow {
+        if shadow.is_none() {
             trim_shadow(&mut image, is_windows_11());
         }
     }

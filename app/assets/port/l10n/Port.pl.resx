@@ -689,4 +689,25 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="MySpaceZipNoneDetail" xml:space="preserve">
     <value>Nie ma tu plików albo serwer jest za stary, żeby je spakować.</value>
   </data>
+  <data name="RegionDrawingKeys" xml:space="preserve">
+    <value>Podczas zaznaczania {0} wybiera najbliższy rozmiar z tej listy, Shift robi kwadrat, a Spacja przesuwa zaznaczenie.</value>
+  </data>
+  <data name="CustomInfoTextCodes" xml:space="preserve">
+    <value>$x i $y: pozycja. $r, $g, $b, $hex i $name: kolor pod wskaźnikiem. $n: nowy wiersz.</value>
+  </data>
+  <data name="ProxyAutomaticHint" xml:space="preserve">
+    <value>Używa proxy z ustawień sieci w systemie. Z tym komputerem i nazwami w sieci lokalnej (nas, nas.local) łączy się zawsze bezpośrednio.</value>
+  </data>
+  <data name="ProxyNoneHint" xml:space="preserve">
+    <value>Łączy się bezpośrednio, nawet gdy w systemie jest ustawione proxy.</value>
+  </data>
+  <data name="ProxyManualHint" xml:space="preserve">
+    <value>Proxy HTTP; dla SOCKS wpisz przed hostem socks5://. Bez hosta i portu używane jest proxy systemu. Z tym komputerem i nazwami w sieci lokalnej (nas, nas.local) łączy się zawsze bezpośrednio.</value>
+  </data>
+  <data name="BackupImportBrowserPath" xml:space="preserve">
+    <value>ścieżka przeglądarki {0}, teraz przeglądarka domyślna</value>
+  </data>
+  <data name="BrowserPathHint" xml:space="preserve">
+    <value>Nazwa albo ścieżka aplikacji, która ma otwierać linki, na przykład Firefox. Puste pole: przeglądarka domyślna.</value>
+  </data>
 </root>

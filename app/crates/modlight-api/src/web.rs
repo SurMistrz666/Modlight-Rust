@@ -26,7 +26,7 @@ fn web_client() -> ApiResult<reqwest::Client> {
 }
 
 fn web_client_stalling_after(stall: Duration) -> ApiResult<reqwest::Client> {
-    reqwest::Client::builder()
+    crate::proxy::client_builder()
         .redirect(reqwest::redirect::Policy::limited(10))
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(stall)

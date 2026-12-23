@@ -118,6 +118,9 @@ pub enum DisabledKind {
     /// `FFmpegOptions.OverrideCLIPath` with `CLIPath`: the program recordings start
     /// instead of the FFmpeg from Components.
     FfmpegPath { path: String },
+    /// `BrowserPath`: the program every link would be opened with. Back to the default
+    /// browser.
+    Browser { path: String },
     /// An AI provider address in `ToolsSettings.AIOptions` (`OpenAICustomURL`, and any
     /// other `...URL` member): the stored API key would go there with the pictures
     /// (security review 2026-10-24, A1). Back to the provider's default address.
@@ -141,6 +144,10 @@ impl DisabledStep {
             DisabledKind::FfmpegPath { path } => tf(texts::BackupImportFFmpegPath, &[path.into()]),
             DisabledKind::AiUrl { field, url } => {
                 tf(texts::BackupImportAIURL, &[url.into(), field.into()])
+            }
+            // The app's own, no task's.
+            DisabledKind::Browser { path } => {
+                return tf(crate::l10n::port::BackupImportBrowserPath, &[path.into()]);
             }
         };
         format!("{task}: {what}")
@@ -275,6 +282,16 @@ fn disable_new_auto_run(
 ) -> Vec<DisabledStep> {
     let mut disabled = Vec::new();
     if name == APPLICATION_CONFIG_FILE {
+        let browser = |settings: &Map<String, Value>| {
+            let path = settings.get("BrowserPath").and_then(Value::as_str);
+            path.map(str::trim).unwrap_or_default().to_string()
+        };
+        let path = browser(incoming);
+        if !path.is_empty() && current.map(browser).as_deref() != Some(path.as_str()) {
+            incoming.insert("BrowserPath".into(), Value::String(String::new()));
+            let kind = DisabledKind::Browser { path };
+            disabled.push(DisabledStep { task: None, kind });
+        }
         if let Some(Value::Object(task)) = incoming.get_mut("DefaultTaskSettings") {
             let before = current
                 .and_then(|c| c.get("DefaultTaskSettings"))
@@ -869,6 +886,43 @@ mod tests {
         serde_json::json!({"CaptureSettings": {"FFmpegOptions": {
             "OverrideCLIPath": override_path, "CLIPath": path, "VideoCodec": "libx264"
         }}})
+    }
+
+    /// The browser from the settings is a program started with every link: one that a
+    /// backup brings stays only when it was this computer's already.
+    #[test]
+    fn a_browser_a_backup_brings_goes_back_to_the_default_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        let settings = |path: &str| serde_json::json!({ "BrowserPath": path }).to_string();
+        let now = || {
+            let bytes = std::fs::read(profile.join(APPLICATION_CONFIG_FILE)).unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()["BrowserPath"].clone()
+        };
+        let mine = settings("/Applications/Firefox.app");
+        std::fs::write(profile.join(APPLICATION_CONFIG_FILE), &mine).unwrap();
+        let bring = |path: &str| {
+            let bytes = settings(path).into_bytes();
+            import(
+                &archive(dir.path(), &[(APPLICATION_CONFIG_FILE, &bytes)]),
+                &profile,
+            )
+            .unwrap()
+            .disabled
+        };
+        assert_eq!(bring("/Applications/Firefox.app"), []);
+        assert_eq!(now(), "/Applications/Firefox.app");
+        assert_eq!(bring(""), []);
+        std::fs::write(profile.join(APPLICATION_CONFIG_FILE), &mine).unwrap();
+        let disabled = bring("/tmp/run-me");
+        assert_eq!(now(), "");
+        assert_eq!(disabled.len(), 1);
+        assert!(
+            disabled[0].text().contains("/tmp/run-me"),
+            "{:?}",
+            disabled[0].text()
+        );
     }
 
     /// W3, executable paths: a backup's custom FFmpeg path would be started by the next

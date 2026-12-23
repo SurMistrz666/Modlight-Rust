@@ -511,7 +511,7 @@ pub fn client() -> Result<reqwest::Client, String> {
         reqwest::header::CACHE_CONTROL,
         reqwest::header::HeaderValue::from_static("no-cache"),
     );
-    reqwest::Client::builder()
+    modlight_core::proxy::client_builder()
         .user_agent(modlight_core::components::net::user_agent())
         .default_headers(headers)
         .timeout(Duration::from_secs(100))

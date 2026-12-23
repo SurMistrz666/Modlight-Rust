@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use image::RgbaImage;
 use modlight_core::capture::geometry::IRect;
@@ -32,10 +33,11 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetClientRect,
-    GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsGUIThread, IsIconic, IsWindow, IsWindowVisible, MSG, PM_NOREMOVE,
-    PeekMessageW, SetForegroundWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    BringWindowToTop, EnumChildWindows, EnumWindows, GA_PARENT, GWL_EXSTYLE, GWL_STYLE,
+    GetAncestor, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsGUIThread,
+    IsIconic, IsWindow, IsWindowVisible, MSG, PM_NOREMOVE, PeekMessageW, SetForegroundWindow,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows_sys::core::BOOL;
 
@@ -314,6 +316,92 @@ pub(crate) fn visible_windows(scale: f64) -> Vec<WindowInfo> {
         .collect()
 }
 
+/// Every window inside a window, however deep, with the window each stands in: a parent
+/// before its children, siblings front to back.
+fn windows_inside(hwnd: HWND) -> Vec<(HWND, HWND)> {
+    let mut list: Vec<HWND> = Vec::new();
+    // SAFETY: the callback only touches `list`, which outlives the call.
+    unsafe {
+        EnumChildWindows(
+            hwnd,
+            Some(collect_window),
+            &mut list as *mut Vec<HWND> as LPARAM,
+        )
+    };
+    list.into_iter()
+        // A program with more controls than this draws a table out of them.
+        .take(2000)
+        .filter(|&child| is_visible(child))
+        // SAFETY: a plain query.
+        .map(|child| (child, unsafe { GetAncestor(child, GA_PARENT) }))
+        .collect()
+}
+
+/// The areas of the controls inside a window (`CheckHandle`), those deeper down first,
+/// each cut to what the one around it leaves of it.
+fn control_areas<W: Copy + PartialEq>(
+    parent: W,
+    clip: IRect,
+    inside: &[(W, W)],
+    area: &dyn Fn(W) -> Option<IRect>,
+    out: &mut Vec<IRect>,
+) {
+    for (index, &(control, around)) in inside.iter().enumerate() {
+        if around != parent {
+            continue;
+        }
+        let Some(rect) = area(control).map(|r| r.intersect(&clip)) else {
+            continue;
+        };
+        if rect.has_area() {
+            // What stands inside it comes after it in the list.
+            control_areas(control, rect, &inside[index + 1..], area, out);
+            out.push(rect);
+        }
+    }
+}
+
+/// How long the controls of all the windows may take to list: the overlay opens after it.
+const CONTROLS_TIME: Duration = Duration::from_millis(300);
+
+/// `WindowsRectangleList.GetWindowInfoList`: what the region capture offers under the
+/// pointer, front to back. For each window the controls inside it (when asked), its client
+/// area and the window itself; a part that lies under something listed before it is left
+/// out. The title bar gives the window, its content the client area or the control there.
+pub(crate) fn window_regions(scale: f64, controls: bool) -> Vec<WindowInfo> {
+    let own = own_pid();
+    let started = Instant::now();
+    let mut names = HashMap::new();
+    let mut taken: Vec<IRect> = Vec::new();
+    let mut regions = Vec::new();
+    for hwnd in top_level_windows() {
+        if window_pid(hwnd) == own || is_minimized(hwnd) {
+            continue;
+        }
+        let Some(rect) = listed(hwnd) else {
+            continue;
+        };
+        let mut parts = Vec::new();
+        if controls && started.elapsed() < CONTROLS_TIME {
+            control_areas(hwnd, rect, &windows_inside(hwnd), &outer_rect, &mut parts);
+        }
+        parts.extend(client_rect(hwnd).filter(|c| c.has_area() && *c != rect));
+        let window = describe(hwnd, rect, scale, &mut names);
+        for part in parts {
+            if !taken.iter().any(|t| t.contains_rect(&part)) {
+                taken.push(part);
+                regions.push(WindowInfo {
+                    rect: rect_to_points(part, scale),
+                    ..window.clone()
+                });
+            }
+        }
+        taken.push(rect);
+        regions.push(window);
+    }
+    regions
+}
+
 /// The foreground window (`GetForegroundWindow`), if any.
 pub(crate) fn foreground() -> Option<HWND> {
     // SAFETY: a plain query.
@@ -386,6 +474,32 @@ pub(crate) fn blend_over(base: &mut RgbaImage, top: &RgbaImage, x: i64, y: i64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A page inside a browser window: the button in it is offered before the page around
+    /// it, and what is scrolled out of the page only as far as it shows.
+    #[test]
+    fn controls_come_from_the_inside_out() {
+        let areas = |w: u32| match w {
+            2 => Some(IRect::new(0, 80, 800, 520)),
+            3 => Some(IRect::new(20, 100, 100, 30)),
+            4 => Some(IRect::new(20, 580, 100, 40)),
+            5 => Some(IRect::new(0, 0, 800, 80)),
+            6 => Some(IRect::new(2000, 100, 10, 10)),
+            _ => None,
+        };
+        let inside = [(2, 1), (3, 2), (4, 2), (6, 2), (5, 1), (7, 1)];
+        let mut out = Vec::new();
+        control_areas(1, IRect::new(0, 0, 800, 600), &inside, &areas, &mut out);
+        assert_eq!(
+            out,
+            [
+                IRect::new(20, 100, 100, 30),
+                IRect::new(20, 580, 100, 20),
+                IRect::new(0, 80, 800, 520),
+                IRect::new(0, 0, 800, 80),
+            ]
+        );
+    }
 
     #[test]
     fn window_ids_round_trip() {

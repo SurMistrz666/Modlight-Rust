@@ -289,13 +289,8 @@ pub static GROUPS: [Group; 11] = [
                 s::SettingsWindow_HintThemeColours,
                 "theme skin accent color dark light"
             ),
-            section!(
-                "application.main-window",
-                s::SettingsWindow_PageMainWindowTiles,
-                icons::MONITOR,
-                s::SettingsWindow_HintMainWindowTiles,
-                "main window thumbnail view tiles"
-            ),
+            // Not upstream: no "Main window and tiles". Its thumbnail view went with the
+            // old main window, and nothing reads what the page sets, there or here.
         ],
     },
     Group {
@@ -1394,7 +1389,6 @@ fn page(
         | "application.integration"
         | "application.paths"
         | "application.settings"
-        | "application.main-window"
         | "application.clipboard-formats"
         | "application.upload"
         | "application.history"

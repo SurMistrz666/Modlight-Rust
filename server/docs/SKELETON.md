@@ -1178,6 +1178,9 @@ Deliberate, each for a reason:
       of a bucket that does not answer as well): anything else ends the archive, cut, so that
       nobody takes it for a whole one. A file that got another key while the archive was made
       (the pass that encrypts an account, or takes the encryption off) is read from there.
+    - *The ZIP of a public folder does the same* (`routes/album_zip.rs`): with one object gone
+      upstream cuts the download of the whole folder, for everybody and every time. The log
+      names what is missing, and why an archive was cut.
     - *A file over 4 GiB says so in its head* (`archiver.rs`, ZIP64), here and in the ZIP of an
       album. Upstream says it at the end only: `ditto` on a Mac stopped after such a file and
       left the rest of the archive.

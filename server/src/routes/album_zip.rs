@@ -14,10 +14,17 @@
 //! `/download`); an item whose budget is refused at that moment is left out.
 //! The folder's owner and administrators spend nothing, as everywhere else.
 //!
+//! Not upstream: a file the server has no bytes of any more is named in a text file in the
+//! archive, as in the ZIP of a selection ([`crate::routes::api::uploads_zip`]). One such
+//! file, and nobody could download the folder: the connection was cut every time, and
+//! nothing in the log said why.
+//!
 //! Not upstream: what is compressed already (a JPEG, an MP4) is stored as it is.
 //! Level 6 made such an album no smaller, and held its download to what one core of
 //! the server deflates: 28 MB a second on an Apple M chip. Nor is what the head of a file
 //! over 4 GiB says ([`crate::archiver`]): a Mac could not unpack an album beyond it.
+
+use std::collections::HashSet;
 
 use axum::Router;
 use axum::body::Body;
@@ -37,6 +44,7 @@ use crate::error::AppResult;
 use crate::media::mime::gets_smaller;
 use crate::media::serve::{consume_view, plain_text, put_headers, viewer_relation};
 use crate::state::AppState;
+use crate::storage::is_not_found;
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/a/{userCode}/{slug}/zip", get(zip))
@@ -111,13 +119,19 @@ async fn zip(
         if f.is_empty() { "folder".to_string() } else { f }
     };
 
+    let locale = crate::i18n::request::request_locale(req.headers());
+    let note = ["zipMissingFile", "zipMissing"].map(|key| state.messages.t(locale, "library", key, &[]));
+
     let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<Bytes>>(4);
     let storage = keyed.storage.clone();
     tokio::spawn(async move {
-        if let Err(err) = build_archive(&storage, &items, &tx).await {
+        if let Err(err) = build_archive(&storage, &items, &note, &tx).await {
             // The client sees the connection cut rather than a corrupt or
-            // partial archive that looks complete.
-            let _ = tx.send(Err(std::io::Error::other(err.to_string()))).await;
+            // partial archive that looks complete. Nobody to tell when it was the client
+            // that went away.
+            if tx.send(Err(std::io::Error::other(err.to_string()))).await.is_ok() {
+                tracing::error!("[album-zip] archive of {user_code}/{slug} cut: {err:#}");
+            }
         }
     });
     let body = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|item| (item, rx)) });
@@ -136,9 +150,11 @@ async fn zip(
 
 /// `buildArchive(archive, items, storage)`: every item in folder order, then
 /// the central directory. An empty folder still yields a valid (empty) zip.
+/// `note` is the name and the first line of the file that says what is missing.
 async fn build_archive(
     storage: &crate::storage::Storage,
     items: &[PublicFolderItem],
+    note: &[String; 2],
     tx: &tokio::sync::mpsc::Sender<std::io::Result<Bytes>>,
 ) -> anyhow::Result<()> {
     let send = |bytes: Bytes| async move {
@@ -149,7 +165,8 @@ async fn build_archive(
         tx.send(Ok(bytes)).await.map_err(|_| anyhow::anyhow!("client went away"))
     };
     let driver = storage.get()?;
-    let mut used: Vec<String> = Vec::new();
+    let mut used = HashSet::new();
+    let mut missing = Vec::new();
     // Every entry is dated when it is appended, which upstream did for all of
     // them in one loop before the first byte flowed.
     let appended = chrono::Utc::now();
@@ -159,12 +176,27 @@ async fn build_archive(
         if name.is_empty() {
             anyhow::bail!("entry name must be a non-empty string value");
         }
-        let mut stream = driver.read_stream(&item.storage_key, None).await?;
+        let mut stream = match driver.read_stream(&item.storage_key, None).await {
+            Ok(stream) => stream,
+            Err(err) if is_not_found(&err) => {
+                missing.push(name);
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
         let stored = !gets_smaller(Some(&item.mime_type), Some(&item.ext));
         send(zip.begin_entry(&name, appended, stored, item.size.max(0) as u64)).await?;
         while let Some(chunk) = stream.next().await {
             send(zip.write(&chunk?)?).await?;
         }
+        send(zip.end_entry()?).await?;
+    }
+    if !missing.is_empty() {
+        tracing::warn!("[album-zip] the storage has no data for {}", missing.join(", "));
+        let text = format!("{}\r\n\r\n{}\r\n", note[1], missing.join("\r\n"));
+        let name = unique_name(&mut used, &note[0], "");
+        send(zip.begin_entry(&name, appended, true, text.len() as u64)).await?;
+        send(zip.write(text.as_bytes())?).await?;
         send(zip.end_entry()?).await?;
     }
     send(zip.finish()).await?;
@@ -173,7 +205,7 @@ async fn build_archive(
 
 /// `uniqueName(used, filename, code)`: on a collision the upload's short
 /// `code` (which is unique) is prefixed.
-fn unique_name(used: &mut Vec<String>, filename: &str, code: &str) -> String {
+fn unique_name(used: &mut HashSet<String>, filename: &str, code: &str) -> String {
     let sanitized = sanitize_entry_name(filename);
     let base = if !sanitized.is_empty() {
         sanitized
@@ -182,17 +214,15 @@ fn unique_name(used: &mut Vec<String>, filename: &str, code: &str) -> String {
     } else {
         "file".to_string()
     };
-    if !used.contains(&base) {
-        used.push(base.clone());
+    if used.insert(base.clone()) {
         return base;
     }
     let mut candidate = format!("{code}-{base}");
     let mut n = 1;
-    while used.contains(&candidate) {
+    while !used.insert(candidate.clone()) {
         candidate = format!("{code}-{n}-{base}");
         n += 1;
     }
-    used.push(candidate.clone());
     candidate
 }
 
@@ -247,7 +277,7 @@ mod tests {
 
     #[test]
     fn entry_names_are_flat_and_unique() {
-        let mut used = Vec::new();
+        let mut used = HashSet::new();
         assert_eq!(unique_name(&mut used, "a.png", "c1"), "a.png");
         assert_eq!(unique_name(&mut used, "a.png", "c2"), "c2-a.png");
         assert_eq!(unique_name(&mut used, "a.png", "c2"), "c2-1-a.png");

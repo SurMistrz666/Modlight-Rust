@@ -420,8 +420,7 @@ impl ModlightApp {
                 self.state.push(command);
             }
         }
-        // Windows: "Show tray icon" takes the icon away and brings it back at once.
-        #[cfg(windows)]
+        // "Show tray icon" takes the icon away and brings it back at once.
         if self.mode == Mode::Normal {
             let wanted = self.state.config.show_tray();
             match &mut self.tray {
@@ -430,9 +429,9 @@ impl ModlightApp {
                 None => {}
             }
         }
-        // `TaskbarManager`: the same average on the taskbar button, when asked for.
-        #[cfg(windows)]
-        if let Some(taskbar) = &mut self.taskbar {
+        // `TaskbarManager`: the same average on the taskbar button (on a Mac on the Dock
+        // icon), when asked for.
+        if self.mode == Mode::Normal {
             let enabled = self
                 .state
                 .config
@@ -446,7 +445,12 @@ impl ModlightApp {
                 .average_progress()
                 .filter(|_| enabled)
                 .map(|progress| progress as i32);
-            taskbar.show(progress);
+            #[cfg(windows)]
+            if let Some(taskbar) = &mut self.taskbar {
+                taskbar.show(progress);
+            }
+            #[cfg(not(windows))]
+            crate::platform::dock::show_progress(progress);
         }
     }
 
@@ -523,7 +527,7 @@ impl ModlightApp {
             self.state.run(command, ctx);
         }
         for effect in std::mem::take(&mut self.state.effects) {
-            self.perform(effect);
+            self.perform(effect, ctx);
         }
         if self.mode == Mode::Normal && crate::platform::quit::take_asked() {
             self.state.quit_requested = true;
@@ -555,13 +559,14 @@ impl ModlightApp {
     /// One platform effect. Only the real app opens, reveals or plays anything; the QA
     /// window also writes the clipboard (writing asks no permission), headless runs
     /// only record what they would have done.
-    fn perform(&mut self, effect: Effect) {
+    fn perform(&mut self, effect: Effect, ctx: &egui::Context) {
         let real = self.mode == Mode::Normal;
         let writes_clipboard = matches!(self.mode, Mode::Normal | Mode::Qa);
         match effect {
             Effect::OpenUrl(url) => {
                 if real {
-                    crate::platform::system::open_url(&url);
+                    let browser = self.state.config.browser_path();
+                    crate::platform::system::open_url_in(&url, &browser);
                 } else {
                     log::info!("QA mode: not opening {url}");
                 }
@@ -621,6 +626,20 @@ impl ModlightApp {
             Effect::PlaySound(sound, custom) => {
                 if real {
                     AppState::play_sound(sound, custom);
+                }
+            }
+            Effect::TrayMenu => {
+                if real {
+                    if self.tray.is_none() {
+                        // Without an icon since the start: the menu alone.
+                        self.tray = crate::tray::Tray::new(ctx, &self.state);
+                    }
+                    if let Some(tray) = &mut self.tray {
+                        tray.set_visible(self.state.config.show_tray());
+                        tray.toggle_menu(&self.state);
+                    }
+                } else {
+                    log::info!("QA mode: not opening the tray menu");
                 }
             }
             Effect::Quit => self.state.quit_requested = true,

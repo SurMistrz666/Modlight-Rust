@@ -68,13 +68,27 @@ impl std::fmt::Display for CaptureError {
     }
 }
 
+/// What stands on the desktop and a picture is taken without
+/// (`CaptureAutoHideDesktopIcons`, `CaptureAutoHideTaskbar`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeaveOut {
+    /// The icons of files and folders on the desktop.
+    pub icons: bool,
+    /// The task bar; the Dock on a Mac.
+    pub taskbar: bool,
+}
+
 /// How a window is taken (`CaptureTransparent`, `CaptureShadow`, `CaptureClientArea`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WindowCapture {
     pub transparent: bool,
     pub shadow: bool,
+    /// How far around the window its shadow is looked for (`CaptureShadowOffset`), where
+    /// the system does not hand the window over with it (Windows).
+    pub shadow_offset: i32,
     pub client_area: bool,
     pub cursor: bool,
+    pub leave_out: LeaveOut,
 }
 
 /// The screen as the capture code sees it.
@@ -88,12 +102,29 @@ pub trait CaptureSource: Send + Sync {
     fn active_window(&self) -> Option<WindowInfo>;
     /// Pixels of an area of the desktop, at the highest scale of the displays it covers.
     fn capture_rect(&self, rect: IRect, cursor: bool) -> Result<RgbaImage, CaptureError>;
+    /// [`capture_rect`](Self::capture_rect) without things of the desktop, where the
+    /// platform can leave them out.
+    fn capture_rect_without(
+        &self,
+        rect: IRect,
+        cursor: bool,
+        _leave_out: LeaveOut,
+    ) -> Result<RgbaImage, CaptureError> {
+        self.capture_rect(rect, cursor)
+    }
     /// One window by itself.
     fn capture_window(
         &self,
         window: &WindowInfo,
         how: WindowCapture,
     ) -> Result<RgbaImage, CaptureError>;
+    /// What the region capture offers under the pointer, the front-most first
+    /// (`WindowsRectangleList`): the windows and, where the platform knows them, their
+    /// client areas and (`controls`) the controls inside them. Each carries the title and
+    /// the process of its window, which name the picture.
+    fn window_regions(&self, _controls: bool) -> Vec<WindowInfo> {
+        self.windows()
+    }
     /// The pointer's picture and its top-left corner in desktop points.
     fn cursor_image(&self) -> Option<(RgbaImage, (i32, i32))> {
         None
@@ -171,6 +202,8 @@ pub struct FakeSource {
     pub taken: Mutex<Vec<IRect>>,
     /// Every window taken by itself (its title and how), for tests.
     pub windows_taken: Mutex<Vec<(String, WindowCapture)>>,
+    /// What each area was taken without, for tests.
+    pub left_out: Mutex<Vec<LeaveOut>>,
 }
 
 #[derive(Deserialize)]
@@ -211,6 +244,7 @@ impl FakeSource {
             active: Some(0),
             taken: Mutex::new(Vec::new()),
             windows_taken: Mutex::new(Vec::new()),
+            left_out: Mutex::new(Vec::new()),
         }
     }
 
@@ -366,7 +400,17 @@ impl CaptureSource for FakeSource {
         self.active.and_then(|i| self.windows.get(i)).cloned()
     }
 
-    fn capture_rect(&self, rect: IRect, _cursor: bool) -> Result<RgbaImage, CaptureError> {
+    fn capture_rect(&self, rect: IRect, cursor: bool) -> Result<RgbaImage, CaptureError> {
+        self.capture_rect_without(rect, cursor, LeaveOut::default())
+    }
+
+    fn capture_rect_without(
+        &self,
+        rect: IRect,
+        _cursor: bool,
+        leave_out: LeaveOut,
+    ) -> Result<RgbaImage, CaptureError> {
+        self.left_out.lock().unwrap().push(leave_out);
         self.crop(rect)
     }
 

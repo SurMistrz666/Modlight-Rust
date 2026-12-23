@@ -395,7 +395,58 @@ async fn duplicates_scan_and_dismissals() {
     assert!(scan.groups.last().unwrap().dismissed);
     let (totals, due) = duplicate_reminder(db, "u1").await.unwrap();
     assert_eq!((totals.groups, totals.redundant, due), (1, 1, false));
+    assert_eq!(totals, scan.active);
     assert_eq!(restore_checksums(db, "u1", std::slice::from_ref(&sum)).await.unwrap(), 1);
+
+    // The same sets as upstream's own statement finds, whatever lies around them: copies in
+    // the trash, files without a checksum or with an empty one, somebody else's.
+    user(db, "u2", "bob").await;
+    let (half, gone, three) = ("c".repeat(64), "d".repeat(64), "e".repeat(64));
+    for (owner, code, size, checksum, trashed) in [
+        ("u1", "six", 10, sum.as_str(), true),
+        ("u1", "seven", 3, &half, false),
+        ("u1", "eight", 3, &half, true),
+        ("u1", "nine", 4, &gone, true),
+        ("u1", "ten", 4, &gone, true),
+        ("u1", "e1", 5, &three, false),
+        ("u1", "e2", 6, &three, false),
+        ("u1", "e3", 5, &three, false),
+        ("u1", "empty1", 8, "", false),
+        ("u1", "empty2", 8, "", false),
+        ("u2", "b1", 7, &other, false),
+        ("u2", "b2", 3, &half, false),
+    ] {
+        let id = upload(db, owner, code, size, Some(checksum), None).await;
+        if trashed {
+            sqlx::query(r#"update "uploads" set "deleted_at" = now() where "id" = $1"#)
+                .bind(id)
+                .execute(db)
+                .await
+                .unwrap();
+        }
+    }
+    for owner in ["u1", "u2"] {
+        let upstream: (i32, i32, i64) = sqlx::query_as(
+            r#"with dupes as (
+                 select "checksum", count(*)::int as copies, sum("size")::bigint as bytes, max("size")::bigint as keep
+                 from "uploads"
+                 where "owner_id" = $1 and "deleted_at" is null and "checksum" is not null and length("checksum") > 0
+                 group by "checksum" having count(*) > 1)
+               select count(*)::int, coalesce(sum(copies - 1), 0)::int, coalesce(sum(bytes - keep), 0)::bigint from dupes"#,
+        )
+        .bind(owner)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        let (totals, _) = duplicate_reminder(db, owner).await.unwrap();
+        assert_eq!(
+            (totals.groups, totals.redundant, totals.reclaimable),
+            (upstream.0.into(), upstream.1.into(), upstream.2)
+        );
+        let scan = scan_duplicates(db, &config, owner).await.unwrap();
+        assert_eq!(scan.active, totals);
+        assert_eq!(scan.total_groups, if owner == "u1" { 3 } else { 0 });
+    }
     t.drop().await;
 }
 
