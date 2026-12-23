@@ -240,5 +240,14 @@
   "tokens": {
     "revokeTitle": "Revoke the token “{name}”?",
     "revokeDesc": "Every program that uses it, such as the Modlight app, ShareX or a script, loses access at once. This can't be undone: each of them will need a new token."
+  },
+  "archive": {
+    "title": "In the archive",
+    "files": "{count, plural, one {# file} other {# files}}",
+    "items": "{count, plural, one {# item} other {# items}}",
+    "unpacked": "{size} unpacked",
+    "locked": "Unpacking it takes a password",
+    "empty": "There are no files in this archive.",
+    "first": "{count, plural, one {This is the first file} other {These are the first # files}}. Download the archive to see the others."
   }
 }

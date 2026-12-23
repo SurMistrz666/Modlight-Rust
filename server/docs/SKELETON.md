@@ -1469,6 +1469,20 @@ Deliberate, each for a reason:
       window that was open drew itself again.
     Tests: `tests/library_actions_db.rs`, `tests/panel_pages_db.rs`,
     `web/tests/{folders,selection-menu,sharex}.test.tsx`.
+63. **The page of a ZIP says what is in it** (2026-12-23). Upstream's shows an icon, the name and
+    the size. `media/archive_list.rs` reads the archive's own list, which is at its end: the last
+    64 KiB of the file, and the list itself when it is longer, at most 1 MiB. Nothing is unpacked.
+    The page has the first 1,000 files, how many there are and how large they are unpacked, and
+    whether some need a password (`web/src/viewer/ArchiveView.tsx`: folders to open and close).
+    - The list is as hidden as the file is: read after every gate of the page, not for the preview
+      of a link, not for a file whose last view is spent. A file vault's archive is read through
+      its key. The page waits two seconds for it at most, then it is as before.
+    - All of it is the word of whoever made the archive. Names are shown as text, without the
+      characters that turn the direction of writing (`exe.gpj`); how deep folders nest and how
+      long a path is are bounded. Names of older programs are read as code page 852.
+    - ZIPs by their extension (`is_archive`: also `.jar`, `.apk`, `.cbz`...). A Word document is
+      one too, and has a preview of its own. RAR and 7z are as before.
+    Tests: `media::archive_list`, `tests/files_life_db.rs`, `web/tests/archive.test.tsx`.
 
 ## 10. Verified on 2026-10-18
 

@@ -32,6 +32,7 @@
         "signInUrl": null,
         "textContent": null,
         "textUnavailable": null,
+        "archive": null,
         "renderPath": null,
         "timelineTrack": "/alicja/clip/timeline.vtt",
         "posterUrl": "/alicja/clip/raw?w=800",

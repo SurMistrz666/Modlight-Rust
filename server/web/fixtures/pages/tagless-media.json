@@ -31,6 +31,7 @@
         "signInUrl": null,
         "textContent": null,
         "textUnavailable": null,
+        "archive": null,
         "renderPath": null,
         "timelineTrack": null,
         "posterUrl": null,

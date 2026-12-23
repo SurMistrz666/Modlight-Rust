@@ -6,7 +6,8 @@
 // The file itself is loaded from the host the page was opened on (src/library/here.ts);
 // what is copied names the owner's. What the server read as text is shown as text: it knows
 // more of them than lib/media/mime.ts does (subtitles). `data-stage` keeps the way back to
-// the panel off the first line of a text (src/styles/touch.css).
+// the panel off the first line of a text (src/styles/touch.css). A ZIP shows what is in it
+// (`archive`, src/viewer/ArchiveView.tsx).
 import {
   FileText,
   FileAudio,
@@ -50,6 +51,7 @@ import { FloatingBar } from "@/components/viewer/FloatingBar";
 import { PlaybackNote, type PlaybackRepair } from "@/components/viewer/PlaybackNote";
 import type { PlaybackDiagnosis } from "@/lib/media/playback-health";
 import { here } from "../../../library/here";
+import { ArchiveView, type ArchiveList } from "../../../viewer/ArchiveView";
 
 export interface MediaViewerProps {
   filename: string;
@@ -83,6 +85,8 @@ export interface MediaViewerProps {
   textContent?: string | null;
   /** Set when the file is text but its contents could not be inlined, and why. */
   textUnavailable?: TextUnavailable;
+  /** Not upstream: the files in a ZIP. */
+  archive?: ArchiveList | null;
   /**
    * Relative URL (ticket included) of the sandboxed render for an uploaded
    * HTML/SVG document. Null whenever rendering is not on offer.
@@ -153,6 +157,7 @@ export function MediaViewer(props: MediaViewerProps) {
     signInUrl = null,
     textContent,
     textUnavailable,
+    archive = null,
     renderPath = null,
     timelineTrack = null,
     posterUrl = null,
@@ -256,6 +261,7 @@ export function MediaViewer(props: MediaViewerProps) {
           height={height}
           textContent={textContent}
           textUnavailable={textUnavailable}
+          archive={archive}
           renderPath={renderPath}
           frames={frames}
           timelineTrack={timelineTrack}
@@ -335,6 +341,7 @@ function Stage({
   height,
   textContent,
   textUnavailable,
+  archive,
   renderPath,
   frames,
   timelineTrack,
@@ -355,6 +362,7 @@ function Stage({
   height?: number | null;
   textContent?: string | null;
   textUnavailable?: TextUnavailable;
+  archive?: ArchiveList | null;
   renderPath?: string | null;
   /**
    * Video only, all three. `frames` names a global on `window`, so leaving it
@@ -494,6 +502,14 @@ function Stage({
           title={filename}
           className="mx-auto h-full w-full max-w-5xl rounded-xl border border-border/60 bg-card"
         />
+      </div>
+    );
+  }
+
+  if (archive) {
+    return (
+      <div data-stage="words" className="h-full w-full px-3 py-3 sm:px-4">
+        <ArchiveView archive={archive} filename={filename} />
       </div>
     );
   }

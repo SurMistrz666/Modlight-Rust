@@ -2100,6 +2100,7 @@ password the redirect is `/s/<tag>/<name>`. Payload `params`: `{code, name}`.
    | `signInUrl` | string \| null | `!privileged && hostLower && hostLower !== new URL(appUrl).host.toLowerCase()` ? `publicUrl(ownerUserCode, code, ext, config.appUrl)` : null (`P:392-397`; WHATWG `host` includes a non-default port) |
    | `textContent` | string \| null | when `showsSource` (`lib/media/source-preview.ts:43-45`: `isTextPayload(mime, ext)`, i.e. `serveDecision` is inline `text/plain`, `lib/media/mime.ts:206-258`) and `size <= 524288`: the whole object decoded as UTF-8 (invalid bytes -> U+FFFD, BOM kept); else null |
    | `textUnavailable` | `"too-large" \| "unreadable" \| null` | text and `size > 524288` -> `too-large`; storage read error -> `unreadable` |
+   | `archive` | object \| null | not upstream: the files in a ZIP (section 11) |
    | `renderPath` | string \| null | `canRenderInline` (`lib/media/render-ticket.ts:50-55,76-110`, `lib/media/docx-support.ts:18,37-52`: normalised stored mime `text/html`/`application/xhtml+xml` -> html, `image/svg+xml` -> svg, the docx mime or ext `docx` -> docx; size <= 10 MiB for docx, <= 5 MiB otherwise) -> `"/" + ownerUserCode + "/" + code + "/render?t=" + encodeURIComponent(ticket)`, `ticket = id + "." + exp + "." + base64url(HMAC-SHA256(AUTH_SECRET, "render\|" + encodeURIComponent(id) + "\|" + exp))`, `exp = floor(now/1000) + 900` (`render-ticket.ts:24,117-120,137-140`) |
    | `timelineTrack` | string \| null | `mediaKind == "video" && 0 < size <= 536870912` -> `"/" + ownerUserCode + "/" + code + "/timeline.vtt"` (`lib/media/timeline-preview.ts:69,194-201`) |
    | `posterUrl` | string \| null | `mediaKind == "video"` -> `"/" + ownerUserCode + "/" + code + "/raw?w=800"` (no extension, `P:417-420`) |
@@ -4940,6 +4941,16 @@ section 9 item 61). What other clients can see of them:
   `moved` and not in `from`. Revalidates `/dashboard`.
 - Lists of folders (`GET /api/folders`, `folders.listFolders()`, the sidebar) are by
   `sort_order`, then by name with numbers counted as numbers.
+
+**Not upstream: `archive` of the viewer** (SKELETON.md section 9 item 63): the files in a ZIP, or
+`null` for any other file, for one that cannot be read, for a preview bot and where the content is
+withheld from the visitor.
+
+- `{ files: [{ path, size }], count, size, locked }`. `files` are the first 1,000 in the order of
+  the archive, `path` with "/" between folders; folders themselves and what macOS adds under
+  `__MACOSX/` are left out. `count` is how many there are, `size` all of them unpacked. An archive
+  whose list is over 1 MiB has `size: null`, and `count` is then what the archive says, folders
+  among them. `locked`: some need a password.
 
 **Not upstream: the Graphite skin and layout** (the default skin).
 

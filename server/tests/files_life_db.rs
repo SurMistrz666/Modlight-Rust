@@ -1070,6 +1070,42 @@ async fn an_old_polish_text_can_be_read_on_its_page() {
     w.drop().await;
 }
 
+/// The page of a ZIP said how large it is and nothing else. What is in it is as hidden as the
+/// file is: behind its password, and from the preview of a link.
+#[tokio::test]
+async fn the_page_of_an_archive_says_what_is_in_it() {
+    let Some(w) = World::new().await else { return eprintln!("skipped") };
+    w.user("ala").await;
+    let mut zip = modlight_server::archiver::ZipWriter::new(6);
+    let mut bytes = Vec::new();
+    for (name, size) in [("Zdjęcia/morze.jpg", 200_000), ("opis.txt", 12)] {
+        bytes.extend(zip.begin_file(name, chrono::Utc::now(), true, size as u64));
+        bytes.extend(zip.write(&vec![b'x'; size]).unwrap());
+        bytes.extend(zip.end_entry().unwrap());
+    }
+    bytes.extend(zip.finish());
+    let id = w.file("ala", "zip001", "wakacje.zip", "application/octet-stream", &bytes).await;
+    let page = |code: &str, agent: &'static str| {
+        let uri = format!("/_page?path=%2Fala%2F{code}");
+        async { w.get(&{ uri }, &[("user-agent", agent)]).await.json() }
+    };
+    let shown = page("zip001", "Mozilla/5.0 Safari").await;
+    let files = json!([{"path": "Zdjęcia/morze.jpg", "size": 200_000}, {"path": "opis.txt", "size": 12}]);
+    let list = json!({"files": files, "count": 2, "size": 200_012, "locked": false});
+    assert_eq!(shown["props"]["viewer"]["archive"], list);
+    let bot = page("zip001", "Mozilla/5.0 (compatible; Twitterbot/1.0)").await;
+    assert_eq!(bot["props"]["viewer"]["archive"], Value::Null);
+    w.set(id, r#""password_hash" = 'x', "password_version" = 1"#).await;
+    let gate = page("zip001", "Mozilla/5.0 Safari").await;
+    assert_eq!(gate["props"]["view"], "gate");
+    assert!(!gate.to_string().contains("morze"), "{gate}");
+    // Not what its name says.
+    w.file("ala", "zip002", "x.zip", "application/zip", b"no archive at all").await;
+    let shown = page("zip002", "Mozilla/5.0 Safari").await;
+    assert_eq!(shown["props"]["viewer"]["archive"], Value::Null, "{shown}");
+    w.drop().await;
+}
+
 // ── What a stopped server leaves behind ─────────────────────────────────────
 
 /// A server that is stopped (an update, a restart, a crash) while a file is being sent leaves

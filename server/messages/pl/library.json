@@ -240,5 +240,14 @@
   "tokens": {
     "revokeTitle": "Unieważnić token „{name}”?",
     "revokeDesc": "Każdy program, który go używa, na przykład aplikacja Modlight, ShareX albo skrypt, od razu straci dostęp. Tego nie da się cofnąć: w każdym z nich trzeba będzie ustawić nowy token."
+  },
+  "archive": {
+    "title": "Zawartość archiwum",
+    "files": "{count, plural, one {# plik} few {# pliki} many {# plików} other {# pliku}}",
+    "items": "{count, plural, one {# pozycja} few {# pozycje} many {# pozycji} other {# pozycji}}",
+    "unpacked": "{size} po rozpakowaniu",
+    "locked": "Do rozpakowania potrzebne jest hasło",
+    "empty": "W tym archiwum nie ma żadnych plików.",
+    "first": "{count, plural, one {To pierwszy plik} few {To pierwsze # pliki} many {To pierwsze # plików} other {To pierwsze # pliku}}. Pozostałe zobaczysz po pobraniu archiwum."
   }
 }

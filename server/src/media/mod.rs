@@ -3,6 +3,7 @@
 
 pub mod abort;
 pub mod actions;
+pub mod archive_list;
 pub mod av_action;
 pub mod av_convert;
 pub mod av_cost;

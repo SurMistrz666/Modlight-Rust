@@ -59,6 +59,10 @@
   [data-stage="words"] > .max-w-5xl > :first-child {
     padding-left: clamp(0rem, 40.25rem - 50vw, 7.25rem);
   }
+  /* The files in an archive: a column of 48rem. */
+  [data-stage="words"] > .max-w-3xl > :first-child {
+    padding-left: clamp(0rem, 32.25rem - 50vw, 7.25rem);
+  }
 }
 @media (width < 1290px) {
   [data-stage="below"] {

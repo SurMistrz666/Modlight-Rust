@@ -20,6 +20,7 @@ use crate::data::user_prefs::{get_owner_password_version, resolve_tagless_owner_
 use crate::db::models::Upload;
 use crate::db::types::JsDate;
 use crate::http::cookies::encode_uri_component;
+use crate::media::archive_list;
 use crate::media::bots::{is_direct_media_bot, is_preview_bot};
 use crate::media::embed::{EmbedContext, EmbedMedia, build_embed_plan, embed_metadata};
 use crate::media::mime::{MediaKind, media_kind};
@@ -39,6 +40,7 @@ use crate::pages::meta::PageMeta;
 use crate::pages::{PageCtx, PageData, PageError, PageResult, SearchParams};
 use crate::password::{MediaUnlockSubject, is_media_unlocked};
 use crate::rpc::tagged::Num;
+use crate::storage::ByteRange;
 
 /// Discord (and friends) stop proxying media somewhere around this size.
 const EMBED_PROXY_LIMIT: i64 = 8 * 1024 * 1024;
@@ -93,6 +95,8 @@ struct ViewerProps {
     sign_in_url: Option<String>,
     text_content: Option<String>,
     text_unavailable: Option<&'static str>,
+    /// Not upstream: the files in a ZIP.
+    archive: Option<archive_list::ArchiveList>,
     render_path: Option<String>,
     timeline_track: Option<String>,
     poster_url: Option<String>,
@@ -127,24 +131,34 @@ struct MediaPageProps {
 
 // ── Metadata ────────────────────────────────────────────────────────────────
 
+/// A part of a stored file, None when storage fails.
+async fn read_part(state: &crate::state::AppState, storage_key: &str, part: ByteRange) -> Option<bytes::Bytes> {
+    use futures_util::StreamExt;
+    let storage = state.storage.get().ok()?;
+    let mut stream = storage.read_stream(storage_key, Some(part)).await.ok()?;
+    let mut out = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        out.extend_from_slice(&chunk.ok()?);
+    }
+    Some(out.into())
+}
+
 /// `readSnippet(storageKey, size)`: the first few kilobytes, never throws.
 async fn read_snippet(ctx: &PageCtx, storage_key: &str, size: i64) -> Option<String> {
-    let storage = ctx.state.storage.get().ok()?;
-    let bytes = if size as u64 <= SNIPPET_BYTES {
-        storage.read_buffer(storage_key).await.ok()?
+    let whole = size as u64 <= SNIPPET_BYTES;
+    let bytes = if whole {
+        ctx.state.storage.get().ok()?.read_buffer(storage_key).await.ok()?
     } else {
-        use futures_util::StreamExt;
-        let mut stream = storage
-            .read_stream(storage_key, Some(crate::storage::ByteRange { start: 0, end: SNIPPET_BYTES - 1 }))
-            .await
-            .ok()?;
-        let mut out = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            out.extend_from_slice(&chunk.ok()?);
-        }
-        out.into()
+        read_part(&ctx.state, storage_key, ByteRange { start: 0, end: SNIPPET_BYTES - 1 }).await?
     };
-    Some(text_encoding::read(&bytes, size as u64 <= SNIPPET_BYTES))
+    Some(text_encoding::read(&bytes, whole))
+}
+
+/// Not upstream: what is in a ZIP. A page waits two seconds for it at most.
+async fn read_archive(state: &crate::state::AppState, media: &Upload) -> Option<archive_list::ArchiveList> {
+    let part = |part| read_part(state, &media.storage_key, part);
+    let list = archive_list::list(u64::try_from(media.size).ok()?, part);
+    tokio::time::timeout(std::time::Duration::from_secs(2), list).await.ok()?
 }
 
 /// `generateMetadata`, computed from the row the page looked up (CONTRACT
@@ -446,6 +460,12 @@ async fn media_page(ctx: &PageCtx, user_code: &str, media_code: &str, search: &S
         }
     }
 
+    let archive = if !withhold && !is_bot && archive_list::is_archive(&media.mime_type, &media.ext) {
+        read_archive(&keyed, media).await
+    } else {
+        None
+    };
+
     // The ticket for the sandboxed render is minted only once every gate above
     // has been cleared.
     let render_href = (!withhold && can_render_inline(&media.mime_type, Some(&media.ext), media.size)).then(|| {
@@ -505,6 +525,7 @@ async fn media_page(ctx: &PageCtx, user_code: &str, media_code: &str, search: &S
         sign_in_url,
         text_content,
         text_unavailable,
+        archive,
         render_path: render_href,
         timeline_track,
         poster_url,

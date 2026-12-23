@@ -32,6 +32,7 @@
         "signInUrl": null,
         "textContent": "hello\nworld\n",
         "textUnavailable": null,
+        "archive": null,
         "renderPath": null,
         "timelineTrack": null,
         "posterUrl": null,
