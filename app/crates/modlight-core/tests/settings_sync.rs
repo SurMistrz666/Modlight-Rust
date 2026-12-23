@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use modlight_api::{Api, Credential, SettingsAnswer};
 use modlight_core::config::AppConfig;
 use modlight_core::sync::document;
-use modlight_core::sync::{SyncAction, SyncState, apply_report, run_round};
+use modlight_core::sync::{SyncAction, SyncEnd, SyncState, apply_report, run_round};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -152,6 +152,8 @@ async fn serve(listener: TcpListener, row: Arc<Mutex<Row>>) {
 struct Machine {
     config: AppConfig,
     state: SyncState,
+    /// What the last round came to.
+    end: Option<SyncEnd>,
 }
 
 impl Machine {
@@ -165,6 +167,7 @@ impl Machine {
         Machine {
             config,
             state: SyncState::default(),
+            end: None,
         }
     }
 
@@ -188,6 +191,7 @@ impl Machine {
             apply_report(&mut self.config, &report.apply, false),
             "nothing blocks an apply here"
         );
+        self.end = Some(report.end);
         report.plan.map(|plan| plan.action)
     }
 }
@@ -246,6 +250,40 @@ async fn a_machine_in_step_with_the_server_sends_nothing_more() {
     }
     assert_eq!(row.lock().unwrap().puts, 1, "only the seed was written");
     assert_eq!(row.lock().unwrap().version, 1);
+}
+
+/// What a round came to is told on the account page; it was in the debug log alone, so a
+/// sync that had stopped looked like one that works.
+#[tokio::test]
+async fn a_round_says_what_it_came_to() {
+    let (api, credential, row) = stand_in().await;
+    let mut machine = Machine::new(settings());
+    machine.round(&api, &credential).await;
+    assert_eq!(machine.end, Some(SyncEnd::InStep));
+
+    // Written by a build that knows more than this one.
+    let mine = row.lock().unwrap().settings.clone();
+    row.lock()
+        .unwrap()
+        .settings
+        .insert("schema".into(), json!(99));
+    machine.round(&api, &credential).await;
+    assert_eq!(machine.end, Some(SyncEnd::Newer));
+    row.lock().unwrap().settings = mine;
+
+    let stranger = Credential::new(credential.host.clone(), "another-token");
+    machine.round(&api, &stranger).await;
+    assert_eq!(machine.end, Some(SyncEnd::Refused));
+    // Not asked again, and still refused.
+    machine.round(&api, &credential).await;
+    assert_eq!(machine.end, Some(SyncEnd::Refused));
+    machine.state.refused = false;
+    machine.round(&api, &credential).await;
+    assert_eq!(machine.end, Some(SyncEnd::InStep));
+
+    let nobody = Credential::new("http://127.0.0.1:9", TOKEN);
+    machine.round(&api, &nobody).await;
+    assert_eq!(machine.end, Some(SyncEnd::Unreachable));
 }
 
 /// A change made on one machine must reach the other, not be pushed over by it. The

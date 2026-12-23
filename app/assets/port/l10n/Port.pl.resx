@@ -998,4 +998,37 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="RenameFileNotSupported" xml:space="preserve">
     <value>Ten serwer nie potrafi jeszcze zmieniać nazw plików.</value>
   </data>
+  <data name="SettingsSyncTitle" xml:space="preserve">
+    <value>Synchronizacja ustawień</value>
+  </data>
+  <data name="SettingsSyncHint" xml:space="preserve">
+    <value>Ustawienia, skróty i wygląd przechodzą z kontem na inne komputery. Mikrofon, kamera, własny obszar i lista działań zostają na tym.</value>
+  </data>
+  <data name="SettingsSyncNow" xml:space="preserve">
+    <value>Synchronizuj teraz</value>
+  </data>
+  <data name="SettingsSyncRunning" xml:space="preserve">
+    <value>Trwa synchronizacja...</value>
+  </data>
+  <data name="SettingsSyncNotYet" xml:space="preserve">
+    <value>Od uruchomienia aplikacji jeszcze nie synchronizowano.</value>
+  </data>
+  <data name="SettingsSyncDone" xml:space="preserve">
+    <value>Zsynchronizowano {0}.</value>
+  </data>
+  <data name="SettingsSyncLater" xml:space="preserve">
+    <value>Inny komputer właśnie zapisał swoje ustawienia. Aplikacja zaraz spróbuje ponownie.</value>
+  </data>
+  <data name="SettingsSyncRefused" xml:space="preserve">
+    <value>Serwer nie przyjmuje już tego logowania. Zaloguj się ponownie.</value>
+  </data>
+  <data name="SettingsSyncTooLarge" xml:space="preserve">
+    <value>Te ustawienia są większe, niż przyjmuje serwer, więc zostają na tym komputerze.</value>
+  </data>
+  <data name="SettingsSyncNewer" xml:space="preserve">
+    <value>Na koncie są ustawienia z nowszej wersji Modlight. Zaktualizuj aplikację.</value>
+  </data>
+  <data name="SettingsSyncWaiting" xml:space="preserve">
+    <value>Na koncie są nowsze ustawienia. Wczytają się po wyjściu z ustawień albo po kliknięciu przycisku.</value>
+  </data>
 </root>

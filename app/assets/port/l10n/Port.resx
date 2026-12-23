@@ -998,4 +998,37 @@ Would you like to save them before another picture takes the place of this one?<
   <data name="RenameFileNotSupported" xml:space="preserve">
     <value>This server cannot rename files yet.</value>
   </data>
+  <data name="SettingsSyncTitle" xml:space="preserve">
+    <value>Settings sync</value>
+  </data>
+  <data name="SettingsSyncHint" xml:space="preserve">
+    <value>Settings, shortcuts and the look follow your account to your other computers. Microphone, camera, the custom area and the list of actions stay on this one.</value>
+  </data>
+  <data name="SettingsSyncNow" xml:space="preserve">
+    <value>Sync now</value>
+  </data>
+  <data name="SettingsSyncRunning" xml:space="preserve">
+    <value>Synchronising...</value>
+  </data>
+  <data name="SettingsSyncNotYet" xml:space="preserve">
+    <value>Not synchronised yet since the app was started.</value>
+  </data>
+  <data name="SettingsSyncDone" xml:space="preserve">
+    <value>Synchronised {0}.</value>
+  </data>
+  <data name="SettingsSyncLater" xml:space="preserve">
+    <value>Another computer has just saved its settings. The app tries again in a moment.</value>
+  </data>
+  <data name="SettingsSyncRefused" xml:space="preserve">
+    <value>The server does not accept this sign-in any more. Sign in again.</value>
+  </data>
+  <data name="SettingsSyncTooLarge" xml:space="preserve">
+    <value>These settings are larger than the server accepts, so they stay on this computer.</value>
+  </data>
+  <data name="SettingsSyncNewer" xml:space="preserve">
+    <value>The account holds the settings of a newer version of Modlight. Update the app.</value>
+  </data>
+  <data name="SettingsSyncWaiting" xml:space="preserve">
+    <value>The account has newer settings. They come in when you leave the settings, or with the button.</value>
+  </data>
 </root>

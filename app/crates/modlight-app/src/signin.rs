@@ -423,6 +423,7 @@ impl AppState {
         self.sync_account_slot();
         self.uploads.queue.signed_in();
         self.sync.refused = false;
+        self.sync_note = Default::default();
         self.schedule.signed_in(std::time::Instant::now());
         self.sync_skin();
         self.refresh_account_strip();
@@ -435,6 +436,7 @@ impl AppState {
         if let Err(error) = self.account.sign_out() {
             log::warn!("Modlight: the token could not be removed from the keychain: {error}");
         }
+        self.sync_note = Default::default();
         self.admin.forget();
         // The report goes, and the window leaves the Server tab whose button just went.
         self.apply_admin_role();

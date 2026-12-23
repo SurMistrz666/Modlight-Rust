@@ -532,6 +532,12 @@ own output and two Developer ID apps.
   machine sent in between. The port hashes a canonical form (members sorted by name,
   integral numbers without a point); a marker written by an earlier build is recognised
   by its old digest. `modlight-core/src/sync/document.rs`, tests `tests/settings_sync.rs`.
+- **The account page says how the settings sync is doing** (`SyncNote` in
+  `modlight-app/src/sync.rs`, `SyncEnd` in the engine): when this computer and the account last
+  held the same, or what is in the way, and "Sync now". Upstream has a line in the debug log. A
+  round that brings newer settings stands down while the settings are open, as upstream's, but
+  not for whoever asks for it on the account page, which edits nothing. Overtaken by another
+  computer, the next round comes after 20 seconds, not after a quarter of an hour.
 - **What the settings sync carries** (the same file and tests), where it does more than
   upstream's, or less:
   - a setting taken out on one computer (by a reset or an older backup) is taken out on the

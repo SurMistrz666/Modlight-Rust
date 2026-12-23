@@ -864,6 +864,8 @@ pub enum SettingsAsk {
     Command(Command),
     Close,
     Refresh,
+    /// Not upstream: the settings and the account's, now.
+    SyncNow,
     OpenOnServer(&'static str),
     SignOut,
     /// What a task page asked of the app.
@@ -1773,6 +1775,24 @@ fn profile_page(ui: &mut Ui, state: &mut AppState, colors: &Colors, asks: &mut V
             crate::widgets::progress(ui, colors, w, 8.0, Some(percent / 100.0));
         }
     });
+    // Not upstream: whether the settings follow the account, and when they last did.
+    let running = state.sync_running || state.sync_note.asked;
+    let note = state.sync_note.text(state.sync_running, state.env.now());
+    section_card(ui, colors, |ui| {
+        section_title(ui, colors, t(port::SettingsSyncTitle));
+        ui.add_space(6.0);
+        hint(ui, colors, t(port::SettingsSyncHint));
+        ui.add_space(6.0);
+        crate::widgets::text_wrapped(ui, &note, 13.0, Weight::Normal, colors.text());
+        ui.add_space(8.0);
+        let again = Content::both(icons::REFRESH_CW, t(port::SettingsSyncNow));
+        if button(ui, colors, &compact(colors), again, !running).clicked() {
+            asks.push(SettingsAsk::SyncNow);
+        }
+    });
+    // "2 min ago" goes on.
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_secs(30));
     // Security.
     section_card(ui, colors, |ui| {
         section_title(ui, colors, t(s::SettingsWindow_AccountSecurity));
@@ -2124,6 +2144,7 @@ pub fn handle(state: &mut AppState, asks: Vec<SettingsAsk>) {
             SettingsAsk::Command(command) => state.push(command),
             SettingsAsk::Close => state.close_settings(),
             SettingsAsk::Refresh => state.refresh_account_page(),
+            SettingsAsk::SyncNow => state.sync_settings_now(),
             SettingsAsk::OpenOnServer(path) => {
                 let host = state.account.host().to_string();
                 if state.credential().is_none() || host.is_empty() {

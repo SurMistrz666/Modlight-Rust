@@ -1023,6 +1023,7 @@ pub fn prepare(screen: &str, state: &mut AppState, ctx: &egui::Context) -> Vec2 
             window.account.info = Some(account_info());
             window.account.host = "https://files.example.com".into();
             state.windows.settings = Some(window);
+            state.sync_note.in_step = Some(state.env.now() - chrono::Duration::minutes(5));
         }
         _ => {}
     }

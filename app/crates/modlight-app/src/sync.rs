@@ -4,14 +4,71 @@
 
 use std::time::Instant;
 
+use chrono::{DateTime, Utc};
 use modlight_api::Credential;
+use modlight_core::l10n::{Arg, format, port, t};
 use modlight_core::sync::document;
 use modlight_core::sync::theme::{ThemeChange, push_skin, sync_skin};
-use modlight_core::sync::{SyncApply, SyncReport, SyncState, apply_report, run_round};
+use modlight_core::sync::{SyncApply, SyncEnd, SyncReport, SyncState, apply_report, run_round};
 
 use crate::state::AppState;
 
+/// What the last rounds of the settings came to. Not upstream, where the sync says nothing
+/// but in the debug log: one that had stopped looked like one that works.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SyncNote {
+    /// When this machine and the account last held the same.
+    pub in_step: Option<DateTime<Utc>>,
+    pub end: Option<SyncEnd>,
+    /// The account's newer settings wait for an open editor.
+    pub waiting: bool,
+    /// The round that is out, or about to be, is one somebody asked for.
+    pub asked: bool,
+}
+
+impl SyncNote {
+    /// The line of the account page.
+    pub fn text(&self, running: bool, now: DateTime<Utc>) -> String {
+        if running || self.asked {
+            return t(port::SettingsSyncRunning).to_string();
+        }
+        if self.waiting {
+            return t(port::SettingsSyncWaiting).to_string();
+        }
+        let done = self.in_step.map(|at| {
+            let age = modlight_core::format::age_of(Some(at), now);
+            format(t(port::SettingsSyncDone), &[Arg::from(age)])
+        });
+        let trouble = match self.end {
+            None | Some(SyncEnd::InStep) => {
+                return done.unwrap_or_else(|| t(port::SettingsSyncNotYet).to_string());
+            }
+            Some(SyncEnd::Overtaken) => port::SettingsSyncLater,
+            Some(SyncEnd::Unreachable) => port::StripMetadataUnreachable,
+            Some(SyncEnd::Refused) => port::SettingsSyncRefused,
+            Some(SyncEnd::TooLarge) => port::SettingsSyncTooLarge,
+            Some(SyncEnd::Newer) => port::SettingsSyncNewer,
+        };
+        match done {
+            Some(done) => format!("{} {done}", t(trouble)),
+            None => t(trouble).to_string(),
+        }
+    }
+}
+
 impl AppState {
+    /// "Sync now" of the account page.
+    pub fn sync_settings_now(&mut self) {
+        if self.credential().is_none() {
+            return;
+        }
+        // One that was refused is worth another try when somebody asks for it.
+        self.sync.refused = false;
+        self.sync_note.asked = true;
+        self.schedule.asked(Instant::now());
+        self.sync_skin();
+    }
+
     /// Bring the skin and the account's into agreement, once (`ModlightTheme.SyncAsync`).
     pub fn sync_skin(&mut self) {
         let Some(credential) = self.credential() else {
@@ -158,9 +215,17 @@ impl AppState {
             return;
         }
         self.sync = sync;
+        let asked = std::mem::take(&mut self.sync_note.asked);
+        self.sync_note.end = Some(report.end);
         // `IsEditorOpen`: the settings window, or a hotkey's own (the same window there).
-        // Not upstream: the quick task menu's editor too, which writes its whole list.
-        let editor_open = self.windows.settings.is_some()
+        // Not upstream: the quick task menu's editor too, which writes its whole list; and
+        // the account page, which edits nothing, is no reason to wait for whoever asks on it.
+        let settings_open = self
+            .windows
+            .settings
+            .as_ref()
+            .is_some_and(|window| !(asked && window.section == "account.profile"));
+        let editor_open = settings_open
             || self.windows.hotkey_task.is_some()
             || self.captures.quick_task_editor.is_some();
         let adopted = matches!(report.apply, SyncApply::Adopt { .. });
@@ -173,17 +238,29 @@ impl AppState {
             log::debug!(
                 "Modlight settings sync: settings changed here while the round was out, so nothing was replaced."
             );
+            self.sync_note.end = Some(SyncEnd::Overtaken);
             self.schedule.nudge(Instant::now());
             return;
         }
-        if !apply_report(&mut self.config, &report.apply, editor_open) {
+        self.sync_note.waiting = !apply_report(&mut self.config, &report.apply, editor_open);
+        if self.sync_note.waiting {
             return;
+        }
+        match report.end {
+            SyncEnd::InStep => self.sync_note.in_step = Some(self.env.now()),
+            // Not in a quarter of an hour.
+            SyncEnd::Overtaken => self.schedule.nudge(Instant::now()),
+            _ => {}
         }
         if adopted {
             // The adopted document can carry the skin, the language and the library's
             // switches: read them back as the rest of the app sees them. Hotkeys, watch
             // folders and upload limits follow too.
             self.apply_settings_document(Some(ctx));
+            // An account page that asked for it stays open, and has no skin to send.
+            if let Some(window) = self.windows.settings.as_mut() {
+                window.opened_skin = self.options.skin.clone();
+            }
         }
         if !matches!(report.apply, SyncApply::None)
             && let Err(error) = self.config.save()
@@ -221,6 +298,7 @@ mod tests {
                     digest: "d".into(),
                 },
             },
+            end: SyncEnd::InStep,
             log: Vec::new(),
         }
     }
@@ -357,6 +435,57 @@ mod tests {
 
         assert!(round(&mut app), "nothing is open now");
         assert_eq!(app.config.get("Language"), Some(&json!("Polish")));
+    }
+
+    /// The settings of the account wait while the settings are open, and nothing said so.
+    /// Asked for on the account page, which edits nothing, they come in at once.
+    #[test]
+    fn whoever_asks_on_the_account_page_gets_the_settings_at_once() {
+        let ctx = egui::Context::default();
+        let mut app = state(&Look::default(), true);
+        app.config.set("Language", json!("English"));
+        let current = app.credential().unwrap();
+        let round = |app: &mut AppState| {
+            let planned_from = document::digest(Some(&document::build(&app.config)));
+            let adopt = adopt_report("Polish");
+            app.settings_round_done(&current, SyncState::default(), adopt, &planned_from, &ctx);
+            app.config.get("Language") == Some(&json!("Polish"))
+        };
+        let says = |app: &AppState| app.sync_note.text(app.sync_running, app.env.now());
+        assert_eq!(says(&app), t(port::SettingsSyncNotYet));
+
+        app.show_settings(Some("account.profile"));
+        assert!(!round(&mut app));
+        assert_eq!(says(&app), t(port::SettingsSyncWaiting));
+        // On another page what is being edited is not pulled away, asked for or not.
+        app.show_settings(Some("application.general"));
+        app.sync_settings_now();
+        assert_eq!(says(&app), t(port::SettingsSyncRunning));
+        assert!(!round(&mut app));
+
+        app.show_settings(Some("account.profile"));
+        app.sync_settings_now();
+        assert!(round(&mut app));
+        let just_now = [Arg::from(t(modlight_core::l10n::s::MySpace_TimeNow))];
+        assert_eq!(says(&app), format(t(port::SettingsSyncDone), &just_now));
+
+        // Trouble later on, and when it last went well.
+        let report = SyncReport {
+            apply: SyncApply::None,
+            end: SyncEnd::Unreachable,
+            ..adopt_report("")
+        };
+        app.settings_round_done(&current, SyncState::default(), report, "", &ctx);
+        let line = says(&app);
+        assert!(
+            line.starts_with(t(port::StripMetadataUnreachable)),
+            "{line}"
+        );
+        assert!(line.ends_with(&format(t(port::SettingsSyncDone), &just_now)));
+
+        // Another account knows nothing of this one's.
+        app.sign_out();
+        assert_eq!(app.sync_note, SyncNote::default());
     }
 
     /// The settings another machine reset are the ones this machine holds afterwards: it

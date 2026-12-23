@@ -99,6 +99,8 @@ pub struct AppState {
     pub sync: SyncState,
     pub schedule: SyncSchedule,
     pub sync_running: bool,
+    /// Not upstream: what the account page says about the last rounds.
+    pub sync_note: crate::sync::SyncNote,
     /// The library side panel (`ModlightLibraryPanel`), and the two sections' folds.
     pub library_panel: bool,
     pub folders_section: bool,
@@ -240,6 +242,7 @@ impl AppState {
             sync: SyncState::default(),
             schedule: SyncSchedule::default(),
             sync_running: false,
+            sync_note: Default::default(),
             config_dirty: false,
             time: 0.0,
             effects: Vec::new(),

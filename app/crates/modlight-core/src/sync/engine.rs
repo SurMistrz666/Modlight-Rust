@@ -47,10 +47,29 @@ pub enum SyncApply {
     },
 }
 
+/// What a round came to, in terms a person can be told. Not upstream, where only the debug
+/// log knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncEnd {
+    /// This machine and the account hold the same, or do once `apply` is applied.
+    InStep,
+    /// Another machine wrote first; the next round decides again.
+    Overtaken,
+    /// No usable answer.
+    Unreachable,
+    /// The server does not take this credential.
+    Refused,
+    /// More than the server keeps.
+    TooLarge,
+    /// The account holds a document of a newer build.
+    Newer,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SyncReport {
     pub plan: Option<SyncPlan>,
     pub apply: SyncApply,
+    pub end: SyncEnd,
     /// Lines for the debug log (never shown, never translated).
     pub log: Vec<String>,
 }
@@ -60,6 +79,7 @@ impl SyncReport {
         SyncReport {
             plan: None,
             apply: SyncApply::None,
+            end: SyncEnd::InStep,
             log: Vec::new(),
         }
     }
@@ -82,6 +102,7 @@ pub async fn run_round(
 ) -> SyncReport {
     let mut report = SyncReport::new();
     if state.refused {
+        report.end = SyncEnd::Refused;
         return report;
     }
 
@@ -117,6 +138,7 @@ pub async fn run_round(
             "Modlight settings sync: the server holds a document this build does not understand. Nothing done."
                 .into(),
         );
+        report.end = SyncEnd::Newer;
         return report;
     }
 
@@ -180,6 +202,7 @@ pub async fn run_round(
                         remote.limit_bytes
                     ));
                 }
+                report.end = SyncEnd::TooLarge;
                 return report;
             }
             state.oversize_reported = false;
@@ -201,6 +224,7 @@ pub async fn run_round(
                     "Modlight settings sync: another machine wrote first (now v{}). Deciding again next time.",
                     saved.version
                 ));
+                report.end = SyncEnd::Overtaken;
                 return report;
             }
             report.apply = SyncApply::Remember(CloudMarker {
@@ -227,6 +251,7 @@ async fn fetch(
                 .log
                 .push("Modlight settings sync: the server refused the configuration as too large. Stopped.".into());
             state.refused = true;
+            report.end = SyncEnd::TooLarge;
             None
         }
         Ok(SettingsAnswer::Refused(status)) => {
@@ -234,18 +259,21 @@ async fn fetch(
                 "Modlight settings sync: the server refused this token ({status}). Stopped until the next sign-in."
             ));
             state.refused = true;
+            report.end = SyncEnd::Refused;
             None
         }
         Ok(SettingsAnswer::Failed(status)) => {
             report.log.push(format!(
                 "Modlight settings sync: the server answered {status}."
             ));
+            report.end = SyncEnd::Unreachable;
             None
         }
         Err(error) => {
             report
                 .log
                 .push(format!("Modlight settings sync failed: {error}"));
+            report.end = SyncEnd::Unreachable;
             None
         }
     }
@@ -320,9 +348,18 @@ impl SyncSchedule {
 
     /// A token has just landed: run now, and realign the periodic check.
     pub fn signed_in(&mut self, now: std::time::Instant) {
+        self.run_now(now, "signed in");
+    }
+
+    /// Not upstream: somebody asks for a round.
+    pub fn asked(&mut self, now: std::time::Instant) {
+        self.run_now(now, "asked");
+    }
+
+    fn run_now(&mut self, now: std::time::Instant, reason: &'static str) {
         self.start(now);
         self.next_tick = Some(now + INTERVAL);
-        self.kick = Some("signed in");
+        self.kick = Some(reason);
     }
 
     /// The configuration was saved: run once the saving stops.

@@ -12,6 +12,10 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
 - **New: a file in My space can be renamed**: in its menu, with the pencil in its details or with
   F2, which renames a folder too. The link stays the same, and the extension stays what the file
   is. It needs a server of this version; an older one is told apart, and the app says so.
+- **New: the account page tells when the settings were last synchronised**, and has a button that
+  does it at once. It says as well when the server cannot be reached, refuses, or holds the
+  settings of a newer version, and that newer settings wait until the settings are closed. All of
+  that was in the debug log alone.
 - **Every search finds words without their accents**: "zolw" finds "Żółw" and the other way
   round, in My space, the history windows, the settings, the list of effects and the metadata
   window.
