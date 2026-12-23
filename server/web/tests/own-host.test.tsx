@@ -76,6 +76,26 @@ describe("the page of a file", () => {
   });
 });
 
+describe("the page of a text", () => {
+  /** The server gave the words of a film's subtitles, and the page a download. */
+  it("shows what the server read, whatever the type is called", async () => {
+    const { view } = await openPanel("/alicja/film.srt", () =>
+      page("media-text", (props) =>
+        Object.assign(props.viewer, {
+          filename: "film.srt",
+          mimeType: "application/x-subrip",
+          ext: "srt",
+          textContent: "1\n00:00:01,000 --> 00:00:03,500\nSkąd wiesz?\n",
+        }),
+      ),
+    );
+    expect(document.body.textContent).toContain("Skąd wiesz?");
+    expect(document.body.textContent).toContain("Subtitles");
+    expect(screen.queryByText(/No inline preview/)).toBeNull();
+    view.unmount();
+  });
+});
+
 describe("a public gallery", () => {
   it.each([
     ["/a/alicja/screenshots", "album"],

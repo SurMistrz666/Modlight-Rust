@@ -1038,6 +1038,38 @@ async fn an_upload_outlives_the_folder_it_was_meant_for() {
     w.drop().await;
 }
 
+// ── What a file says ────────────────────────────────────────────────────────
+
+/// A text from an older Windows, a CSV from Excel or the subtitles of a film was
+/// "Za\u{FFFD}\u{FFFD}\u{FFFD}" on its page and in the card of its link. The file itself is as it was.
+#[tokio::test]
+async fn an_old_polish_text_can_be_read_on_its_page() {
+    let Some(w) = World::new().await else { return eprintln!("skipped") };
+    w.user("ala").await;
+    let bytes = b"Data;Opis\r\n2009-03-01;Za\xBF\xF3\xB3\xE6 g\xEA\x9Cl\xB9 ja\x9F\xF1\r\n";
+    w.file("ala", "csv001", "wydatki.csv", "text/csv", bytes).await;
+    let page = w.get("/_page?path=%2Fala%2Fcsv001", &[]).await.json();
+    let shown = &page["props"]["viewer"]["textContent"];
+    assert_eq!(shown, "Data;Opis\r\n2009-03-01;Zażółć gęślą jaźń\r\n", "{page}");
+    let card = w.get("/ala/csv001", &[]).await.text();
+    assert!(card.contains("Zażółć gęślą"), "{card}");
+    let raw = w.get("/ala/csv001/raw.csv", &[]).await;
+    assert_eq!(raw.body.as_ref(), bytes);
+    assert_eq!(raw.header("content-type").as_deref(), Some("text/plain; charset=windows-1250"));
+    // Subtitles were a download and nothing else.
+    let film = b"1\n00:00:01,000 --> 00:00:03,500\nS\xB3ysza\xB3em ka\xBFde s\xB3owo, w\xB6r\xF3d nocy.\n";
+    w.file("ala", "srt001", "film.srt", "application/x-subrip", film).await;
+    let page = w.get("/_page?path=%2Fala%2Fsrt001", &[]).await.json();
+    let shown = page["props"]["viewer"]["textContent"].as_str().unwrap_or_default();
+    assert!(shown.ends_with("\nSłyszałem każde słowo, wśród nocy.\n"), "{page}");
+    // As it was for the rest.
+    w.file("ala", "txt001", "nowy.txt", "text/plain", "Zażółć".as_bytes()).await;
+    let raw = w.get("/ala/txt001/raw.txt", &[]).await;
+    assert_eq!(raw.header("content-type").as_deref(), Some("text/plain; charset=utf-8"));
+    assert_eq!(raw.body.as_ref(), "Zażółć".as_bytes());
+    w.drop().await;
+}
+
 // ── What a stopped server leaves behind ─────────────────────────────────────
 
 /// A server that is stopped (an update, a restart, a crash) while a file is being sent leaves

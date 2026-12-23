@@ -1946,6 +1946,7 @@ dependencies = [
  "chrono",
  "crc32fast",
  "dotenvy",
+ "encoding_rs",
  "flate2",
  "form_urlencoded",
  "futures-util",

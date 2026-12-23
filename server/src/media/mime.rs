@@ -100,6 +100,8 @@ fn is_text_like(mime: &str) -> bool {
                 | "application/x-javascript"
                 | "application/x-sh"
                 | "application/sql"
+                // Not upstream, whose page has a name for them ("Subtitles") and a download only.
+                | "application/x-subrip"
         )
 }
 

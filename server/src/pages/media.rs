@@ -30,6 +30,7 @@ use crate::media::part_a::{
 use crate::media::paths::code_from_media_code;
 use crate::media::render_ticket::{can_render_inline, mint_render_ticket};
 use crate::media::serve::{Lookup, MediaLookup, consume_view, lookup_media, view_grant_cookie, viewer_relation};
+use crate::media::text_encoding;
 use crate::media::urls::{download_url, media_action_path, public_url, raw_url, render_path, user_base_url};
 use crate::naming::is_reserved_tag;
 use crate::pages::meta::PageMeta;
@@ -141,8 +142,7 @@ async fn read_snippet(ctx: &PageCtx, storage_key: &str, size: i64) -> Option<Str
         }
         out.into()
     };
-    // Buffer#toString("utf8"): invalid bytes become U+FFFD, a BOM is kept.
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    Some(text_encoding::read(&bytes, size as u64 <= SNIPPET_BYTES))
 }
 
 /// `generateMetadata`, computed from the row the page looked up (CONTRACT
@@ -502,11 +502,11 @@ fn host_of(u: &url::Url) -> String {
     }
 }
 
-/// The whole object as text (`buf.toString("utf8")`), None when storage fails.
+/// The whole object as text, None when storage fails.
 async fn read_text(state: &crate::state::AppState, media: &Upload) -> Option<String> {
     let storage = state.storage.get().ok()?;
     let buf = storage.read_buffer(&media.storage_key).await.ok()?;
-    Some(String::from_utf8_lossy(&buf).into_owned())
+    Some(text_encoding::read(&buf, true))
 }
 
 /// The page's spelling of a param: `encodeURIComponent(decoded)`.

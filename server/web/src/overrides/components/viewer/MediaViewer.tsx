@@ -4,7 +4,9 @@
 // useTranslations/useFormatter/useLocale. `config` and `sandboxShape` resolve to
 // their browser versions (src/overrides/lib/config.ts, the render-ticket mirror).
 // The file itself is loaded from the host the page was opened on (src/library/here.ts);
-// what is copied names the owner's.
+// what is copied names the owner's. What the server read as text is shown as text: it knows
+// more of them than lib/media/mime.ts does (subtitles). `data-stage` keeps the way back to
+// the panel off the first line of a text (src/styles/touch.css).
 import {
   FileText,
   FileAudio,
@@ -378,7 +380,7 @@ function Stage({
   const document = docxSupport(mimeType, ext);
   if (document) {
     return (
-      <div className="h-full w-full px-3 py-3 sm:px-4">
+      <div data-stage="words" className="h-full w-full px-3 py-3 sm:px-4">
         <DocumentView
           renderPath={document === "docx" ? (renderPath ?? null) : null}
           unavailable={document === "legacy-doc" ? "legacy-doc" : "too-large"}
@@ -462,9 +464,10 @@ function Stage({
   // `mediaKind` calls all of them "other" and none of them is renderable
   // markup, so the page read half a megabyte off disk and then drew a download
   // card for a file the very next click showed as text.
-  if (showsSource({ mimeType, ext })) {
+  const read = textContent != null || Boolean(textUnavailable);
+  if (read || showsSource({ mimeType, ext })) {
     return (
-      <div className="h-full w-full px-3 py-3 sm:px-4">
+      <div data-stage="words" className="h-full w-full px-3 py-3 sm:px-4">
         <SourceView
           content={textContent}
           size={size}
@@ -485,7 +488,7 @@ function Stage({
 
   if (kind === "pdf") {
     return (
-      <div className="h-full w-full px-3 py-3 sm:px-4">
+      <div data-stage="pdf" className="h-full w-full px-3 py-3 sm:px-4">
         <iframe
           src={here(rawUrl)}
           title={filename}

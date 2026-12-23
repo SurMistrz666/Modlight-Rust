@@ -1399,6 +1399,18 @@ Deliberate, each for a reason:
     `startFiles` sent the files before the steps that ask had been put in, so nobody was told
     about duplicates in the first drop on a page either. It waits for them now. Tests:
     `tests/library_actions_db.rs`, `web/tests/transfers.test.tsx`.
+60. **A text is read in what it was written in** (2026-12-23). Upstream's viewer and link card take
+    every text for UTF-8. `media/text_encoding.rs` goes by the bytes: UTF-8 whenever it can be
+    that, UTF-16 by its mark, and else Windows-1250, ISO-8859-2, Windows-1252 or Windows-1251 by
+    the letters around each high byte. Measured on 21,000 short Polish sentences with an accent in
+    them: 0.4% wrong one by one, none in fives; on 113,000 in ten languages of Western Europe
+    0.02%.
+    `/raw` gives the bytes as they are and names the encoding in `Content-Type`, `charset=utf-8`
+    for everything before (not for a `Range`). `application/x-subrip` counts as text, as its
+    label ("Subtitles") meant it to; `MediaViewer.tsx` shows whatever the server read. The way back
+    to the panel no longer lies over the first line of a text, a document or a PDF
+    (`web/src/styles/touch.css`). Tests: in the module, `tests/files_life_db.rs`,
+    `web/tests/own-host.test.tsx`.
 
 ## 10. Verified on 2026-10-18
 

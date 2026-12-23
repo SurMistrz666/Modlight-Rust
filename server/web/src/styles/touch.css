@@ -28,3 +28,32 @@
 [data-slot="select-trigger"] > svg:first-child + [data-slot="select-value"] {
   margin-inline-end: auto;
 }
+
+/*
+ * Not upstream: in a window narrower than 1290 pixels, and so on every phone, the way back
+ * to the panel lay over the first line of a text or a document. The left end of the "Source"
+ * switch could be neither read nor pressed. That line starts beside it now, and a PDF, whose
+ * own buttons are there, under it. The column is 64rem wide at most and stands in the middle;
+ * with the page of the file open it is 120rem.
+ */
+[data-stage="words"] > * > :first-child {
+  padding-left: 3rem;
+}
+@media (width >= 40rem) {
+  [data-stage="words"] > * > :first-child {
+    padding-left: 7.25rem;
+  }
+  [data-stage="words"] > .max-w-5xl > :first-child {
+    padding-left: clamp(0rem, 40.25rem - 50vw, 7.25rem);
+  }
+}
+@media (width < 1290px) {
+  [data-stage="pdf"] {
+    padding-top: 3.25rem;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-stage="words"] > * > :first-child {
+    transition: padding-left 0.12s ease-out;
+  }
+}

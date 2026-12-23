@@ -45,6 +45,13 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   not be secret.
 - **What Finder and Explorer hide in a folder** (`.DS_Store`, `._photo.jpg`, `Thumbs.db`,
   `desktop.ini`) is not uploaded with it.
+- **Old text files can be read.** A text from an older Windows, a CSV from Excel or the subtitles
+  of a film showed "Za���" instead of "Zażółć" on its page and in the card of its
+  link. Windows-1250, ISO-8859-2, Windows-1252, Windows-1251 and UTF-16 are told apart; the file
+  itself stays as it is. Subtitles (`.srt`) show their text; their page only offered a download.
+- **The way back to the panel lies over nothing.** On a phone, and in any window narrower than
+  1290 pixels, it covered the left end of the "Source" switch above a text and the buttons of a
+  PDF.
 - **"You already have this file" was not asked about the first files dropped or pasted** after the
   panel had been opened: they were on their way before anything could ask.
 

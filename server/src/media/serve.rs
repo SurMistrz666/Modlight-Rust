@@ -18,6 +18,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use futures_util::StreamExt;
 use hmac::Mac;
 use indexmap::IndexMap;
 use sqlx::PgPool;
@@ -33,6 +34,7 @@ use crate::media::derived_cache::content_hash;
 use crate::media::mime::serve_decision;
 use crate::media::paste_type::row_mime_type;
 use crate::media::paths::code_from_media_code;
+use crate::media::text_encoding;
 use crate::state::AppState;
 use crate::storage::ByteRange;
 
@@ -525,10 +527,18 @@ pub async fn stream_media(state: &AppState, media: &Upload, headers: &HeaderMap,
     // The rest of another version is no rest at all. (A date names no version: none is sent.)
     let same = joined_header(headers, "if-range").is_none_or(|version| version.trim() == etag);
     let range = if same { parse_range(joined_header(headers, "range").as_deref(), size) } else { None };
-    let stream = match storage.read_stream(&media.storage_key, range).await {
+    let mut stream = match storage.read_stream(&media.storage_key, range).await {
         Ok(s) => s,
         Err(err) => return unreadable(&err),
     };
+    // Not upstream, which called every text UTF-8: a browser reads it as the file's page does.
+    if range.is_none() && decided.content_type == "text/plain; charset=utf-8" {
+        let first = stream.next().await;
+        if let Some(Ok(bytes)) = &first {
+            pairs[0].1 = format!("text/plain; charset={}", text_encoding::charset(bytes, bytes.len() as u64 == size));
+        }
+        stream = futures_util::stream::iter(first).chain(stream).boxed();
+    }
     let mut res = Response::new(Body::from_stream(stream));
     match range {
         Some(r) => {

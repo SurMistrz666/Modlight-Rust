@@ -4903,6 +4903,9 @@ clients can see of them:
   (`null` is no folder), or `{ ok: false, error }` with `not-found` or `too-many` (more than 500
   different folders, those on the way counted). Revalidates `/dashboard`.
 
+**Not upstream: `textContent` of the viewer** (SKELETON.md section 9 item 60), and the description
+in a text's link card, are decoded by what the file was written in, not always as UTF-8.
+
 **Not upstream: the Graphite skin and layout** (the default skin).
 
 - `lib/themes.ts` is a port (`src/overrides/lib/themes.ts`, mirrored by
