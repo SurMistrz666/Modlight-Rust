@@ -9,6 +9,17 @@
   "pasted": "Pasted",
   "dropTooMany": "Nothing was uploaded: that is more than {limit, number} files at once. Drop them in parts, one folder at a time.",
   "dropUnread": "{count, plural, one {One item could not be read, so it was left out:} other {# items could not be read, so they were left out:}}",
+  "keep": {
+    "title": "Keep the folders?",
+    "body": "{files, plural, one {One file} other {# files}} in {folders, plural, one {one folder} other {# folders}}. They can go into folders of the same names, or all together without them.",
+    "files": "{count, plural, one {one file} other {# files}}",
+    "keep": "Keep the folders",
+    "flat": "All files together",
+    "hint": "New folders are private. Where a folder of that name is there already, its files are added to it.",
+    "tooMany": "That is more than {limit, number} folders, too many to create at once.",
+    "tooDeep": "Folders go {limit, number} levels deep: what lies deeper ends up in the last of them.",
+    "failed": "The folders could not be created"
+  },
   "signOutUploading": "Files are still being uploaded. Signing out stops them.",
   "whyNotRoom": "Not enough room left on your account",
   "whyNotBig": "Over the room left or the limit for a file",

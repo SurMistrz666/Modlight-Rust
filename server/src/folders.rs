@@ -9,9 +9,10 @@
 //! Ids the upstream code passes to Postgres unchecked are bound as text and
 //! cast (`$1::uuid`), so a malformed one fails the same way it did upstream.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use sqlx::{PgConnection, PgPool};
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use crate::db::models::{Columns, Folder, JsDate};
@@ -25,6 +26,8 @@ pub const MAX_FOLDER_DEPTH: usize = 8;
 pub const FOLDER_NAME_MAX: usize = 120;
 /// Ceiling on one "move these files" call.
 pub const MOVE_UPLOADS_MAX: usize = 1000;
+/// How many folders a dropped one may be made of ([`make_folders_for`]).
+pub const FOLDERS_AT_ONCE: usize = 500;
 
 /// Why an operation was refused (`FolderIssue`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +36,8 @@ pub enum FolderIssue {
     InvalidName,
     TooDeep,
     Cycle,
+    /// Not upstream: more than [`FOLDERS_AT_ONCE`].
+    TooMany,
 }
 
 impl FolderIssue {
@@ -42,6 +47,7 @@ impl FolderIssue {
             FolderIssue::InvalidName => "invalid-name",
             FolderIssue::TooDeep => "too-deep",
             FolderIssue::Cycle => "cycle",
+            FolderIssue::TooMany => "too-many",
         }
     }
 }
@@ -293,6 +299,88 @@ pub async fn create_folder_for(
         sqlx::query_as(&sql).bind(user_id).bind(parent_id).bind(&clean).bind(&slug).fetch_one(&mut *tx).await?;
     tx.commit().await?;
     Ok(row)
+}
+
+/// The names in `Holidays/Rome`, as folders are called. Not cut off at the ceiling yet.
+fn names_in(path: &str) -> Result<Vec<String>, FolderOpError> {
+    let names = path.split('/').filter(|name| !crate::config::js_trim(name).is_empty());
+    // A Mac may write `ż` as two characters. NUL is in no name, and no text for Postgres.
+    let as_one = |name: &str| serde_json::Value::String(name.replace('\0', "").nfc().collect());
+    names.map(|name| clean_name(Some(&as_one(name)), Some("Folder"))).collect()
+}
+
+/// Not upstream: the folders `paths` name ("Holidays/Rome"), below `parent`, for the files of
+/// a folder that is sent as it is. One that is there already, by its name, is the one: sent
+/// again, after an upload that broke off, the files go where the first ones went. New ones
+/// are private, as every folder begins.
+///
+/// Answers a folder for each path, in their order. `None` is the root, where `parent` is. A
+/// path that goes deeper than folders may lie ends in the last one that may.
+pub async fn make_folders_for(
+    db: &PgPool,
+    user_id: &str,
+    parent: Option<Uuid>,
+    paths: &[String],
+) -> FolderResult<Vec<Option<Uuid>>> {
+    let wanted = paths.iter().map(|path| names_in(path)).collect::<Result<Vec<_>, _>>()?;
+    let all: HashSet<&[String]> = wanted.iter().flat_map(|names| (1..=names.len()).map(|n| &names[..n])).collect();
+    if all.len() > FOLDERS_AT_ONCE {
+        let message = format!("At most {FOLDERS_AT_ONCE} folders can be created at once");
+        return Err(FolderOpError { reason: FolderIssue::TooMany, message }.into());
+    }
+
+    let mut tx = db.begin().await?;
+    lock_tree(&mut tx, user_id).await?;
+    // Two of these at once in an account without a folder to lock: one after the other.
+    sqlx::query(r#"select "id" from "user" where "user"."id" = $1 for no key update"#)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    let there: Vec<(Uuid, Option<Uuid>, String)> = sqlx::query_as(
+        r#"select "id", "parent_id", "name" from "folders" where "folders"."owner_id" = $1 order by "created_at", "id""#,
+    )
+    .bind(user_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let rows: Vec<TreeRow> = there.iter().map(|(id, above, _)| (*id, *above)).collect();
+    if parent.is_some_and(|parent| !rows.iter().any(|(id, _)| *id == parent)) {
+        return Err(not_found().into());
+    }
+    let levels = MAX_FOLDER_DEPTH.saturating_sub(depth_in(&rows, parent));
+    // The oldest of several with one name.
+    let mut known: HashMap<(Option<Uuid>, String), Uuid> = HashMap::new();
+    for (id, above, name) in there {
+        known.entry((above, name.nfc().collect())).or_insert(id);
+    }
+
+    let mut found = Vec::with_capacity(wanted.len());
+    for names in wanted {
+        let mut at = parent;
+        for name in names.into_iter().take(levels) {
+            let id = match known.get(&(at, name.clone())) {
+                Some(id) => *id,
+                None => {
+                    let above = at.map(|id| id.to_string());
+                    let slug = free_slug(&mut tx, user_id, above.as_deref(), &name, None, false).await?;
+                    let id: Uuid = sqlx::query_scalar(
+                        r#"insert into "folders" ("owner_id", "parent_id", "name", "slug") values ($1, $2, $3, $4) returning "id""#,
+                    )
+                    .bind(user_id)
+                    .bind(at)
+                    .bind(&name)
+                    .bind(&slug)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    known.insert((at, name), id);
+                    id
+                }
+            };
+            at = Some(id);
+        }
+        found.push(at);
+    }
+    tx.commit().await?;
+    Ok(found)
 }
 
 pub async fn rename_folder_for(

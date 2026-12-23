@@ -9,6 +9,17 @@
   "pasted": "Wklejone",
   "dropTooMany": "Nic nie wysłano: to więcej niż {limit, number} plików naraz. Upuszczaj je partiami, folder po folderze.",
   "dropUnread": "{count, plural, one {Nie udało się odczytać jednego elementu, więc został pominięty:} few {Nie udało się odczytać # elementów, więc zostały pominięte:} many {Nie udało się odczytać # elementów, więc zostały pominięte:} other {Nie udało się odczytać # elementu, więc zostały pominięte:}}",
+  "keep": {
+    "title": "Zachować foldery?",
+    "body": "{files, plural, one {Jeden plik} few {# pliki} many {# plików} other {# pliku}} w {folders, plural, one {jednym folderze} few {# folderach} many {# folderach} other {# folderu}}. Mogą trafić do folderów o tych samych nazwach albo wszystkie razem, bez nich.",
+    "files": "{count, plural, one {jeden plik} few {# pliki} many {# plików} other {# pliku}}",
+    "keep": "Zachowaj foldery",
+    "flat": "Wszystkie pliki razem",
+    "hint": "Nowe foldery są prywatne. Jeśli folder o takiej nazwie już jest, pliki zostaną do niego dodane.",
+    "tooMany": "To więcej niż {limit, number} folderów, czyli za dużo, żeby utworzyć je naraz.",
+    "tooDeep": "Foldery mogą mieć {limit, number} poziomów: to, co leży głębiej, trafi do ostatniego z nich.",
+    "failed": "Nie udało się utworzyć folderów"
+  },
   "signOutUploading": "Pliki są jeszcze wysyłane. Wylogowanie to przerwie.",
   "whyNotRoom": "Za mało miejsca na koncie",
   "whyNotBig": "Ponad wolne miejsce lub limit pliku",

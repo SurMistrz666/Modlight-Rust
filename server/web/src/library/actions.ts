@@ -27,6 +27,16 @@ export async function renameFile(
   return callAction("library", "renameFile", arguments);
 }
 
+/** The folders `paths` name ("Holidays/Rome"), made below `into` where they are not there yet,
+ *  and an id for each: `null` is no folder at all. `into` is what an upload carries: an id,
+ *  "root", or nothing for the account's default folder. */
+export async function makeFolders(
+  into: string,
+  paths: readonly string[],
+): Promise<{ ok: true; ids: (string | null)[] } | { ok: false; error: "not-found" | "too-many" }> {
+  return callAction("library", "makeFolders", arguments);
+}
+
 /** Let a file be opened `views` more times, or as often as anybody likes (`null`). The server
  *  adds the views it has by then: the page may have been open for an hour. */
 export async function setViewsLeft(id: string, views: number | null): Promise<void> {

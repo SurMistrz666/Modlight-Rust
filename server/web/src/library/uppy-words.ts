@@ -76,7 +76,7 @@ export const POLISH: UppyWords = {
     dropPasteImportBoth: "Upuść pliki tutaj, %{browseFiles}, %{browseFolders} albo zaimportuj je z:",
     importFiles: "Importuj pliki z:",
     browseFiles: "wybierz pliki",
-    browseFolders: "wybierz foldery",
+    browseFolders: "wybierz folder",
     recoveredXFiles: files(
       "Jednego pliku nie udało się odzyskać w całości. Wybierz go ponownie i wznów wysyłanie.",
       "%{smart_count} plików nie udało się odzyskać w całości. Wybierz je ponownie i wznów wysyłanie.",

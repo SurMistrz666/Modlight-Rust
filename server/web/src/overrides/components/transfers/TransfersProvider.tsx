@@ -1,15 +1,17 @@
 "use client";
 
 // Port of upstream components/transfers/TransfersProvider.tsx. Everything is
-// upstream's, line for line, except three fixes marked "Not upstream": files picked
+// upstream's, line for line, except four fixes marked "Not upstream": files picked
 // in Uppy's own Dashboard go to the folder the page names, two questions about
-// duplicates are asked one after the other, and an engine that did not arrive is
-// reported and asked for again. And the folders are there for the upload
+// duplicates are asked one after the other, the first drop on a page is asked about
+// as well, and an engine that did not arrive is reported and asked for again. And the
+// folders are there for the upload
 // page's own choice (src/library/UploadFolder.tsx), an upload that is picked up
 // again goes to the folder of now, no file goes to another account than the page's,
 // one that has arrived can be sent again and one that failed says why
 // (src/library/upload-engine.ts), a drop that did not come in whole is reported
-// (drag.ts), and Uppy speaks the panel's language (src/library/uppy-words.ts).
+// (drag.ts), one that came in folders may keep them (src/library/KeepFolders.tsx),
+// and Uppy speaks the panel's language (src/library/uppy-words.ts).
 // @upstream components/transfers/TransfersProvider.tsx
 
 import {
@@ -37,6 +39,7 @@ import {
 } from "@/components/upload/DuplicateDialog";
 import { RateMeter } from "@/lib/transfer-rate";
 import type { ModlightMeta, ModlightUppy } from "@/components/upload/uppy-client";
+import { KeepFoldersDialog, useKeptFolders, usePreProcessor } from "../../../library/KeepFolders";
 import { adaptEngine, whyNot } from "../../../library/upload-engine";
 import { useUppyWords } from "../../../library/uppy-words";
 
@@ -482,6 +485,10 @@ export function TransfersProvider({
   const awaitingAnswer = useRef<((choice: DuplicateChoice) => void) | null>(null);
   /** Not upstream: the question asked last. The next one waits for its answer. */
   const lastQuestion = useRef<Promise<unknown>>(Promise.resolve());
+  // Not upstream: whether the folders of a dropped folder are kept is asked before, and they
+  // are made after (`kept.make` below).
+  const kept = useKeptFolders(uppy, lastQuestion);
+  usePreProcessor(uppy, kept.ask);
   const gone = useRef(false);
 
   const answer = useCallback((choice: DuplicateChoice) => {
@@ -606,6 +613,17 @@ export function TransfersProvider({
     };
   }, [uppy, answer, t]);
 
+  usePreProcessor(uppy, kept.make);
+
+  // Not upstream: the first drop on a page brings the engine in, and was on its way before the
+  // steps above stood in it. Nobody was asked about the files that were there already.
+  const early = useRef<(() => void)[] | null>([]);
+  useEffect(() => {
+    if (!uppy) return;
+    early.current?.forEach((go) => go());
+    early.current = null;
+  }, [uppy]);
+
   /* ---- speed / ETA ------------------------------------------------------ */
 
   useEffect(() => {
@@ -685,6 +703,9 @@ export function TransfersProvider({
     return { folderId: raw, folderName: folderNames.get(raw) ?? null, isDefault: false };
   }, [pathname, params, defaultFolderId, folderNames]);
 
+  // Not upstream: how many folders deep the target is.
+  const above = target.folderId ? (folders.find((f) => f.id === target.folderId)?.depth ?? 0) + 1 : 0;
+
   // Not upstream, where only a drop (`startFiles`) said which folder: what is picked in
   // Uppy's own Dashboard goes where the line above it says it will, too.
   const aimed = useRef(target);
@@ -740,6 +761,7 @@ export function TransfersProvider({
       if (files.length === 0) return;
       const engine = await ensure().catch(() => null);
       if (!engine) return;
+      if (early.current) await new Promise<void>((go) => early.current?.push(go));
 
       // Absent metadata means "use the account default", which is exactly what
       // the server does for ShareX. Only an explicit choice is transmitted.
@@ -870,6 +892,7 @@ export function TransfersProvider({
   return (
     <TransfersContext.Provider value={value}>
       {children}
+      <KeepFoldersDialog question={kept.question} above={above} />
       <DuplicateDialog prompt={prompt} />
     </TransfersContext.Provider>
   );

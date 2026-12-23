@@ -10,6 +10,9 @@
  * And every file names the account whose page sends it. The queue outlives a sign-out: what
  * still waited there went to the account that signed in next, in this tab or in another.
  *
+ * And what a computer keeps for itself in a folder (`.DS_Store`, `Thumbs.db`) stays out of an
+ * upload of the folder: its owner has never seen it there.
+ *
  * And a file that has arrived, or failed, can be sent again. Its row stays in the queue, and
  * Uppy takes no file it has a row of: whoever had deleted it, or wanted it in another folder
  * as well, was told that it was "already in the queue", and in a drop with other files it was
@@ -17,6 +20,7 @@
  */
 import type { ModlightUppy } from "@/components/upload/uppy-client";
 import { FOLDER_META_KEY } from "@/components/upload/protocol";
+import { isSystemFile } from "@/components/transfers/drag";
 
 /** Read by the server with the last bytes (`FOLDER_HEADER` in server/src/upload/tus.rs). */
 export const FOLDER_HEADER = "X-Modlight-Folder";
@@ -33,6 +37,7 @@ export function adaptEngine(uppy: ModlightUppy, account: string): void {
   });
   uppy.setOptions({
     onBeforeFileAdded: (file, files) => {
+      if (file.meta.relativePath && isSystemFile(file.name ?? "")) return false;
       const before = files[file.id];
       if (!before) return true;
       if (!before.progress.uploadComplete && !before.error) return false;

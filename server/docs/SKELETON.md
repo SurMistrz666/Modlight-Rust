@@ -1386,6 +1386,19 @@ Deliberate, each for a reason:
     library's search mean what they mean upstream. In the panel's own lists:
     `web/src/runtime/fold.ts`; in the app: `names::helpers::fold`. A word of the log finds the
     name of an action by the beginning of a word, or "Ola" would find every "Połączono".
+59. **A dropped folder can keep its folders** (2026-12-23). Upstream puts every file of the tree
+    into the folder that is open. The panel asks (`web/src/library/KeepFolders.tsx`), before an
+    upload begins and before the question about files that are there already; the folders are made
+    after that one, by one action (`folders::make_folders_for`): under the lock of the tree, those
+    that are there by their name are used, new ones are private, and what lies deeper than eight
+    goes into the eighth. At most 500 at once. When it fails, the files are failed uploads that can
+    be tried again, not files in some other folder. The encrypted uploader does not ask: the server
+    would read the names. `Uploader.tsx` lets a folder be picked, where the browser can.
+    `.DS_Store`, `._*`, `Thumbs.db` and `desktop.ini` in a folder stay out (`isSystemFile`).
+    And a fault of upstream's that hid the question: the engine is loaded with the first drop, and
+    `startFiles` sent the files before the steps that ask had been put in, so nobody was told
+    about duplicates in the first drop on a page either. It waits for them now. Tests:
+    `tests/library_actions_db.rs`, `web/tests/transfers.test.tsx`.
 
 ## 10. Verified on 2026-10-18
 

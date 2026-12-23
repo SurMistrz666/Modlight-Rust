@@ -726,6 +726,76 @@ async fn folder_actions_move_count_and_list() {
 
 // ── pastes, short links and their unlock cookie ─────────────────────────────
 
+/// Not upstream: a dropped folder keeps the folders in it. Upstream put every file of the
+/// tree into the one that was open.
+#[tokio::test]
+async fn the_folders_of_a_drop_are_made_once() {
+    let Some(h) = Harness::new().await else { return };
+    h.user("u1", "alice", "user").await;
+    h.user("u2", "bob", "user").await;
+    let (alice, bob) = (h.session("u1").await, h.session("u2").await);
+    let make = async |cookie: &str, into: Value, paths: Value| {
+        h.rpc(Some(cookie), "library", "makeFolders", json!([into, paths])).await["ok"].clone()
+    };
+    let tree = async || -> Vec<String> {
+        sqlx::query_scalar(
+            r#"with recursive t as (
+                 select "id", "name"::text as path from "folders" where "owner_id" = 'u1' and "parent_id" is null
+                 union all
+                 select f."id", t.path || '/' || f."name" from "folders" f join t on f."parent_id" = t."id")
+               select path from t order by path"#,
+        )
+        .fetch_all(&h.pool)
+        .await
+        .unwrap()
+    };
+
+    // `Zdjęcia`, as a Mac may write it.
+    let paths = json!(["Rome/Zdje\u{328}cia", "Rome", "Rome/Zdjęcia/Dzień 1", " / /", "Rome/Zdjęcia"]);
+    let first = make(&alice, json!("root"), paths.clone()).await;
+    assert_eq!(first["ok"], json!(true));
+    let ids = first["ids"].as_array().unwrap();
+    assert_eq!(tree().await, ["Rome", "Rome/Zdjęcia", "Rome/Zdjęcia/Dzień 1"]);
+    assert_eq!((&ids[0], &ids[3]), (&ids[4], &json!(null)));
+    // Dropped again, it goes to the same ones; somebody else's are none of them.
+    assert_eq!(make(&alice, json!("root"), paths.clone()).await, first);
+    assert_ne!(make(&bob, json!("root"), json!(["Rome"])).await["ids"][0], ids[1]);
+    assert_eq!(make(&bob, ids[1].clone(), json!(["Rome"])).await, json!({ "ok": false, "error": "not-found" }));
+    assert_eq!(h.scalar_i64(r#"select count(*) from "folders" where "is_public""#).await, 0);
+
+    // Into the open folder, and into the account's default when the page names none.
+    make(&alice, ids[1].clone(), json!(["Rome"])).await;
+    sqlx::query(r#"update "user" set "default_folder_id" = $1::text::uuid where "id" = 'u1'"#)
+        .bind(ids[2].as_str())
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    let default = make(&alice, json!(""), json!(["", "Noc"])).await;
+    assert_eq!(default["ids"][0], ids[2]);
+    let whole = ["Rome", "Rome/Rome", "Rome/Zdjęcia", "Rome/Zdjęcia/Dzień 1", "Rome/Zdjęcia/Dzień 1/Noc"];
+    assert_eq!(tree().await, whole);
+
+    // Folders lie eight deep at most: what is deeper ends up in the eighth.
+    let deep = make(&alice, default["ids"][1].clone(), json!(["5/6/7/8", "5/6/7/8/9/10"])).await;
+    assert_eq!(deep["ids"][0], deep["ids"][1]);
+    assert_eq!(tree().await.last().unwrap(), "Rome/Zdjęcia/Dzień 1/Noc/5/6/7/8");
+    assert_eq!(make(&alice, deep["ids"][0].clone(), json!(["9"])).await["ids"][0], deep["ids"][0]);
+
+    // Far too many: none of them, and not the first five hundred.
+    let before = tree().await.len();
+    let many: Vec<String> = (0..501).map(|i| format!("{i}")).collect();
+    assert_eq!(make(&alice, json!("root"), json!(many)).await, json!({ "ok": false, "error": "too-many" }));
+    assert_eq!(tree().await.len(), before);
+    assert_eq!(h.rpc(None, "library", "makeFolders", json!(["root", ["x"]])).await.get("ok"), None);
+
+    // Two at once in an account that has none yet.
+    h.user("u3", "carol", "user").await;
+    let carol = h.session("u3").await;
+    let (a, b) = tokio::join!(make(&carol, json!("root"), paths.clone()), make(&carol, json!("root"), paths));
+    assert_eq!(a, b);
+    h.drop().await;
+}
+
 #[tokio::test]
 async fn pastes_write_bytes_count_quota_and_stamp_passwords() {
     let Some(h) = Harness::new().await else { return };

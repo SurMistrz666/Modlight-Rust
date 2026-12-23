@@ -3,7 +3,7 @@
 // and at whatever the browser could not read: of 620 photos 500 arrived, "500 of 500", and the
 // same 500 when the folder was dropped once more. And the place of a file in a dropped folder is
 // known (`placeOf`): Uppy tells files apart by name, size and date, so of two that are alike in
-// two folders one was left out.
+// two folders one was left out. And what a computer keeps for itself in a folder stays there.
 // @upstream components/transfers/drag.ts
 
 import { hasUploadDrag } from "@/components/dashboard/types";
@@ -33,6 +33,9 @@ export function onLeftOut(listener: (left: LeftOut) => void): () => void {
     if (tell === listener) tell = () => {};
   };
 }
+
+/** What Finder and Explorer leave in a folder and do not show in it. */
+export const isSystemFile = (name: string): boolean => /^(\.DS_Store|\._.+|Thumbs\.db|desktop\.ini)$/i.test(name);
 
 const places = new WeakMap<File, string>();
 
@@ -106,6 +109,7 @@ async function walkEntry(entry: EntryLike, folder: string, out: File[], unread: 
   const place = folder + entry.name;
 
   if (entry.isFile) {
+    if (folder && isSystemFile(entry.name)) return;
     const file = await entryFile(entry);
     if (!file) return void unread.push(place);
     if (folder) places.set(file, place);

@@ -4895,6 +4895,14 @@ clients can see of them:
 **Not upstream: a search ignores accents** (SKELETON.md section 9 item 58): `search` of
 `GET /api/uploads` and of every list in the panel.
 
+**Not upstream: the folders of a dropped folder** (SKELETON.md section 9 item 59).
+
+- `library.makeFolders(into, paths)` (session-or-throw). `into` is what an upload carries in
+  `folderId`: an id, `root`, or an empty text for the account's default folder. `paths` are folders
+  below it (`["Holidays", "Holidays/Rome"]`). Returns `{ ok: true, ids }`, an id for each path
+  (`null` is no folder), or `{ ok: false, error }` with `not-found` or `too-many` (more than 500
+  different folders, those on the way counted). Revalidates `/dashboard`.
+
 **Not upstream: the Graphite skin and layout** (the default skin).
 
 - `lib/themes.ts` is a port (`src/overrides/lib/themes.ts`, mirrored by

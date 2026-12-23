@@ -3,9 +3,9 @@
 // Port of upstream components/upload/Uploader.tsx. Everything is upstream's, line for
 // line, except that the line with the destination has the folder's choice beside it and is
 // a component of its own (src/library/UploadFolder.tsx: the encrypted uploader has it too),
-// an engine that did not load is no unhandled error, and Uppy's window is `isolate`d: its
-// bars have a z-index of 1000 and more, and lay across the panel's own dialogs ("This file
-// is already here").
+// an engine that did not load is no unhandled error, whole folders can be picked and not only
+// dropped, and Uppy's window is `isolate`d: its bars have a z-index of 1000 and more, and lay
+// across the panel's own dialogs ("This file is already here").
 // @upstream components/upload/Uploader.tsx
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -35,6 +35,9 @@ import "@uppy/dashboard/css/style.min.css";
  * one, and it steps aside (`setDockHidden`) while this page is mounted rather
  * than showing the same progress bars twice.
  */
+/** Not upstream. Some phones have no way to pick a folder. */
+const picksFolders = () => "webkitdirectory" in document.createElement("input");
+
 function UppyPanel() {
   const t = useTranslations("upload");
   const { resolvedTheme } = useTheme();
@@ -103,6 +106,7 @@ function UppyPanel() {
             height={460}
             proudlyDisplayPoweredByUppy={false}
             note={t("dashboardNote")}
+            fileManagerSelectionType={picksFolders() ? "both" : "files"}
           />
         ) : (
           <DashboardSkeleton />

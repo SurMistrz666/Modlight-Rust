@@ -9,8 +9,11 @@
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use crate::data::user_prefs::get_default_folder_id;
+use crate::folders::{FolderError, make_folders_for};
 use crate::media::actions::{restore_many, soft_delete_many};
 use crate::rpc::{ActionCtx, ActionError, ActionResult, RpcRegistry};
+use crate::upload::folder_target::{FolderTargetError, resolve_folder_target};
 use crate::uploads::{
     UploadActor, UploadError, UploadRecord, actionable_uploads, audit_foreign_upload, set_filename_for,
     set_published_for,
@@ -21,6 +24,7 @@ pub fn register(reg: &mut RpcRegistry) {
     reg.register("library", "restoreFiles", restore_files);
     reg.register("library", "publishFiles", publish_files);
     reg.register("library", "renameFile", rename_file);
+    reg.register("library", "makeFolders", make_folders);
 }
 
 /// `ids: string[]`, the first argument of each.
@@ -85,5 +89,33 @@ async fn rename_file(ctx: ActionCtx) -> ActionResult {
         }
         Err(UploadError::Op(e)) => Ok(json!({ "ok": false, "error": e.reason.as_str() })),
         Err(UploadError::Other(e)) => Err(ActionError::Internal(e)),
+    }
+}
+
+/// `makeFolders(into, paths): Promise<{ ok: true, ids: (string | null)[] } | { ok: false, error }>`,
+/// one id for each path, `null` being "no folder" ([`make_folders_for`]). `into` is the folder
+/// an upload names: an id, `root`, or nothing for the account's default.
+async fn make_folders(ctx: ActionCtx) -> ActionResult {
+    let user = ctx.require_user().await?.user.id;
+    let db = &ctx.state.db;
+    let into = match resolve_folder_target(db, &user, ctx.args.raw(0).and_then(Value::as_str)).await {
+        Ok(target) => match target.explicit() {
+            Some(folder) => folder,
+            None => get_default_folder_id(db, &user).await?,
+        },
+        Err(FolderTargetError::Access(_)) => return Ok(json!({ "ok": false, "error": "not-found" })),
+        Err(FolderTargetError::Db(e)) => return Err(e.into()),
+    };
+    let paths: Vec<String> = match ctx.args.raw(1) {
+        Some(Value::Array(paths)) => paths.iter().map(|path| path.as_str().unwrap_or_default().to_string()).collect(),
+        _ => Vec::new(),
+    };
+    match make_folders_for(db, &user, into, &paths).await {
+        Ok(ids) => {
+            ctx.revalidate_path("/dashboard");
+            Ok(json!({ "ok": true, "ids": ids }))
+        }
+        Err(FolderError::Op(e)) => Ok(json!({ "ok": false, "error": e.reason.as_str() })),
+        Err(FolderError::Other(e)) => Err(ActionError::Internal(e)),
     }
 }

@@ -28,7 +28,16 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   `PATCH /api/uploads`.
 - **Searches find words without their accents**: the library, its API, the files of an account in
   the administration, the log, the accounts and the folders a file can be moved to. On an account
-  with 100,000 files a search takes as long as it did.
+  with 100,000 files a search still takes less than a tenth of a second.
+- **New: a dropped folder can keep its folders.** The panel asks: the same folders, or all the
+  files together, as it was until now. Folders that are there already are used, so an upload that
+  broke off goes on in the same place. The upload page can pick a folder, too, not only take a
+  dropped one. End-to-end encrypted files go together as before: the names of their folders would
+  not be secret.
+- **What Finder and Explorer hide in a folder** (`.DS_Store`, `._photo.jpg`, `Thumbs.db`,
+  `desktop.ini`) is not uploaded with it.
+- **"You already have this file" was not asked about the first files dropped or pasted** after the
+  panel had been opened: they were on their way before anything could ask.
 
 ## 0.13.0 (2026-12-23)
 

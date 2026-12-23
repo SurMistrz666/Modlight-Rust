@@ -48,7 +48,7 @@ fn message(status: StatusCode, text: &str) -> Response {
 fn status_of(issue: FolderIssue) -> StatusCode {
     match issue {
         FolderIssue::NotFound => StatusCode::NOT_FOUND,
-        FolderIssue::InvalidName => StatusCode::BAD_REQUEST,
+        FolderIssue::InvalidName | FolderIssue::TooMany => StatusCode::BAD_REQUEST,
         FolderIssue::TooDeep | FolderIssue::Cycle => StatusCode::CONFLICT,
     }
 }

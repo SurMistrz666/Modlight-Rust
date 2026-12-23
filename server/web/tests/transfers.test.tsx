@@ -248,6 +248,26 @@ function entry(thing: Dropped): object {
  * of two files that are alike in name, size and date, in two of its folders, one was left out.
  */
 describe("a dropped folder", () => {
+  /** What the systems leave in a folder and hide from its owner was three files more in it. */
+  it("comes without what the computer keeps in it for itself", async () => {
+    const hidden = [".DS_Store", "._1.jpg", "Thumbs.db", "desktop.ini"].map(photo);
+    const { files, view } = await dropped([photo("1.jpg"), ...hidden, photo(".gitignore")]);
+    expect(files.map((file) => file.name)).toEqual(["1.jpg", ".gitignore"]);
+    view.unmount();
+    engines.length = 0;
+
+    // In Uppy's own window as well; picked by itself, it is wanted.
+    const page = await uploadPage("/dashboard/upload");
+    const names = ["1.txt", ".DS_Store"];
+    const pick = (folder: string) =>
+      page.uppy.addFiles(names.map((name) => ({ name, data: new File([folder], name), meta: { relativePath: folder ? folder + name : null } })));
+    pick("Rome/");
+    expect(page.uppy.getFiles().map((file) => file.name)).toEqual(["1.txt"]);
+    pick("");
+    expect(page.uppy.getFiles().map((file) => file.name)).toEqual(["1.txt", "1.txt", ".DS_Store"]);
+    page.view.unmount();
+  });
+
   const photo = (name: string): Dropped => ({ name, file: new File(["x"], name, { type: "image/jpeg", lastModified: 1 }) });
   const photos = (count: number) => Array.from({ length: count }, (_, i) => photo(`${i}.jpg`));
 
@@ -263,6 +283,21 @@ describe("a dropped folder", () => {
     await pause(300);
     return { files: (engines[0] as ModlightUppy | undefined)?.getFiles() ?? [], view };
   }
+
+  /** The engine arrives with the first drop, which was on its way before anybody could ask. */
+  it("is asked about when it is the first thing on the page, too", async () => {
+    const { files, view } = await dropped([photo("1.jpg")]);
+    expect(files).toHaveLength(1);
+    const answer = async (name: string | RegExp) => {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name }));
+      });
+      await pause(100);
+    };
+    await answer("Keep the folders");
+    expect(screen.getByRole("dialog").textContent).toContain("You already have this file");
+    view.unmount();
+  });
 
   it("comes in whole", async () => {
     let deep = [photo("deep.jpg")];
@@ -314,6 +349,9 @@ describe("what is pasted on a page of the panel", () => {
     // A browser's "Copy image": the picture, and HTML with nothing to read in it.
     const copied = { "text/html": '<meta charset="utf-8"><img src="https://x.test/cat.png">' };
     expect(await bring("paste", document.body, [picture()], copied)).toBe(true);
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("button", { name: /anyway/i }));
+    });
     const report = new File(["a"], "report.pdf", { type: "application/pdf" });
     await bring("paste", document.body, [report], { "text/plain": "report.pdf" });
     const files = (engines[0] as ModlightUppy).getFiles();
@@ -462,5 +500,124 @@ describe("two batches with duplicates", () => {
     expect(done).toEqual(["first", "second"]);
     expect(screen.queryByRole("dialog")).toBeNull();
     view.unmount();
+  });
+});
+
+/**
+ * Every file of a dropped folder went into the folder that was open, and what was in "Rome"
+ * and what was in "Paris" lay there in one heap (src/library/KeepFolders.tsx).
+ */
+describe("the folders of what is uploaded", () => {
+  const calls: unknown[][] = [];
+  async function upload(places: string[], answer: (into: string, paths: string[]) => unknown) {
+    calls.length = 0;
+    const { uppy, view } = await uploadPage(`/dashboard/upload?folder=${FOLDER}`);
+    setActionTransport(async (module, name, args) => {
+      if (name !== "makeFolders") return { ok: null };
+      calls.push([module, ...args]);
+      return { ok: answer(args[0] as string, args[1] as string[]) };
+    });
+    /** Where each file went, as the plugin that sends would have read it. */
+    const went: Record<string, unknown> = {};
+    uppy.addUploader(async (ids) => {
+      for (const file of uppy.getFilesByIds(ids).filter((file) => !file.error)) {
+        went[String(file.meta.relativePath)] = file.meta.folderId;
+        const done = { uploadStarted: 1, uploadComplete: true, percentage: 100, bytesUploaded: 5, bytesTotal: 5 };
+        uppy.setFileState(file.id, { progress: done });
+      }
+    });
+    await act(async () => {
+      uppy.addFiles(
+        places.map((place) => {
+          const name = place.split("/").pop()!;
+          return { name, type: "text/plain", data: new File([place], name), meta: { relativePath: place } };
+        }),
+      );
+      void uppy.upload();
+    });
+    await pause(100);
+    return { uppy, view, went };
+  }
+  const press = async (name: string | RegExp) => {
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name }));
+    });
+    await pause(100);
+  };
+  const made = (into: string, paths: string[]) => ({ ok: true, ids: paths.map((path) => `${into.slice(0, 2)}:${path}`) });
+  const PLACES = ["Rome/10.txt", "Rome/Night/1.txt", "Rome/Night/2.txt", "loose.txt"];
+
+  it("are made for the files that are sent, once somebody has said so", async () => {
+    const { view, went } = await upload(PLACES, made);
+    const dialog = await screen.findByRole("dialog", { name: "Keep the folders?" });
+    expect(dialog.textContent).toContain("3 files in 2 folders");
+    expect([...dialog.querySelectorAll("li")].map((row) => row.textContent)).toEqual(["Romeone file", "Night2 files"]);
+    await press("Keep the folders");
+    // The next question. Nothing is made as long as these may stay out.
+    expect(calls).toEqual([]);
+    await press(/anyway/i);
+    expect(calls).toEqual([["library", FOLDER, ["Rome", "Rome/Night"]]]);
+    expect(went).toEqual({
+      "Rome/10.txt": "11:Rome",
+      "Rome/Night/1.txt": "11:Rome/Night",
+      "Rome/Night/2.txt": "11:Rome/Night",
+      "loose.txt": FOLDER,
+    });
+    view.unmount();
+  });
+
+  it("are not made when the files are wanted together, or not at all", async () => {
+    const together = await upload(PLACES, made);
+    await press("All files together");
+    await press(/anyway/i);
+    expect(together.went).toEqual(Object.fromEntries(PLACES.map((place) => [place, FOLDER])));
+    together.view.unmount();
+    engines.length = 0;
+
+    const never = await upload(PLACES, made);
+    await press("Cancel");
+    expect([never.uppy.getFiles(), never.went, screen.queryByRole("dialog")]).toEqual([[], {}, null]);
+    expect(calls).toEqual([]);
+    never.view.unmount();
+    engines.length = 0;
+
+    // In the library already, and left out: a folder with nothing in it is not made either.
+    const copies = await upload(PLACES, made);
+    await press("Keep the folders");
+    await press(/^skip/i);
+    expect([copies.uppy.getFiles(), calls]).toEqual([[], []]);
+    copies.view.unmount();
+  });
+
+  it("are asked for again when they could not be made, and nothing goes elsewhere meanwhile", async () => {
+    let works = false;
+    const { uppy, view, went } = await upload(["Rome/1.txt", "loose.txt"], (into, paths) =>
+      works ? made(into, paths) : { ok: false, error: "not-found" },
+    );
+    await press("Keep the folders");
+    await press(/anyway/i);
+    expect(went).toEqual({ "loose.txt": FOLDER });
+    expect(uppy.getFiles().map((f) => f.error)).toEqual(["The folders could not be created", undefined]);
+    works = true;
+    await act(async () => {
+      void uppy.retryAll();
+    });
+    await pause(100);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(went).toEqual({ "Rome/1.txt": "11:Rome", "loose.txt": FOLDER });
+    expect(calls).toHaveLength(2);
+    view.unmount();
+  });
+
+  it("are not asked about for files that came by themselves, and not made by the thousand", async () => {
+    const loose = await upload(["1.txt", "2.txt"], made);
+    expect(screen.queryByText("Keep the folders?")).toBeNull();
+    loose.view.unmount();
+    engines.length = 0;
+
+    const many = await upload(Array.from({ length: 501 }, (_, i) => `${i}/1.txt`), made);
+    expect(screen.getByRole("dialog").textContent).toContain("more than 500 folders");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Keep the folders" }).disabled).toBe(true);
+    many.view.unmount();
   });
 });
