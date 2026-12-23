@@ -48,7 +48,7 @@ fn id_arg(v: Option<&Value>) -> &str {
 /// A parent argument (`string | null`): nullish is "no parent"; a truthy
 /// non-string fails the ownership check; a falsy non-string (`false`, `0`)
 /// reaches the uuid column upstream and Postgres refuses it.
-fn parent_arg(v: Option<&Value>) -> Result<Option<String>, ActionError> {
+pub(super) fn parent_arg(v: Option<&Value>) -> Result<Option<String>, ActionError> {
     match v {
         _ if is_nullish(v) => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),

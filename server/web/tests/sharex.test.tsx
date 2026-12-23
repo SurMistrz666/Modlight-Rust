@@ -315,6 +315,9 @@ describe("the folder list", () => {
       ]).map((f) => `${"-".repeat(f.depth)}${f.name}`),
     ).toEqual(["A", "-a-one", "--deep", "-a-two", "B", "orphan", "X", "Y"]);
     expect(folderChoices([])).toEqual([]);
+    // The tenth day stood before the second.
+    const days = ["Day 10", "Day 2", "day 1"].map((name) => ({ id: name, parentId: null, name }));
+    expect(folderChoices(days).map((f) => f.name)).toEqual(["day 1", "Day 2", "Day 10"]);
   });
 });
 

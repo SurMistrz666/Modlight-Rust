@@ -64,6 +64,8 @@ pub mod settings;
 pub mod shortlinks;
 pub mod state;
 pub mod storage;
+#[cfg(test)]
+mod test_clock;
 pub mod theme_api;
 pub mod theme_cookies;
 pub mod themes;

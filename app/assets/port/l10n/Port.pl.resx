@@ -1091,4 +1091,34 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="FinderKeysClose" xml:space="preserve">
     <value>Esc  zamknij</value>
   </data>
+  <data name="MySpaceTopLevel" xml:space="preserve">
+    <value>Najwyższy poziom</value>
+  </data>
+  <data name="MySpaceDragToTop" xml:space="preserve">
+    <value>Przenieś na najwyższy poziom</value>
+  </data>
+  <data name="MySpaceFolderInside" xml:space="preserve">
+    <value>Folder nie może trafić do samego siebie</value>
+  </data>
+  <data name="MySpaceFolderTooDeep" xml:space="preserve">
+    <value>Foldery mogą mieć najwyżej {0} poziomów</value>
+  </data>
+  <data name="MySpaceFolderGone" xml:space="preserve">
+    <value>Tego folderu już nie ma</value>
+  </data>
+  <data name="MySpaceFolderMoved" xml:space="preserve">
+    <value>Przeniesiono folder: {0} - {1}</value>
+  </data>
+  <data name="MySpaceFolderNotMoved" xml:space="preserve">
+    <value>Nie przeniesiono folderu</value>
+  </data>
+  <data name="MySpaceAlreadyAtTop" xml:space="preserve">
+    <value>Już na najwyższym poziomie</value>
+  </data>
+  <data name="MySpaceMovedBack" xml:space="preserve">
+    <value>Pliki wróciły na swoje miejsce: {0}</value>
+  </data>
+  <data name="MySpaceFolderBack" xml:space="preserve">
+    <value>Folder wrócił na swoje miejsce: {0}</value>
+  </data>
 </root>

@@ -5,12 +5,14 @@
 // listUserFolders(), folderPath() (when a folder is open), unfiledStats() (at the
 // root only); buildFolderTree(); notFound() when the folder id is not in the
 // tree; children mapped with toBrowserFolder().
+// Not upstream: a folder can be dropped on one of the path above (src/library/MoveFolder.tsx).
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { ExternalLink, FileStack, Globe, UploadCloud } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FolderBrowser } from "@/components/dashboard/FolderBrowser";
 import type { BrowserFolder } from "@/components/dashboard/FolderCard";
+import { FolderCrumb } from "../../../../library/MoveFolder";
 
 export interface FoldersPageProps {
   /** The open folder (findNode(tree, folderId)) as far as the page reads it, or null at the root. */
@@ -44,12 +46,14 @@ export default function FoldersPage({ props }: { props: FoldersPageProps }) {
       <div className="flex flex-col gap-2">
         <nav aria-label={t("breadcrumbAria")} className="flex flex-wrap items-center gap-1.5 text-xs">
           {current ? (
-            <Link
-              href="/dashboard/folders"
-              className="text-muted-foreground hover:text-foreground transition-colors"
-            >
-              {t("title")}
-            </Link>
+            <FolderCrumb to={{ id: null, name: "" }}>
+              <Link
+                href="/dashboard/folders"
+                className="text-muted-foreground hover:text-foreground transition-colors"
+              >
+                {t("title")}
+              </Link>
+            </FolderCrumb>
           ) : (
             <span className="text-foreground font-medium">{t("title")}</span>
           )}
@@ -59,12 +63,14 @@ export default function FoldersPage({ props }: { props: FoldersPageProps }) {
               {i === breadcrumb.length - 1 ? (
                 <span className="text-foreground font-medium">{crumb.name}</span>
               ) : (
-                <Link
-                  href={`/dashboard/folders?folder=${crumb.id}`}
-                  className="text-muted-foreground hover:text-foreground transition-colors"
-                >
-                  {crumb.name}
-                </Link>
+                <FolderCrumb to={crumb}>
+                  <Link
+                    href={`/dashboard/folders?folder=${crumb.id}`}
+                    className="text-muted-foreground hover:text-foreground transition-colors"
+                  >
+                    {crumb.name}
+                  </Link>
+                </FolderCrumb>
               )}
             </span>
           ))}

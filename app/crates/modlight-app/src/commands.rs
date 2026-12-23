@@ -45,6 +45,10 @@ pub enum Command {
     // Folders.
     NewFolder(Option<String>),
     RenameFolder(String),
+    /// Not upstream: a folder goes into another one, or to the top level.
+    MoveFolder(String, Option<String>),
+    /// … and back to where it was.
+    UndoMoveFolder(String, Option<String>),
     SetFolderPublic(String, bool),
     OpenGallery(String),
     CopyGalleryLink(String),
@@ -73,6 +77,8 @@ pub enum Command {
     Trash(Vec<String>),
     /// Not upstream: the files of a "Moved to the trash" notice back where they were.
     UndoTrash(Vec<String>),
+    /// Not upstream: moved files go back, each to the folder it was in.
+    UndoMove(crate::myspace::Shelves),
     Restore(Vec<String>),
     DeleteForever(Vec<String>),
     EmptyTrash,
@@ -185,6 +191,8 @@ impl AppState {
             Command::SelectAll => self.space.select_all_files(),
             Command::NewFolder(parent) => self.ask_new_folder(parent),
             Command::RenameFolder(id) => self.ask_rename_folder(&id),
+            Command::MoveFolder(id, parent) => self.move_folder(&id, parent, false),
+            Command::UndoMoveFolder(id, parent) => self.move_folder(&id, parent, true),
             Command::SetFolderPublic(id, public) => self.set_folder_public(&id, public),
             Command::OpenGallery(id) => self.open_gallery(&id),
             Command::CopyGalleryLink(id) => self.copy_gallery_link(&id),
@@ -212,6 +220,7 @@ impl AppState {
             Command::LinkSettings(id) => self.ask_link_settings(&id),
             Command::Trash(ids) => self.ask_trash(&ids, false),
             Command::UndoTrash(ids) => self.undo_trash(ids),
+            Command::UndoMove(back) => self.undo_move(back),
             Command::Restore(ids) => self.restore_files(&ids),
             Command::DeleteForever(ids) => self.ask_trash(&ids, true),
             Command::EmptyTrash => self.empty_trash(),

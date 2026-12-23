@@ -140,7 +140,7 @@ describe("moving a selection", () => {
     expect(move().disabled).toBe(false);
     await act(async () => void fireEvent.click(move()));
     await pause();
-    expect(calls).toEqual([["moveUploadsToFolder", [expect.any(Array), null]]]);
+    expect(calls).toEqual([["moveFiles", [expect.any(Array), null]]]);
     view.unmount();
   });
 

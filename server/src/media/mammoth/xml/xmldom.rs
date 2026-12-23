@@ -1076,7 +1076,7 @@ mod tests {
             doc.push_str("<?x");
         }
         doc.push_str("</a>");
-        let started = std::time::Instant::now();
+        let started = crate::test_clock::worked();
         assert!(parse(&doc).is_ok());
         let mut doc = String::from("<r>");
         for i in 0..n {
@@ -1091,7 +1091,8 @@ mod tests {
         }
         doc.push_str("</r>");
         assert!(parse(&doc).is_ok());
-        assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+        let took = crate::test_clock::worked() - started;
+        assert!(took.as_secs() < 20, "{took:?}");
     }
 
     #[test]

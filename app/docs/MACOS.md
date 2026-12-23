@@ -328,8 +328,16 @@ own output and two Developer ID apps.
   rename files yet.
 - **Searches ignore accents** (`names::helpers::fold`), as the server's do: "zolw" finds "Żółw".
   My space, both history windows, the settings, the effects browser and the metadata window.
+- **A folder can be moved into another one** (upstream's app cannot): from its menu ("Move
+  to folder"), or dragged, as a card or a row of the list on the left, onto a card, a row, a folder of
+  the path above the files, or "All files", which is the top level. Only what the server would
+  take is offered (`FolderMove` in `modlight-core/src/library/folders.rs`: not into itself or
+  what it holds, eight levels at most).
+- **Folders are listed as a tree** (`in_tree_order`), in the list, in the menus and in the
+  folder picker of the settings. The server's list is by name wherever a folder is, and
+  upstream only indents it: "Rome", which is in "Holidays", stood below "Projects".
 - **"Moved to the trash" can be undone** in its notice (or with Cmd+Z while it shows, 12
-  seconds).
+  seconds). So can moving files, each to the folder it was in, and moving a folder.
 - **Files from Finder can be dropped on a folder**, a tile or a row of the list on the left
   (`myspace/drag.rs`), and go there; anywhere else in My space they go into the folder that is
   open, as upstream's. What is under the pointer is marked, and the words over the window say

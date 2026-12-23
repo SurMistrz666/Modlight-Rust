@@ -1220,7 +1220,7 @@ fn toasts(ui: &mut Ui, state: &mut AppState, full: Rect) {
                 };
                 painter.galley(pos2(text_left, y), title, colors.text());
                 y += line(13.0, Weight::SemiBold) + 2.0;
-                if !toast.undo.is_empty() {
+                if let Some(command) = &toast.undo {
                     let look = Look::compact(&colors)
                         .height(26.0)
                         .radius(6.0)
@@ -1230,7 +1230,7 @@ fn toasts(ui: &mut Ui, state: &mut AppState, full: Rect) {
                     let size = vec2(button_width(ui, &look, content), look.height);
                     let at = Rect::from_min_size(pos2(text_left, y + 4.0), size);
                     if button_at(ui, &colors, &look, content, true, at).clicked() {
-                        undo.push(toast.undo.clone());
+                        undo.push(command.clone());
                     }
                     return;
                 }
@@ -1267,8 +1267,8 @@ fn toasts(ui: &mut Ui, state: &mut AppState, full: Rect) {
     for link in open {
         state.open_url(&link);
     }
-    for files in undo {
-        state.push(Command::UndoTrash(files));
+    for command in undo {
+        state.push(command);
     }
 }
 

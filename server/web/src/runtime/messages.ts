@@ -30,7 +30,10 @@ function keyOf(root: Pick<RootLayoutData, "locale" | "messagesHash">): string {
 export function acceptMessages(root: RootLayoutData): boolean {
   const key = keyOf(root);
   if (root.messages) {
-    held.set(key, root.messages);
+    // The same words stay the same object. With another one `useTranslations` answers with
+    // another function, and a window that loads its list again when that changes (the one
+    // that moves files) would forget what was chosen in it.
+    if (!held.has(key)) held.set(key, root.messages);
     current = key;
     return true;
   }

@@ -10,6 +10,8 @@ import { openPanel, page, pause } from "./panel";
 
 const DOCS = "33333333-3333-4333-8333-333333333333";
 const SHOTS = "11111111-1111-4111-8111-111111111111";
+/** Inside "Screenshots". */
+const YEAR = "22222222-2222-4222-8222-222222222222";
 
 let calls: [string, unknown[]][] = [];
 let answer: (name: string, args: unknown[]) => unknown = () => null;
@@ -118,7 +120,7 @@ function dataTransfer() {
 describe("dragging files onto a folder", () => {
   /** Drags the selected files by `grabbed` onto the folder "Docs" of the sidebar. */
   async function drag(folders: [string | null, string | null], grabbed: string, view: "grid" | "list" = "grid") {
-    answer = () => ({ moved: 2 });
+    answer = () => ({ moved: 2, from: [] });
     const names = ["screenshot-1.png", "clip.mp4"];
     const panel = await openPanel(`/dashboard?all=1&view=${view}`, () =>
       page("dashboard", (props) => {
@@ -136,7 +138,7 @@ describe("dragging files onto a folder", () => {
     fireEvent.drop(screen.getByRole("link", { name: "Docs" }).parentElement!, { dataTransfer: dt });
     await pause();
     panel.view.unmount();
-    return calls.filter(([name]) => name === "moveUploadsToFolder");
+    return calls.filter(([name]) => name === "moveFiles");
   }
 
   // Nothing happened, and nothing was said: the folder of the one file under the pointer was
@@ -148,8 +150,185 @@ describe("dragging files onto a folder", () => {
     expect(moved[0][1][1]).toBe(DOCS);
   });
 
+  // Let go over the wrong folder they had to be looked for there and moved back one folder at
+  // a time. Where each of them was the server says: the page may be an hour old.
+  it("takes it back, each file to where it was", async () => {
+    const panel = await openPanel("/dashboard?all=1", () => page("dashboard", () => {}));
+    const dt = dataTransfer();
+    fireEvent.dragStart(screen.getByRole("option", { name: "clip.mp4" }), { dataTransfer: dt });
+    const from = [
+      { folderId: null, ids: ["a", "b"] },
+      { folderId: SHOTS, ids: ["c"] },
+    ];
+    answer = () => ({ moved: 3, from });
+    fireEvent.drop(screen.getByRole("link", { name: "Docs" }).parentElement!, { dataTransfer: dt });
+    const undo = await screen.findByRole("button", { name: "Undo" });
+    calls.length = 0;
+    // The folder of the third is not there any more.
+    answer = (_name, [ids, to]) => {
+      if (to === SHOTS) throw new Error("Folder not found");
+      return { moved: (ids as string[]).length, from: [] };
+    };
+    fireEvent.click(undo);
+    await screen.findByText("2 files are back where they were");
+    await screen.findByText(/^Couldn't move the file back/);
+    expect(calls.filter(([name]) => name === "moveFiles")).toEqual([
+      ["moveFiles", [["a", "b"], null]],
+      ["moveFiles", [["c"], SHOTS]],
+    ]);
+    panel.view.unmount();
+  });
+
   it("still does nothing for files that are all there", async () => {
     expect(await drag([DOCS, DOCS], "clip.mp4")).toEqual([]);
+  });
+});
+
+// The server could move a folder all along, and nothing in the panel asked it to.
+describe("moving a folder", () => {
+  const moves = () => calls.filter(([name]) => name === "moveFolder").map(([, args]) => args);
+  /** A folder's row in the sidebar. */
+  const row = (id: string) => document.querySelector(`a[href="/dashboard?folder=${id}"]`)!.parentElement!;
+  const tile = (name: string) => screen.getByRole("option", { name });
+  const button = (name: string, where: ParentNode = document) =>
+    [...where.querySelectorAll("button")].find((b) => b.textContent!.startsWith(name))!;
+  const click = async (element: Element) => {
+    await act(async () => void fireEvent.click(element));
+    await pause();
+  };
+  const said = (text: string) => waitFor(() => expect(document.body.textContent).toContain(text));
+  /** The second level of the sidebar's folders, which is closed at first. */
+  const unfold = () => click(document.querySelector('button[aria-label="Expand"]')!);
+
+  const folder = (id: string, name: string, parentId: string | null = null) => ({
+    ...{ id, name, parentId, slug: name.toLowerCase(), isPublic: false, count: 1 },
+  });
+  const ALL = [folder(SHOTS, "Screenshots"), folder(YEAR, "2026", SHOTS), folder(DOCS, "Docs")];
+
+  /** "Move to…" from the menu of "Screenshots", with these folders in the account. */
+  async function ask(folders: unknown[]) {
+    answer = (name) => (name === "listFolders" ? folders : null);
+    const { view } = await openPanel("/dashboard?all=1", () => page("dashboard"));
+    fireEvent.contextMenu(row(SHOTS));
+    await choose("Move to…");
+    const window = await waitFor(() => {
+      const found = document.querySelector('[role="dialog"]')!;
+      expect(button("Docs", found)).toBeDefined();
+      return found;
+    });
+    return { view, window };
+  }
+
+  it("asks where to, and takes it back", async () => {
+    const { view, window } = await ask(ALL);
+    // Neither itself nor what it holds; and it is at the top already.
+    expect([button("Screenshots", window), button("2026", window)]).toEqual([undefined, undefined]);
+    expect(button("Top level", window).textContent).toContain("Current");
+    expect(button("Move folder", window).disabled).toBe(true);
+    await click(button("Docs", window));
+    await click(button("Move folder", window));
+    expect(moves()).toEqual([[SHOTS, DOCS]]);
+    await said("Screenshots is now in Docs");
+    await click(button("Undo"));
+    expect(moves()[1]).toEqual([SHOTS, null]);
+    await said("Screenshots is back where it was");
+    view.unmount();
+  });
+
+  // The tenth day stood before the second.
+  it("lists the folders in the order of their numbers", async () => {
+    const days = ["Day 10", "Day 2"].map((name, n) => folder(`${n}`.repeat(8) + YEAR.slice(8), name, DOCS));
+    const { view, window } = await ask([...days, ...ALL]);
+    const names = [...window.querySelectorAll("button")].map((b) => b.textContent!);
+    expect(names.filter((name) => /^Da|^Do/.test(name)).map((name) => name.slice(0, 5))).toEqual([
+      ...["Docs1", "Day 2", "Day 1"],
+    ]);
+    view.unmount();
+  });
+
+  it("offers no place too deep for what the folder holds", async () => {
+    const ids = [1, 2, 3, 4, 5, 6, 7].map((n) => `${n}`.repeat(8) + "-0000-4000-8000-000000000000");
+    const { view, window } = await ask([
+      ...ALL,
+      ...ids.map((id, n) => folder(id, `level ${n + 1}`, ids[n - 1] ?? null)),
+    ]);
+    // "Screenshots" and the folder in it are two levels, and there are eight at most.
+    expect([6, 7].map((n) => button(`level ${n}`, window).disabled)).toEqual([false, true]);
+    view.unmount();
+  });
+
+  /** Drags one thing onto another; whether the page would have taken it. */
+  function drag(from: Element, to: Element): boolean {
+    const dt = dataTransfer();
+    fireEvent.dragStart(from, { dataTransfer: dt });
+    fireEvent.dragEnter(to, { dataTransfer: dt });
+    const taken = !fireEvent.dragOver(to, { dataTransfer: dt });
+    fireEvent.drop(to, { dataTransfer: dt });
+    fireEvent.dragEnd(from, { dataTransfer: dt });
+    return taken;
+  }
+
+  it("drags in the sidebar", async () => {
+    const { view } = await openPanel("/dashboard?all=1", () => page("dashboard"));
+    await unfold();
+    const heading = button("Your folders").parentElement!;
+    // Into itself, into its own folder, and where it is already: nothing to do.
+    expect(drag(row(SHOTS), row(SHOTS))).toBe(false);
+    expect(drag(row(SHOTS), row(YEAR))).toBe(false);
+    expect(drag(row(YEAR), row(SHOTS))).toBe(false);
+    expect(drag(row(DOCS), heading)).toBe(false);
+    expect(moves()).toEqual([]);
+    expect(drag(row(YEAR), row(DOCS))).toBe(true);
+    await pause();
+    expect(drag(row(YEAR), heading)).toBe(true);
+    await pause();
+    expect(moves()).toEqual([
+      [YEAR, DOCS],
+      [YEAR, null],
+    ]);
+    view.unmount();
+  });
+
+  it("drags among the tiles, and from there into the sidebar", async () => {
+    const { view } = await openPanel("/dashboard/folders", () => page("dashboard-folders"));
+    expect(drag(tile("Docs"), tile("Docs"))).toBe(false);
+    expect(drag(tile("Docs"), tile("Screenshots"))).toBe(true);
+    await pause();
+    // The tiles do not know what lies in what; the sidebar does.
+    await unfold();
+    expect(drag(tile("Screenshots"), row(YEAR))).toBe(false);
+    expect(drag(tile("Docs"), row(YEAR))).toBe(true);
+    await pause();
+    expect(moves()).toEqual([
+      [DOCS, SHOTS],
+      [DOCS, YEAR],
+    ]);
+    view.unmount();
+  });
+
+  it("drags a tile up, to the line above the folders", async () => {
+    const { view } = await openPanel(`/dashboard/folders?folder=${SHOTS}`, () =>
+      page("dashboard-folders", (props) => {
+        const { id, name, slug } = folder(SHOTS, "Screenshots");
+        props.current = { id, name, slug, isPublic: false, count: 12, size: 1 };
+        props.breadcrumb = [{ id, name, slug }];
+        props.children = [{ ...props.children[1], ...folder(YEAR, "2026", SHOTS) }];
+      }),
+    );
+    const line = document.querySelector('nav[aria-label="Current location"]')!;
+    expect(drag(tile("2026"), line.querySelector('a[href="/dashboard/folders"]')!)).toBe(true);
+    await pause();
+    expect(moves()).toEqual([[YEAR, null]]);
+    view.unmount();
+  });
+
+  // The server's words are English whatever the panel's language.
+  it("says why not, in the language of the panel", async () => {
+    setActionTransport(async () => ({ error: { message: "Folders can be nested at most 8 levels deep" } }));
+    const { view } = await openPanel("/dashboard?all=1", () => page("dashboard"));
+    drag(row(DOCS), row(SHOTS));
+    await said("Folders can be nested at most 8 levels deep.");
+    view.unmount();
   });
 });
 

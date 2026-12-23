@@ -7,6 +7,7 @@ use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::data::search::reading_key;
 use crate::db::models::{Columns, Folder, JsDate};
 
 /// One folder with its direct file count and bytes (`FolderRow`).
@@ -48,7 +49,7 @@ pub struct FolderNode {
 
 /// Flat list of a user's folders with direct file counts **and byte totals**,
 /// ordered `sort_order, name`: as a person reads names (not upstream: the database's own
-/// alphabet put `Zdjęcia` before `album`, and `Święta` last).
+/// alphabet put `Zdjęcia` before `album`, `Święta` last, and `Day 10` before `Day 2`).
 ///
 /// The aggregate is a single grouped scan of `uploads` joined onto `folders`,
 /// not one query per folder: anything per-folder turns the sidebar into an N+1.
@@ -65,13 +66,12 @@ pub async fn list_user_folders(db: &PgPool, user_id: &str) -> sqlx::Result<Vec<F
                           where ("uploads"."owner_id" = $1 and "uploads"."deleted_at" is null and "uploads"."folder_id" is not null)
                           group by "uploads"."folder_id") "folder_agg" on "folder_agg"."folder_id" = "folders"."id"
                where "folders"."owner_id" = $1
-               order by "folders"."sort_order" asc,
-                        translate(lower("folders"."name"), 'ąćęłńóśźżĄĆĘŁŃÓŚŹŻ', 'acelnoszzacelnoszz') asc, "folders"."name" asc"#,
+               order by "folders"."name" asc"#,
         )
         .bind(user_id)
         .fetch_all(db)
         .await?;
-    Ok(rows
+    let mut folders: Vec<FolderRow> = rows
         .into_iter()
         .map(|r| FolderRow {
             id: r.0,
@@ -84,7 +84,9 @@ pub async fn list_user_folders(db: &PgPool, user_id: &str) -> sqlx::Result<Vec<F
             count: i64::from(r.7.unwrap_or(0)),
             size: r.8.as_deref().map(crate::config::js_number).unwrap_or(0.0) as i64,
         })
-        .collect())
+        .collect();
+    folders.sort_by_cached_key(|f| (f.sort_order, reading_key(&f.name)));
+    Ok(folders)
 }
 
 /// `{ count, size }` of uploads.
@@ -129,9 +131,9 @@ pub async fn unfiled_stats(db: &PgPool, user_id: &str) -> sqlx::Result<CountSize
     .await
 }
 
-/// How deep the tree nests. Creating a folder stops at
-/// `folders::MAX_FOLDER_DEPTH`, but moving one checks only its new parent, so
-/// a chain can be built to any length.
+/// How deep the tree nests. Creating a folder stops at `folders::MAX_FOLDER_DEPTH`,
+/// and so does moving one, but upstream's move looks at the new parent alone: an account
+/// that comes from there can have a chain of any length.
 pub const MAX_TREE_DEPTH: usize = 64;
 
 /// Build the sidebar tree. Rows whose parent is missing (or which point at

@@ -4932,6 +4932,15 @@ section 9 item 61). What other clients can see of them:
   finds the folder by its name.
 - The kinds' numbers of `/dashboard` (`counts`) are those of what is listed.
 
+**Not upstream: moving files says where they were** (SKELETON.md section 9 item 62).
+
+- `library.moveFiles(ids, folderId)` (session-or-throw) does what `library.moveUploadsToFolder`
+  does, with the same refusals, and returns `{ moved, from: [{ folderId, ids }] }`: the files by
+  the folder they were in (`null`: in none). One that was in that folder already is counted in
+  `moved` and not in `from`. Revalidates `/dashboard`.
+- Lists of folders (`GET /api/folders`, `folders.listFolders()`, the sidebar) are by
+  `sort_order`, then by name with numbers counted as numbers.
+
 **Not upstream: the Graphite skin and layout** (the default skin).
 
 - `lib/themes.ts` is a port (`src/overrides/lib/themes.ts`, mirrored by

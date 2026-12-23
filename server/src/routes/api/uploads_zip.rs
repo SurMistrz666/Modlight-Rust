@@ -700,7 +700,7 @@ mod tests {
     /// took a minute and a half, on a thread that other requests wait for.
     #[test]
     fn many_files_of_one_name_take_no_time() {
-        let started = std::time::Instant::now();
+        let started = crate::test_clock::worked();
         let mut names = Names::default();
         let paths: HashSet<String> = (0..30_000).map(|_| names.file(None, "paste.txt", "c")).collect();
         assert_eq!(paths.len(), 30_000);
@@ -714,7 +714,8 @@ mod tests {
             .map(|n| (Uuid::from_u128(n), (n > 1).then(|| Uuid::from_u128(n / 2)), "f".to_string()))
             .collect();
         assert_eq!(directories(&folders, None).len(), 5_000);
-        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+        let took = crate::test_clock::worked() - started;
+        assert!(took.as_secs() < 20, "{took:?}");
     }
 
     /// A folder can be moved ever deeper. Past 64 KB of path the archive could not be read,

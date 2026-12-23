@@ -6,11 +6,13 @@
 //!
 //! Every action answers the ids that went through: the page says how many did not.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::data::user_prefs::get_default_folder_id;
-use crate::folders::{FolderError, make_folders_for};
+use crate::folders::{FolderError, make_folders_for, move_files_for};
 use crate::media::actions::{restore_many, soft_delete_many};
 use crate::rpc::{ActionCtx, ActionError, ActionResult, RpcRegistry};
 use crate::upload::folder_target::{FolderTargetError, resolve_folder_target};
@@ -25,6 +27,7 @@ pub fn register(reg: &mut RpcRegistry) {
     reg.register("library", "publishFiles", publish_files);
     reg.register("library", "renameFile", rename_file);
     reg.register("library", "makeFolders", make_folders);
+    reg.register("library", "moveFiles", move_files);
 }
 
 /// `ids: string[]`, the first argument of each.
@@ -118,4 +121,22 @@ async fn make_folders(ctx: ActionCtx) -> ActionResult {
         Err(FolderError::Op(e)) => Ok(json!({ "ok": false, "error": e.reason.as_str() })),
         Err(FolderError::Other(e)) => Err(ActionError::Internal(e)),
     }
+}
+
+/// `moveFiles(ids, folderId): Promise<{ moved: number, from: { folderId: string | null, ids:
+/// string[] }[] }>`: `moveUploadsToFolder`, which says how many went. "Undo" has to know where
+/// each of them was, and only the server does. Those that were there already are not in `from`.
+async fn move_files(ctx: ActionCtx) -> ActionResult {
+    let user = ctx.require_user().await?.user.id;
+    let folder = super::folders::parent_arg(ctx.args.raw(1))?;
+    let moved = move_files_for(&ctx.state.db, &user, ids(&ctx), folder.as_deref()).await?;
+    let mut from: BTreeMap<Option<Uuid>, Vec<Uuid>> = BTreeMap::new();
+    for &(file, was) in &moved {
+        if was.map(|id| id.to_string()) != folder {
+            from.entry(was).or_default().push(file);
+        }
+    }
+    let from: Vec<Value> = from.iter().map(|(was, ids)| json!({ "folderId": was, "ids": ids })).collect();
+    ctx.revalidate_path("/dashboard");
+    Ok(json!({ "moved": moved.len(), "from": from }))
 }

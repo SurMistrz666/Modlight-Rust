@@ -63,9 +63,8 @@ pub struct Toast {
     pub detail: String,
     pub link: String,
     pub failed: bool,
-    /// Not upstream: the files this notice says went to the trash; a button brings them
-    /// back.
-    pub undo: Vec<String>,
+    /// Not upstream: what takes back what this notice says. A button does it, and ⌘Z.
+    pub undo: Option<crate::commands::Command>,
     pub expires: f64,
     pub copied_until: f64,
 }
@@ -396,7 +395,7 @@ impl AppState {
                 detail: detail.to_string(),
                 link: String::new(),
                 failed,
-                undo: Vec::new(),
+                undo: None,
                 expires: self.time + life,
                 copied_until: 0.0,
             },
@@ -430,7 +429,7 @@ impl AppState {
                 detail: detail_or_link.to_string(),
                 link,
                 failed,
-                undo: Vec::new(),
+                undo: None,
                 expires: self.time + life,
                 copied_until: 0.0,
             },

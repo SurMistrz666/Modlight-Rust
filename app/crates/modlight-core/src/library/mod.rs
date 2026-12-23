@@ -12,7 +12,10 @@ pub mod queue;
 pub use budget::{ThumbnailBudget, motion};
 pub use caches::{MotionCache, ThumbnailCache};
 pub use files::{CloudFile, LinkFormat, TypeFamily};
-pub use folders::{CloudFolder, Crumb, FolderKind, LIBRARY_VIEWS, LibraryView, crumbs, roll_up};
+pub use folders::{
+    CloudFolder, Crumb, FolderKind, FolderMove, LIBRARY_VIEWS, LibraryView, MAX_FOLDER_DEPTH,
+    NoMove, crumbs, in_tree_order, roll_up,
+};
 pub use pager::Pager;
 pub use queue::{ThumbnailQueue, visible_band};
 

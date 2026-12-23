@@ -16,6 +16,9 @@ use egui::{Key, Modifiers};
 use crate::commands::Command;
 use crate::state::AppState;
 
+/// Files by the folder they are in; `None` is in no folder.
+pub type Shelves = Vec<(Option<String>, Vec<String>)>;
+
 impl AppState {
     /// The library's keys (`HandleMySpaceKey`, `HandleLibraryDeleteKey`), with the
     /// Finder's own spellings added where a Mac keyboard has no such key.
@@ -28,7 +31,8 @@ impl AppState {
     /// * The arrows, Enter and Space: see [`keys`]. Cmd+C: the links of the selection.
     ///   Cmd+R or F5: Refresh.
     /// * Escape: clear the selection, then the search.
-    /// * Cmd+F: the search field. Cmd+Z: back from the trash, while its notice stands.
+    /// * Cmd+F: the search field. Cmd+Z: back from the trash or from another folder, while
+    ///   the notice of that stands.
     pub fn my_space_keys(&mut self, ctx: &egui::Context) {
         if ctx.memory(|m| m.focused().is_some())
             || ctx.egui_wants_keyboard_input()
@@ -98,8 +102,8 @@ impl AppState {
             return;
         }
         if key == Key::Z && command && !modifiers.shift {
-            if let Some(toast) = self.toasts.iter().find(|t| !t.undo.is_empty()) {
-                self.push(Command::UndoTrash(toast.undo.clone()));
+            if let Some(undo) = self.toasts.iter().find_map(|t| t.undo.clone()) {
+                self.push(undo);
             }
             return;
         }

@@ -302,6 +302,17 @@ impl Api {
             .await
     }
 
+    /// Put a folder, with all that is in it, into another one, or at the top of the library.
+    pub async fn move_folder(
+        &self,
+        credential: &Credential,
+        id: &str,
+        parent_id: Option<&str>,
+    ) -> ApiResult<Option<Folder>> {
+        self.patch_folder(credential, json!({ "id": id, "parentId": parent_id }))
+            .await
+    }
+
     /// Turn the folder's public gallery on or off.
     pub async fn set_folder_visibility(
         &self,

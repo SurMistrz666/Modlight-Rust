@@ -7,7 +7,9 @@
 // took the one file under the pointer, under a heading that says "30 files". "Download"
 // asks the panel's own host (src/library/here.ts), and a selection can be moved out of its
 // folder from any view (sharedFolder). A file can be renamed (src/library/RenameFile.tsx),
-// and a folder is found without its accents (src/runtime/fold.ts).
+// and a folder is found without its accents (src/runtime/fold.ts); "Day 2" stands before
+// "Day 10". The window that moves files moves a folder as well (src/library/MoveFolder.tsx),
+// and moving files can be undone (src/library/undo-move.ts).
 // @upstream components/dashboard/FileMenu.tsx
 
 import { useRouter } from "next/navigation";
@@ -69,13 +71,14 @@ import {
 } from "@/components/ui/context-menu";
 import { buildLinkFormats, type LinkFormats } from "@/lib/media/link-formats";
 import { setVanity } from "@/app/actions/uploads";
-import { trashFiles } from "../../../library/actions";
+import { moveFiles, trashFiles } from "../../../library/actions";
 import { useZipDownload } from "../../../library/download-zip";
+import { DEEPEST, type FolderToMove, type Place } from "../../../library/MoveFolder";
 import { here } from "../../../library/here";
 import { publishFile, usePublishFiles } from "../../../library/publish";
 import { RenameFileDialog } from "../../../library/RenameFile";
 import { fold } from "../../../runtime/fold";
-import { listFolders, moveUploadsToFolder, createFolder } from "@/app/actions/folders";
+import { listFolders, createFolder } from "@/app/actions/folders";
 import {
   downloadHintKey,
   downloadLabelKey,
@@ -90,6 +93,7 @@ import { buildOpenUrl, buildPublicUrl, buildRawUrl, buildDownloadUrl, isImage } 
 import { ConvertDialog, fileToCandidate } from "@/components/dashboard/ConvertDialog";
 import { LinkSettingsDialog } from "@/components/dashboard/LinkSettingsDialog";
 import type { FileItem, FileViewMode } from "@/components/dashboard/types";
+import { useUndoMove } from "../../../library/undo-move";
 import { useUndoTrash } from "../../../library/undo-trash";
 
 const LINK_FORMAT_KEYS: (keyof LinkFormats)[] = [
@@ -829,7 +833,7 @@ function flattenFolders(rows: FolderOption[]): FolderTreeRow[] {
     byParent.set(key, list);
   }
   for (const list of byParent.values()) {
-    list.sort((a, b) => a.name.localeCompare(b.name));
+    list.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   }
 
   const out: FolderTreeRow[] = [];
@@ -847,6 +851,22 @@ function flattenFolders(rows: FolderOption[]): FolderTreeRow[] {
 
 const ROOT = "__root__";
 
+/**
+ * Not upstream: where this folder can go. Not into itself, so what it holds is left out, and
+ * not so deep that the server refuses (`move_folder_for`): those rows cannot be chosen.
+ */
+function placesFor(tree: FolderTreeRow[], folder: FolderToMove): { rows: FolderTreeRow[]; tooDeep: Set<string> } {
+  const at = tree.findIndex((row) => row.id === folder.id);
+  if (at < 0) return { rows: tree, tooDeep: new Set() };
+  const { depth } = tree[at];
+  let end = at + 1;
+  while (end < tree.length && tree[end].depth > depth) end += 1;
+  const levels = Math.max(...tree.slice(at, end).map((row) => row.depth)) - depth + 1;
+  const rows = [...tree.slice(0, at), ...tree.slice(end)];
+  const deep = rows.filter((row) => row.depth + 1 >= DEEPEST || (row.depth + 1 + levels > DEEPEST && row.depth + 1 > depth));
+  return { rows, tooDeep: new Set(deep.map((row) => row.id)) };
+}
+
 /** Not upstream: the folder these files are in; undefined when they are in several. */
 export function sharedFolder(items: Pick<FileItem, "folderId">[]): string | null | undefined {
   const [first, ...rest] = items;
@@ -860,6 +880,8 @@ export function MoveToFolderDialog({
   currentFolderId,
   label,
   onMoved,
+  folderToMove,
+  onMoveFolder,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -874,10 +896,15 @@ export function MoveToFolderDialog({
   /** Single-file name shown in the description. */
   label?: string;
   onMoved?: (ids: string[], folderId: string | null) => void;
+  /** Not upstream: a folder to move in place of files, and what does it. */
+  folderToMove?: FolderToMove;
+  onMoveFolder?: (to: Place) => void;
 }) {
   const t = useTranslations("files");
+  const tFolder = useTranslations("library.moveFolder");
   const tCommon = useTranslations("common");
   const router = useRouter();
+  const undoMove = useUndoMove();
   const [pending, startTransition] = useTransition();
   const [rows, setRows] = useState<FolderOption[] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -910,7 +937,10 @@ export function MoveToFolderDialog({
       .finally(() => setLoading(false));
   }, [open, start, t]);
 
-  const tree = useMemo(() => flattenFolders(rows ?? []), [rows]);
+  const { rows: tree, tooDeep } = useMemo(() => {
+    const all = flattenFolders(rows ?? []);
+    return folderToMove ? placesFor(all, folderToMove) : { rows: all, tooDeep: new Set<string>() };
+  }, [rows, folderToMove]);
 
   const filtered = useMemo(() => {
     const q = fold(query.trim());
@@ -951,15 +981,21 @@ export function MoveToFolderDialog({
     if (target === null) return;
     const folderId = target === ROOT ? null : target;
     onOpenChange(false);
+    if (folderToMove) {
+      if (target === start) return;
+      onMoveFolder?.({ id: folderId, name: rows?.find((r) => r.id === folderId)?.name ?? "" });
+      return;
+    }
     onMoved?.(ids, folderId);
     startTransition(async () => {
       try {
-        const res = await moveUploadsToFolder(ids, folderId);
+        const res = await moveFiles(ids, folderId);
         const name = folderId ? (rows?.find((r) => r.id === folderId)?.name ?? "") : null;
         toast.success(
           name
             ? t("toast.movedToFolder", { count: res.moved, name })
             : t("toast.movedOutOfFolders", { count: res.moved }),
+          undoMove(res.from),
         );
         router.refresh();
       } catch (e) {
@@ -975,7 +1011,7 @@ export function MoveToFolderDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>{t("move.title")}</DialogTitle>
+          <DialogTitle>{folderToMove ? tFolder("title") : t("move.title")}</DialogTitle>
           <DialogDescription className="truncate">
             {label ?? t("move.describeMany", { count: ids.length })}
           </DialogDescription>
@@ -996,8 +1032,10 @@ export function MoveToFolderDialog({
           <div className="ring-foreground/10 max-h-64 overflow-y-auto rounded-lg ring-1">
             <FolderRow
               icon={<Inbox className="size-4" />}
-              name={t("move.noFolder")}
-              hint={t("move.noFolderHint")}
+              name={folderToMove ? tFolder("top") : t("move.noFolder")}
+              hint={folderToMove ? tFolder("topHint") : t("move.noFolderHint")}
+              // On a phone there was room for five letters of the name beside it.
+              hintClassName="max-sm:hidden"
               depth={0}
               selected={target === ROOT}
               current={currentFolderId === null}
@@ -1012,7 +1050,7 @@ export function MoveToFolderDialog({
               </div>
             ) : filtered.length === 0 ? (
               <div className="text-muted-foreground px-3 py-4 text-sm">
-                {query ? t("move.noMatches") : t("move.noFolders")}
+                {query ? t("move.noMatches") : folderToMove ? tFolder("noOther") : t("move.noFolders")}
               </div>
             ) : (
               filtered.map((f) => (
@@ -1026,7 +1064,8 @@ export function MoveToFolderDialog({
                     )
                   }
                   name={f.name}
-                  hint={t("move.fileCount", { count: f.count })}
+                  hint={tooDeep.has(f.id) ? tFolder("tooDeep") : t("move.fileCount", { count: f.count })}
+                  disabled={tooDeep.has(f.id)}
                   depth={query ? 0 : f.depth}
                   selected={target === f.id}
                   current={currentFolderId === f.id}
@@ -1090,7 +1129,7 @@ export function MoveToFolderDialog({
             ) : (
               <FolderInput className="size-4" />
             )}
-            {t("move.confirm", { count: ids.length })}
+            {folderToMove ? tFolder("confirm") : t("move.confirm", { count: ids.length })}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -1102,31 +1141,37 @@ function FolderRow({
   icon,
   name,
   hint,
+  hintClassName,
   depth,
   selected,
   current,
   currentLabel,
+  disabled,
   onSelect,
   onConfirm,
 }: {
   icon: React.ReactNode;
   name: string;
   hint?: string;
+  hintClassName?: string;
   depth: number;
   selected: boolean;
   current?: boolean;
   currentLabel: string;
+  disabled?: boolean;
   onSelect: () => void;
   onConfirm: () => void;
 }) {
   return (
     <button
       type="button"
+      disabled={disabled}
       onClick={onSelect}
       onDoubleClick={onConfirm}
       aria-current={selected ? "true" : undefined}
       className={cn(
         "border-foreground/5 hover:bg-muted/60 flex w-full items-center gap-2 border-b px-3 py-2 text-left text-sm transition-colors last:border-b-0",
+        disabled && "pointer-events-none opacity-50",
         selected && "bg-primary/10 text-foreground hover:bg-primary/10",
       )}
       style={{ paddingLeft: `${0.75 + depth * 1.1}rem` }}
@@ -1141,7 +1186,7 @@ function FolderRow({
         </span>
       ) : null}
       {hint ? (
-        <span className="text-muted-foreground shrink-0 text-xs tabular-nums">{hint}</span>
+        <span className={cn("text-muted-foreground shrink-0 text-xs tabular-nums", hintClassName)}>{hint}</span>
       ) : null}
       {selected ? <Check className="text-primary size-4 shrink-0" /> : null}
     </button>

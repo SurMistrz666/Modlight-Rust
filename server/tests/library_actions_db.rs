@@ -728,6 +728,54 @@ async fn folder_actions_move_count_and_list() {
 
 // ── pastes, short links and their unlock cookie ─────────────────────────────
 
+/// Not upstream: files let go over the wrong folder had to be looked for there and moved back
+/// one folder at a time. The answer says where each was, so "Undo" can.
+#[tokio::test]
+async fn moving_files_says_where_each_was() {
+    let Some(h) = Harness::new().await else { return };
+    h.user("u1", "alice", "user").await;
+    h.user("u2", "bob", "user").await;
+    let alice = h.session("u1").await;
+    let folder = async |name: &str| -> String {
+        let made = h.rpc(Some(&alice), "folders", "createFolder", json!([name])).await;
+        made["ok"]["id"].as_str().unwrap().to_string()
+    };
+    let (one, two) = (folder("one").await, folder("two").await);
+    let file = async |owner: &str, code: &str, folder: Option<&str>| -> String {
+        let extra = folder.map_or(String::new(), |id| format!(r#""folder_id" = '{id}'"#));
+        h.upload(Some(owner), code, 1, &extra).await.to_string()
+    };
+    let (a, b) = (file("u1", "aaaaaa", Some(&one)).await, file("u1", "bbbbbb", None).await);
+    let (there, hers) = (file("u1", "cccccc", Some(&two)).await, file("u2", "dddddd", None).await);
+    let moved = async |ids: Value, to: Value| {
+        let mut answer = h.rpc(Some(&alice), "library", "moveFiles", json!([ids, to])).await["ok"].clone();
+        for shelf in answer["from"].as_array_mut().unwrap() {
+            shelf["ids"].as_array_mut().unwrap().sort_by_key(Value::to_string);
+        }
+        answer
+    };
+    let place = async |id: &str| -> Option<String> {
+        let sql = format!(r#"select "folder_id"::text from "uploads" where "id" = '{id}'"#);
+        sqlx::query_scalar(&sql).fetch_one(&h.pool).await.unwrap()
+    };
+
+    // Somebody else's file, and what is no id, are left alone.
+    let went = moved(json!([a, b, there, hers, "nope"]), json!(two)).await;
+    let from = json!([{ "folderId": null, "ids": [b] }, { "folderId": one, "ids": [a] }]);
+    assert_eq!(went, json!({ "moved": 3, "from": from }));
+    assert_eq!((place(&a).await, place(&b).await), (Some(two.clone()), Some(two.clone())));
+    assert_eq!(place(&hers).await, None);
+
+    // And back.
+    for shelf in went["from"].as_array().unwrap() {
+        moved(shelf["ids"].clone(), shelf["folderId"].clone()).await;
+    }
+    assert_eq!((place(&a).await, place(&b).await), (Some(one), None));
+    assert_eq!(place(&there).await, Some(two));
+    assert_eq!(h.rpc(None, "library", "moveFiles", json!([[a], null])).await.get("ok"), None);
+    h.drop().await;
+}
+
 /// Not upstream: a dropped folder keeps the folders in it. Upstream put every file of the
 /// tree into the one that was open.
 #[tokio::test]

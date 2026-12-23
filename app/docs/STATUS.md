@@ -36,6 +36,7 @@ the pages of its side panel, `side-settings` and `side-information`.
 | Panels: signed out, loading, empty, error; error footer; pager bar | done | |
 | Details drawer (every section and link format) | done | |
 | Context menus, keyboard, drag cards onto folders | done | Keys mapped as in `MACOS.md`. |
+| Not upstream: a folder can be moved into another one, by its menu or dragged; moving is undone in its notice | done | `move_folder`, `undo_move` in `myspace/actions.rs`, `myspace/drag.rs`; `PATCH /api/folders` with `parentId`, which every server knows. |
 | Actions: move, publish, custom URL, link settings, trash, restore, delete for good, empty trash, new / rename / public / delete folder, download, download as (conversion check) | done | |
 | Not upstream: one search for commands, settings, folders and tabs (Cmd+K) | done | `finder.rs`, `settings_index.rs`, `landmarks.rs`; single settings in the search of the settings window. Snapshots `finder`, `finder-found`, `settings-search`. |
 | Not upstream: rename a file | done | `PATCH /api/uploads` with `filename`; an older server is told apart. Snapshot `prompt-rename`. |

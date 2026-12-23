@@ -2,7 +2,9 @@
 
 // Port of upstream components/dashboard/FolderBrowser.tsx. Everything is upstream's, line for
 // line, except that a folder's menu can download the folder (src/library/download-zip.ts),
-// and that the share dialog shows the folder as it is, not as it was when it was opened.
+// that a folder can be moved into another one (src/library/MoveFolder.tsx), that moving files
+// can be undone (src/library/undo-move.ts), and that the share dialog shows the folder as it
+// is, not as it was when it was opened.
 // @upstream components/dashboard/FolderBrowser.tsx
 
 import Link from "next/link";
@@ -48,7 +50,6 @@ import {
 import {
   createFolder,
   deleteFolder,
-  moveUploadsToFolder,
   renameFolder,
   setFolderVisibility,
 } from "@/app/actions/folders";
@@ -56,6 +57,9 @@ import { DeleteFolderDialog, type DeleteFolderTarget } from "@/components/dashbo
 import { ShareFolderDialog } from "@/components/dashboard/FolderTree";
 import { FolderCard, type BrowserFolder } from "@/components/dashboard/FolderCard";
 import { useZipDownload } from "../../../library/download-zip";
+import { FolderTile, MoveFolderDialog, useMoveFolder, type FolderToMove } from "../../../library/MoveFolder";
+import { moveFiles } from "../../../library/actions";
+import { useUndoMove } from "../../../library/undo-move";
 
 /* -------------------------------------------------------------------------- */
 /* Menu primitives (styled to match components/ui/dropdown-menu)               */
@@ -179,6 +183,9 @@ export function FolderBrowser({
   // the dialog went on offering `photos`, the link of the other folder.
   const [sharing, setSharing] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<DeleteFolderTarget | null>(null);
+  const [toMove, setToMove] = useState<FolderToMove | null>(null);
+  const { move, moving } = useMoveFolder();
+  const undoMove = useUndoMove();
 
   // Clamp on read: a folder deleted mid-session shortens the list without the
   // roving cursor ever pointing past the end.
@@ -366,7 +373,9 @@ export function FolderBrowser({
                   onOpenChange={(open) => open && setSelectedId(folder.id)}
                 >
                   <ContextMenuPrimitive.Trigger asChild>
-                    <div
+                    <FolderTile
+                      folder={{ id: folder.id, name: folder.name, parentId: currentFolderId }}
+                      onDropFolder={move}
                       ref={(el) => {
                         tileRefs.current[index] = el;
                       }}
@@ -399,10 +408,11 @@ export function FolderBrowser({
                         onOpen={() => openFolder(folder)}
                         onDropIds={(ids) =>
                           run(async () => {
-                            const res = await moveUploadsToFolder(ids, folder.id);
+                            const res = await moveFiles(ids, folder.id);
                             if (res.moved > 0) {
                               toast.success(
                                 tf("moved", { count: res.moved, name: folder.name }),
+                                undoMove(res.from),
                               );
                             }
                           })
@@ -441,6 +451,7 @@ export function FolderBrowser({
                                     name: folder.name,
                                   })
                                 }
+                                onMove={() => setToMove({ ...folder, parentId: currentFolderId })}
                                 onShare={() => setSharing(folder.id)}
                                 onDelete={() => askDelete(folder)}
                               />
@@ -448,7 +459,7 @@ export function FolderBrowser({
                           </DropdownMenu>
                         }
                       />
-                    </div>
+                    </FolderTile>
                   </ContextMenuPrimitive.Trigger>
                   <CtxContent>
                     <FolderMenuItems
@@ -466,6 +477,7 @@ export function FolderBrowser({
                       onRename={() =>
                         setNaming({ mode: "rename", id: folder.id, name: folder.name })
                       }
+                      onMove={() => setToMove({ ...folder, parentId: currentFolderId })}
                       onShare={() => setSharing(folder.id)}
                       onDelete={() => askDelete(folder)}
                     />
@@ -492,7 +504,7 @@ export function FolderBrowser({
         </ContextMenuPrimitive.Root>
       )}
 
-      {pending ? (
+      {pending || moving ? (
         <p className="text-muted-foreground flex items-center gap-2 text-xs">
           <Loader2 className="size-3.5 animate-spin" /> {t("working")}
         </p>
@@ -512,6 +524,8 @@ export function FolderBrowser({
           }
         }}
       />
+
+      <MoveFolderDialog folder={toMove} onClose={() => setToMove(null)} onMove={move} />
 
       <ShareFolderDialog
         folder={folders.find((folder) => folder.id === sharing) ?? null}
@@ -556,6 +570,7 @@ function FolderMenuItems({
   onOpen,
   onNewSubfolder,
   onRename,
+  onMove,
   onShare,
   onDelete,
 }: {
@@ -565,6 +580,7 @@ function FolderMenuItems({
   onOpen: () => void;
   onNewSubfolder: () => void;
   onRename: () => void;
+  onMove: () => void;
   onShare: () => void;
   onDelete: () => void;
 }) {
@@ -599,6 +615,9 @@ function FolderMenuItems({
       </Item>
       <Item onSelect={() => defer(onRename)}>
         <Pencil /> {tf("rename")}
+      </Item>
+      <Item onSelect={() => defer(onMove)}>
+        <FolderInput /> {tLibrary("moveFolder.menu")}
       </Item>
       <Item onSelect={() => defer(onShare)}>
         <Globe /> {tf("share")}

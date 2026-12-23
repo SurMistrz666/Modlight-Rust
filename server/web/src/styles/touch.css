@@ -11,6 +11,18 @@
 }
 
 /*
+ * Not upstream: folders can be dragged (src/library/MoveFolder.tsx). With a finger a drag
+ * begins by the same long press that opens their menu, and it took the menu away. "Move to…"
+ * is in that menu, so there the menu stays.
+ */
+@media (hover: none) {
+  [data-folder-tile],
+  [data-folder-row] {
+    -webkit-user-drag: none;
+  }
+}
+
+/*
  * Not upstream: what there is to press on a phone is 44 pixels high, and the lists to
  * choose from ask for it as well (`max-sm:h-11`). The height their component has by an
  * attribute weighs more, so they stayed at 32.

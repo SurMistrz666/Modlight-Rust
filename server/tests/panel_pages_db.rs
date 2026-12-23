@@ -281,6 +281,15 @@ async fn names_are_in_the_order_of_the_alphabet() {
     let files: Vec<String> = sorted.iter().map(|n| format!("{n}.png")).collect();
     assert_eq!(names(&page["props"]["items"], "filename"), files);
     assert_eq!(names(&page["layouts"]["(app)"]["sidebar"]["folders"], "name"), sorted);
+
+    // A number is worth what it says: the tenth day stood before the second.
+    let ola = w.user("ola", "user").await;
+    for name in ["Dzień 10", "Dzień 2", "2026-1", "Dzien\u{301} 03", "Dzień 2 b", "2026-01-31", "Do"] {
+        w.folder(&ola, name, None).await;
+    }
+    let page = w.page(Some(&ola), "/dashboard/folders").await;
+    let sorted = ["2026-1", "2026-01-31", "Do", "Dzień 2", "Dzień 2 b", "Dzien\u{301} 03", "Dzień 10"];
+    assert_eq!(names(&page["layouts"]["(app)"]["sidebar"]["folders"], "name"), sorted);
     w.drop().await;
 }
 

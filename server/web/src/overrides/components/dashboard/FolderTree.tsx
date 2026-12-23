@@ -2,7 +2,9 @@
 
 // Port of upstream components/dashboard/FolderTree.tsx. Everything is upstream's, line for
 // line, except that a folder's menu can download the folder (src/library/download-zip.ts),
-// and that the share dialog shows the folder as it is, not as it was when it was opened.
+// that a folder can be moved into another one (src/library/MoveFolder.tsx), that moving files
+// can be undone (src/library/undo-move.ts), and that the share dialog shows the folder as it
+// is, not as it was when it was opened.
 // @upstream components/dashboard/FolderTree.tsx
 
 import Link from "next/link";
@@ -57,13 +59,24 @@ import {
   createFolder,
   deleteFolder,
   moveUnfiledToFolder,
-  moveUploadsToFolder,
   renameFolder,
   setFolderVisibility,
 } from "@/app/actions/folders";
 import { DeleteFolderDialog, type DeleteFolderTarget } from "@/components/dashboard/DeleteFolderDialog";
 import { hasUploadDrag, readUploadDragPayload } from "@/components/dashboard/types";
 import { useZipDownload } from "../../../library/download-zip";
+import {
+  endFolderDrag,
+  folderFor,
+  type FolderToMove,
+  MoveFolderDialog,
+  type Place,
+  startFolderDrag,
+  useFolderDrop,
+  useMoveFolder,
+} from "../../../library/MoveFolder";
+import { moveFiles } from "../../../library/actions";
+import { useUndoMove } from "../../../library/undo-move";
 
 /* -------------------------------------------------------------------------- */
 /* Right-click menus                                                           */
@@ -306,6 +319,11 @@ function findFolder(nodes: FolderTreeNode[], id: string | null): FolderTreeNode 
   return null;
 }
 
+/** Not upstream: the ids of the folders in `node`, at any depth. */
+function idsInside(node: FolderTreeNode): string[] {
+  return node.children.flatMap((child) => [child.id, ...idsInside(child)]);
+}
+
 /** Folders nested under `node`, at any depth. */
 function countDescendants(node: FolderTreeNode): number {
   return node.children.reduce((sum, child) => sum + 1 + countDescendants(child), 0);
@@ -389,6 +407,7 @@ function FolderMenuItems({
   toggleOpen,
   setCreatingIn,
   setRenaming,
+  onMove,
   onShare,
   onDelete,
 }: {
@@ -400,6 +419,7 @@ function FolderMenuItems({
   toggleOpen: (id: string) => void;
   setCreatingIn: (id: string | null | undefined) => void;
   setRenaming: (id: string | null) => void;
+  onMove: (node: FolderTreeNode) => void;
   onShare: (node: FolderTreeNode) => void;
   onDelete: (node: FolderTreeNode) => void;
 }) {
@@ -432,6 +452,9 @@ function FolderMenuItems({
       </Item>
       <Item onSelect={() => setRenaming(node.id)}>
         <Pencil /> {t("rename")}
+      </Item>
+      <Item onSelect={() => defer(() => onMove(node))}>
+        <FolderInput /> {tLibrary("moveFolder.menu")}
       </Item>
       <Item onSelect={() => defer(() => onShare(node))}>
         <Globe /> {t("share")}
@@ -476,6 +499,9 @@ export function FolderTree({
   // see this folder", showed no link, and a second click made it public once more.
   const [sharing, setSharing] = useState<string | null>(null);
   const [tidyOpen, setTidyOpen] = useState(false);
+  const [toMove, setToMove] = useState<FolderToMove | null>(null);
+  const { move, moving } = useMoveFolder();
+  const undoMove = useUndoMove();
 
   // Parent lookup drives "expand every ancestor of the folder I just opened".
   const parentOf = useMemo(() => {
@@ -586,14 +612,24 @@ export function FolderTree({
     (ids: string[], folderId: string | null, folderName: string) => {
       if (ids.length === 0) return;
       run(async () => {
-        const res = await moveUploadsToFolder(ids, folderId);
+        const res = await moveFiles(ids, folderId);
         if (res.moved > 0) {
-          toast.success(t("moved", { count: res.moved, name: folderName }));
+          toast.success(t("moved", { count: res.moved, name: folderName }), undoMove(res.from));
         }
       });
     },
-    [run, t],
+    [run, t, undoMove],
   );
+
+  /** Not upstream: the folder it goes into opens, so that it does not vanish from the tree. */
+  const moveInto = useCallback(
+    (folder: FolderToMove, to: Place) => {
+      if (to.id !== null && !open.has(to.id)) toggleOpen(to.id);
+      move(folder, to);
+    },
+    [move, open, toggleOpen],
+  );
+  const top = useFolderDrop(null, (folder) => moveInto(folder, { id: null, name: "" }));
 
   const total = folders.reduce((sum, f) => sum + f.totalCount, 0);
   const allExpanded = branches.length > 0 && branches.every((id) => open.has(id));
@@ -631,7 +667,14 @@ export function FolderTree({
           same menu as the "…" button next to it. */}
       <RowMenu.Root>
         <RowMenu.Trigger asChild>
-          <div className="flex items-center gap-1 pr-2 pl-1" onKeyDown={openRowMenuOnKey}>
+          <div
+            {...top.handlers}
+            className={cn(
+              "flex items-center gap-1 rounded-lg pr-2 pl-1",
+              top.over && "ring-primary bg-primary/10 ring-2 ring-inset",
+            )}
+            onKeyDown={openRowMenuOnKey}
+          >
             <button
               type="button"
               onClick={toggleSection}
@@ -658,7 +701,7 @@ export function FolderTree({
             </button>
 
             <div className="flex shrink-0 items-center gap-1">
-              {pending ? <Loader2 className="text-muted-foreground size-3 animate-spin" /> : null}
+              {pending || moving ? <Loader2 className="text-muted-foreground size-3 animate-spin" /> : null}
               <button
                 type="button"
                 onClick={newFolderAtRoot}
@@ -720,6 +763,9 @@ export function FolderTree({
             creatingIn={creatingIn}
             setCreatingIn={setCreatingIn}
             onDropIds={handleDrop}
+            above={[]}
+            onDropFolder={moveInto}
+            onMove={({ id, name, parentId }) => setToMove({ id, name, parentId })}
             onRename={(id, name) => run(() => renameFolder(id, name), t("renamed"))}
             onCreate={(name, parentId) => run(() => createFolder(name, parentId), t("created"))}
             onDelete={(target) =>
@@ -802,6 +848,8 @@ export function FolderTree({
         }}
       />
 
+      <MoveFolderDialog folder={toMove} onClose={() => setToMove(null)} onMove={moveInto} />
+
       <ShareFolderDialog
         folder={findFolder(folders, sharing)}
         busy={pending}
@@ -834,6 +882,10 @@ interface RowProps {
   creatingIn: string | null | undefined;
   setCreatingIn: (id: string | null | undefined) => void;
   onDropIds: (ids: string[], folderId: string | null, folderName: string) => void;
+  /** Not upstream: the folders this one is in, and what moves a folder. */
+  above: string[];
+  onDropFolder: (folder: FolderToMove, to: Place) => void;
+  onMove: (node: FolderTreeNode) => void;
   onRename: (id: string, name: string) => void;
   onCreate: (name: string, parentId: string | null) => void;
   onDelete: (node: FolderTreeNode) => void;
@@ -853,6 +905,9 @@ function FolderRow(props: RowProps) {
     creatingIn,
     setCreatingIn,
     onDropIds,
+    above,
+    onDropFolder,
+    onMove,
     onRename,
     onCreate,
     onDelete,
@@ -878,12 +933,15 @@ function FolderRow(props: RowProps) {
     toggleOpen,
     setCreatingIn,
     setRenaming,
+    onMove,
     onShare,
     onDelete,
   };
 
+  const takes = (e: React.DragEvent) => hasUploadDrag(e.dataTransfer) || folderFor(e, node.id, above) !== null;
+
   function onDragEnter(e: React.DragEvent) {
-    if (!hasUploadDrag(e.dataTransfer)) return;
+    if (!takes(e)) return;
     dragDepth.current += 1;
     setDropping(true);
   }
@@ -894,7 +952,7 @@ function FolderRow(props: RowProps) {
   }
 
   function onDragOver(e: React.DragEvent) {
-    if (!hasUploadDrag(e.dataTransfer)) return;
+    if (!takes(e)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "move";
   }
@@ -902,6 +960,14 @@ function FolderRow(props: RowProps) {
   function onDrop(e: React.DragEvent) {
     dragDepth.current = 0;
     setDropping(false);
+    const folder = folderFor(e, node.id, above);
+    if (folder) {
+      e.preventDefault();
+      e.stopPropagation();
+      endFolderDrag();
+      onDropFolder(folder, node);
+      return;
+    }
     const payload = readUploadDragPayload(e.dataTransfer);
     if (!payload) return;
     e.preventDefault();
@@ -919,6 +985,10 @@ function FolderRow(props: RowProps) {
       <RowMenu.Root>
         <RowMenu.Trigger asChild disabled={isRenaming}>
           <div
+            data-folder-row
+            draggable={!isRenaming}
+            onDragStart={(e) => startFolderDrag(e, node, idsInside(node))}
+            onDragEnd={endFolderDrag}
             onDragEnter={onDragEnter}
             onDragLeave={onDragLeave}
             onDragOver={onDragOver}
@@ -1025,7 +1095,7 @@ function FolderRow(props: RowProps) {
         <div className="border-foreground/10 relative ml-[0.6875rem] flex flex-col gap-0.5 border-l pl-[0.3125rem]">
           {isOpen
             ? node.children.map((child) => (
-                <FolderRow key={child.id} {...props} node={child} />
+                <FolderRow key={child.id} {...props} node={child} above={[...above, node.id]} />
               ))
             : null}
           {creatingIn === node.id ? (

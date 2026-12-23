@@ -57,6 +57,36 @@ fn latin_letter(c: char) -> Option<char> {
     plain.is_ascii_alphabetic().then(|| plain.to_ascii_lowercase())
 }
 
+/// What a name is put in order by: as a person reads it. The case and the accents do not
+/// count, and a number is worth what it says, so "Day 2" comes before "Day 10".
+pub(crate) fn reading_key(name: &str) -> String {
+    let mut key = String::new();
+    let mut number = String::new();
+    let end = |number: &mut String, key: &mut String| {
+        if !number.is_empty() {
+            let value = number.trim_start_matches('0');
+            // After a sign that puts numbers where digits are: the longer is the greater.
+            key.push('0');
+            key.push(char::from_u32(value.len() as u32).unwrap_or(char::MAX));
+            key.push_str(value);
+            number.clear();
+        }
+    };
+    for c in name.chars().filter(|c| !is_mark(*c)) {
+        if c.is_ascii_digit() {
+            number.push(c);
+            continue;
+        }
+        end(&mut number, &mut key);
+        match latin_letter(c) {
+            Some(letter) => key.push(letter),
+            None => key.extend(c.to_lowercase()),
+        }
+    }
+    end(&mut number, &mut key);
+    key
+}
+
 /// A word as a regular expression (PostgreSQL's `~`) that finds it whatever its letters have
 /// on them: "zolwi" and "żółwi" find each other, in any case. On a phone, or in a hurry,
 /// the accents are the first thing to go; and a file dragged from a Mac was not found by the

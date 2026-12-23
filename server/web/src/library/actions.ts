@@ -37,6 +37,20 @@ export async function makeFolders(
   return callAction("library", "makeFolders", arguments);
 }
 
+/** Files of one folder; `null` is no folder. */
+export interface Shelf {
+  folderId: string | null;
+  ids: string[];
+}
+
+/** Moves files to a folder (`null` takes them out of all) and says where each of them was. */
+export async function moveFiles(
+  ids: readonly string[],
+  folderId: string | null,
+): Promise<{ moved: number; from: Shelf[] }> {
+  return callAction("library", "moveFiles", arguments);
+}
+
 /** Let a file be opened `views` more times, or as often as anybody likes (`null`). The server
  *  adds the views it has by then: the page may have been open for an hour. */
 export async function setViewsLeft(id: string, views: number | null): Promise<void> {

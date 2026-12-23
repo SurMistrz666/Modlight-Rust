@@ -10,7 +10,7 @@ use modlight_core::l10n::{Arg, format, port, s, t};
 use modlight_core::library::{CloudFile, CloudFolder, LIBRARY_VIEWS};
 
 use crate::commands::Command;
-use crate::myspace::drag::{CLICK_SLOP, Press, paint_cover};
+use crate::myspace::drag::{CLICK_SLOP, Press, TOP, paint_cover};
 use crate::myspace::keys::{Place, Shape};
 use crate::state::AppState;
 use crate::theme::{Colors, Weight, rgba};
@@ -390,8 +390,19 @@ fn header_ui(ui: &mut Ui, state: &mut AppState, rect: Rect) {
                     Sense::click(),
                 );
                 let crumb_painter = painter.with_clip_rect(clip);
-                if response.hovered() {
+                // Not upstream: what is dragged goes up by the path.
+                let folder = crumb.id.as_deref();
+                match folder.and_then(|id| state.space.find(id)).cloned() {
+                    Some(folder) => state.note_drag_over(ui, &response, &folder),
+                    None => state.note_folder_over(&response, None),
+                }
+                let dropping = state.is_drop_target(folder.unwrap_or(TOP));
+                if response.hovered() || dropping {
                     crumb_painter.rect_filled(r, 6.0, colors.control_background_hover());
+                }
+                if dropping {
+                    let edge = Stroke::new(1.0, colors.accent_start());
+                    crumb_painter.rect_stroke(r, 6.0, edge, StrokeKind::Inside);
                 }
                 crumb_painter.galley(
                     pos2(r.left() + 8.0, cy - galley.size().y / 2.0),
@@ -490,6 +501,7 @@ fn library_panel(ui: &mut Ui, state: &mut AppState, host: Rect, out: f32) {
                     ui.set_width(width);
                     for (index, view) in LIBRARY_VIEWS.iter().enumerate() {
                         let current = state.space.is_view_current(view);
+                        let dropping = index == 0 && state.is_drop_target(TOP);
                         let response = folder_row(
                             ui,
                             &colors,
@@ -497,9 +509,13 @@ fn library_panel(ui: &mut Ui, state: &mut AppState, host: Rect, out: f32) {
                             view.icon,
                             t(view.name),
                             current,
-                            false,
+                            dropping,
                             0,
                         );
+                        if index == 0 {
+                            // "All files": the top level, for a folder that is dragged.
+                            state.note_folder_over(&response, None);
+                        }
                         if response.clicked() {
                             state.push(Command::SelectView(index));
                         }
@@ -562,6 +578,7 @@ fn library_panel(ui: &mut Ui, state: &mut AppState, host: Rect, out: f32) {
                             folder.depth,
                         );
                         let response = response.on_hover_text(folder.tooltip());
+                        press_on_folder(ui, state, folder, response.hovered());
                         state.note_drag_over(ui, &response, folder);
                         if response.clicked() {
                             state.push(Command::NavigateTo(Some(folder.id.clone())));
@@ -576,6 +593,23 @@ fn library_panel(ui: &mut Ui, state: &mut AppState, host: Rect, out: f32) {
                 });
             });
         });
+}
+
+/// Not upstream: a press on a folder may become a drag.
+fn press_on_folder(ui: &Ui, state: &mut AppState, folder: &CloudFolder, hovered: bool) {
+    let press = ui.input(|i| {
+        let at = i.pointer.interact_pos();
+        at.filter(|_| i.pointer.primary_pressed())
+            .map(|at| (at, i.modifiers))
+    });
+    if let Some((at, modifiers)) = press.filter(|_| hovered && folder.is_real_folder()) {
+        state.drag.press = Some(Press {
+            id: folder.id.clone(),
+            is_folder: true,
+            at,
+            modifiers,
+        });
+    }
 }
 
 /// `Button.folder-row`: 32 tall, 2 apart, the icon and the name, indented by depth.
@@ -1202,10 +1236,12 @@ fn folder_tile(
             i.pointer.interact_pos(),
         )
     });
-    if (response.hovered() || icon_response.hovered()) && (press.0 || press.1) {
+    let on_it = response.hovered() || icon_response.hovered();
+    if on_it && (press.0 || press.1) {
         state.space.select_folder_tile(Some(&folder.id));
         pressed = true;
     }
+    press_on_folder(ui, state, folder, on_it);
     if icon_response.clicked() {
         state.push(Command::NavigateTo(Some(folder.id.clone())));
     }
@@ -1464,6 +1500,7 @@ fn card(ui: &mut Ui, state: &mut AppState, colors: &Colors, index: usize, rect: 
             if let Some(at) = pointer {
                 state.drag.press = Some(Press {
                     id: file.id.clone(),
+                    is_folder: false,
                     at,
                     modifiers,
                 });

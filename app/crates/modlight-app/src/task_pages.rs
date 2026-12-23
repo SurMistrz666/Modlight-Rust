@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 #[cfg(not(windows))]
 use modlight_core::l10n::mac;
 use modlight_core::l10n::{Arg, Key, format, port, s, t};
+use modlight_core::library::in_tree_order;
 
 use crate::settings_kit::{
     Binder, card, check, check_inverted, compact_button, enum_combo, hint, line, list_frame,
@@ -81,37 +82,35 @@ pub struct ModlightFolders {
     pub folders: Option<Vec<(String, String, String)>>,
 }
 
-/// `PathOf`, at most 16 levels up.
+/// `PathOf`, at most 16 levels up. Not upstream: in the order they have in My space. By the
+/// codes of their letters `Święta` was behind `Zdjęcia`.
 pub fn folder_choices(list: &modlight_api::FolderList) -> Vec<(String, String, String)> {
-    let folders = list.folders.clone().unwrap_or_default();
-    let by_id: std::collections::HashMap<String, &modlight_api::Folder> = folders
+    let folders = in_tree_order(list.folders.clone().unwrap_or_default(), |f| {
+        (f.id.as_deref(), f.parent_id.as_deref())
+    });
+    let by_id: std::collections::HashMap<&str, &modlight_api::Folder> = folders
         .iter()
-        .filter_map(|f| f.id.clone().filter(|id| !id.is_empty()).map(|id| (id, f)))
-        .collect();
-    let mut choices: Vec<(String, String, String)> = by_id
-        .iter()
-        .map(|(id, folder)| {
-            let mut parts = vec![folder.name.clone().unwrap_or_default()];
-            let mut parent = folder.parent_id.clone();
-            for _ in 0..16 {
-                let Some(parent_id) = parent.filter(|p| !p.is_empty()) else {
-                    break;
-                };
-                let Some(up) = by_id.get(&parent_id) else {
-                    break;
-                };
-                parts.insert(0, up.name.clone().unwrap_or_default());
-                parent = up.parent_id.clone();
-            }
-            (
-                id.clone(),
-                parts.join(" / "),
-                folder.name.clone().unwrap_or_default(),
-            )
+        .filter_map(|f| {
+            f.id.as_deref()
+                .filter(|id| !id.is_empty())
+                .map(|id| (id, f))
         })
         .collect();
-    choices.sort_by_key(|(_, label, _)| label.to_lowercase());
-    choices
+    let choice = |folder: &modlight_api::Folder| {
+        let id = folder.id.clone().filter(|id| !id.is_empty())?;
+        let name = folder.name.clone().unwrap_or_default();
+        let mut parts = vec![name.clone()];
+        let mut parent = folder.parent_id.as_deref();
+        for _ in 0..16 {
+            let Some(up) = parent.and_then(|id| by_id.get(id)) else {
+                break;
+            };
+            parts.insert(0, up.name.clone().unwrap_or_default());
+            parent = up.parent_id.as_deref();
+        }
+        Some((id, parts.join(" / "), name))
+    };
+    folders.iter().filter_map(choice).collect()
 }
 
 /// Where the pages are shown.

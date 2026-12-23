@@ -143,6 +143,40 @@ impl CloudFolder {
     }
 }
 
+/// The folders as a tree is read: each followed by those in it. The server lists them by
+/// name, wherever they are, so in the panel and in the menus one stood, indented, below a
+/// folder it is not in. `ids`: the folder's own id and that of the one it is in.
+pub fn in_tree_order<T>(
+    folders: Vec<T>,
+    ids: impl Fn(&T) -> (Option<&str>, Option<&str>),
+) -> Vec<T> {
+    let known: HashSet<&str> = folders.iter().filter_map(|f| ids(f).0).collect();
+    let mut inside: HashMap<Option<&str>, Vec<usize>> = HashMap::new();
+    for (i, folder) in folders.iter().enumerate() {
+        let parent = ids(folder).1.filter(|id| known.contains(id));
+        inside.entry(parent).or_default().push(i);
+    }
+    let last_first = |parent: Option<&str>| {
+        let children = inside.get(&parent).into_iter().flatten();
+        children.rev().copied().collect::<Vec<usize>>()
+    };
+    let mut order = Vec::with_capacity(folders.len());
+    let mut seen = vec![false; folders.len()];
+    let mut next = last_first(None);
+    while let Some(i) = next.pop() {
+        if !std::mem::replace(&mut seen[i], true) {
+            order.push(i);
+            if let (Some(id), _) = ids(&folders[i]) {
+                next.extend(last_first(Some(id)));
+            }
+        }
+    }
+    // Folders that lie in a circle, which the server does not make, hang off nothing.
+    order.extend((0..folders.len()).filter(|i| !seen[*i]));
+    let mut folders: Vec<Option<T>> = folders.into_iter().map(Some).collect();
+    order.iter().filter_map(|i| folders[*i].take()).collect()
+}
+
 /// Roll the direct counts up the tree: every folder's totals include its subtree, and
 /// each folder learns its depth and how many folders sit directly inside it. A cycle in
 /// the parent links (which the server should never produce) is cut, not followed.
@@ -211,6 +245,83 @@ pub fn roll_up(folders: &mut [CloudFolder]) {
         folder.size = bytes.get(&folder.id).copied().unwrap_or(folder.direct_size);
         folder.subfolder_count = subfolders.get(&folder.id).copied().unwrap_or(0);
         folder.descendant_count = descendants.get(&folder.id).copied().unwrap_or(0);
+    }
+}
+
+/// Levels of folders a library may have: the server's `MAX_FOLDER_DEPTH`.
+pub const MAX_FOLDER_DEPTH: usize = 8;
+
+/// Why a folder cannot go to a place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoMove {
+    /// It is there already.
+    Here,
+    /// Into itself, or into a folder of its own.
+    Inside,
+    /// What it holds would lie deeper than a library goes.
+    TooDeep,
+}
+
+/// Not upstream, where a folder stays where it was made: the places one can be moved to, by
+/// the rules of the server (`move_folder_for`). The folders are those [`roll_up`] has seen.
+pub struct FolderMove<'a> {
+    folders: HashMap<&'a str, &'a CloudFolder>,
+    moving: &'a CloudFolder,
+    /// The levels it brings along, its own included.
+    levels: usize,
+}
+
+impl<'a> FolderMove<'a> {
+    pub fn of(folders: &'a [CloudFolder], id: &str) -> Option<FolderMove<'a>> {
+        let by_id: HashMap<&str, &CloudFolder> =
+            folders.iter().map(|f| (f.id.as_str(), f)).collect();
+        let moving = *by_id.get(id)?;
+        let mut all = FolderMove {
+            folders: by_id,
+            moving,
+            levels: 1,
+        };
+        let inside = folders.iter().filter(|f| all.holds(f));
+        let deepest = inside.map(|f| f.depth).max().unwrap_or(moving.depth);
+        all.levels += deepest.saturating_sub(moving.depth);
+        Some(all)
+    }
+
+    /// Whether `folder` is the one that moves, or lies in it.
+    fn holds(&self, folder: &CloudFolder) -> bool {
+        let mut at = Some(folder);
+        // As many steps as there are folders: a ring of them (see `roll_up`) ends, too.
+        for _ in 0..=self.folders.len() {
+            let Some(folder) = at else {
+                return false;
+            };
+            if folder.id == self.moving.id {
+                return true;
+            }
+            let parent = folder.parent_id.as_deref();
+            at = parent.and_then(|id| self.folders.get(id).copied());
+        }
+        false
+    }
+
+    /// Whether it can go into this folder, or to the top level (`None`).
+    pub fn to(&self, place: Option<&str>) -> Result<(), NoMove> {
+        if self.moving.parent_id.as_deref() == place {
+            return Err(NoMove::Here);
+        }
+        let Some(place) = place.and_then(|id| self.folders.get(id)) else {
+            return Ok(());
+        };
+        if self.holds(place) {
+            return Err(NoMove::Inside);
+        }
+        let above = place.depth + 1;
+        // One that lies too deep already may still go up, or sideways.
+        let deeper = above > self.moving.depth;
+        if above >= MAX_FOLDER_DEPTH || (above + self.levels > MAX_FOLDER_DEPTH && deeper) {
+            return Err(NoMove::TooDeep);
+        }
+        Ok(())
     }
 }
 
@@ -343,6 +454,39 @@ mod tests {
         })
     }
 
+    /// The server lists them by name, wherever they are: "Rome", which is in "Holidays",
+    /// stood indented below "Projects".
+    #[test]
+    fn a_folder_stands_below_the_one_it_is_in() {
+        let order = |folders: Vec<CloudFolder>| -> Vec<String> {
+            let ids = |f: &CloudFolder| f.id.clone();
+            let sorted = in_tree_order(folders, |f| (Some(&f.id), f.parent_id.as_deref()));
+            sorted.iter().map(ids).collect()
+        };
+        let folder = |id: &str, parent: Option<&str>| folder(id, parent, 0, 0);
+        assert_eq!(
+            order(vec![
+                folder("Day 2", Some("Holidays")),
+                folder("Day 10", Some("Holidays")),
+                folder("Evening", Some("Rome")),
+                folder("Holidays", None),
+                folder("Projects", None),
+                folder("Rome", Some("Holidays")),
+            ]),
+            ["Holidays", "Day 2", "Day 10", "Rome", "Evening", "Projects"]
+        );
+        // One whose folder is gone is at the top; a circle hangs off nothing, and none is lost.
+        assert_eq!(
+            order(vec![
+                folder("loop1", Some("loop2")),
+                folder("left", Some("gone")),
+                folder("loop2", Some("loop1")),
+                folder("top", None),
+            ]),
+            ["left", "top", "loop1", "loop2"]
+        );
+    }
+
     #[test]
     fn totals_roll_up_the_tree() {
         let mut folders = vec![
@@ -374,6 +518,53 @@ mod tests {
             folders[4].file_count, 2,
             "a cycle is cut, not followed forever"
         );
+    }
+
+    /// What the server refuses (`move_folder_for`) is not offered.
+    #[test]
+    fn a_folder_goes_where_the_server_lets_it() {
+        let mut folders = vec![
+            folder("a", None, 0, 0),
+            folder("b", Some("a"), 0, 0),
+            folder("c", Some("b"), 0, 0),
+            folder("other", None, 0, 0),
+            folder("loop1", Some("loop2"), 0, 0),
+            folder("loop2", Some("loop1"), 0, 0),
+        ];
+        // Seven levels: "1" at the top, "7" at the bottom.
+        for level in 1..=7 {
+            let above = (level - 1).to_string();
+            let parent = (level > 1).then_some(above.as_str());
+            folders.push(folder(&level.to_string(), parent, 0, 0));
+        }
+        roll_up(&mut folders);
+        let to = |id: &str, place: Option<&str>| FolderMove::of(&folders, id).unwrap().to(place);
+        assert_eq!(to("b", None), Ok(()));
+        assert_eq!(to("b", Some("other")), Ok(()));
+        assert_eq!(to("b", Some("a")), Err(NoMove::Here));
+        assert_eq!(to("a", None), Err(NoMove::Here));
+        assert_eq!(to("a", Some("a")), Err(NoMove::Inside));
+        assert_eq!(to("a", Some("c")), Err(NoMove::Inside));
+        // "a" brings three levels, "c" one: there are eight at most.
+        assert_eq!(to("a", Some("5")), Ok(()));
+        assert_eq!(to("a", Some("6")), Err(NoMove::TooDeep));
+        assert_eq!(to("c", Some("7")), Ok(()));
+        assert_eq!(to("loop1", Some("a")), Ok(()));
+        assert_eq!(to("a", Some("loop1")), Ok(()));
+        assert!(FolderMove::of(&folders, "gone").is_none());
+
+        // Ten levels, made before there was a limit: up and sideways it may go.
+        for level in 8..=10 {
+            let parent = (level - 1).to_string();
+            folders.push(folder(&level.to_string(), Some(&parent), 0, 0));
+        }
+        roll_up(&mut folders);
+        let to = |id: &str, place: Option<&str>| FolderMove::of(&folders, id).unwrap().to(place);
+        assert_eq!(to("3", Some("1")), Ok(()));
+        assert_eq!(to("3", Some("a")), Ok(()));
+        assert_eq!(to("3", Some("b")), Ok(()));
+        assert_eq!(to("3", Some("c")), Err(NoMove::TooDeep));
+        assert_eq!(to("10", Some("8")), Err(NoMove::TooDeep));
     }
 
     #[test]

@@ -4,10 +4,10 @@
 use modlight_api::ZipOf;
 use modlight_core::icons;
 use modlight_core::l10n::{Arg, format, port, s, t};
-use modlight_core::library::{CloudFolder, LinkFormat, convert};
+use modlight_core::library::{CloudFolder, FolderMove, LinkFormat, NoMove, convert};
 
 use crate::commands::Command;
-use crate::menus::Entry;
+use crate::menus::{Entry, Toggle};
 use crate::state::AppState;
 
 /// A right click on the empty part of the library.
@@ -93,6 +93,13 @@ pub fn folder(state: &AppState, folder: &CloudFolder) -> Vec<Entry> {
         t(s::MySpace_RenameFolder),
         icons::FOLDER_PEN,
         Command::RenameFolder(id.clone()),
+    ));
+    // Not upstream, where a folder stays where it was made.
+    entries.push(Entry::submenu(
+        t(s::MySpace_MoveToFolder),
+        icons::FOLDER_INPUT,
+        true,
+        move_folder(state, &id),
     ));
     entries.push(Entry::check(
         t(s::MySpace_FolderPublic),
@@ -355,6 +362,41 @@ fn download_as(id: &str, formats: &[convert::DownloadOption]) -> Vec<Entry> {
             icons::FILE_DOWN,
             Command::DownloadAs(id.to_string(), option.to.clone()),
         ));
+    }
+    entries
+}
+
+/// "Move to folder" of a folder: the top level, then every folder it can go into. Its own
+/// are left out; one that lies too deep for it is there, but cannot be chosen.
+fn move_folder(state: &AppState, id: &str) -> Vec<Entry> {
+    let folders = &state.space.folders;
+    let Some(moving) = FolderMove::of(folders, id) else {
+        return Vec::new();
+    };
+    let entry = |label: String, icon: char, place: Option<&str>| {
+        let answer = moving.to(place);
+        Entry::Item {
+            label,
+            icon: Some(icon),
+            enabled: answer != Err(NoMove::TooDeep),
+            toggle: Toggle::Check(answer == Err(NoMove::Here)),
+            command: Some(Command::MoveFolder(
+                id.to_string(),
+                place.map(str::to_string),
+            )),
+        }
+    };
+    let top = t(port::MySpaceTopLevel).to_string();
+    let mut entries = vec![entry(top, icons::LAYERS, None), Entry::Separator];
+    for folder in folders {
+        let place = Some(folder.id.as_str());
+        if moving.to(place) != Err(NoMove::Inside) {
+            let label = format!("{}{}", " ".repeat(folder.depth * 3), folder.name);
+            entries.push(entry(label, icons::FOLDER, place));
+        }
+    }
+    if entries.len() == 2 {
+        entries.pop();
     }
     entries
 }

@@ -11,14 +11,18 @@ use modlight_api::{
 use modlight_core::format::cloud_size;
 use modlight_core::icons;
 use modlight_core::l10n::{Arg, format, port, s, t};
-use modlight_core::library::{CloudFile, LIBRARY_VIEWS, LinkFormat, convert, pager};
+use modlight_core::library::{
+    CloudFile, LIBRARY_VIEWS, LinkFormat, MAX_FOLDER_DEPTH, convert, pager,
+};
 use modlight_core::messages;
 
+use crate::commands::Command;
 use crate::dialogs::confirm::{Confirm, ConfirmAction, ConfirmOutcome};
 use crate::dialogs::duplicates::{Duplicates, DuplicatesAction};
 use crate::dialogs::folder_delete::{FolderDelete, FolderDeleteChoice};
 use crate::dialogs::link_settings::{LinkSettings, LinkSettingsOutcome};
 use crate::dialogs::prompt::{Prompt, PromptOutcome, PromptPurpose};
+use crate::myspace::Shelves;
 use crate::myspace::search::SortBy;
 use crate::state::{AppState, UNDO_TOAST_SECONDS};
 use crate::vault::Waiting;
@@ -44,6 +48,8 @@ enum EditDone {
         target: Option<String>,
         /// The name of the folder that was made for them just now.
         made: Option<String>,
+        /// Where they were.
+        from: Shelves,
     },
     Published {
         published: bool,
@@ -724,7 +730,12 @@ impl AppState {
             }
         }
         match done {
-            EditDone::Moved { ids, target, made } => {
+            EditDone::Moved {
+                ids,
+                target,
+                made,
+                from,
+            } => {
                 self.recount(&ids, target.is_none(), made.is_some());
                 let now = self.time;
                 self.space
@@ -740,6 +751,9 @@ impl AppState {
                     &[Arg::from(rows.len()), Arg::from(place)],
                 );
                 self.notice(icons::FOLDER_INPUT, &text, "", false);
+                if !from.is_empty() {
+                    self.offer_undo(Command::UndoMove(from));
+                }
                 self.refill_emptied_page();
             }
             EditDone::Published { published } => {
@@ -801,11 +815,94 @@ impl AppState {
             &targets.clone(),
             edit,
             EditDone::Moved {
+                from: self.shelves_of(&targets),
                 ids: targets,
                 target: folder,
                 made: None,
             },
         );
+    }
+
+    /// The folders these files are in. Nothing, when the grid no longer shows all of them:
+    /// some would stay where they went.
+    fn shelves_of(&self, ids: &[String]) -> Shelves {
+        let mut shelves = Shelves::new();
+        for id in ids {
+            let Some(file) = self.space.file(id) else {
+                return Shelves::new();
+            };
+            match shelves.iter_mut().find(|(at, _)| *at == file.folder_id) {
+                Some((_, files)) => files.push(id.clone()),
+                None => shelves.push((file.folder_id.clone(), vec![id.clone()])),
+            }
+        }
+        shelves
+    }
+
+    /// Not upstream: the notice that was just made has a button that runs `undo`, and stays
+    /// longer for it.
+    fn offer_undo(&mut self, undo: Command) {
+        let expires = self.time + UNDO_TOAST_SECONDS;
+        if let Some(notice) = self.toasts.first_mut() {
+            notice.undo = Some(undo);
+            notice.expires = expires;
+        }
+    }
+
+    /// It ran: its button is not there to be pressed twice.
+    fn undone(&mut self, undo: &Command) {
+        self.toasts
+            .retain(|toast| toast.undo.as_ref() != Some(undo));
+    }
+
+    /// Not upstream: files that were moved go back, each to the folder it was in. One let go
+    /// over the wrong folder had to be looked for there and carried back.
+    pub fn undo_move(&mut self, back: Shelves) {
+        self.undone(&Command::UndoMove(back.clone()));
+        let Some(credential) = self.credential_or_sign_in() else {
+            return;
+        };
+        let api = self.api.clone();
+        self.rt.spawn(async move {
+            let mut done = Vec::new();
+            let mut failed = None;
+            for (folder, ids) in back {
+                let edit = UploadEdit::new().move_to(folder.as_deref());
+                match api.edit_uploads(&credential, &ids, &edit).await {
+                    Ok(result) => done.push((folder, ids, result)),
+                    Err(error) => {
+                        failed = Some(error);
+                        break;
+                    }
+                }
+            }
+            Box::new(move |state: &mut AppState, _ctx: &egui::Context| {
+                let mut files = 0;
+                for (folder, ids, result) in done {
+                    files += result.affected;
+                    state.recount(&ids, folder.is_none(), false);
+                    let rows = result.items.unwrap_or_default();
+                    let now = state.time;
+                    let folder = folder.as_deref();
+                    state.space.note_files_moved(&ids, folder, &rows, now);
+                    state.forget_cards_gone(&ids);
+                }
+                if files > 0 {
+                    let text = format(t(port::MySpaceMovedBack), &[Arg::from(files)]);
+                    state.notice(icons::UNDO_2, &text, "", false);
+                }
+                if let Some(error) = &failed {
+                    state.report_failure(error, &credential.host);
+                } else if files == 0 {
+                    let title = t(s::MySpace_DeleteNothingHappened);
+                    state.notice(icons::TRIANGLE_ALERT, title, "", true);
+                }
+                // They belong to the files on the grid again.
+                if !state.space.trashed && state.space.loaded_once {
+                    state.list_same(credential, false);
+                }
+            })
+        });
     }
 
     pub fn set_published(&mut self, ids: &[String], published: bool) {
@@ -1000,11 +1097,8 @@ impl AppState {
         };
         let text = format(t(key), &[Arg::Int(affected)]);
         self.notice(icon, &text, "", false);
-        if mode == "trash"
-            && let Some(notice) = self.toasts.first_mut()
-        {
-            notice.undo = ids.to_vec();
-            notice.expires = self.time + UNDO_TOAST_SECONDS;
+        if mode == "trash" {
+            self.offer_undo(Command::UndoTrash(ids.to_vec()));
         }
         // Restored somewhere else than in the trash: they belong to the files on the grid.
         if mode == "restore"
@@ -1019,7 +1113,7 @@ impl AppState {
 
     /// Not upstream: what a "Moved to the trash" notice tells of goes back where it was.
     pub fn undo_trash(&mut self, ids: Vec<String>) {
-        self.toasts.retain(|toast| toast.undo != ids);
+        self.undone(&Command::UndoTrash(ids.clone()));
         self.remove_files(ids, "restore");
     }
 
@@ -1394,6 +1488,7 @@ impl AppState {
                             // The files that were chosen, whatever the grid shows by now.
                             let edit = UploadEdit::new().move_to(Some(&id));
                             let done = EditDone::Moved {
+                                from: state.shelves_of(&files),
                                 ids: files.clone(),
                                 target: Some(id),
                                 made: Some(name),
@@ -1428,6 +1523,67 @@ impl AppState {
                 },
             )
         });
+    }
+
+    /// Not upstream: all that is in the folder goes along, and its links stay as they are.
+    /// `back`: this undoes a move.
+    pub fn move_folder(&mut self, id: &str, parent: Option<String>, back: bool) {
+        if back {
+            self.undone(&Command::UndoMoveFolder(id.to_string(), parent.clone()));
+        }
+        let Some(credential) = self.credential_or_sign_in() else {
+            return;
+        };
+        let Some(folder) = self.space.find(id).filter(|f| f.parent_id != parent) else {
+            return;
+        };
+        let name = folder.name.clone();
+        let undo = Command::UndoMoveFolder(id.to_string(), folder.parent_id.clone());
+        let place = match &parent {
+            Some(parent) => self.space.folder_name_for(Some(parent)),
+            None => t(port::MySpaceTopLevel).to_string(),
+        };
+        let api = self.api.clone();
+        let id = id.to_string();
+        self.rt.spawn(async move {
+            let answer = api.move_folder(&credential, &id, parent.as_deref()).await;
+            Box::new(move |state: &mut AppState, _ctx: &egui::Context| {
+                // Refused, too: then the folders are not what they are here.
+                state.load_folders(credential.clone());
+                match answer {
+                    Ok(_) if back => {
+                        let text = format(t(port::MySpaceFolderBack), &[Arg::from(name)]);
+                        state.notice(icons::UNDO_2, &text, "", false);
+                    }
+                    Ok(_) => {
+                        let what = [Arg::from(name), Arg::from(place)];
+                        let text = format(t(port::MySpaceFolderMoved), &what);
+                        state.notice(icons::FOLDER_INPUT, &text, "", false);
+                        state.offer_undo(undo);
+                    }
+                    Err(error) => state.move_refused(&error, &credential.host),
+                }
+            })
+        });
+    }
+
+    /// Somebody changed the folders meanwhile. The server says so in English.
+    fn move_refused(&mut self, error: &ApiError, host: &str) {
+        let reason = match error {
+            ApiError::Refused { reason, .. } => reason.as_deref(),
+            _ => None,
+        };
+        let why = match reason {
+            Some("too-deep") => format(
+                t(port::MySpaceFolderTooDeep),
+                &[Arg::from(MAX_FOLDER_DEPTH)],
+            ),
+            Some("cycle") => t(port::MySpaceFolderInside).to_string(),
+            Some("not-found") => t(port::MySpaceFolderGone).to_string(),
+            _ => return self.report_failure(error, host),
+        };
+        let title = t(port::MySpaceFolderNotMoved);
+        self.notice(icons::TRIANGLE_ALERT, title, &why, true);
     }
 
     pub fn set_folder_public(&mut self, id: &str, public: bool) {
@@ -2192,6 +2348,7 @@ pub(crate) mod tests {
                 ids: vec!["moved".into()],
                 target: None,
                 made: None,
+                from: Vec::new(),
             },
             &[row("moved", None)],
         );
@@ -2555,6 +2712,7 @@ pub(crate) mod tests {
                 ids: vec!["go".into()],
                 target: None,
                 made: None,
+                from: Vec::new(),
             },
             &[row("go", None)],
         );
@@ -2738,6 +2896,8 @@ pub(crate) mod tests {
         /// Newest first: the id, the folder, whether it is in the trash.
         files: Vec<(String, Option<String>, bool)>,
         folders: Vec<String>,
+        /// What the folders that are not at the top lie in.
+        parents: std::collections::HashMap<String, String>,
         /// Every request: method, path and body.
         pub(crate) asked: Vec<String>,
         /// Requests that start like this are answered a third of a second late.
@@ -2843,6 +3003,16 @@ pub(crate) mod tests {
                     self.folders.push(name.clone());
                     json!({"folder": {"id": name, "name": name, "slug": name}})
                 }
+                ("PATCH", "/api/folders") => {
+                    let id = body["id"].as_str().unwrap().to_string();
+                    if body.get("parentId").is_some() {
+                        self.parents.remove(&id);
+                        if let Some(parent) = body["parentId"].as_str() {
+                            self.parents.insert(id.clone(), parent.to_string());
+                        }
+                    }
+                    json!({"folder": {"id": id, "name": id, "slug": id}})
+                }
                 ("DELETE", "/api/folders") => {
                     let id = body["id"].as_str().unwrap().to_string();
                     let trash = body["withContents"] == Value::Bool(true);
@@ -2866,7 +3036,8 @@ pub(crate) mod tests {
                         .iter()
                         .map(|f| {
                             let files = count(Some(f.as_str()));
-                            json!({"id": f, "name": f, "slug": f, "fileCount": files, "size": files * 100})
+                            json!({"id": f, "name": f, "slug": f, "fileCount": files,
+                                   "size": files * 100, "parentId": self.parents.get(f)})
                         })
                         .collect();
                     json!({"rootValue": "root", "folders": folders,
@@ -2930,6 +3101,122 @@ pub(crate) mod tests {
             });
             (state_on(&host), shelf)
         }
+    }
+
+    /// A folder stayed where it was made: the server could move one, and nothing asked it to.
+    #[test]
+    fn a_folder_moves_into_another_one_and_up_again() {
+        let files = [("a", Some("Logos"), false)];
+        let (mut state, shelf) = Shelf::new(&files, &["Design", "Logos"]).serve();
+        open_library(&mut state, 30);
+        settle(&mut state, |s| s.space.folders.len() == 2);
+        let parent = |state: &AppState| state.space.find("Logos").unwrap().parent_id.clone();
+        let said = |state: &AppState| state.toasts.first().map(|t| t.title.clone());
+        for (to, place) in [(Some("Design"), "Design"), (None, t(port::MySpaceTopLevel))] {
+            let to = to.map(str::to_string);
+            state.move_folder("Logos", to.clone(), false);
+            settle(&mut state, |s| parent(s) == to);
+            assert_eq!(parent(&state), to);
+            let what = [Arg::from("Logos"), Arg::from(place)];
+            assert_eq!(
+                said(&state),
+                Some(format(t(port::MySpaceFolderMoved), &what))
+            );
+        }
+
+        // Let go over the wrong one: the notice has a way back, once.
+        let undo = state.toasts[0].undo.clone();
+        let back = Command::UndoMoveFolder("Logos".into(), Some("Design".into()));
+        assert_eq!(undo, Some(back.clone()));
+        state.run(back.clone(), &egui::Context::default());
+        settle(&mut state, |s| parent(s).is_some());
+        assert_eq!(parent(&state).as_deref(), Some("Design"));
+        let what = [Arg::from("Logos")];
+        assert_eq!(
+            said(&state),
+            Some(format(t(port::MySpaceFolderBack), &what))
+        );
+        assert!(state.toasts.iter().all(|t| t.undo.as_ref() != Some(&back)));
+
+        // Where it is already there is nothing to ask for.
+        shelf.lock().unwrap().asked.clear();
+        state.move_folder("Logos", Some("Design".into()), false);
+        assert!(shelf.lock().unwrap().asked.is_empty());
+    }
+
+    /// Files let go over the wrong folder had to be looked for there and carried back, each
+    /// to where it was.
+    #[test]
+    fn moved_files_go_back_each_to_its_folder() {
+        let files = [
+            ("a", Some("one"), false),
+            ("b", None, false),
+            ("c", Some("one"), false),
+        ];
+        let (mut state, shelf) = Shelf::new(&files, &["one", "two"]).serve();
+        open_library(&mut state, 30);
+        settle(&mut state, |s| s.space.folders.len() == 2);
+        state.space_navigate_to(Some("one".into()));
+        settle(&mut state, |s| shown(s) == ["a", "c"]);
+        state.move_files(&["a".into()], Some("two".into()));
+        settle(&mut state, |s| shown(s) == ["c"]);
+        let ctx = egui::Context::default();
+        state.my_space_key(&ctx, egui::Key::Z, egui::Modifiers::COMMAND);
+        let back = vec![(Some("one".to_string()), vec!["a".to_string()])];
+        assert_eq!(state.pending, [Command::UndoMove(back)]);
+        for command in std::mem::take(&mut state.pending) {
+            state.run(command, &ctx);
+        }
+        settle(&mut state, |s| shown(s).len() == 2);
+        assert_eq!(shown(&state), ["a", "c"]);
+        let count = |state: &AppState, id: &str| state.space.find(id).unwrap().file_count;
+        settle(&mut state, |s| count(s, "one") == 2);
+        assert_eq!((count(&state, "one"), count(&state, "two")), (2, 0));
+
+        // Out of several folders at once.
+        state.space_navigate_to(None);
+        settle(&mut state, |s| shown(s).len() == 3);
+        let all = ["a", "b", "c"].map(String::from);
+        state.move_files(&all, Some("two".into()));
+        let places = |shelf: &Mutex<Shelf>| -> Vec<Option<String>> {
+            let shelf = shelf.lock().unwrap();
+            shelf.files.iter().map(|f| f.1.clone()).collect()
+        };
+        settle(&mut state, |s| s.toasts[0].undo.is_some());
+        assert_eq!(places(&shelf), vec![Some("two".to_string()); 3]);
+        let undo = state.toasts[0].undo.clone().unwrap();
+        state.run(undo, &ctx);
+        let said = format(t(port::MySpaceMovedBack), &[Arg::from(3usize)]);
+        settle(&mut state, |s| s.toasts[0].title == said);
+        assert_eq!(state.toasts[0].title, said);
+        assert!(state.toasts.iter().all(|t| t.undo.is_none()));
+        let one = Some("one".to_string());
+        assert_eq!(places(&shelf), [one.clone(), None, one]);
+    }
+
+    /// The server's words are English.
+    #[test]
+    fn a_folder_that_cannot_move_says_why() {
+        let answer =
+            br#"{"message":"Folders can be nested at most 8 levels deep","reason":"too-deep"}"#;
+        let head = format!(
+            "HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            answer.len()
+        );
+        let mut state = state_on(&server([head.as_bytes(), answer].concat().leak()));
+        let folder = |id: &str| {
+            modlight_core::library::CloudFolder::new(&modlight_api::Folder {
+                id: Some(id.into()),
+                ..Default::default()
+            })
+        };
+        state.space.folders = vec![folder("one"), folder("two")];
+        state.move_folder("one", Some("two".into()), false);
+        settle(&mut state, |s| s.toasts.iter().any(|t| t.failed));
+        let toast = state.toasts.iter().find(|t| t.failed).unwrap();
+        assert_eq!(toast.title, t(port::MySpaceFolderNotMoved));
+        let limit = format(t(port::MySpaceFolderTooDeep), &[Arg::from(8usize)]);
+        assert_eq!(toast.detail, limit);
     }
 
     fn shown(state: &AppState) -> Vec<&str> {
@@ -3432,18 +3719,19 @@ pub(crate) mod tests {
         state.remove_files(vec!["a".into(), "b".into()], "trash");
         settle(&mut state, |s| shown(s) == ["c"]);
         let notice = state.toasts[0].clone();
-        assert_eq!(notice.undo, ["a", "b"]);
+        let undo = Command::UndoTrash(vec!["a".into(), "b".into()]);
+        assert_eq!(notice.undo.as_ref(), Some(&undo));
         assert!(notice.expires >= state.time + UNDO_TOAST_SECONDS);
         // Cmd+Z, as the button does.
         let ctx = egui::Context::default();
         state.my_space_key(&ctx, egui::Key::Z, egui::Modifiers::COMMAND);
-        assert_eq!(state.pending, [Command::UndoTrash(notice.undo.clone())]);
+        assert_eq!(state.pending, [undo]);
         for command in std::mem::take(&mut state.pending) {
             state.run(command, &ctx);
         }
         settle(&mut state, |s| shown(s).len() == 3);
         assert_eq!(shown(&state), ["a", "b", "c"]);
-        assert!(state.toasts.iter().all(|t| t.undo.is_empty()));
+        assert!(state.toasts.iter().all(|t| t.undo.is_none()));
         assert!(shelf.lock().unwrap().files.iter().all(|f| !f.2));
         let one = state.space.folders.iter().find(|f| f.id == "one");
         assert_eq!(one.map(|f| f.file_count), Some(1));

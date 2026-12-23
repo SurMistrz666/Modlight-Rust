@@ -8,8 +8,8 @@ use modlight_api::{FolderList, Upload, UploadPage};
 use modlight_core::icons;
 use modlight_core::l10n::{Arg, format, port, s, t};
 use modlight_core::library::{
-    CloudFile, CloudFolder, Crumb, FolderKind, LIBRARY_VIEWS, LibraryView, Pager, crumbs, pager,
-    roll_up,
+    CloudFile, CloudFolder, Crumb, FolderKind, LIBRARY_VIEWS, LibraryView, Pager, crumbs,
+    in_tree_order, pager, roll_up,
 };
 
 use crate::myspace::search::{Search, SortBy, matches};
@@ -442,6 +442,7 @@ impl MySpace {
             .filter(|f| f.id.as_deref().is_some_and(|id| !id.is_empty()))
             .map(CloudFolder::new)
             .collect();
+        folders = in_tree_order(folders, |f| (Some(&f.id), f.parent_id.as_deref()));
         roll_up(&mut folders);
         self.folders = folders;
         self.unfiled = list
@@ -778,6 +779,37 @@ mod tests {
     fn shelf(space: &MySpace) -> (i64, i64) {
         let unfiled = space.unfiled.as_ref().expect("the shelf");
         (unfiled.file_count, unfiled.size)
+    }
+
+    /// Everything that lists the folders indents them by their depth.
+    #[test]
+    fn the_folders_are_kept_as_a_tree() {
+        let folders: FolderList = serde_json::from_value(serde_json::json!({ "folders": [
+            { "id": "day", "name": "Day 1", "parentId": "rome" },
+            { "id": "holidays", "name": "Holidays" },
+            { "id": "projects", "name": "Projects" },
+            { "id": "rome", "name": "Rome", "parentId": "holidays" }
+        ] }))
+        .unwrap();
+        let choices = crate::task_pages::folder_choices(&folders);
+        let paths: Vec<&str> = choices.iter().map(|(_, path, _)| path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "Holidays",
+                "Holidays / Rome",
+                "Holidays / Rome / Day 1",
+                "Projects"
+            ]
+        );
+        let mut space = MySpace::default();
+        space.apply_folders(folders);
+        let rows = space.panel_folders();
+        let rows: Vec<(&str, usize)> = rows.iter().map(|f| (f.id.as_str(), f.depth)).collect();
+        assert_eq!(
+            rows,
+            [("holidays", 0), ("rome", 1), ("day", 2), ("projects", 0)]
+        );
     }
 
     /// A file in no folder belongs to the loose-files shelf's tally, which the moves,

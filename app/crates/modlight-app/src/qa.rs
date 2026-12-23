@@ -900,7 +900,8 @@ pub fn prepare(screen: &str, state: &mut AppState, ctx: &egui::Context) -> Vec2 
                 "",
                 false,
             );
-            state.toasts[0].undo = vec!["1".into(), "2".into()];
+            let files = vec!["1".into(), "2".into()];
+            state.toasts[0].undo = Some(crate::commands::Command::UndoTrash(files));
         }
         "my-space-empty" => {
             state.space.has_account = true;

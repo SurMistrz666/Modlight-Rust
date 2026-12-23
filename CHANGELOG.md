@@ -21,6 +21,12 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
 - **A window that is open already comes to the front when it is asked for again**: the settings,
   About, the debug log, signing in, the windows for text, addresses and the clipboard, auto capture.
   It stayed behind the others, as if nothing had happened.
+- **New: a folder of My space can be moved into another one**: with "Move to folder" in its menu,
+  or dragged onto another folder, onto one of the path above the files, or onto "All files", which
+  is the top level. "Undo" in the notice, or Cmd+Z, takes it back.
+- **Moving files can be undone**, each to the folder it was in.
+- **Folders inside folders stand below their own.** The list on the left and the menus showed
+  them by name alone, so "Rome" out of "Holidays" stood, indented, below "Projects".
 - **New: a file in My space can be renamed**: in its menu, with the pencil in its details or with
   F2, which renames a folder too. The link stays the same, and the extension stays what the file
   is. It needs a server of this version; an older one is told apart, and the app says so.
@@ -46,6 +52,11 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
 
 ### Server and panel
 
+- **New: a folder can be moved into another one**: with "Move to…" in its menu, or dragged onto a
+  folder, in the list and in the sidebar, onto one of the path above, or onto "Your folders", which
+  is the top level. The window offers only places the folder can go to.
+- **Moving can be undone**: files go back each to the folder it was in, a folder to its place.
+- **"Day 2" stands before "Day 10"** in every list of folders.
 - **New: a file can be renamed**: from its menu, from its details and with F2 (as folders are).
   Its links stay as they are, and whoever has one sees and downloads the new name. The extension
   stays. A file renamed by an administrator is in the log. For programs: `filename` of

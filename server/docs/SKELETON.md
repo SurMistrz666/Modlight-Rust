@@ -1453,6 +1453,22 @@ Deliberate, each for a reason:
     - *Smaller*: code that was selected on the page of a file and copied had an invisible character
       (U+200B) on every empty line; a paste called "Документы" was `-.txt`; "2 linii · 3 znaków" in
       the paste editor; an account can be deleted only once the window has said what it holds.
+62. **A folder can be moved into another one, and moving is undone** (2026-12-23). Upstream's
+    server has `folders.moveFolder`, and nothing in its panel calls it. `web/src/library/
+    MoveFolder.tsx`: "Move to…" in a folder's menu opens the window that moves files, with the
+    places the server would take; tiles, the rows of the sidebar, its heading and the folders of
+    the path above them take a dragged folder. On a touch screen nothing is dragged, for the long
+    press there opens the menu (`styles/touch.css`).
+    - *"Undo"* in the notice, for a folder and for files (`web/src/library/undo-move.ts`). Files
+      go through the new action `library.moveFiles`, which says where each of them was: one
+      statement reads and writes, so nobody can come in between.
+    - *Names are in the order of their numbers*, "Day 2" before "Day 10", in the sidebar, the
+      folder page and in every list of folders to choose from (`reading_key` in
+      `data/search.rs`).
+    - `runtime/messages.ts` keeps the messages it holds when a refresh brings the same ones: every
+      window that was open drew itself again.
+    Tests: `tests/library_actions_db.rs`, `tests/panel_pages_db.rs`,
+    `web/tests/{folders,selection-menu,sharex}.test.tsx`.
 
 ## 10. Verified on 2026-10-18
 

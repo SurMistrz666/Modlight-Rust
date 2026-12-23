@@ -23,7 +23,8 @@ export function folderChoices(rows: readonly FolderRow[]): FolderChoice[] {
   const out: FolderChoice[] = [];
   const seen = new Set<string>();
   const walk = (parent: string | null, depth: number) => {
-    const children = [...(byParent.get(parent) ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+    const byName = (a: FolderRow, b: FolderRow) => a.name.localeCompare(b.name, undefined, { numeric: true });
+    const children = [...(byParent.get(parent) ?? [])].sort(byName);
     for (const row of children) {
       if (seen.has(row.id)) continue;
       seen.add(row.id);

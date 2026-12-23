@@ -1,11 +1,15 @@
 //! Moving cards onto a folder by dragging them (`MainWindow.MySpace.DragDrop.cs`): the
 //! press that may become a drag, the folder under the pointer, and the ghost that
 //! follows it with a picture, a count and a sentence saying what a drop would do.
+//!
+//! Not upstream: a folder can be dragged as well, into another one or to "All files", which is
+//! the top level; and the path above the files takes both, so that things can go up again.
 
 use egui::{Color32, Modifiers, Order, Pos2, Rect, Response, Stroke, StrokeKind, Ui, pos2, vec2};
 use modlight_core::l10n::{Arg, format, port, s, t};
-use modlight_core::library::CloudFolder;
+use modlight_core::library::{CloudFolder, FolderMove, MAX_FOLDER_DEPTH, NoMove};
 
+use crate::commands::Command;
 use crate::state::AppState;
 use crate::theme::Weight;
 use crate::widgets::{layout, paint_icon, trimmed};
@@ -15,9 +19,14 @@ pub const CLICK_SLOP: f32 = 6.0;
 /// The ghost's distance from the pointer.
 pub const GHOST_OFFSET: f32 = 16.0;
 
+/// The top level, where a folder can be dropped, as [`Over::folder`].
+pub const TOP: &str = "";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Press {
+    /// A file, or a folder.
     pub id: String,
+    pub is_folder: bool,
     pub at: Pos2,
     pub modifiers: Modifiers,
 }
@@ -36,6 +45,8 @@ pub struct Drag {
     pub press: Option<Press>,
     /// The ids being carried, once the press travelled.
     pub moving: Vec<String>,
+    /// The folder being carried in their place.
+    pub folder: Option<String>,
     pub over: Option<Over>,
     /// The over-target found this frame (folders report themselves while drawing).
     pub over_next: Option<Over>,
@@ -43,12 +54,13 @@ pub struct Drag {
 
 impl Drag {
     pub fn is_active(&self) -> bool {
-        !self.moving.is_empty()
+        !self.moving.is_empty() || self.folder.is_some()
     }
 
     pub fn clear(&mut self) {
         self.press = None;
         self.moving.clear();
+        self.folder = None;
         self.over = None;
         self.over_next = None;
     }
@@ -114,6 +126,12 @@ impl AppState {
     /// A folder tile or row was drawn: `response` is over it while cards, or files of
     /// another program, are dragged over the window.
     pub fn note_drag_over(&mut self, ui: &Ui, response: &Response, folder: &CloudFolder) {
+        if self.drag.folder.is_some() {
+            if folder.is_real_folder() {
+                self.note_folder_over(response, Some(folder));
+            }
+            return;
+        }
         if self.drag.is_active() {
             if !response.contains_pointer() {
                 return;
@@ -146,6 +164,42 @@ impl AppState {
         self.drag.over_next = Some(Over {
             folder: folder.id.clone(),
             accepts,
+            hint,
+        });
+    }
+
+    /// A folder is carried, and `response` is of a place it could go to: another folder, or
+    /// the top level.
+    pub fn note_folder_over(&mut self, response: &Response, place: Option<&CloudFolder>) {
+        let Some(id) = self.drag.folder.as_deref() else {
+            return;
+        };
+        let to = place.map(|f| f.id.as_str());
+        // Over itself, where every drag begins, the ghost says what to do.
+        if !response.contains_pointer() || to == Some(id) {
+            return;
+        }
+        let Some(moving) = FolderMove::of(&self.space.folders, id) else {
+            return;
+        };
+        let answer = moving.to(to);
+        let hint = match (answer, place) {
+            (Ok(()), Some(place)) => {
+                let name = Arg::from(place.name.as_str());
+                format(t(s::MySpace_DragMoveTo), &[name])
+            }
+            (Ok(()), None) => t(port::MySpaceDragToTop).to_string(),
+            (Err(NoMove::Here), Some(_)) => t(s::MySpace_DragMoveAlreadyHere).to_string(),
+            (Err(NoMove::Here), None) => t(port::MySpaceAlreadyAtTop).to_string(),
+            (Err(NoMove::Inside), _) => t(port::MySpaceFolderInside).to_string(),
+            (Err(NoMove::TooDeep), _) => {
+                let limit = Arg::from(MAX_FOLDER_DEPTH);
+                format(t(port::MySpaceFolderTooDeep), &[limit])
+            }
+        };
+        self.drag.over_next = Some(Over {
+            folder: to.unwrap_or(TOP).to_string(),
+            accepts: answer.is_ok(),
             hint,
         });
     }
@@ -204,6 +258,7 @@ impl AppState {
                 // selected, since they may be about to be dragged. It was a click, so
                 // now it is that card alone.
                 if let Some(press) = self.drag.press.take()
+                    && !press.is_folder
                     && !press.modifiers.command
                     && !press.modifiers.shift
                     && self.space.file(&press.id).is_some()
@@ -220,6 +275,12 @@ impl AppState {
                 self.drag.press = None;
                 return;
             }
+            if press.is_folder {
+                self.drag.folder = Some(press.id.clone());
+                self.drag.press = None;
+                ctx.request_repaint();
+                return;
+            }
             let moving = self.space.selected_ids();
             self.drag.press = None;
             if moving.is_empty() {
@@ -233,6 +294,7 @@ impl AppState {
 
         if released || !down {
             let moving = std::mem::take(&mut self.drag.moving);
+            let folder = self.drag.folder.take();
             let over = self.drag.over.take();
             self.drag.clear();
             if let Some(over) = over.filter(|o| o.accepts) {
@@ -241,7 +303,10 @@ impl AppState {
                     .find(&over.folder)
                     .filter(|f| f.is_real_folder())
                     .map(|f| f.id.clone());
-                self.push(crate::commands::Command::MoveTo(moving, target));
+                self.push(match folder {
+                    Some(folder) => Command::MoveFolder(folder, target),
+                    None => Command::MoveTo(moving, target),
+                });
             }
             return;
         }
@@ -270,6 +335,8 @@ impl AppState {
             .map(|o| o.hint.clone())
             .unwrap_or_else(|| t(s::MySpace_DragMoveHint).to_string());
         let first = self.drag.moving.first().and_then(|id| self.space.file(id));
+        let folder = self.drag.folder.as_deref();
+        let folder = folder.and_then(|id| self.space.find(id));
         let count = self.drag.moving.len();
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::new("drag-ghost"))
@@ -300,7 +367,10 @@ impl AppState {
                 );
                 let picture = Rect::from_min_size(rect.min + vec2(9.0, 9.0), vec2(40.0, 40.0));
                 painter.rect_filled(picture, 8.0, colors.control_background());
-                if let Some(file) = first {
+                if let Some(folder) = folder {
+                    let (at, color) = (picture.center(), colors.text_secondary());
+                    paint_icon(ui, &painter, at, folder.icon(), 17.0, color);
+                } else if let Some(file) = first {
                     if let Some(texture) = self.media.thumbs.get(&file.id) {
                         paint_cover(&painter, picture, texture, 8.0);
                     } else {
@@ -521,6 +591,78 @@ mod tests {
     fn tile(harness: &egui_kittest::Harness<'static, AppState>, id: &str) -> Rect {
         let id = egui::Id::new(("folder-tile", id));
         harness.ctx.read_response(id).expect("it is drawn").rect
+    }
+
+    /// Carry what is at `from` to `to` and let it go there: what the ghost said, and what was
+    /// asked for.
+    fn carry(
+        harness: &mut egui_kittest::Harness<'static, AppState>,
+        from: Pos2,
+        to: Pos2,
+    ) -> (Option<Over>, Vec<Command>) {
+        harness.state_mut().pending.clear();
+        harness.hover_at(from);
+        harness.step();
+        harness.drag_at(from);
+        harness.step();
+        for at in [from + vec2(12.0, 0.0), to, to] {
+            harness.hover_at(at);
+            harness.step();
+        }
+        let over = harness.state().drag.over.clone();
+        harness.drop_at(to);
+        harness.run_steps(2);
+        assert!(!harness.state().drag.is_active());
+        let asked = harness.state_mut().pending.drain(..);
+        let moves = |c: &Command| matches!(c, Command::MoveFolder(..) | Command::MoveTo(..));
+        (over, asked.filter(moves).collect())
+    }
+
+    /// Only files could be dragged, and only onto a folder that is shown: a folder stayed
+    /// where it was made.
+    #[test]
+    fn a_folder_is_dragged_into_another_one_and_up_the_path() {
+        let mut harness = window();
+        let (one, two) = (
+            tile(&harness, "one").center(),
+            tile(&harness, "two").center(),
+        );
+        let (over, asked) = carry(&mut harness, two, one);
+        assert!(over.unwrap().accepts);
+        let to_one = Some("one".to_string());
+        assert_eq!(asked, [Command::MoveFolder("two".into(), to_one.clone())]);
+
+        // Let go over itself, and over the shelf of the files that are in none.
+        let beside = two + vec2(20.0, 4.0);
+        assert_eq!(carry(&mut harness, two, beside), (None, Vec::new()));
+        let shelf = tile(&harness, "root").center();
+        assert_eq!(carry(&mut harness, two, shelf), (None, Vec::new()));
+
+        // Inside "one": "two" up to the top, and a file, which has no place there, does not go.
+        let space = &mut harness.state_mut().space;
+        space.folders[1].parent_id = to_one.clone();
+        space.folders[1].depth = 1;
+        space.current_folder = to_one;
+        harness.run_steps(2);
+        let crumb = |harness: &egui_kittest::Harness<'static, AppState>, id: Option<&str>| {
+            let id = egui::Id::new(("crumb", id.map(str::to_string)));
+            let path = harness.ctx.read_response(id).expect("it is drawn");
+            path.rect.center()
+        };
+        let (top, here) = (crumb(&harness, None), crumb(&harness, Some("one")));
+        let two = tile(&harness, "two").center();
+        let (over, asked) = carry(&mut harness, two, top);
+        assert_eq!(over.unwrap().hint, t(port::MySpaceDragToTop));
+        assert_eq!(asked, [Command::MoveFolder("two".into(), None)]);
+        let (over, asked) = carry(&mut harness, two, here);
+        assert_eq!(over.unwrap().hint, t(s::MySpace_DragMoveAlreadyHere));
+        assert_eq!(asked, Vec::new());
+        let card = egui::Id::new(("cloud-card", "a"));
+        let card = harness.ctx.read_response(card).expect("it is drawn").rect;
+        assert_eq!(carry(&mut harness, card.center(), top).1, Vec::new());
+        let (_, asked) = carry(&mut harness, card.center(), two);
+        let to_two = Some("two".to_string());
+        assert_eq!(asked, [Command::MoveTo(vec!["a".into()], to_two)]);
     }
 
     /// The system tells nothing of the pointer during a drag from Finder, and a file let go

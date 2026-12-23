@@ -597,15 +597,25 @@ pub async fn set_folder_visibility_for(
     Ok(row.unwrap_or(Folder { is_public, slug, ..f }))
 }
 
-/// Move files into a folder (or out of every folder when `folder_id` is
-/// `None`). Ownership is enforced inside the UPDATE; non-uuid ids are dropped
-/// before the query; trashed rows move too.
+/// [`move_files_for`]: how many files moved.
 pub async fn move_uploads_to_folder_for(
     db: &PgPool,
     user_id: &str,
     upload_ids: &[serde_json::Value],
     folder_id: Option<&str>,
 ) -> FolderResult<i64> {
+    Ok(move_files_for(db, user_id, upload_ids, folder_id).await?.len() as i64)
+}
+
+/// Move files into a folder (or out of every folder when `folder_id` is
+/// `None`). Ownership is enforced inside the UPDATE; non-uuid ids are dropped
+/// before the query; trashed rows move too. Answers each file with the folder it was in.
+pub async fn move_files_for(
+    db: &PgPool,
+    user_id: &str,
+    upload_ids: &[serde_json::Value],
+    folder_id: Option<&str>,
+) -> FolderResult<Vec<(Uuid, Option<Uuid>)>> {
     let ids: Vec<Uuid> = upload_ids
         .iter()
         .filter_map(|v| v.as_str())
@@ -614,13 +624,17 @@ pub async fn move_uploads_to_folder_for(
         .filter_map(|s| Uuid::parse_str(s).ok())
         .collect();
     if ids.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     if let Some(folder) = folder_id.filter(|f| !f.is_empty()) {
         get_owned_folder(db, user_id, folder).await?;
     }
-    let moved: Vec<Uuid> = sqlx::query_scalar(
-        r#"update "uploads" set "folder_id" = $1::uuid, "updated_at" = $2 where ("uploads"."id" = any($3) and "uploads"."owner_id" = $4) returning "id""#,
+    let moved = sqlx::query_as(
+        r#"with "was" as (
+             select "id", "folder_id" from "uploads" where "id" = any($3) and "owner_id" = $4 order by "id" for update
+           )
+           update "uploads" set "folder_id" = $1::uuid, "updated_at" = $2 from "was"
+           where "uploads"."id" = "was"."id" returning "uploads"."id", "was"."folder_id""#,
     )
     .bind(folder_id)
     .bind(JsDate::now())
@@ -628,7 +642,7 @@ pub async fn move_uploads_to_folder_for(
     .bind(user_id)
     .fetch_all(db)
     .await?;
-    Ok(moved.len() as i64)
+    Ok(moved)
 }
 
 /// Files that belong to no folder at all (and aren't in the trash).
