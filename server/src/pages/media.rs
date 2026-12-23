@@ -29,7 +29,9 @@ use crate::media::part_a::{
 };
 use crate::media::paths::code_from_media_code;
 use crate::media::render_ticket::{can_render_inline, mint_render_ticket};
-use crate::media::serve::{Lookup, MediaLookup, consume_view, lookup_media, view_grant_cookie, viewer_relation};
+use crate::media::serve::{
+    Lookup, MediaLookup, consume_view, has_view_grant, lookup_media, view_grant_cookie, viewer_relation,
+};
 use crate::media::text_encoding;
 use crate::media::urls::{download_url, media_action_path, public_url, raw_url, render_path, user_base_url};
 use crate::naming::is_reserved_tag;
@@ -225,9 +227,30 @@ fn query_object(search: &SearchParams) -> Vec<(String, Vec<String>)> {
     ints.into_iter().chain(rest).collect()
 }
 
+/// Whether this reader may be told that the file is there.
+async fn is_shown(ctx: &PageCtx, owner_tag: &str, code: &str) -> Result<bool, PageError> {
+    let (found, shown) = match lookup_media(&ctx.state.db, owner_tag, code).await? {
+        Lookup::Live(found) => {
+            let published = found.media.published;
+            (found, published)
+        }
+        // The holder of the last view's grant still has the file.
+        Lookup::Spent(found) => {
+            let id = found.media.id.to_string();
+            (found, has_view_grant(&ctx.state.config.auth.secret, &ctx.headers, &id))
+        }
+        Lookup::Over(found) => (found, false),
+        Lookup::Missing => return Ok(false),
+    };
+    Ok(shown || viewer_relation(&ctx.state.db, &ctx.headers, &ctx.session, &found.owner_id).await?.privileged)
+}
+
 /// `taglessActionRedirect(first, second, query)`: /{code}/raw ->
 /// /{ownerTag}/{code}/raw, the query rebuilt from the parsed params so nothing
 /// a caller appended can steer the target.
+///
+/// Not upstream: only for a file this reader may see. It named whose a private, an expired
+/// or a used-up file is, which its other addresses answer like one that never was.
 async fn tagless_action_redirect(
     ctx: &PageCtx,
     first: &str,
@@ -243,6 +266,9 @@ async fn tagless_action_redirect(
     let Some(owner_tag) = resolve_tagless_owner_tag(&ctx.state.db, &code).await? else {
         return Ok(None);
     };
+    if !is_shown(ctx, &owner_tag, &code).await? {
+        return Ok(None);
+    }
     let mut qs = form_urlencoded::Serializer::new(String::new());
     for (k, values) in query_object(search) {
         for v in values {

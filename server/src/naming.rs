@@ -47,7 +47,7 @@ pub(crate) fn fold_latin(input: &str) -> String {
 }
 
 /// Replace every run of characters failing `keep` with one dash.
-fn collapse_runs(s: &str, keep: impl Fn(char) -> bool) -> String {
+pub(crate) fn collapse_runs(s: &str, keep: impl Fn(char) -> bool) -> String {
     let mut out = String::with_capacity(s.len());
     let mut in_run = false;
     for c in s.chars() {

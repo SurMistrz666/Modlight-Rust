@@ -1,5 +1,10 @@
 "use client";
 
+// Port of upstream components/viewer/EncryptedViewer.tsx. Everything is upstream's, line for
+// line, except that a text begins below the way back to the panel, which lay on its first line
+// (`data-stage`, src/styles/touch.css).
+// @upstream components/viewer/EncryptedViewer.tsx
+
 import * as React from "react";
 import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
@@ -554,7 +559,7 @@ function Stage({
 
   if (file.presentation.mode === "text") {
     return (
-      <div className="h-full w-full px-3 py-3 sm:px-6">
+      <div data-stage="below" className="h-full w-full px-3 py-3 sm:px-6">
         {/* Escaped by React as text children, exactly like an uploaded paste.
             There is no dangerouslySetInnerHTML anywhere on this path. */}
         <TextView content={text ?? ""} size={file.params.plainTotalBytes} />

@@ -287,14 +287,14 @@ pub fn is_unique_violation(err: &sqlx::Error) -> bool {
     matches!(err, sqlx::Error::Database(e) if e.code().as_deref() == Some("23505"))
 }
 
-/// Point a file at a custom URL. The clash check looks at EVERY account's
-/// codes, trash included; the unique index is checked again by Postgres.
-pub async fn set_vanity_for(
+/// The file and the custom URL it may have, or why not. Writes nothing. The
+/// clash check looks at EVERY account's codes, trash included.
+pub async fn check_vanity_for(
     db: &PgPool,
     actor: &UploadActor,
     id: Option<&Value>,
     vanity: Option<&Value>,
-) -> UploadResult<Upload> {
+) -> UploadResult<(Upload, String)> {
     let media = get_actionable_upload(db, actor, id).await?;
     let code = crate::ids::slugify(vanity.and_then(Value::as_str).unwrap_or(""));
     if code.is_empty() {
@@ -313,7 +313,7 @@ pub async fn set_vanity_for(
     }
     // Asking for the code it already has is not a clash with itself.
     if code == media.code {
-        return Ok(media);
+        return Ok((media, code));
     }
     let clash: Option<Uuid> = sqlx::query_scalar(r#"select "id" from "uploads" where "uploads"."code" = $1 limit 1"#)
         .bind(&code)
@@ -321,6 +321,21 @@ pub async fn set_vanity_for(
         .await?;
     if clash.is_some_and(|c| c != media.id) {
         return Err(UploadOpError::new(UploadIssue::CodeTaken, "That URL is already taken").into());
+    }
+    Ok((media, code))
+}
+
+/// Point a file at a custom URL ([`check_vanity_for`]); the unique index is
+/// checked again by Postgres.
+pub async fn set_vanity_for(
+    db: &PgPool,
+    actor: &UploadActor,
+    id: Option<&Value>,
+    vanity: Option<&Value>,
+) -> UploadResult<Upload> {
+    let (media, code) = check_vanity_for(db, actor, id, vanity).await?;
+    if code == media.code {
+        return Ok(media);
     }
     let sql = format!(r#"update "uploads" set "code" = $1, "updated_at" = $2 where {}"#, scope(actor, 3, 4));
     let mut q = sqlx::query(&sql).bind(&code).bind(JsDate::now()).bind(vec![media.id]);
@@ -370,6 +385,18 @@ fn new_filename(typed: &str, old: &str) -> Result<String, UploadOpError> {
     Ok(name)
 }
 
+/// The file and the name it may have, or why not. Writes nothing.
+pub async fn check_filename_for(
+    db: &PgPool,
+    actor: &UploadActor,
+    id: Option<&Value>,
+    name: Option<&Value>,
+) -> UploadResult<(Upload, String)> {
+    let media = get_actionable_upload(db, actor, id).await?;
+    let filename = new_filename(name.and_then(Value::as_str).unwrap_or(""), &media.filename)?;
+    Ok((media, filename))
+}
+
 /// Not upstream, where a file is called for good what it was called when it was sent, and one
 /// of thirty `image.png` is found by its date. Only the name changes, the one a visitor sees
 /// and a download gets: the links stay as they are.
@@ -379,8 +406,7 @@ pub async fn set_filename_for(
     id: Option<&Value>,
     name: Option<&Value>,
 ) -> UploadResult<Upload> {
-    let media = get_actionable_upload(db, actor, id).await?;
-    let filename = new_filename(name.and_then(Value::as_str).unwrap_or(""), &media.filename)?;
+    let (media, filename) = check_filename_for(db, actor, id, name).await?;
     if filename == media.filename {
         return Ok(media);
     }
@@ -445,6 +471,18 @@ pub async fn set_expiry_for(
     .await
 }
 
+/// A view cap as the core reads it: floored at 1, `None` for none.
+pub fn parse_views(max_views: Option<&Value>) -> Result<Option<f64>, UploadOpError> {
+    match max_views {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) if crate::rpc::tagged::is_undefined(v) => Ok(None),
+        Some(v) => match crate::rpc::tagged::raw_num(v).filter(|_| v.is_number() || v.is_object()) {
+            Some(n) if n.is_finite() => Ok(Some(n.floor().max(1.0))),
+            _ => Err(UploadOpError::new(UploadIssue::InvalidViews, "View limit must be a number")),
+        },
+    }
+}
+
 /// Set a view cap (burn after N views), or null to clear. Floored at 1.
 ///
 /// Not upstream: `from_now`, a cap on the views still to come. The column counts all of them,
@@ -456,17 +494,7 @@ pub async fn set_max_views_for(
     max_views: Option<&Value>,
     from_now: bool,
 ) -> UploadResult<Vec<Upload>> {
-    let value = match max_views {
-        None | Some(Value::Null) => None,
-        Some(v) if crate::rpc::tagged::is_undefined(v) => None,
-        Some(v) => {
-            let n = crate::rpc::tagged::raw_num(v).filter(|_| v.is_number() || v.is_object());
-            match n {
-                Some(n) if n.is_finite() => Some(n.floor().max(1.0)),
-                _ => return Err(UploadOpError::new(UploadIssue::InvalidViews, "View limit must be a number").into()),
-            }
-        }
-    };
+    let value = parse_views(max_views)?;
     let shown = match value {
         Some(v) if v <= i64::MAX as f64 => json!(v as i64),
         Some(v) => json!(v),
@@ -489,6 +517,18 @@ pub async fn set_max_views_for(
     .await
 }
 
+/// A password that can be set; `None` clears.
+pub fn check_password(password: Option<&Value>) -> Result<Option<&str>, UploadOpError> {
+    let text = password.and_then(Value::as_str);
+    if text.is_some_and(|p| p.encode_utf16().count() > UPLOAD_PASSWORD_MAX) {
+        return Err(UploadOpError::new(
+            UploadIssue::PasswordTooLong,
+            format!("Password must be at most {UPLOAD_PASSWORD_MAX} characters"),
+        ));
+    }
+    Ok(text.filter(|p| !p.is_empty()))
+}
+
 /// Set or clear a per-file password (`null` or "" clears). `passwordVersion`
 /// is cleared along with it, ALWAYS. Hashed once for the whole batch.
 pub async fn set_password_for(
@@ -497,17 +537,7 @@ pub async fn set_password_for(
     ids: &[Value],
     password: Option<&Value>,
 ) -> UploadResult<Vec<Upload>> {
-    let text = password.and_then(Value::as_str);
-    if let Some(p) = text
-        && p.encode_utf16().count() > UPLOAD_PASSWORD_MAX
-    {
-        return Err(UploadOpError::new(
-            UploadIssue::PasswordTooLong,
-            format!("Password must be at most {UPLOAD_PASSWORD_MAX} characters"),
-        )
-        .into());
-    }
-    let hash = match text.filter(|p| !p.is_empty()) {
+    let hash = match check_password(password)? {
         Some(p) => Some(crate::password::hash_password(p).await?),
         None => None,
     };

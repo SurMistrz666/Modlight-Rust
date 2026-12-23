@@ -1,5 +1,11 @@
 "use client";
 
+// Port of upstream components/viewer/TextView.tsx. Everything is upstream's, line for line,
+// except that an empty line is a <br>. It was drawn as a zero-width space, which went along
+// when somebody selected and copied the code: Python answers "invalid non-printable
+// character U+200B".
+// @upstream components/viewer/TextView.tsx
+
 import * as React from "react";
 import { AlertCircle, Copy, Check, ExternalLink } from "lucide-react";
 import { toast } from "sonner";
@@ -138,7 +144,7 @@ export function TextView({ content, size, unavailable, rawUrl }: TextViewProps) 
           <code className="block min-w-0 grow py-4 pr-6 pl-4 whitespace-pre">
             {lines.map((line, i) => (
               <span key={i} className="block">
-                {line.length === 0 ? "​" : line}
+                {line.length === 0 ? <br /> : line}
               </span>
             ))}
           </code>

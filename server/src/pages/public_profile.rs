@@ -89,14 +89,13 @@ async fn load_gallery(ctx: &PageCtx, user_code: &str) -> Result<Option<Gallery>,
     if public_profile != Some(true) {
         return Ok(None);
     }
-    // The same gates the public folder gallery applies: a filename is
-    // information too.
+    // The same gates the public folder gallery applies (`get_public_folder`, not
+    // upstream's for a file with an end or a limit): a filename is information too.
     let items: Vec<PublicTileItem> = sqlx::query_as(
         r#"select "id", "code", "ext", "filename", "mime_type", "size", "blurhash" from "uploads"
            where ("uploads"."owner_id" = $1 and "uploads"."published" = true and "uploads"."deleted_at" is null
                   and "uploads"."kind" = 'file' and "uploads"."password_hash" is null
-                  and ("uploads"."expires_at" is null or "uploads"."expires_at" > now())
-                  and ("uploads"."max_views" is null or "uploads"."views" < "uploads"."max_views"))
+                  and "uploads"."expires_at" is null and "uploads"."max_views" is null)
            order by "uploads"."created_at" desc limit $2"#,
     )
     .bind(&id)

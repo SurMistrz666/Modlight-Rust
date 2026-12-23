@@ -130,12 +130,21 @@ pub struct ListParams {
 /// pages showed some of them twice and others never. The null placement of `created_at`,
 /// which is never null, is the one of `uploads_owner_created_idx`: without it Postgres could
 /// not use that index, and read past everybody else's files to find this owner's newest.
+///
+/// Nor is `name` upstream's, which leaves the alphabet to the database: the PostgreSQL of the
+/// compose file (Alpine) compares bytes, so `Zebra.png` stood before `apple.png`, and
+/// `łąka.png` after both. (`translate` is slow, and most names have nothing for it to do: the
+/// `case` halves the time a library of 100,000 files takes.)
 fn order_for(sort: &str) -> &'static str {
     match sort {
         "oldest" => r#""uploads"."created_at" asc nulls first, "uploads"."id""#,
         "largest" => r#""uploads"."size" desc, "uploads"."created_at" desc, "uploads"."id""#,
         "smallest" => r#""uploads"."size" asc, "uploads"."created_at" desc, "uploads"."id""#,
-        "name" => r#""uploads"."filename" asc, "uploads"."created_at" desc, "uploads"."id""#,
+        "name" => {
+            r#"case when octet_length("uploads"."filename") = char_length("uploads"."filename") then lower("uploads"."filename")
+                    else translate(lower("uploads"."filename"), 'ąćęłńóśźżĄĆĘŁŃÓŚŹŻ', 'acelnoszzacelnoszz') end asc,
+               "uploads"."filename" asc, "uploads"."created_at" desc, "uploads"."id""#
+        }
         "views" => r#""uploads"."views" desc, "uploads"."created_at" desc, "uploads"."id""#,
         // The trash's own; no query string asks for it (`SORT_KEYS`).
         SORT_DELETED => r#""uploads"."deleted_at" desc, "uploads"."created_at" desc, "uploads"."id""#,
@@ -173,12 +182,8 @@ enum Bind {
     Date(JsDate),
 }
 
-/// `listUploads(params)`
-pub async fn list_uploads(db: &PgPool, params: &ListParams) -> sqlx::Result<UploadPage> {
-    let page = page_of(params.page);
-    let per_page = params.per_page.unwrap_or(DEFAULT_PER_PAGE).clamp(1, MAX_PER_PAGE);
-    let sort = params.sort.as_deref().unwrap_or("newest");
-
+/// The WHERE clause of a listing, and what it is bound to.
+async fn filters(db: &PgPool, params: &ListParams) -> sqlx::Result<(String, Vec<Bind>)> {
     let mut binds: Vec<Bind> = vec![Bind::Text(params.user_id.clone())];
     let mut clauses: Vec<String> = vec![r#""uploads"."owner_id" = $1"#.to_string()];
     clauses.push(if params.trashed {
@@ -245,23 +250,31 @@ pub async fn list_uploads(db: &PgPool, params: &ListParams) -> sqlx::Result<Uplo
         let n = push(&mut binds, Bind::Date(before));
         clauses.push(format!(r#""uploads"."created_at" <= ${n}"#));
     }
-    let where_clause = clauses.join(" and ");
+    Ok((clauses.join(" and "), binds))
+}
 
-    fn bind_all<'q, O>(
-        mut q: sqlx::query::QueryAs<'q, sqlx::Postgres, O, sqlx::postgres::PgArguments>,
-        binds: &'q [Bind],
-    ) -> sqlx::query::QueryAs<'q, sqlx::Postgres, O, sqlx::postgres::PgArguments> {
-        for b in binds {
-            q = match b {
-                Bind::Text(s) => q.bind(s),
-                Bind::Texts(v) => q.bind(v),
-                Bind::Bool(v) => q.bind(*v),
-                Bind::Num(v) => q.bind(*v),
-                Bind::Date(d) => q.bind(*d),
-            };
-        }
-        q
+fn bind_all<'q, O>(
+    mut q: sqlx::query::QueryAs<'q, sqlx::Postgres, O, sqlx::postgres::PgArguments>,
+    binds: &'q [Bind],
+) -> sqlx::query::QueryAs<'q, sqlx::Postgres, O, sqlx::postgres::PgArguments> {
+    for b in binds {
+        q = match b {
+            Bind::Text(s) => q.bind(s),
+            Bind::Texts(v) => q.bind(v),
+            Bind::Bool(v) => q.bind(*v),
+            Bind::Num(v) => q.bind(*v),
+            Bind::Date(d) => q.bind(*d),
+        };
     }
+    q
+}
+
+/// `listUploads(params)`
+pub async fn list_uploads(db: &PgPool, params: &ListParams) -> sqlx::Result<UploadPage> {
+    let page = page_of(params.page);
+    let per_page = params.per_page.unwrap_or(DEFAULT_PER_PAGE).clamp(1, MAX_PER_PAGE);
+    let sort = params.sort.as_deref().unwrap_or("newest");
+    let (where_clause, binds) = filters(db, params).await?;
 
     let count_sql = format!(r#"select count(*)::int from "uploads" where ({where_clause})"#);
     let list_sql = format!(
@@ -390,11 +403,27 @@ pub async fn kind_counts(db: &PgPool, user_id: &str) -> sqlx::Result<IndexMap<&'
     .bind(user_id)
     .fetch_all(db)
     .await?;
+    Ok(by_kind(rows))
+}
+
+/// Not upstream: [`kind_counts`] of one listing, whatever kind it shows now: how many files
+/// each of the buttons above it leads to. They showed the whole library's numbers in every
+/// folder and beside every search: "Documents 4" over a folder with one.
+pub async fn kind_counts_of(db: &PgPool, params: &ListParams) -> sqlx::Result<IndexMap<&'static str, i64>> {
+    let (where_clause, binds) = filters(db, &ListParams { kind: None, ..params.clone() }).await?;
+    let sql = format!(
+        r#"select "mime_type", "kind", count(*)::int from "uploads" where ({where_clause})
+           group by "uploads"."mime_type", "uploads"."kind""#
+    );
+    Ok(by_kind(bind_all(sqlx::query_as(&sql), &binds).fetch_all(db).await?))
+}
+
+fn by_kind(rows: Vec<(String, String, i32)>) -> IndexMap<&'static str, i64> {
     let mut out: IndexMap<&'static str, i64> = FILE_KINDS.iter().map(|k| (*k, 0)).collect();
     for (mime, kind, n) in rows {
         *out.entry(kind_of_stored(&mime, &kind)).or_insert(0) += i64::from(n);
     }
-    Ok(out)
+    out
 }
 
 #[cfg(test)]

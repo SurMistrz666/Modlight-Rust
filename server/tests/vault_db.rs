@@ -1131,7 +1131,8 @@ async fn a_password_change_is_counted_before_it_is_looked_at() {
 /// Hunt 2026-11-11 (SRVF-01): an album ZIP of a locked account answers the
 /// unlock gate BEFORE it spends anything. It used to consume one view of every
 /// view-capped item first, so anybody without the file password could burn the
-/// account's one-time links just by asking for the archive.
+/// account's one-time links just by asking for the archive. (Since 2026-12-23 no
+/// such file is in a public folder's gallery or archive at all.)
 #[tokio::test]
 async fn a_locked_album_zip_spends_no_views() {
     let w = world!();
@@ -1178,14 +1179,12 @@ async fn a_locked_album_zip_spends_no_views() {
     assert_eq!(own.header("content-length"), Some(own.body.len().to_string()));
     assert_eq!(views().await, 0);
 
-    // A visitor holding a grant (no session) gets the archive and pays for
-    // the capped file once, as a download.
+    // A visitor holding a grant (no session) gets the archive, and the one-time
+    // file is neither in it nor paid for.
     let zip = w.get(&format!("/a/{owner}/trip/zip"), &[("cookie", &grant)]).await;
     assert_eq!(zip.status, StatusCode::OK, "{}", zip.text());
-    let entries = zip_entries(&zip.body);
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].1, b"a one-time file");
-    assert_eq!(views().await, 1);
+    assert!(zip_entries(&zip.body).is_empty());
+    assert_eq!(views().await, 0);
     w.drop().await;
 }
 

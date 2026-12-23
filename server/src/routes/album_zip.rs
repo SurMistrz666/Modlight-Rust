@@ -7,12 +7,8 @@
 //! way through fails the download loudly (the connection is cut), as archiver's
 //! `error`/`warning` events did, rather than producing a silently partial zip.
 //!
-//! `getPublicFolder` already filters out password-protected, expired and
-//! burned-through items. Security fix 1 adds the rest: an item that still has
-//! view budget left is the full content of a file with a view cap, so putting
-//! it into the archive spends one view (counted as a download, like
-//! `/download`); an item whose budget is refused at that moment is left out.
-//! The folder's owner and administrators spend nothing, as everywhere else.
+//! `get_public_folder` leaves out every file with a password, an end or a limit
+//! of views, so nothing in the archive has a view to pay (security fix 1).
 //!
 //! Not upstream: a file the server has no bytes of any more is named in a text file in the
 //! archive, as in the ZIP of a selection ([`crate::routes::api::uploads_zip`]). One such
@@ -31,7 +27,7 @@
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
-use axum::http::{Method, StatusCode};
+use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::get;
 use bytes::Bytes;
@@ -39,12 +35,11 @@ use futures_util::StreamExt;
 use uuid::Uuid;
 
 use crate::archiver::{ZipWriter, entry_name};
-use crate::auth_helpers::Sessions;
 use crate::data::folders::{PublicFolderItem, get_public_folder};
 use crate::db::models::{Columns, Upload};
 use crate::error::AppResult;
 use crate::media::mime::gets_smaller;
-use crate::media::serve::{consume_view, plain_text, put_headers, viewer_relation};
+use crate::media::serve::{plain_text, put_headers};
 use crate::routes::api::uploads_zip::Names;
 use crate::state::AppState;
 use crate::storage::is_not_found;
@@ -60,7 +55,6 @@ const ZLIB_LEVEL: u32 = 6;
 async fn zip(
     State(state): State<AppState>,
     Path((user_code, slug)): Path<(String, String)>,
-    Sessions(session): Sessions,
     req: Request,
 ) -> AppResult<Response> {
     let Some(data) = get_public_folder(&state.db, &user_code, &slug).await? else {
@@ -70,8 +64,7 @@ async fn zip(
 
     // Not upstream: the owner's file vault (docs/ENCRYPTION.md). The archive
     // carries every file's content, so it needs the owner's grant, and its
-    // encrypted items are read through a view that decrypts them. Asked before
-    // a single view is spent: a locked request gets nothing and pays nothing.
+    // encrypted items are read through a view that decrypts them.
     let owner_vault = crate::vault::store::load(&state.db, &data.owner.id).await?.map(|v| v.state);
     let sql = format!(r#"select {} from {} where "uploads"."id" = any($1)"#, Upload::COLUMNS, Upload::TABLE);
     let rows: Vec<Upload> = if owner_vault.is_some() {
@@ -93,28 +86,6 @@ async fn zip(
     for item in items.iter_mut() {
         if let Some(row) = rows.iter().find(|r| r.id == item.id) {
             item.storage_key = row.storage_key.clone();
-        }
-    }
-
-    // Security fix 1: capped items pay a view to travel in the archive.
-    let ids: Vec<Uuid> = items.iter().map(|i| i.id).collect();
-    let sql = format!(
-        r#"select {} from {} where "uploads"."id" = any($1) and "uploads"."max_views" is not null"#,
-        Upload::COLUMNS,
-        Upload::TABLE
-    );
-    let capped: Vec<Upload> = sqlx::query_as(&sql).bind(&ids).fetch_all(&state.db).await?;
-    // (A `HEAD` takes nothing along, so it pays nothing.)
-    if !capped.is_empty() && req.method() != Method::HEAD {
-        let privileged = viewer_relation(&state.db, req.headers(), &session, &data.owner.id).await?.privileged;
-        if !privileged {
-            let mut refused = Vec::new();
-            for media in &capped {
-                if !consume_view(&state.db, media, true).await? {
-                    refused.push(media.id);
-                }
-            }
-            items.retain(|i| !refused.contains(&i.id));
         }
     }
 

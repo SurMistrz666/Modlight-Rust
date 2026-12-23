@@ -137,7 +137,10 @@ impl Query {
 /// a conversion is always a deliberate download. (Security fix 1: for a file
 /// with a view cap, being a preview only waives the counter together with the
 /// view grant, see `ViewBudget`.)
-fn is_preview_fetch(query: &Query, sec_fetch_dest: Option<&str>) -> bool {
+///
+/// Not upstream: the sound of an audio file and the frame of a PDF are the page's own as
+/// well. Whoever opened one counted twice, so a limit of four views let two people in.
+fn is_preview_fetch(query: &Query, sec_fetch_dest: Option<&str>, same_origin: bool) -> bool {
     // `motion` joins `w`/`h` here: a moving tile is asked for by a grid exactly
     // like a still one.
     if query.has("w") || query.has("h") {
@@ -146,7 +149,8 @@ fn is_preview_fetch(query: &Query, sec_fetch_dest: Option<&str>) -> bool {
     if wants_motion(&query.0) {
         return true;
     }
-    matches!(sec_fetch_dest, Some("image") | Some("video"))
+    matches!(sec_fetch_dest, Some("image") | Some("video") | Some("audio"))
+        || (sec_fetch_dest == Some("iframe") && same_origin)
 }
 
 fn not_found() -> Response {
@@ -246,13 +250,10 @@ async fn dispatch(
     }
 
     // Security fix 1: a budget spent EXACTLY is still open to the holder of the
-    // grant of the view that spent it, for the requests that belong to that
-    // view (the bytes, ranged or not, and their derived previews). Everything
-    // else answers what upstream answered: not found.
-    let grant_only = spent && !privileged;
-    if grant_only
-        && !(grant && matches!(action_kind(action), ActionKind::Raw | ActionKind::Download | ActionKind::Timeline))
-    {
+    // grant of the view that spent it, for what belongs to that view (the bytes,
+    // ranged or not, their previews and conversions). Everybody else gets what
+    // upstream answered: not found.
+    if spent && !privileged && !grant {
         return Ok(not_found());
     }
 
@@ -280,6 +281,7 @@ async fn dispatch(
 
     let range = joined_header(&ask.headers, "range");
     let dest = joined_header(&ask.headers, "sec-fetch-dest");
+    let same_origin = joined_header(&ask.headers, "sec-fetch-site").as_deref() == Some("same-origin");
     // The bot check: an image advertises its og:image as this very URL, so an
     // unfurl lands here looking exactly like a reader. ...but the exemption stops
     // where a BUDGET starts: User-Agent is chosen by the caller, so a capped file
@@ -288,10 +290,9 @@ async fn dispatch(
     let should_count = !privileged
         && !ask.head
         && is_initial_request(range.as_deref())
-        && !is_preview_fetch(&ask.query, dest.as_deref())
+        && !is_preview_fetch(&ask.query, dest.as_deref(), same_origin)
         && !bot_exempt;
-    let gate =
-        Gate { state, media, privileged, should_count, head: ask.head, grant, grant_only, cookies: &ask.cookies };
+    let gate = Gate { state, media, privileged, should_count, head: ask.head, grant, cookies: &ask.cookies };
 
     match action_kind(action) {
         ActionKind::Download => {
@@ -317,7 +318,7 @@ async fn dispatch(
         ActionKind::Raw => raw_action(&gate, ask).await,
         // On-the-fly conversion / "download as…". The set of targets depends
         // entirely on the file: media::download_menu is what the UI renders.
-        ActionKind::Convert => convert_action(state, media, privileged, ask).await,
+        ActionKind::Convert => convert_action(&gate, ask).await,
         ActionKind::Other => Ok(not_found()),
     }
 }
@@ -359,6 +360,38 @@ fn unlocked(state: &AppState, ask: &Ask, media: &Upload) -> bool {
     )
 }
 
+/// What became of one access of a visitor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spent {
+    /// It took one of the file's views.
+    View,
+    /// None is left, and it belongs to the one this visitor took before (`grant`).
+    Nothing,
+    /// None is left.
+    Refused,
+}
+
+/// Count one access of a visitor.
+///
+/// Not upstream: the visitor whose view was the last one (`grant`) still has the file. The
+/// page of a one-time link spent its only view, and its "Download" then answered 404: an
+/// archive, a document or a PDF sent that way was gone before anybody could have it.
+async fn spend_view(db: &sqlx::PgPool, media: &Upload, download: bool, grant: bool) -> anyhow::Result<Spent> {
+    if consume_view(db, media, download).await? {
+        return Ok(Spent::View);
+    }
+    if !grant {
+        return Ok(Spent::Refused);
+    }
+    if download {
+        sqlx::query(r#"update "uploads" set "downloads" = "downloads" + 1 where "uploads"."id" = $1"#)
+            .bind(media.id)
+            .execute(db)
+            .await?;
+    }
+    Ok(Spent::Nothing)
+}
+
 /// Who pays for a response that carries the file's content.
 #[derive(Clone, Copy)]
 struct Gate<'a> {
@@ -371,8 +404,6 @@ struct Gate<'a> {
     head: bool,
     /// The request carries the view grant of this (capped) file.
     grant: bool,
-    /// The budget is spent: only a grant may serve, nothing may be counted.
-    grant_only: bool,
     /// Where a grant minted by this request goes (`Set-Cookie`).
     cookies: &'a ResponseCookies,
 }
@@ -401,11 +432,8 @@ impl Gate<'_> {
     }
 
     async fn consume(&self, download: bool) -> anyhow::Result<bool> {
-        if self.grant_only {
-            return Ok(false);
-        }
-        let ok = consume_view(&self.state.db, self.media, download).await?;
-        if ok && self.media.max_views.is_some() {
+        let spent = spend_view(&self.state.db, self.media, download, self.grant).await?;
+        if spent == Spent::View && self.media.max_views.is_some() {
             // The view just counted covers the requests that belong to it.
             let cookie = view_grant_cookie(
                 &self.state.config.auth.secret,
@@ -414,7 +442,7 @@ impl Gate<'_> {
             );
             self.cookies.push(cookie);
         }
-        Ok(ok)
+        Ok(spent != Spent::Refused)
     }
 }
 
@@ -983,7 +1011,8 @@ fn conversion_failed() -> Response {
 
 /// `convertAction(req, media, privileged)`: "Download as…" - the one endpoint
 /// on this route that spends real CPU on demand for anybody holding a link.
-async fn convert_action(state: &AppState, media: &Upload, privileged: bool, ask: &Ask) -> AppResult<Response> {
+async fn convert_action(gate: &Gate<'_>, ask: &Ask) -> AppResult<Response> {
+    let Gate { state, media, privileged, grant, .. } = *gate;
     let to = ask.query.get("to");
     // "Would this work?" - asked by the menu before it starts a download. Every
     // gate below runs for a check; the work does not, and no view is spent.
@@ -1012,7 +1041,9 @@ async fn convert_action(state: &AppState, media: &Upload, privileged: bool, ask:
                     None
                 } else {
                     Some(Box::new(move || {
-                        Box::pin(async move { consume_view(&db, &admit_media, true).await.unwrap_or(false) })
+                        Box::pin(async move {
+                            spend_view(&db, &admit_media, true, grant).await.is_ok_and(|s| s != Spent::Refused)
+                        })
                     }))
                 },
             },
@@ -1046,7 +1077,7 @@ async fn convert_action(state: &AppState, media: &Upload, privileged: bool, ask:
 
     // A conversion is a download, and a view-capped file pays for it. Skipped for
     // a check, which must not be able to burn a one-time link.
-    if !check && !privileged && !ask.head && !consume_view(&state.db, media, true).await? {
+    if !check && !privileged && !ask.head && spend_view(&state.db, media, true, grant).await? == Spent::Refused {
         return Ok(not_found());
     }
 
@@ -1360,14 +1391,16 @@ mod tests {
     #[test]
     fn previews_are_named_by_parameters_or_destination() {
         let q = |s: &str| Query::parse(Some(s));
-        assert!(is_preview_fetch(&q("w=1"), None));
-        assert!(is_preview_fetch(&q("h="), None));
-        assert!(is_preview_fetch(&q("motion=1"), None));
-        assert!(!is_preview_fetch(&q("motion=yes"), None));
-        assert!(is_preview_fetch(&q(""), Some("image")));
-        assert!(is_preview_fetch(&q(""), Some("video")));
-        assert!(!is_preview_fetch(&q(""), Some("document")));
-        assert!(!is_preview_fetch(&q(""), Some("iframe")));
+        let foreign = |s: &str, dest| is_preview_fetch(&q(s), dest, false);
+        assert!(foreign("w=1", None) && foreign("h=", None) && foreign("motion=1", None));
+        assert!(!foreign("motion=yes", None));
+        for dest in ["image", "video", "audio"] {
+            assert!(foreign("", Some(dest)), "{dest}");
+        }
+        assert!(!foreign("", Some("document")) && !foreign("", Some("iframe")));
+        // The frame of a PDF on the file's own page.
+        assert!(is_preview_fetch(&q(""), Some("iframe"), true));
+        assert!(!is_preview_fetch(&q(""), Some("document"), true));
     }
 
     #[test]

@@ -28,6 +28,9 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
 - **Every search finds words without their accents**: "zolw" finds "Żółw" and the other way
   round, in My space, the history windows, the settings, the list of effects and the metadata
   window.
+- **Thumbnails and downloads work with "leave my tag out of links".** With that setting of the
+  account My space showed no thumbnail and "Download" failed for every file. It needs a server of
+  this version.
 
 ### Server and panel
 
@@ -50,8 +53,35 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   link. Windows-1250, ISO-8859-2, Windows-1252, Windows-1251 and UTF-16 are told apart; the file
   itself stays as it is. Subtitles (`.srt`) show their text; their page only offered a download.
 - **The way back to the panel lies over nothing.** On a phone, and in any window narrower than
-  1290 pixels, it covered the left end of the "Source" switch above a text and the buttons of a
-  PDF.
+  1290 pixels, it covered the left end of the "Source" switch above a text, the buttons of a PDF
+  and the first line of an encrypted text. Pressing "Source" led to the panel, or to its login.
+- **A one-time file can be downloaded.** Opening its page used up the only view, and then
+  "Download", "Open original", the player and the frame of a PDF answered "not found" to the very
+  person who had opened it. Whoever took the last view keeps the file for six hours. And one
+  visit is one view: a sound counted twice, a PDF three times.
+- **A public folder no longer uses up the one-time files in it.** Files with an expiry or a view
+  limit are not listed in public folders, on profiles and in their ZIP, as the window where a
+  folder is shared has always promised. The tile of a one-time picture was its only view.
+- **A private file does not give itself away.** With "leave my tag out of links", the address of a
+  private, expired or used-up file led to its owner's tag; it is "not found" now, like any other.
+- **"Tidy up loose files" fills the folder that was named.** Files meant for "Документы" went into
+  "Фото", and with "C++" into "C".
+- **The window where a folder is shared tells the truth**: after the switch it still said "Only you
+  can see this folder", or offered the link of another folder with the same name.
+- **Moving files**: a selection from several folders can be dropped on any of them (on the folder of
+  the grabbed one nothing happened); a file moved out of "All files" stays in that list; "Move to
+  folder" shows how many files each folder has, not 0.
+- **The buttons of the kinds count what is listed**, in a folder and beside a search, not the whole
+  library. "Today", "7 days" and "30 days" begin at the reader's midnight. Names are in the order
+  of the alphabet ("apple" before "Zebra", "łąka" beside "laka").
+- **"Upload" over an open folder uploads into it**, an empty "Unsorted" no longer says that there are
+  no files yet, and deleting the open folder leads to the folders, not to "Page not found".
+- **A change through the API that is refused changes nothing.** `PATCH /api/uploads` and
+  `PATCH /api/folders` wrote one field after the other until one was refused.
+- **Code copied from the page of a file runs**: every empty line had an invisible character in it.
+- **An account can be deleted only once the window has said what it holds.**
+- A paste called "Документы" keeps its name (it was `-.txt`), and the paste editor counts lines
+  and characters in proper Polish.
 - **"You already have this file" was not asked about the first files dropped or pasted** after the
   panel had been opened: they were on their way before anything could ask.
 

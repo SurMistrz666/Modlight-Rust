@@ -162,6 +162,8 @@ pub struct Upload {
     pub url: Option<String>,
     /// The file itself.
     pub raw_url: Option<String>,
+    /// What `/download` and `/convert` hang off. Not every server says so (not upstream).
+    pub base_url: Option<String>,
     /// A resized preview, or null when this file cannot have one.
     pub thumb_url: Option<String>,
     /// An animated WebP preview, or null; taken as final, never derived locally.

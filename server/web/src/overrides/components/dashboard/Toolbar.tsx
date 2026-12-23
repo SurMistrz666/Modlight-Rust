@@ -1,8 +1,9 @@
 "use client";
 
 // Port of upstream components/dashboard/Toolbar.tsx. Everything is upstream's,
-// line for line, except one fix marked "Not upstream": an answer to what was
-// typed a moment ago no longer replaces what is being typed now.
+// line for line, except the fixes marked "Not upstream": an answer to what was
+// typed a moment ago no longer replaces what is being typed now, a day begins when
+// it does for the reader, and "Upload" in a folder uploads into that folder.
 // @upstream components/dashboard/Toolbar.tsx
 
 import { useRouter, useSearchParams, usePathname } from "next/navigation";
@@ -53,19 +54,30 @@ export type SizePreset = keyof typeof SIZE_PRESETS;
 const DATE_PRESETS = ["today", "7d", "30d", "365d"] as const;
 type DatePreset = (typeof DATE_PRESETS)[number];
 
-/** Local YYYY-MM-DD — the shape the `after` / `before` params carry. */
+/** Local YYYY-MM-DD, for the chip of a date that is no preset. */
 function isoDay(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+/** What the chip shows of a date in the address: the day it is here. */
+function dayOf(value: string): string {
+  const d = new Date(value);
+  return value.includes("T") && !Number.isNaN(d.getTime()) ? isoDay(d) : value;
+}
+
+/**
+ * Not upstream, which sent the day alone (`2026-12-23`). To the server that is its own day,
+ * and the container's is UTC: "Today" in Warsaw left out what was uploaded in the first
+ * hour of it (two in the summer), and in New York it began at seven the evening before.
+ */
 function datePresetValue(preset: DatePreset): string {
   const d = new Date();
   d.setHours(0, 0, 0, 0);
   if (preset === "7d") d.setDate(d.getDate() - 7);
   if (preset === "30d") d.setDate(d.getDate() - 30);
   if (preset === "365d") d.setFullYear(d.getFullYear() - 1);
-  return isoDay(d);
+  return d.toISOString();
 }
 
 export interface ToolbarProps {
@@ -78,7 +90,7 @@ export interface ToolbarProps {
   visibility: string;
   /** "" | keyof SIZE_PRESETS */
   size: string;
-  /** "" | YYYY-MM-DD */
+  /** "" | YYYY-MM-DD | an instant (toISOString) */
   after: string;
   before: string;
   /** Per-kind counts for the chips. */
@@ -106,6 +118,10 @@ export function Toolbar({
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
+  // Not upstream, where it was the folder of the account's settings, or none. ("none", the
+  // files outside any folder, is a choice as well.)
+  const folder = params.get("folder");
+  const uploadHref = folder ? `/dashboard/upload?folder=${folder}` : "/dashboard/upload";
   const [pending, startTransition] = useTransition();
   const [term, setTerm] = useState(search);
   const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -191,8 +207,8 @@ export function Toolbar({
         label: activeDatePreset
           ? t(`filters.date.${activeDatePreset}`)
           : after
-            ? t("filters.chipSince", { date: after })
-            : t("filters.chipUntil", { date: before }),
+            ? t("filters.chipSince", { date: dayOf(after) })
+            : t("filters.chipUntil", { date: dayOf(before) }),
         clear: ["after", "before"],
       });
     }
@@ -376,7 +392,7 @@ export function Toolbar({
 
             {/* Upload CTA */}
             <Button asChild size="lg" className="shadow-sm max-sm:h-11 max-sm:min-w-11">
-              <Link href="/dashboard/upload" aria-label={t("toolbar.upload")}>
+              <Link href={uploadHref} aria-label={t("toolbar.upload")}>
                 <UploadCloud className="size-4" />
                 <span className="hidden sm:inline">{t("toolbar.upload")}</span>
               </Link>

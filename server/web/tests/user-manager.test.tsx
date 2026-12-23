@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { NextIntlClientProvider } from "next-intl";
 import { UserManager } from "@/components/admin/UserManager";
+import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { AdminUserDetail, AdminUserRow } from "@/lib/admin-users";
 import { httpTransport, setActionTransport } from "../src/runtime/rpc";
@@ -73,6 +74,7 @@ async function mount() {
     <NextIntlClientProvider locale="en" messages={fixtureMessages("en")} timeZone="UTC">
       <TooltipProvider>
         <UserManager currentUserId="u-admin" mailReady />
+        <Toaster />
       </TooltipProvider>
     </NextIntlClientProvider>,
   );
@@ -180,5 +182,26 @@ describe("the delete dialog", () => {
     expect(dialog.textContent).toContain("bob@example.com");
     expect(dialog.textContent).not.toContain("3,000");
     expect(dialog.textContent).toContain("300 B");
+  });
+
+  // "Delete account and files" worked over four grey bars, and they stayed when the numbers failed.
+  it("deletes nothing before it has said what would be lost", async () => {
+    const { pending, calls } = serve();
+    await mount();
+    const button = () => screen.getByRole<HTMLButtonElement>("button", { name: "Delete account and files" });
+
+    await choose("anna@example.com", "Delete account");
+    expect(button().disabled).toBe(true);
+    await act(async () => pending[0].answer({ files: 3, bytes: 300, folders: 1, tokens: 0 }));
+    await settle();
+    expect(button().disabled).toBe(false);
+    await cancelDialog();
+
+    await choose("bob@example.com", "Delete account");
+    await act(async () => pending[1].answer(null));
+    await settle();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.querySelector("[data-sonner-toast]")?.textContent).toContain("Couldn't delete the account");
+    expect(calls.filter((c) => c.name === "deleteUserAccount")).toEqual([]);
   });
 });

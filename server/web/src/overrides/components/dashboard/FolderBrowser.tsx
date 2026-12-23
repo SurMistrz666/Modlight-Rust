@@ -1,7 +1,8 @@
 "use client";
 
 // Port of upstream components/dashboard/FolderBrowser.tsx. Everything is upstream's, line for
-// line, except that a folder's menu can download the folder (src/library/download-zip.ts).
+// line, except that a folder's menu can download the folder (src/library/download-zip.ts),
+// and that the share dialog shows the folder as it is, not as it was when it was opened.
 // @upstream components/dashboard/FolderBrowser.tsx
 
 import Link from "next/link";
@@ -173,7 +174,10 @@ export function FolderBrowser({
     | { mode: "rename"; id: string; name: string }
     | null
   >(null);
-  const [sharing, setSharing] = useState<BrowserFolder | null>(null);
+  // Not upstream, which kept the folder itself and only turned its switch. An address of its
+  // own is given to a folder when it is made public (`photos-2` beside another "Photos"):
+  // the dialog went on offering `photos`, the link of the other folder.
+  const [sharing, setSharing] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<DeleteFolderTarget | null>(null);
 
   // Clamp on read: a folder deleted mid-session shortens the list without the
@@ -437,7 +441,7 @@ export function FolderBrowser({
                                     name: folder.name,
                                   })
                                 }
-                                onShare={() => setSharing(folder)}
+                                onShare={() => setSharing(folder.id)}
                                 onDelete={() => askDelete(folder)}
                               />
                             </DropdownMenuContent>
@@ -462,7 +466,7 @@ export function FolderBrowser({
                       onRename={() =>
                         setNaming({ mode: "rename", id: folder.id, name: folder.name })
                       }
-                      onShare={() => setSharing(folder)}
+                      onShare={() => setSharing(folder.id)}
                       onDelete={() => askDelete(folder)}
                     />
                   </CtxContent>
@@ -510,16 +514,16 @@ export function FolderBrowser({
       />
 
       <ShareFolderDialog
-        folder={sharing}
+        folder={folders.find((folder) => folder.id === sharing) ?? null}
+        busy={pending}
         userCode={userCode}
         onOpenChange={(v) => !v && setSharing(null)}
-        onToggle={(id, isPublic) => {
-          setSharing((prev) => (prev && prev.id === id ? { ...prev, isPublic } : prev));
+        onToggle={(id, isPublic) =>
           run(
             () => setFolderVisibility(id, isPublic),
             isPublic ? tf("madePublic") : tf("madePrivate"),
-          );
-        }}
+          )
+        }
       />
 
       <DeleteFolderDialog

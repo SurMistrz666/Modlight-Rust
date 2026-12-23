@@ -1,8 +1,9 @@
-// Port of upstream components/paste/PasteEditor.tsx, verbatim except for the deviation below.
+// Port of upstream components/paste/PasteEditor.tsx, verbatim except for the deviations below.
 // @upstream components/paste/PasteEditor.tsx
 // Fix (2026-12-23): with "Private by default" on, a new paste opens for its owner
 // only. The page said "Your paste is live. Share the link below.", and whoever got the
-// link saw a 404 (`published` in the answer is the server's own addition).
+// link saw a 404 (`published` in the answer is the server's own addition). Two or more
+// lines and characters have the plural of their number ("2 linii", "3 znaków").
 "use client";
 
 import { useMemo, useState, useTransition } from "react";
@@ -282,9 +283,7 @@ export function PasteEditor() {
             <span className="font-medium">{t("content")}</span>
           </div>
           <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-            {lineCount} {lineCount === 1 ? t("lineSingular") : t("linePlural")} ·{" "}
-            {charCount.toLocaleString()}{" "}
-            {charCount === 1 ? t("charSingular") : t("charPlural")}
+            {t("lines", { count: lineCount })} · {t("chars", { count: charCount })}
           </span>
         </div>
         <Textarea

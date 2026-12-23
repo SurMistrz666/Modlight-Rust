@@ -462,7 +462,12 @@ impl CloudFile {
         .to_string();
         self.page_link = upload.url.clone().unwrap_or_default();
         self.raw_link = upload.raw_url.clone().unwrap_or_default();
-        self.media_base = base_of(upload.url.as_deref(), upload.ext.as_deref());
+        // The server's own, where it has one: with "leave my tag out of links" what hangs off
+        // the page's address is a redirect, and a request with the token follows none.
+        self.media_base = match upload.base_url.as_deref() {
+            Some(base) if !base.is_empty() => base.to_string(),
+            _ => base_of(upload.url.as_deref(), upload.ext.as_deref()),
+        };
         self.is_trashed = upload.url.as_deref().is_none_or(str::is_empty)
             && upload.raw_url.as_deref().is_none_or(str::is_empty);
         self.folder_id = upload.folder_id.clone().filter(|f| !f.is_empty());
@@ -689,6 +694,17 @@ mod tests {
         );
         assert!(!image.is_trashed);
         assert_eq!(image.stem(), "brand-palette");
+
+        // Links without the tag: "Download" went to a redirect, and failed.
+        let mut short = upload("image", "image/png", "png");
+        short.url = Some("https://h.example/Bocugavi42.png".into());
+        short.base_url = Some("https://h.example/T/Bocugavi42".into());
+        let short = CloudFile::new(short);
+        assert_eq!(short.page_link, "https://h.example/Bocugavi42.png");
+        assert_eq!(
+            short.download_link(),
+            "https://h.example/T/Bocugavi42/download"
+        );
 
         let pdf = CloudFile::new(upload("document", "application/pdf", "pdf"));
         assert_eq!(

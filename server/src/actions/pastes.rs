@@ -8,6 +8,8 @@
 
 use bytes::Bytes;
 use serde_json::{Value, json};
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 
 use crate::db::types::JsDate;
 use crate::js_value::{is_nullish, prop, to_number, truthy};
@@ -65,28 +67,24 @@ fn lifetime_minutes(input: Option<&Value>) -> f64 {
 }
 
 /// `(title?.trim() || "paste").replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 80) || "paste"`
-/// Not upstream: accented letters become plain ones first (`ids::slugify`).
+/// Not upstream: accented letters become plain ones first (`ids::slugify`), and the letters
+/// of other alphabets stay. A paste called "Документы" was `-.txt`, and so was the next one.
 fn file_stem(title: Option<&Value>) -> Result<String, ActionError> {
     let trimmed = match title {
         _ if is_nullish(title) => String::new(),
         Some(Value::String(s)) => crate::config::js_trim(s).to_string(),
         _ => return Err(ActionError::thrown("input.title?.trim is not a function")),
     };
-    let base = if trimmed.is_empty() { "paste".to_string() } else { crate::naming::fold_latin(&trimmed) };
-    let mut out = String::new();
-    let mut in_run = false;
-    for c in base.chars() {
-        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-            out.push(c);
-            in_run = false;
-        } else if !in_run {
-            out.push('-');
-            in_run = true;
-        }
-    }
-    // Every character left is ASCII, so 80 code units are 80 bytes.
-    out.truncate(80);
-    Ok(if out.is_empty() { "paste".to_string() } else { out })
+    let plain = |c: char| {
+        let folded = crate::naming::fold_latin(c.encode_utf8(&mut [0; 4]));
+        if folded.is_ascii() { folded } else { c.to_string() }
+    };
+    let base: String = trimmed.nfc().map(plain).collect();
+    let kept = |c: char| c.is_alphanumeric() || is_combining_mark(c) || matches!(c, '.' | '_' | '-');
+    let named = crate::naming::collapse_runs(&base, kept);
+    let named = crate::naming::js_slice(&named, 80);
+    // Nothing but signs is no name either.
+    Ok(if named.chars().any(char::is_alphanumeric) { named.to_string() } else { "paste".to_string() })
 }
 
 async fn unique_code(db: &sqlx::PgPool) -> Result<String, ActionError> {
@@ -311,6 +309,11 @@ mod tests {
         assert_eq!(file_stem(Some(&json!("My notes: v2!"))).unwrap(), "My-notes-v2-");
         assert_eq!(file_stem(Some(&json!("Zażółć gęślą"))).unwrap(), "Zazolc-gesla");
         assert_eq!(file_stem(Some(&json!("x".repeat(100)))).unwrap().len(), 80);
+        // These were all "-".
+        assert_eq!(file_stem(Some(&json!("Мой файл"))).unwrap(), "Мой-файл");
+        assert_eq!(file_stem(Some(&json!("会议 记录"))).unwrap(), "会议-记录");
+        assert_eq!(file_stem(Some(&json!("हिन्दी"))).unwrap(), "हिन्दी");
+        assert_eq!(file_stem(Some(&json!("🎉 !"))).unwrap(), "paste");
         assert!(file_stem(Some(&json!(5))).is_err());
     }
 }

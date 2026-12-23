@@ -47,7 +47,8 @@ pub struct FolderNode {
 }
 
 /// Flat list of a user's folders with direct file counts **and byte totals**,
-/// ordered `sort_order, name`.
+/// ordered `sort_order, name`: as a person reads names (not upstream: the database's own
+/// alphabet put `Zdjęcia` before `album`, and `Święta` last).
 ///
 /// The aggregate is a single grouped scan of `uploads` joined onto `folders`,
 /// not one query per folder: anything per-folder turns the sidebar into an N+1.
@@ -64,7 +65,8 @@ pub async fn list_user_folders(db: &PgPool, user_id: &str) -> sqlx::Result<Vec<F
                           where ("uploads"."owner_id" = $1 and "uploads"."deleted_at" is null and "uploads"."folder_id" is not null)
                           group by "uploads"."folder_id") "folder_agg" on "folder_agg"."folder_id" = "folders"."id"
                where "folders"."owner_id" = $1
-               order by "folders"."sort_order" asc, "folders"."name" asc"#,
+               order by "folders"."sort_order" asc,
+                        translate(lower("folders"."name"), 'ąćęłńóśźżĄĆĘŁŃÓŚŹŻ', 'acelnoszzacelnoszz') asc, "folders"."name" asc"#,
         )
         .bind(user_id)
         .fetch_all(db)
@@ -337,9 +339,14 @@ const OWNER_COLUMNS: &str =
     r#""id", "user_code", "name", "theme", "preferred_domain", "background_key", "background_dim""#;
 
 /// Public gallery for a shared folder: /a/{userCode}/{slug}. Accepts a
-/// retired tag via user_code_aliases. Expired / burned / password-protected
-/// files are excluded so the gallery cannot become a side channel around
-/// those gates.
+/// retired tag via user_code_aliases. Password-protected files are excluded
+/// so the gallery cannot become a side channel around that gate.
+///
+/// Not upstream: so is every file with an end or a limit of views, and not only the ones
+/// that have reached it. "Private, expiring and password-protected files are never listed",
+/// says the window where a folder is shared; and the picture on a tile is a view of the
+/// file (`media::serve::ViewBudget`), so whoever opened the gallery, or posted its address
+/// in a chat, used up the one-time files in it before anybody had seen them.
 pub async fn get_public_folder(db: &PgPool, user_code: &str, slug: &str) -> sqlx::Result<Option<PublicFolder>> {
     let sql = format!(r#"select {OWNER_COLUMNS} from "user" where "user"."user_code" = $1 limit 1"#);
     let mut owner: Option<PublicFolderOwner> = sqlx::query_as(&sql).bind(user_code).fetch_optional(db).await?;
@@ -376,9 +383,8 @@ pub async fn get_public_folder(db: &PgPool, user_code: &str, slug: &str) -> sqlx
         r#"select "id", "code", "ext", "filename", "mime_type", "size", "blurhash", "storage_key", "created_at"
            from "uploads"
            where ("uploads"."folder_id" = $1 and "uploads"."published" = true and "uploads"."deleted_at" is null
-                  and "uploads"."password_hash" is null
-                  and ("uploads"."expires_at" is null or "uploads"."expires_at" > now())
-                  and ("uploads"."max_views" is null or "uploads"."views" < "uploads"."max_views"))
+                  and "uploads"."password_hash" is null and "uploads"."expires_at" is null
+                  and "uploads"."max_views" is null)
            order by "uploads"."created_at" desc"#,
     )
     .bind(folder.id)

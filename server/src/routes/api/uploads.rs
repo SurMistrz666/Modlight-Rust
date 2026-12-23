@@ -42,8 +42,9 @@ use crate::media::urls::{LinkOwner, media_urls};
 use crate::state::AppState;
 use crate::upload::folder_target::{FolderTarget, FolderTargetError, ROOT_FOLDER, is_uuid, resolve_folder_target};
 use crate::uploads::{
-    UploadActor, UploadError, UploadIssue, actionable_uploads, set_expiry_for, set_filename_for, set_max_views_for,
-    set_password_for, set_published_for, set_vanity_for,
+    UploadActor, UploadError, UploadIssue, UploadResult, actionable_uploads, check_filename_for, check_password,
+    check_vanity_for, parse_expiry, parse_views, set_expiry_for, set_filename_for, set_max_views_for, set_password_for,
+    set_published_for, set_vanity_for,
 };
 
 /// Thumbnail edge asked for in `thumbUrl` (one of the serving route's sizes).
@@ -115,18 +116,27 @@ pub struct ApiItem {
     has_password: bool,
     url: Option<String>,
     raw_url: Option<String>,
+    /// Not upstream: where `/download` and `/convert` hang, see [`api_item`].
+    base_url: Option<String>,
     thumb_url: Option<String>,
     motion_thumb_url: Option<String>,
     copy_url: Option<String>,
 }
 
 pub fn api_item(state: &AppState, f: FileItem, owner: &UserRow, trashed: bool) -> ApiItem {
-    let links = (!trashed).then(|| media_urls(&state.config, &LinkOwner::of_user(owner), &f.code, &f.ext));
+    let shape = LinkOwner::of_user(owner);
+    let links = (!trashed).then(|| media_urls(&state.config, &shape, &f.code, &f.ext));
+    // Not upstream: what a program loads has the tag, whatever the owner's links look like.
+    // Without it the address is a redirect, and the desktop app follows none (its token would
+    // go along): with "leave my tag out of links" its library had no thumbnail, and "Download"
+    // and "Download as" failed for every file.
+    let tagged = (!trashed)
+        .then(|| media_urls(&state.config, &LinkOwner { skip_tag_in_url: Some(false), ..shape }, &f.code, &f.ext));
     let thumb_url =
-        links.as_ref().filter(|_| can_thumbnail(&f)).map(|l| format!("{}?w={THUMB_PX}&h={THUMB_PX}", l.raw_url));
+        tagged.as_ref().filter(|_| can_thumbnail(&f)).map(|l| format!("{}?w={THUMB_PX}&h={THUMB_PX}", l.raw_url));
     let candidate =
         MotionCandidate { mime_type: Some(&f.mime_type), ext: Some(&f.ext), size: f.size, frames: f.frames };
-    let motion_thumb_url = links.as_ref().filter(|_| can_motion_preview(candidate)).map(|l| {
+    let motion_thumb_url = tagged.as_ref().filter(|_| can_motion_preview(candidate)).map(|l| {
         let px = motion_px();
         format!("{}?w={px}&h={px}&{MOTION_PARAM}=1", l.raw_url)
     });
@@ -152,6 +162,7 @@ pub fn api_item(state: &AppState, f: FileItem, owner: &UserRow, trashed: bool) -
         has_password: f.has_password,
         url: links.as_ref().map(|l| l.url.clone()),
         raw_url: links.as_ref().map(|l| l.raw_url.clone()),
+        base_url: tagged.and_then(|l| Some(l.raw_url.rsplit_once('/')?.0.to_string())),
         thumb_url,
         motion_thumb_url,
         copy_url,
@@ -227,6 +238,16 @@ fn upload_status(reason: UploadIssue) -> StatusCode {
     }
 }
 
+/// A refusal of the core as the response.
+fn refusal_json(refusal: UploadError) -> AppResult<Response> {
+    match refusal {
+        UploadError::Op(e) => {
+            Ok(json(upload_status(e.reason), &json!({ "message": e.message, "reason": e.reason.as_str() })))
+        }
+        UploadError::Other(e) => Err(AppError::Internal(e)),
+    }
+}
+
 /// PATCH: change files. Body `{ ids: [...] }` plus any of `folderId`,
 /// `published`, `code` (one id only), `expiresAt`, `maxViews`, `password`; not upstream:
 /// `viewsLeft`, a cap on the views still to come, which a client sends beside the `maxViews` it
@@ -262,6 +283,7 @@ async fn patch(State(state): State<AppState>, Sessions(session): Sessions, req: 
     let wants_expiry = supplied(&body, "expiresAt");
     let wants_views_left = body.get("viewsLeft").is_some_and(crate::api_json::is_js_number);
     let wants_max_views = supplied(&body, "maxViews") || wants_views_left;
+    let views_field = if wants_views_left { "viewsLeft" } else { "maxViews" };
     let wants_password = supplied(&body, "password");
     let wants_name = supplied(&body, "filename");
 
@@ -333,6 +355,33 @@ async fn patch(State(state): State<AppState>, Sessions(session): Sessions, req: 
         return Ok(message(StatusCode::BAD_REQUEST, "`password` must be a string or null."));
     }
 
+    // And the values. Not upstream, which came to them one write after the other: the answer was
+    // that the URL is taken, and the file was public by then.
+    let actor =
+        UploadActor { user_id: owner.id.clone(), email: Some(owner.email.clone()), is_admin: false, ip: String::new() };
+    let refused: UploadResult<()> = async {
+        if wants_expiry {
+            parse_expiry(Some(&body["expiresAt"]))?;
+        }
+        if wants_max_views {
+            parse_views(Some(&body[views_field]))?;
+        }
+        if wants_password {
+            check_password(Some(&body["password"]))?;
+        }
+        if wants_code {
+            check_vanity_for(&state.db, &actor, ids.first(), Some(&body["code"])).await?;
+        }
+        if wants_name {
+            check_filename_for(&state.db, &actor, ids.first(), Some(&body["filename"])).await?;
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(refusal) = refused {
+        return refusal_json(refusal);
+    }
+
     // Hashing runs scrypt: priced per account. Clearing is free.
     if wants_password && body["password"].as_str().is_some_and(|p| !p.is_empty()) {
         let gate = crate::password::check_rate_limit(
@@ -354,8 +403,6 @@ async fn patch(State(state): State<AppState>, Sessions(session): Sessions, req: 
     }
 
     // ── writes ──
-    let actor =
-        UploadActor { user_id: owner.id.clone(), email: Some(owner.email.clone()), is_admin: false, ip: String::new() };
     if let Err(resp) = apply_patch(
         &state,
         &owner,
@@ -459,10 +506,7 @@ async fn apply_patch(
     .await;
     match outcome {
         Ok(()) => Ok(Ok(())),
-        Err(UploadError::Op(e)) => {
-            Ok(Err(json(upload_status(e.reason), &json!({ "message": e.message, "reason": e.reason.as_str() }))))
-        }
-        Err(UploadError::Other(e)) => Err(AppError::Internal(e)),
+        Err(refusal) => refusal_json(refusal).map(Err),
     }
 }
 

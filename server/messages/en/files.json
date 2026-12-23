@@ -175,6 +175,8 @@
     "folderTitle": "This folder is empty",
     "folderTitleNamed": "{name} is empty",
     "folderDesc": "Nothing lives here yet. Move files in from anywhere in your library, or upload straight into it.",
+    "unsortedTitle": "No loose files",
+    "unsortedDesc": "Every file you have is in a folder. One that belongs to none shows up here.",
     "folderDragHint": "Tip: drag files onto a folder in the sidebar to move them",
     "uploadHere": "Upload files",
     "browseAll": "Browse all files",

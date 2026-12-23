@@ -643,6 +643,13 @@ pub async fn count_unfiled_uploads_for(db: &PgPool, user_id: &str) -> FolderResu
     Ok(i64::from(n))
 }
 
+/// Whether two folder names are one name to the person who reads them: whatever the case, and
+/// however an accent was typed (a Mac may write `ó` as two characters).
+fn same_name(a: &str, b: &str) -> bool {
+    let fold = |s: &str| s.nfc().collect::<String>().to_lowercase();
+    fold(a) == fold(b)
+}
+
 /// `{ moved, folderId, folderName }`
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -654,7 +661,11 @@ pub struct MoveUnfiledResult {
 
 /// Sweep every loose file into one folder, creating it if needed: a single
 /// UPDATE over the whole set, reusing an existing top-level folder with the
-/// same slug instead of creating a twin on the second run.
+/// same name instead of creating a twin on the second run.
+///
+/// Not upstream, which looked for the same slug: a name without a Latin letter or a digit
+/// has none, so files tidied into "Документы" went into the folder "Фото", and with "C++"
+/// into "C".
 pub async fn move_unfiled_to_folder_for(
     db: &PgPool,
     user_id: &str,
@@ -662,33 +673,32 @@ pub async fn move_unfiled_to_folder_for(
 ) -> FolderResult<MoveUnfiledResult> {
     let default = serde_json::Value::String("Wszystko".into());
     let clean = clean_name(Some(folder_name.unwrap_or(&default)), Some("Wszystko"))?;
-    let slug = {
-        let s = slugify_name(&clean);
-        if s.is_empty() { "folder".to_string() } else { s }
-    };
+    let mut tx = db.begin().await?;
+    lock_tree(&mut tx, user_id).await?;
     let sql = select_folder(
-        r#"("folders"."owner_id" = $1 and "folders"."parent_id" is null and "folders"."slug" = $2) limit 1"#,
+        r#"("folders"."owner_id" = $1 and "folders"."parent_id" is null) order by "sort_order", "created_at", "id""#,
     );
-    let existing: Option<Folder> = sqlx::query_as(&sql).bind(user_id).bind(&slug).fetch_optional(db).await?;
-    let target = match existing {
+    let top: Vec<Folder> = sqlx::query_as(&sql).bind(user_id).fetch_all(&mut *tx).await?;
+    let target = match top.into_iter().find(|f| same_name(&f.name, &clean)) {
         Some(f) => f,
         None => {
+            let slug = free_slug(&mut tx, user_id, None, &clean, None, false).await?;
             let sql = format!(
                 r#"insert into "folders" ("owner_id", "parent_id", "name", "slug") values ($1, null, $2, $3) returning {}"#,
                 Folder::COLUMNS
             );
-            sqlx::query_as(&sql).bind(user_id).bind(&clean).bind(&slug).fetch_one(db).await?
+            sqlx::query_as(&sql).bind(user_id).bind(&clean).bind(&slug).fetch_one(&mut *tx).await?
         }
     };
-    let moved = count_unfiled_uploads_for(db, user_id).await?;
-    if moved > 0 {
+    let moved =
         sqlx::query(&format!(r#"update "uploads" set "folder_id" = $2, "updated_at" = $3 where {UNFILED_SCOPE}"#))
             .bind(user_id)
             .bind(target.id)
             .bind(JsDate::now())
-            .execute(db)
-            .await?;
-    }
+            .execute(&mut *tx)
+            .await?
+            .rows_affected() as i64;
+    tx.commit().await?;
     Ok(MoveUnfiledResult { moved, folder_id: target.id, folder_name: target.name })
 }
 

@@ -3,8 +3,8 @@
 // Port of upstream components/dashboard/FileList.tsx. Everything is upstream's,
 // line for line, except that the details drawer holds on to its file and a menu closed
 // with Escape keeps the selection (see useOpenDetails and forAnotherLayer in the grid's
-// port, whose selection it shares), that its pictures come from the panel's own host
-// (src/library/here.ts), and that F2 renames a file.
+// port, whose selection it shares), that a drag is what it is there, that its pictures come
+// from the panel's own host (src/library/here.ts), and that F2 renames a file.
 // @upstream components/dashboard/FileList.tsx
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -23,7 +23,7 @@ import {
 } from "@/components/ui/table";
 import { humanFileSize, relativeTime } from "@/lib/format";
 import { Thumbnail } from "@/components/dashboard/Thumbnail";
-import { FileMenu, FileContextMenu } from "@/components/dashboard/FileMenu";
+import { FileMenu, FileContextMenu, sharedFolder } from "@/components/dashboard/FileMenu";
 import { BulkBar } from "@/components/dashboard/BulkBar";
 import { DetailsDrawer } from "@/components/dashboard/DetailsDrawer";
 import {
@@ -270,7 +270,7 @@ export function FileList({
                     data-state={isSelected ? "selected" : undefined}
                     aria-selected={isSelected}
                     tabIndex={index === activeIndex ? 0 : -1}
-                    draggable
+                    draggable={mode === "owner"}
                     onClick={(e) => onRowClick(e, item, index)}
                     onDoubleClick={(e) => onRowDoubleClick(e, item)}
                     onFocus={() => setActiveIndex(index)}
@@ -281,9 +281,12 @@ export function FileList({
                         ids.length > 1
                           ? t("selection.countSelected", { count: ids.length })
                           : item.filename;
+                      // Not upstream: files of several folders come from none of them. Dropped on the
+                      // folder of the one that was grabbed, all of them stayed where they were.
+                      const from = sharedFolder(targetItems);
                       setUploadDragPayload(e.dataTransfer, {
                         ids,
-                        fromFolderId: item.folderId,
+                        fromFolderId: from === undefined ? "several" : from,
                         label,
                       });
                       setDraggingIds(ids);

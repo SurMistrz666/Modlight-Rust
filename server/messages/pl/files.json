@@ -175,6 +175,8 @@
     "folderTitle": "Ten folder jest pusty",
     "folderTitleNamed": "Folder {name} jest pusty",
     "folderDesc": "Nic tu jeszcze nie ma. Przenieś pliki z dowolnego miejsca w bibliotece albo wrzuć je od razu tutaj.",
+    "unsortedTitle": "Brak plików bez folderu",
+    "unsortedDesc": "Każdy Twój plik jest w jakimś folderze. Plik bez folderu pojawi się tutaj.",
     "folderDragHint": "Wskazówka: przeciągnij pliki na folder w panelu bocznym, żeby je przenieść",
     "uploadHere": "Wrzuć pliki",
     "browseAll": "Pokaż wszystkie pliki",

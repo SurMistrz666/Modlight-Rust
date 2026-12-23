@@ -1,7 +1,8 @@
 "use client";
 
 // Port of upstream components/dashboard/FolderTree.tsx. Everything is upstream's, line for
-// line, except that a folder's menu can download the folder (src/library/download-zip.ts).
+// line, except that a folder's menu can download the folder (src/library/download-zip.ts),
+// and that the share dialog shows the folder as it is, not as it was when it was opened.
 // @upstream components/dashboard/FolderTree.tsx
 
 import Link from "next/link";
@@ -295,6 +296,16 @@ function expandableIds(nodes: FolderTreeNode[], out: string[] = []): string[] {
   return out;
 }
 
+/** Not upstream: the folder of this id, wherever it is. */
+function findFolder(nodes: FolderTreeNode[], id: string | null): FolderTreeNode | null {
+  if (id === null) return null;
+  for (const node of nodes) {
+    const found = node.id === id ? node : findFolder(node.children, id);
+    if (found) return found;
+  }
+  return null;
+}
+
 /** Folders nested under `node`, at any depth. */
 function countDescendants(node: FolderTreeNode): number {
   return node.children.reduce((sum, child) => sum + 1 + countDescendants(child), 0);
@@ -461,7 +472,9 @@ export function FolderTree({
   const [creatingIn, setCreatingIn] = useState<string | null | undefined>(undefined);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<DeleteFolderTarget | null>(null);
-  const [sharing, setSharing] = useState<FolderTreeNode | null>(null);
+  // Not upstream, which kept the folder itself: made public, it still said "Only you can
+  // see this folder", showed no link, and a second click made it public once more.
+  const [sharing, setSharing] = useState<string | null>(null);
   const [tidyOpen, setTidyOpen] = useState(false);
 
   // Parent lookup drives "expand every ancestor of the folder I just opened".
@@ -717,7 +730,7 @@ export function FolderTree({
                 subfolderCount: countDescendants(target),
               })
             }
-            onShare={setSharing}
+            onShare={(node) => setSharing(node.id)}
           />
         ))}
 
@@ -790,7 +803,8 @@ export function FolderTree({
       />
 
       <ShareFolderDialog
-        folder={sharing}
+        folder={findFolder(folders, sharing)}
+        busy={pending}
         userCode={userCode}
         onOpenChange={(v) => !v && setSharing(null)}
         onToggle={(id, isPublic) =>
@@ -1294,11 +1308,14 @@ export interface ShareableFolder {
 
 export function ShareFolderDialog({
   folder,
+  busy = false,
   userCode,
   onOpenChange,
   onToggle,
 }: {
   folder: ShareableFolder | null;
+  /** Not upstream: a change is on its way, and the switch shows what comes of it. */
+  busy?: boolean;
   userCode?: string | null;
   onOpenChange: (open: boolean) => void;
   onToggle: (id: string, isPublic: boolean) => void;
@@ -1345,6 +1362,7 @@ export function ShareFolderDialog({
           <Switch
             id="folder-public"
             checked={folder?.isPublic ?? false}
+            disabled={busy}
             onCheckedChange={(v) => folder && onToggle(folder.id, v)}
           />
         </div>

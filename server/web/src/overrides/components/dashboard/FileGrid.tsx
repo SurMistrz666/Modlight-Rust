@@ -3,7 +3,9 @@
 // Port of upstream components/dashboard/FileGrid.tsx. Everything is upstream's,
 // line for line, except what is marked "Not upstream": a refresh of the list
 // keeps the selection, a menu that is closed with Escape keeps it as well, the
-// details drawer holds on to its file, and F2 renames one.
+// details drawer holds on to its file, F2 renames one, and a selection from several
+// folders can be dropped on any of them. (Another account's files cannot be dragged: an
+// administrator's folders take none.)
 // @upstream components/dashboard/FileGrid.tsx
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -19,7 +21,7 @@ import {
 import { cn } from "@/lib/utils";
 import { FileCard } from "@/components/dashboard/FileCard";
 import { BulkBar } from "@/components/dashboard/BulkBar";
-import { FileContextMenu } from "@/components/dashboard/FileMenu";
+import { FileContextMenu, sharedFolder } from "@/components/dashboard/FileMenu";
 import { DetailsDrawer } from "@/components/dashboard/DetailsDrawer";
 import { buildOpenUrl } from "@/components/dashboard/media";
 import { setUploadDragPayload, type FileItem, type FileViewMode } from "@/components/dashboard/types";
@@ -657,7 +659,7 @@ export function FileGrid({
                 aria-selected={isSelected}
                 aria-label={item.filename}
                 tabIndex={index === activeIndex ? 0 : -1}
-                draggable
+                draggable={mode === "owner"}
                 onClick={(e) => onTileClick(e, item, index)}
                 onDoubleClick={(e) => onTileDoubleClick(e, item)}
                 onFocus={() => setActiveIndex(index)}
@@ -667,9 +669,12 @@ export function FileGrid({
                     ids.length > 1
                       ? t("selection.countSelected", { count: ids.length })
                       : item.filename;
+                  // Not upstream: files of several folders come from none of them. Dropped on the
+                  // folder of the one that was grabbed, all of them stayed where they were.
+                  const from = sharedFolder(targetItems);
                   setUploadDragPayload(e.dataTransfer, {
                     ids,
-                    fromFolderId: item.folderId,
+                    fromFolderId: from === undefined ? "several" : from,
                     label,
                   });
                   if (ids.length > 1) setMultiDragImage(e, label);

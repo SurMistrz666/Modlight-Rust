@@ -32,9 +32,10 @@
 /*
  * Not upstream: in a window narrower than 1290 pixels, and so on every phone, the way back
  * to the panel lay over the first line of a text or a document. The left end of the "Source"
- * switch could be neither read nor pressed. That line starts beside it now, and a PDF, whose
- * own buttons are there, under it. The column is 64rem wide at most and stands in the middle;
- * with the page of the file open it is 120rem.
+ * switch could be neither read nor pressed: the click led to the panel, or to its login. That
+ * line starts beside it now ("words"), a PDF, whose own buttons are there, and a text that was
+ * encrypted under it ("below"). The column is 64rem wide at most and stands in the middle; with
+ * the page of the file open it is 120rem.
  */
 [data-stage="words"] > * > :first-child {
   padding-left: 3rem;
@@ -48,7 +49,7 @@
   }
 }
 @media (width < 1290px) {
-  [data-stage="pdf"] {
+  [data-stage="below"] {
     padding-top: 3.25rem;
   }
 }

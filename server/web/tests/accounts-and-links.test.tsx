@@ -169,6 +169,19 @@ describe("a new paste", () => {
     expect(await create(false, "pl")).toContain("link otworzysz tylko Ty");
   });
 
+  // It said "2 linii · 3 znaków" for every number but one ("2 linii", "3 znaków").
+  it("counts its lines and characters in Polish", async () => {
+    const view = await mount("dashboard-paste", "pl");
+    const area = view.container.querySelector("textarea")!;
+    const counted = (value: string) => {
+      fireEvent.change(area, { target: { value } });
+      return area.closest(".overflow-hidden")!.querySelector(".tabular-nums")!.textContent;
+    };
+    expect(counted("a")).toBe("1 linia · 1 znak");
+    expect(counted("a\nb")).toBe("2 linie · 3 znaki");
+    expect(counted("a\nb\nc\nd\ne")).toBe("5 linii · 9 znaków");
+  });
+
   it("that is public is ready to be sent", async () => {
     expect(await create(true, "en")).toContain("Your paste is live. Share the link below.");
   });

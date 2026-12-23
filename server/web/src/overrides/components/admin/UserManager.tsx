@@ -14,7 +14,8 @@
 // under its address (2026-12-23: it looked like any other). An account with two-factor
 // authentication says so in the dialog, where it can be switched off for somebody who lost
 // the phone (src/admin/TwoFactorOff.tsx). A name is found without its accents
-// (src/runtime/fold.ts).
+// (src/runtime/fold.ts). An account can be deleted once the dialog has said what it
+// holds, not while it is still loading or when that failed.
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -622,16 +623,26 @@ export function UserManager({
     setDisposition("delete");
     setImpact(null);
     setImpactLoading(true);
+    // Without the numbers there is no question to answer (the button waits for them).
+    const failed = (why: string) => {
+      if (!current()) return;
+      setRemoveTarget(null);
+      toast.error(t("removeErrorTitle"), { description: why });
+    };
     void loadDeletionImpact(u.id)
       .then((data) => {
-        if (current()) setImpact(data);
+        if (!data) failed(t("removeReason.not-found"));
+        else if (current()) setImpact(data);
       })
-      .catch(() => {
-        if (current()) setImpact(null);
-      })
+      .catch((error) => failed(errMessage(error, t("tryAgain"))))
       .finally(() => {
         if (current()) setImpactLoading(false);
       });
+  }
+
+  function closeRemove() {
+    removeRequest.current++;
+    setRemoveTarget(null);
   }
 
   async function confirmRemove() {
@@ -1289,7 +1300,7 @@ export function UserManager({
           the files. Deleting an account used to silently take every byte the
           person had ever uploaded with it; now that is one of two explicit
           answers. */}
-      <Dialog open={!!removeTarget} onOpenChange={(o) => !removing && !o && setRemoveTarget(null)}>
+      <Dialog open={!!removeTarget} onOpenChange={(o) => !removing && !o && closeRemove()}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>{t("removeTitle")}</DialogTitle>
@@ -1374,7 +1385,7 @@ export function UserManager({
                 {tc("cancel")}
               </Button>
             </DialogClose>
-            <Button variant="destructive" onClick={confirmRemove} disabled={removing}>
+            <Button variant="destructive" onClick={confirmRemove} disabled={removing || !impact}>
               {removing ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
               {removing
                 ? t("removing")

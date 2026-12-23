@@ -713,12 +713,14 @@ async fn folder_actions_move_count_and_list() {
     assert_eq!(moved["folderName"], "Wszystko");
     assert_eq!(h.rpc(Some(&me), "folders", "countUnfiledUploads", json!([])).await["ok"], 0);
 
-    // listFolders: every folder, and the count upstream's query really answers (0).
+    // listFolders: every folder with its live files. "Move to folder" said "0 files" under
+    // each of them, as upstream does (`count: 0` for "Wszystko" here).
     let list = h.rpc(Some(&me), "folders", "listFolders", json!([])).await["ok"].clone();
     let list = list.as_array().unwrap();
     assert_eq!(list.len(), 4);
-    assert!(list.iter().all(|f| f["count"] == 0));
     let wszystko = list.iter().find(|f| f["name"] == "Wszystko").unwrap();
+    assert_eq!(wszystko["count"], 2);
+    assert!(list.iter().filter(|f| f["name"] != "Wszystko").all(|f| f["count"] == 0));
     assert_eq!(wszystko["parentId"], Value::Null);
     assert_eq!(wszystko["isPublic"], false);
     h.drop().await;

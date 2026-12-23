@@ -560,8 +560,7 @@ async fn fix1_the_legitimate_flows_ride_on_the_view_grant() {
         assert_eq!(img.status, StatusCode::OK);
         assert_eq!(img.body.len(), png.len());
     }
-    // A counted shape is still counted (and refused on a spent budget), grant or not.
-    assert_eq!(w.get("/gr/pic/raw.png", &[("cookie", &grant)]).await.status, StatusCode::NOT_FOUND);
+    // The page itself opens once, grant or not.
     assert_eq!(w.get("/gr/pic", &[("cookie", &grant)]).await.status, StatusCode::NOT_FOUND);
     // Without the grant, nothing.
     assert_eq!(w.get("/gr/pic/raw.png", &[("sec-fetch-dest", "image")]).await.status, StatusCode::NOT_FOUND);
@@ -571,6 +570,70 @@ async fn fix1_the_legitimate_flows_ride_on_the_view_grant() {
     let forged = grant.replace(&id.to_string(), &other.to_string());
     assert_eq!(w.get("/gr/oth/raw", &[("range", "bytes=1-"), ("cookie", &forged)]).await.status, StatusCode::NOT_FOUND);
     assert_eq!(w.views(id).await.0, 1);
+    w.drop().await;
+}
+
+/// The page of a one-time file spent its only view, and then everything it offers answered
+/// 404: "Download", "Open original", "Download as…", the frame of a PDF and the sound of an
+/// MP3. A ZIP or a document sent that way was gone before anybody could have it.
+#[tokio::test]
+async fn the_page_of_a_one_time_file_can_hand_it_over() {
+    let Some(w) = World::new().await else { return eprintln!("skipped") };
+    w.user("on", "user").await;
+    let png = std::fs::read(Paths::crate_dir().public.join("apple-icon.png")).unwrap();
+    for (code, name, mime, bytes) in [
+        ("zip", "a.zip", "application/zip", b"PK\x05\x06".as_slice()),
+        ("pdf", "a.pdf", "application/pdf", b"%PDF-1.4".as_slice()),
+        ("mp3", "a.mp3", "audio/mpeg", b"ID3".as_slice()),
+        ("png", "a.png", "image/png", png.as_slice()),
+    ] {
+        let id = w.file("on", code, name, mime, bytes).await;
+        w.set(id, r#""max_views" = 1"#).await;
+        let page = w.get(&format!("/on/{code}"), &[("user-agent", "Mozilla/5.0 Safari")]).await;
+        assert_eq!(page.status, StatusCode::OK);
+        let grant = cookies_of(&page).into_iter().find(|c| c.starts_with("ml_view_")).expect("grant");
+        for (action, dest) in [("download", "document"), ("raw", "document"), ("raw", "iframe"), ("raw", "audio")] {
+            let url = format!("/on/{code}/{action}");
+            let theirs = w.get(&url, &[("sec-fetch-dest", dest), ("cookie", &grant)]).await;
+            assert_eq!((theirs.status, theirs.body.len()), (StatusCode::OK, bytes.len()), "{url} {dest}");
+            // Nobody else has it.
+            assert_eq!(w.get(&url, &[("sec-fetch-dest", dest)]).await.status, StatusCode::NOT_FOUND, "{url} {dest}");
+        }
+        assert_eq!(w.views(id).await, (1, 1), "{code}: one view, one download");
+        if code == "png" {
+            let webp = w.get("/on/png/convert?to=webp", &[("cookie", &grant)]).await;
+            assert_eq!(webp.header("content-type").as_deref(), Some("image/webp"), "{}", webp.status);
+            assert_eq!(w.get("/on/png/convert?to=webp", &[]).await.status, StatusCode::NOT_FOUND);
+        }
+        // Its end, or a limit lowered under what was used, closes it for them as well.
+        for over in [r#""views" = 2"#, r#""views" = 1, "expires_at" = now() - interval '1 minute'"#] {
+            w.set(id, over).await;
+            let url = format!("/on/{code}/download");
+            assert_eq!(w.get(&url, &[("cookie", &grant)]).await.status, StatusCode::NOT_FOUND, "{over}");
+        }
+    }
+    w.drop().await;
+}
+
+/// Whoever opened an MP3 or a PDF was counted twice, once for the page and once for the
+/// player or the frame in it: with a limit of two views the second person was refused.
+#[tokio::test]
+async fn one_visit_to_a_sound_or_a_pdf_is_one_view() {
+    let Some(w) = World::new().await else { return eprintln!("skipped") };
+    w.user("vi", "user").await;
+    for (name, mime, dest) in [("a.mp3", "audio/mpeg", "audio"), ("b.pdf", "application/pdf", "iframe")] {
+        let code = &name[..1];
+        let id = w.file("vi", code, name, mime, b"some bytes").await;
+        w.set(id, r#""max_views" = 2"#).await;
+        for visitor in 1..=2 {
+            let page = w.get(&format!("/vi/{code}"), &[("user-agent", "Mozilla/5.0 Safari")]).await;
+            assert_eq!(page.status, StatusCode::OK, "{name}, visitor {visitor}");
+            let grant = cookies_of(&page).into_iter().find(|c| c.starts_with("ml_view_")).expect("grant");
+            let ask = [("sec-fetch-dest", dest), ("sec-fetch-site", "same-origin"), ("cookie", &grant)];
+            assert_eq!(w.get(&format!("/vi/{code}/raw"), &ask).await.status, StatusCode::OK);
+            assert_eq!(w.views(id).await.0, visitor, "{name}");
+        }
+    }
     w.drop().await;
 }
 

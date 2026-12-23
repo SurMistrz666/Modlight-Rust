@@ -6,7 +6,10 @@
 // to /dashboard/folders; the query string is parsed exactly as upstream does
 // (page, per, search, sort, view, folder, sub, kind, visibility, size, after,
 // before); kindCounts(), listUploads(), folderPath(), getUserPrefs(); the rows
-// become FileItems. Everything below "Heading" is the upstream JSX verbatim.
+// become FileItems. Everything below "Heading" is the upstream JSX verbatim, except
+// what the views are told when no folder is open (upstream: the same as in "Unsorted",
+// so a file moved out of the list of all files left the list) and the state of an
+// empty "Unsorted".
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { ExternalLink, Globe } from "lucide-react";
@@ -43,7 +46,7 @@ export interface DashboardPageProps {
   includeSubfolders: boolean;
   /** Boolean(search || kind || visibility || minSize || after || before), with the parsed values */
   filtering: boolean;
-  /** kindCounts(user.id) */
+  /** kindCounts(user.id); not upstream: in a folder, or with a filter, of what is listed */
   counts: Record<FileKind, number>;
   /** listUploads(...) totals: total rows, the page and page size it actually used */
   result: { total: number; page: number; perPage: number };
@@ -206,7 +209,7 @@ export default function DashboardPage({ props }: { props: DashboardPageProps }) 
               userCode={userCode}
               appUrl={linkBase}
               copyRaw={copyRaw}
-              currentFolderId={folderId ?? null}
+              currentFolderId={folderId}
             />
           ) : (
             <FileGrid
@@ -214,17 +217,27 @@ export default function DashboardPage({ props }: { props: DashboardPageProps }) 
               userCode={userCode}
               appUrl={linkBase}
               copyRaw={copyRaw}
-              currentFolderId={folderId ?? null}
+              currentFolderId={folderId}
             />
           )}
           <Pagination total={result.total} page={result.page} perPage={result.perPage} />
         </>
       ) : (
         <EmptyState
-          mode={filtering ? "filtered" : currentFolder ? "folder" : "empty"}
+          mode={
+            filtering
+              ? "filtered"
+              : currentFolder
+                ? "folder"
+                : folderId === null
+                  ? "unsorted"
+                  : "empty"
+          }
           folderName={currentFolder?.name}
           folderId={currentFolder?.id}
-          clearHref={currentFolder ? `/dashboard?folder=${currentFolder.id}` : "/dashboard?all=1"}
+          clearHref={
+            folderId === undefined ? "/dashboard?all=1" : `/dashboard?folder=${folderId ?? "none"}`
+          }
         />
       )}
     </div>

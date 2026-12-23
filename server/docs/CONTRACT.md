@@ -671,7 +671,8 @@ Gate: `requireUser()` (`app/(app)/layout.tsx:40`) -> `{redirect:"/login",status:
 Definitions:
 
 - **`listUserFolders(uid)`** (`lib/data/folders.ts:44-87`): all `folders` rows with
-  `owner_id = uid`, ordered `sort_order ASC, name ASC` (database collation), each
+  `owner_id = uid`, ordered `sort_order ASC, name ASC` (upstream: by the database's
+  collation; here whatever the case, a Polish letter beside its Latin one), each
   `{id, parentId, name, slug, isPublic, sortOrder, createdAt, count, size}` where
   `count`/`size` = `count(*)` / `sum(size)` of `uploads` with `owner_id = uid AND
   deleted_at IS NULL AND folder_id = folders.id` (0 when none; `size` read as text
@@ -887,7 +888,6 @@ Pages that render the not-found page, and their status:
 | `/u/[userCode]` (6.22) | no user with that tag, or `public_profile` not true | 404 |
 | `/a/[userCode]/[slug]` (6.23) | no owner by tag or alias, no folder with that slug, or folder not public | 404 |
 | `/s/[code]/unlock`, `/s/[code]/[name]/unlock` (6.24, 6.25) | no short link with that code | 404 |
-| `/dashboard/folders` (6.12) | `?folder=` names no reachable folder of the viewer | 200 (inside the boundary) |
 | `/dashboard/admin/users/[id]/files` (6.21) | no such user | 200 (inside the boundary) |
 
 No `(auth)` page, no other dashboard page and none of `/`, `/welcome`, `/download`
@@ -1336,7 +1336,8 @@ paste = `kind = 'paste'`; other = none of those four `LIKE`s and `NOT IN`
 Then `SELECT count(*)::int` with that WHERE, and `SELECT * ... ORDER BY o LIMIT perPage
 OFFSET (page-1)*perPage` with `o`: newest `created_at DESC` (default), oldest
 `created_at ASC`, largest `size DESC`, smallest `size ASC`, name `filename ASC`,
-views `views DESC` (single column, no tie-break). Returns
+views `views DESC` (single column, no tie-break; not upstream: ties by `created_at DESC, id`,
+and names whatever the case, a Polish letter beside its Latin one). Returns
 `{items, total: Number(count), page, perPage}` (the EFFECTIVE page and perPage).
 
 **`userBaseUrl(preferred)`**: section 6.3 step 5. **`folderPath(uid, id)`**
@@ -1361,7 +1362,7 @@ with `owner_id = uid AND deleted_at IS NULL AND folder_id IS NULL`, both `Number
    | `search` | `raw?.trim() \|\| undefined` |
    | `sort` | one of `newest oldest largest smallest name views` (exact) else `"newest"` |
    | `view` | `raw === "list" ? "list" : "grid"` |
-   | `folder` | `raw === "none" ? null : (raw \|\| undefined)`; any other string is used raw (no trim, no validation) |
+   | `folder` | `raw === "none" ? null : (raw \|\| undefined)`; any other string is compared raw (no trim) |
    | `sub` | `raw === "1"` |
    | `kind` | one of the 7 FileKinds (exact) else undefined |
    | `visibility` | `"public"` or `"private"` else undefined |
@@ -1374,10 +1375,14 @@ with `owner_id = uid AND deleted_at IS NULL AND folder_id IS NULL`, both `Number
    the server time zone (upstream Docker image: UTC), and with `endOfDay`
    `setHours(23, 59, 59, 999)` local; any other value: JS `new Date(value)` (ISO forms
    with an offset or `Z` honour it, date-only ISO is UTC, date-time without offset is
-   local, other strings use V8's legacy parser); an invalid date -> undefined.
+   local, other strings use V8's legacy parser); an invalid date -> undefined. Not
+   upstream: the panel's own presets ("Today", "7 days", "30 days") send the instant of
+   the reader's midnight (`toISOString()`), not a day.
 3. In order: gates; `allFolders = listUserFolders(uid)` (always, `:64`); if the page
    query has no key and `allFolders.length > 0` -> `{redirect:"/dashboard/folders",status:307}`
-   (`:74-76`). No notFound (an unknown or foreign folder id lists nothing).
+   (`:74-76`). Not upstream: the same redirect when `folder` names none of `allFolders`
+   (deleted a moment ago, foreign, or no id at all). There it lists nothing under "Your
+   files", and a string that is no uuid is a Postgres error. No notFound.
 4. Props (`port:pages/(app)/dashboard/page.tsx:22-61`), computed from
    `counts = kindCounts(uid)`, `result = listUploads({userId, page, perPage, search,
    sort, folderId, includeSubfolders, kind, visibility, minSize, after, before})`,
@@ -1395,7 +1400,7 @@ with `owner_id = uid AND deleted_at IS NULL AND folder_id IS NULL`, both `Number
    | `folderId?` | string \| null | `null` for `none`, the raw string otherwise, **omitted** when undefined (null and absent render differently) |
    | `includeSubfolders` | boolean | parsed `sub` |
    | `filtering` | boolean | `Boolean(search \|\| kind \|\| visibility \|\| minSize \|\| after \|\| before)` with PARSED values (`:162`) |
-   | `counts` | `Record<FileKind, number>` | `kindCounts(uid)` (section 5.8) |
+   | `counts` | `Record<FileKind, number>` | `kindCounts(uid)` (section 5.8). Not upstream: in a folder, or with a filter, of what is listed there (every filter but `kind`; `data::uploads::kind_counts_of`) |
    | `result` | `{total, page, perPage}` (numbers) | from `listUploads` (effective values) |
    | `items` | `FileItem[]` | mapping M over `result.items` |
    | `breadcrumb` | `{id, name, slug}[]` | `folderId ? folderPath(uid, folderId) : []` (`:128`) |
@@ -1417,8 +1422,9 @@ with `owner_id = uid AND deleted_at IS NULL AND folder_id IS NULL`, both `Number
    folderPath(uid, folderId) : []`, `unsorted = folderId ? null : unfiledStats(uid)`
    (`:66-70`); `tree = buildFolderTree(rows)`; `current = folderId ? findNode(tree,
    folderId) : undefined` (depth-first, exact id, `:32-39,73`); **`folderId && !current`
-   -> notFound** (`:74`): unknown or foreign ids, other uuid spellings, non-uuid
-   strings, folders unreachable from a root. No redirect.
+   -> `{redirect:"/dashboard/folders",status:307}`** (upstream: notFound, `:74`; that was
+   the answer right after the open folder had been deleted): unknown or foreign ids, other
+   uuid spellings, non-uuid strings, folders unreachable from a root.
 4. Props (`port:pages/(app)/dashboard/folders/page.tsx:15-28`):
 
    | Field | Type | Source |
@@ -1430,9 +1436,8 @@ with `owner_id = uid AND deleted_at IS NULL AND folder_id IS NULL`, both `Number
    | `unsorted` | `{count, size} \| null` | above |
    | `userCode` | string | `session.user.userCode ?? ""` (`:77`) |
 
-5. Metadata: none -> `{title: A, tags: Std}` (notFound: section 5.11, i.e. the same
-   plus `robots: "noindex"`).
-6. Document: 200 (notFound inside the boundary: section 5.11). No side effects.
+5. Metadata: none -> `{title: A, tags: Std}`.
+6. Document: 200 (redirect: section 5.11 boundary rule). No side effects.
 
 ### 6.13 `/dashboard/trash`
 
@@ -1808,9 +1813,9 @@ with `owner_id = uid AND deleted_at IS NULL AND folder_id IS NULL`, both `Number
    2. `public_profile` not true -> null (`:75`);
    3. items: `SELECT id, code, ext, filename, mime_type, size, blurhash FROM uploads
       WHERE owner_id = $id AND published = true AND deleted_at IS NULL AND kind = 'file'
-      AND password_hash IS NULL AND (expires_at IS NULL OR expires_at > now()) AND
-      (max_views IS NULL OR views < max_views) ORDER BY created_at DESC LIMIT 200`
-      (`:77-104`, `ITEM_LIMIT` `:23`).
+      AND password_hash IS NULL AND expires_at IS NULL AND max_views IS NULL ORDER BY
+      created_at DESC LIMIT 200` (`:77-104`, `ITEM_LIMIT` `:23`). Upstream lists a file
+      with an end or a limit of views until it reaches it: SKELETON 9.61.
 
    null -> **notFound** (`:162`). No redirect.
 4. Props (`port:pages/u/[userCode]/page.tsx:19-30`):
@@ -1872,9 +1877,9 @@ with `owner_id = uid AND deleted_at IS NULL AND folder_id IS NULL`, both `Number
       ORDER BY); none, or `is_public` false -> null;
    3. items: `SELECT id, code, ext, filename, mime_type, size, blurhash, storage_key,
       created_at FROM uploads WHERE folder_id = $folder.id AND published = true AND
-      deleted_at IS NULL AND password_hash IS NULL AND (expires_at IS NULL OR
-      expires_at > now()) AND (max_views IS NULL OR views < max_views) ORDER BY
-      created_at DESC` (no LIMIT, no kind filter, no owner filter).
+      deleted_at IS NULL AND password_hash IS NULL AND expires_at IS NULL AND
+      max_views IS NULL ORDER BY created_at DESC` (no LIMIT, no kind filter, no owner
+      filter; upstream as in 6.22).
 
    null -> **notFound** (`app/a/[userCode]/[slug]/page.tsx:75`). No redirect.
 4. Props (`port:pages/a/[userCode]/[slug]/page.tsx:15-28`):
@@ -2012,7 +2017,8 @@ password the redirect is `/s/<tag>/<name>`. Payload `params`: `{code, name}`.
       gives `ownerTag` -> `{redirect: "/" + ownerTag + "/" + code + "/" + mediaCode +
       (qs ? "?" + qs : ""), status: 307}` where `qs` = URLSearchParams serialisation
       of the parsed query (repeated keys appended in order; JS object key order, so
-      integer-like keys first); otherwise **notFound**.
+      integer-like keys first); otherwise **notFound**. Not upstream: **notFound** also
+      when this viewer may not see the file (private, expired, out of views).
    2. `{privileged, isOwner} = viewerRelation(owner_id)` (`lib/media/serve.ts:141-183`):
       with an API token: `authenticateApiToken(token, "read")` (`lib/api-token.ts:101-130`;
       unknown/revoked token, unknown scope, banned token owner or a scope without
@@ -3682,9 +3688,9 @@ Ownership is checked by `getOwnedFolder(userId, id)`: a non-string or non-uuid i
 - Signature: `moveUnfiledToFolder(folderName?: string): Promise<{ moved: number; folderId: string; folderName: string }>`. The default is `folderName = "Wszystko"`.
 - Auth: requireUser.
 - Does:
-  1. `clean = cleanName(folderName, "Wszystko")` and `slug = slugifyName(clean) || "folder"`.
-  2. Reuse the caller's **root** folder with that slug, or `INSERT` it (no `freeSlug`).
-  3. Count the unfiled live uploads (scope as #54). When the count is above 0: `UPDATE uploads SET folder_id = target, updated_at = now` over the same scope.
+  1. `clean = cleanName(folderName, "Wszystko")`.
+  2. Reuse the caller's **root** folder with that name (whatever the case), or `INSERT` it with a free slug. Not upstream, which looked for `slugifyName(clean) || "folder"`: two names without a Latin letter have the same one.
+  3. `UPDATE uploads SET folder_id = target, updated_at = now` over the unfiled live uploads (scope as #54); `moved` is how many they were.
 - Returns: `{moved, folderId, folderName: target.name}`. When an existing folder is reused, this is its stored name.
 - Errors: none of its own; the common failure modes in 7.2.6 apply.
 - Redirect / notFound: `{"redirect":"/login"}` when there is no session (requireUser). Never notFound.
@@ -3696,7 +3702,7 @@ Ownership is checked by `getOwnedFolder(userId, id)`: a non-string or non-uuid i
 - Signature: `listFolders(): Promise<{ id: string; parentId: string | null; name: string; slug: string; isPublic: boolean; count: number }[]>`
 - Auth: requireUser.
 - Does: `SELECT id, parent_id, name, slug, is_public, (<count subquery>) AS count FROM folders WHERE owner_id = me`. There is **no ORDER BY**, and the port must not add one.
-  - The subquery is meant as "live uploads in this folder", but drizzle renders the columns of a single-table select's SQL fields without their table (`buildSelection(.., {isSingleTable: true})`), so Postgres receives `(select count(*)::int from "uploads" where "folder_id" = "id" and "deleted_at" is null)`, where both names resolve to `uploads`. **`count` is therefore 0 for every folder** (verified on the reference); the port sends the same SQL.
+  - The subquery counts the live uploads directly in the folder. Not upstream, where **`count` is 0 for every folder** (verified on the reference): drizzle renders the columns of a single-table select's SQL fields without their table (`buildSelection(.., {isSingleTable: true})`), so Postgres receives `(select count(*)::int from "uploads" where "folder_id" = "id" and "deleted_at" is null)`, where both names resolve to `uploads`. "Move to folder" shows this number.
 - Returns: an array of `{id, parentId, name, slug, isPublic, count}`.
 - Errors: none of its own; the common failure modes in 7.2.6 apply.
 - Redirect / notFound: `{"redirect":"/login"}` when there is no session (requireUser). Never notFound.
@@ -4906,6 +4912,26 @@ clients can see of them:
 **Not upstream: `textContent` of the viewer** (SKELETON.md section 9 item 60), and the description
 in a text's link card, are decoded by what the file was written in, not always as UTF-8.
 
+**Not upstream: fixes in folders, on public pages and in the API for programs** (SKELETON.md
+section 9 item 61). What other clients can see of them:
+
+- `GET /api/uploads`: every item has `baseUrl`, the address that `/download` and `/convert`
+  hang off, and `thumbUrl` and `motionThumbUrl` begin with it. It has the owner's tag also where
+  `url` and `rawUrl` do not (`skip_tag_in_url`), so nothing under it is a redirect. `null` in the
+  trash, like the others.
+- `PATCH /api/uploads` and `PATCH /api/folders` with several fields: whatever can be refused is
+  looked at before the first of them is written.
+- `/{tag}/{code}/raw...`, `/download` and `/convert` of a file whose last view was this visitor's:
+  200, not 404, as long as they have its grant (`ml_view_<id>`, 6 hours). The sound of an audio
+  file (`Sec-Fetch-Dest: audio`) and the frame of a PDF on its own page (`iframe` with
+  `Sec-Fetch-Site: same-origin`) count no view of their own.
+- `/{code}/raw...`, `/download`, `/convert` and `/timeline...` without the tag redirect only for a
+  file the caller may see; else 404.
+- `/a/{tag}/{slug}`, its ZIP and `/u/{tag}` have no file with an expiry or a view limit in them.
+- `folders.listFolders()` counts the files of each folder; `folders.moveUnfiledToFolder(name)`
+  finds the folder by its name.
+- The kinds' numbers of `/dashboard` (`counts`) are those of what is listed.
+
 **Not upstream: the Graphite skin and layout** (the default skin).
 
 - `lib/themes.ts` is a port (`src/overrides/lib/themes.ts`, mirrored by
@@ -5099,8 +5125,8 @@ numbers and append new items at the end.
 13. **Date filters.** `/dashboard` `?after=`/`?before=` values that are not
     `YYYY-MM-DD` go through V8's lenient `Date` parser; the Rust server needs an
     equivalent for non-ISO strings or a documented subset.
-14. **Ordering ties.** `ORDER BY` clauses without a tie-breaker (`listUploads`,
-    short links, folder `sort_order, name`, gallery and album `created_at DESC`,
+14. **Ordering ties.** `ORDER BY` clauses without a tie-breaker (short links,
+    folder `sort_order, name`, gallery and album `created_at DESC`,
     which also picks the `og:image`) return ties in plan order; identical SQL is
     the closest match.
 15. **Session refresh on page GETs.** Session refresh writes and cookie updates

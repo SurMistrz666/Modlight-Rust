@@ -2,7 +2,8 @@
 // @upstream components/dashboard/EmptyState.tsx
 // Deviation: `async` dropped and getTranslations (next-intl/server) replaced by
 // useTranslations (next-intl). Not upstream: `folderId`, so that "Upload files" in
-// an empty folder uploads into that folder.
+// an empty folder uploads into that folder; "Browse all files" shows all files, and not
+// the folders (which is where a bare /dashboard leads); and the mode "unsorted".
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import {
@@ -10,13 +11,14 @@ import {
   ImageIcon,
   FileText,
   Film,
+  Inbox,
   SearchX,
   FolderOpen,
   MousePointer2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
-export type EmptyStateMode = "empty" | "filtered" | "folder";
+export type EmptyStateMode = "empty" | "filtered" | "folder" | "unsorted";
 
 /**
  * Three genuinely different dead ends, because "nothing here" is useless advice
@@ -24,6 +26,8 @@ export type EmptyStateMode = "empty" | "filtered" | "folder";
  *   • empty    — the account has no files at all → onboarding.
  *   • filtered — a search/filter matched nothing → offer to clear it.
  *   • folder   — the folder exists but is empty → explain how files get in.
+ *   • unsorted — not upstream: every file is in a folder. "No files yet, upload your
+ *                first one" stood here, right after "Tidy up loose files" had done its work.
  */
 export function EmptyState({
   filtering,
@@ -64,6 +68,25 @@ export function EmptyState({
     );
   }
 
+  if (resolved === "unsorted") {
+    return (
+      <Shell>
+        <div className="bg-primary/10 text-primary ring-primary/15 relative grid size-14 place-items-center rounded-2xl ring-1">
+          <Inbox className="size-7" />
+        </div>
+        <div className="relative space-y-1">
+          <h3 className="text-base font-medium">{t("empty.unsortedTitle")}</h3>
+          <p className="text-muted-foreground mx-auto max-w-md text-sm">
+            {t("empty.unsortedDesc")}
+          </p>
+        </div>
+        <Button variant="outline" asChild className="relative">
+          <Link href="/dashboard?all=1">{t("empty.browseAll")}</Link>
+        </Button>
+      </Shell>
+    );
+  }
+
   if (resolved === "folder") {
     return (
       <Shell>
@@ -91,7 +114,7 @@ export function EmptyState({
             </Link>
           </Button>
           <Button asChild variant="ghost">
-            <Link href="/dashboard">{t("empty.browseAll")}</Link>
+            <Link href="/dashboard?all=1">{t("empty.browseAll")}</Link>
           </Button>
         </div>
       </Shell>

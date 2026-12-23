@@ -316,7 +316,11 @@ pub fn has_view_grant(secret: &str, headers: &HeaderMap, media_id: &str) -> bool
 /// 1. a request upstream counts (the opening request: no `Range` or one from
 ///    byte 0, no `Sec-Fetch-Dest: image|video`, no `w`/`h`/`motion`; a preview
 ///    bot counts too, as upstream already did for capped files) consumes a
-///    view, or is refused with 404 when none is left - unchanged;
+///    view. When none is left it is refused with 404, except to the holder of
+///    the grant of the view that was the last: the page of a one-time file has
+///    a "Download", and the file must still be there for whoever opened it.
+///    Not upstream: the sound and the PDF on a page of this server belong to
+///    case 2 (`is_preview_fetch` in `routes::media_action`);
 /// 2. a request upstream did NOT count (a seek, an embedded subresource, a
 ///    thumbnail or moving-tile request, a timeline sprite sheet) is served
 ///    without consuming only when it carries the view grant of this file, and
@@ -334,8 +338,8 @@ pub fn has_view_grant(secret: &str, headers: &HeaderMap, media_id: &str) -> bool
 ///    counted view, which is what keeps the page's own `<img>`/`<video>`, a
 ///    player's seeks and an encrypted file's second request working.
 ///
-/// Files without a cap keep upstream's rules exactly (the counter is
-/// statistics there).
+/// Files without a cap keep upstream's rules (the counter is statistics
+/// there), but for the sound and the PDF named under 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewBudget {
     /// Nothing to count: privileged viewer, or an uncapped request upstream

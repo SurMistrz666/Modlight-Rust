@@ -292,7 +292,7 @@ async fn describe_media(
         notes.push("The URL you asked about is the preview PAGE and returns HTML. The bytes are at the raw URL below.");
     }
     if !public_bytes {
-        notes.push("The serving layer marks this link private and no-store, which means it carries at least one restriction: it may be time limited or view limited. Fetching the bytes may consume it. Which restriction applies is not disclosed to an anonymous caller.");
+        notes.push("The serving layer marks this link private and no-store, which means it carries at least one restriction: it may be time limited or view limited. Fetching the bytes, or a thumbnail made of them, may consume it. Which restriction applies is not disclosed to an anonymous caller.");
     }
     let thumbnail = thumb_url_for(kind, media.size, &raw);
     let candidate = MotionCandidate { mime_type: mime, ext: file_ext, size: media.size, frames: media.frames };
@@ -300,7 +300,10 @@ async fn describe_media(
         let px = motion_px();
         format!("{raw}?w={px}&h={px}&{MOTION_PARAM}=1")
     });
-    if motion_thumbnail.is_some() {
+    // Not upstream: only where it is true. The pictures of a file with a view limit cost a
+    // view here (`media::serve::ViewBudget`), and whoever took the note at its word used up
+    // the one-time file they had asked about.
+    if motion_thumbnail.is_some() && public_bytes {
         notes.push("This file moves, so a moving tile is offered as well: motionThumbnail is an animated WebP of frames sampled across the whole file, not a clip of its opening seconds. Like the still thumbnail it is a preview, so fetching it spends no view and burns no one-time link.");
     }
 

@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::config::js_number;
 use crate::data::folders::{Crumb, folder_path};
 use crate::data::upload_query::{FILE_KINDS, SORT_KEYS};
-use crate::data::uploads::{FileItem, FolderFilter, ListParams, file_item, list_uploads};
+use crate::data::uploads::{FileItem, FolderFilter, ListParams, file_item, kind_counts_of, list_uploads};
 use crate::db::types::JsDate;
 use crate::js_date::{parse_js_date, to_local};
 use crate::media::urls::user_base_url;
@@ -157,9 +157,17 @@ pub async fn load(ctx: PageCtx) -> PageResult {
     let sort = sort_param(sp);
     let view = view_param(sp);
     // "none" = loose files; another value = that folder id; absent = everything.
+    // Not upstream: a folder that is not there (any more) leads to the ones that are. Right
+    // after it was deleted from the sidebar, its page went on as "Your files: no files. You
+    // have no files yet", over a full library; an id that is none was an error page.
     let folder_id: Option<Option<String>> = match sp.get("folder") {
         Some("none") => Some(None),
-        Some(f) if !f.is_empty() => Some(Some(f.to_string())),
+        Some(f) if !f.is_empty() => {
+            if !all_folders.iter().any(|row| row.id.to_string() == f) {
+                return Err(PageError::redirect("/dashboard/folders"));
+            }
+            Some(Some(f.to_string()))
+        }
         _ => None,
     };
     let include_subfolders = sp.get("sub") == Some("1");
@@ -194,8 +202,21 @@ pub async fn load(ctx: PageCtx) -> PageResult {
         within_last_page: true,
         ..Default::default()
     };
+    let filtering = search.is_some()
+        || kind.is_some()
+        || visibility.is_some()
+        || min_size.is_some()
+        || after.is_some()
+        || before.is_some();
     let (counts, result, breadcrumb, prefs) = tokio::try_join!(
-        ctx.account.kind_counts(db, &session),
+        async {
+            // The whole library's are the sidebar's, counted already.
+            if folder_id.is_some() || filtering {
+                kind_counts_of(db, &params).await
+            } else {
+                ctx.account.kind_counts(db, &session).await
+            }
+        },
         list_uploads(db, &params),
         async {
             match &open_folder {
@@ -221,12 +242,6 @@ pub async fn load(ctx: PageCtx) -> PageResult {
         .iter()
         .map(|u| file_item(u, u.folder_id.and_then(|f| names.get(&f).map(|n| n.to_string()))))
         .collect();
-    let filtering = search.is_some()
-        || kind.is_some()
-        || visibility.is_some()
-        || min_size.is_some()
-        || after.is_some()
-        || before.is_some();
 
     let props = DashboardProps {
         search,

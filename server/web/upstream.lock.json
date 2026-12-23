@@ -80,14 +80,12 @@
     "components/upload/uppy-client.ts": "2b40a4e0ccebd2bb493d98cc2c4b5438d4d03447c1878d679b985ae3971628c8",
     "components/viewer/CopyButton.tsx": "5d3e54e246e9ee71b284c49b331f34c9d0f55c72f7693b3940d89731f2d5992a",
     "components/viewer/DocumentView.tsx": "1369e7c3f77b5b0d234638756f1f719d42dd56d8f7501418b96f8e65bfa5032e",
-    "components/viewer/EncryptedViewer.tsx": "8d5035309cbdf31147cd23e4e606062439b87e60dc02ab02e1a9e2cbb6bc991b",
     "components/viewer/FloatingBar.tsx": "38234a88225e7856dad59d6feeb47ea7e747bc68e937a057eac22e94414f1df0",
     "components/viewer/ImageView.tsx": "f50bb1eb1dc94273c3de7653a604a938f7669511367bb2edd632636ccf98678e",
     "components/viewer/MediaPlayer.tsx": "fddc8b0d6e3d414b372e8957443d7d67507b65bc5e720419b3e1bc2a55a257dd",
     "components/viewer/PasswordGate.tsx": "a9257935dbf96843685dcdef530a7e2eb5380d1c9a674d1e7db65358c6b5c6c2",
     "components/viewer/PlaybackNote.tsx": "9ed057c81c3a59b019dc24a8f9cfb8e55f8a66f57f15a84ecd1cf5727bb78b8a",
     "components/viewer/SourceView.tsx": "dfe54c468afa255a63d203de8d36b9c37fd4561e80e4a53e23b6d3798caf55bd",
-    "components/viewer/TextView.tsx": "9e6a0fabddbe897ebb5824eee90ecb7f7ba50fc778477f9a9eaada462712add5",
     "components/viewer/decrypt-transfer.ts": "7703ac31586e0ff01a334157f79f6f1b9e29155a8d3972a73536d3dbeec6eaf3",
     "components/viewer/decrypted-presentation.ts": "4fad082eb5acfa4ac92ac99a3bd3c76007d6986118207d60ec226b5895c0d62c",
     "hooks/use-mobile.ts": "ad0936f84f1df79d3697bfbff9c18f8ad58431c1cbaf2359c6a853b0fcc9f28b",
@@ -762,6 +760,12 @@
         "src/overrides/components/upload/Uploader.tsx"
       ]
     },
+    "components/viewer/EncryptedViewer.tsx": {
+      "sha256": "8d5035309cbdf31147cd23e4e606062439b87e60dc02ab02e1a9e2cbb6bc991b",
+      "ports": [
+        "src/overrides/components/viewer/EncryptedViewer.tsx"
+      ]
+    },
     "components/viewer/MediaActions.tsx": {
       "sha256": "1e7dadb5699fb8c1b64234146f67a389be7870a4d0dd8fb314809b6c24c0879e",
       "ports": [
@@ -772,6 +776,12 @@
       "sha256": "345f067e79bbef6bc058127088c13438d2af19072221bbd8846df61e7f57f972",
       "ports": [
         "src/overrides/components/viewer/MediaViewer.tsx"
+      ]
+    },
+    "components/viewer/TextView.tsx": {
+      "sha256": "9e6a0fabddbe897ebb5824eee90ecb7f7ba50fc778477f9a9eaada462712add5",
+      "ports": [
+        "src/overrides/components/viewer/TextView.tsx"
       ]
     },
     "lib/api-scopes.ts": {

@@ -1,6 +1,7 @@
 //! Loader of `app/(app)/dashboard/folders/page.tsx`: the folder explorer
-//! (CONTRACT 6.12). An unknown, foreign or unreachable folder id is
-//! `notFound()`.
+//! (CONTRACT 6.12). An unknown, foreign or unreachable folder id leads to the
+//! top of it. Not upstream (`notFound()`): it was "Page not found" right after
+//! the open folder had been deleted from the sidebar.
 
 use serde::Serialize;
 use uuid::Uuid;
@@ -104,7 +105,7 @@ pub async fn load(ctx: PageCtx) -> PageResult {
     let tree = build_folder_tree(rows);
     let current = folder_id.as_deref().and_then(|id| find_node(&tree, id));
     if folder_id.is_some() && current.is_none() {
-        return Err(PageError::NotFound);
+        return Err(PageError::redirect("/dashboard/folders"));
     }
     let children = current.map(|c| c.children.as_slice()).unwrap_or(&tree).iter().map(to_browser_folder).collect();
     let props = FoldersProps {

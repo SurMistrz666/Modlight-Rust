@@ -28,8 +28,8 @@ use crate::auth_helpers::Sessions;
 use crate::data::folders::{folder_stats, list_user_folders, unfiled_stats};
 use crate::error::{AppError, AppResult};
 use crate::folders::{
-    FolderError, FolderIssue, FolderOpError, FolderRecord, create_folder_for, delete_folder_for, get_owned_folder,
-    move_folder_for, rename_folder_for, set_folder_visibility_for,
+    FolderError, FolderIssue, FolderOpError, FolderRecord, clean_name, create_folder_for, delete_folder_for,
+    get_owned_folder, move_folder_for, rename_folder_for, set_folder_visibility_for,
 };
 use crate::state::AppState;
 use crate::upload::folder_target::ROOT_FOLDER;
@@ -225,11 +225,16 @@ async fn patch(State(state): State<AppState>, Sessions(session): Sessions, req: 
         // The owner-scoped read first: missing, foreign or not a uuid is one
         // 404 before any field is looked at.
         let mut folder = get_owned_folder(&state.db, &caller.id, &id).await?;
+        // Not upstream, which renamed first: what can be refused comes before what cannot, so
+        // the folder of a refused change is as it was.
         if wants_name {
-            folder = rename_folder_for(&state.db, &caller.id, &id, body.get("name")).await?;
+            clean_name(body.get("name"), None)?;
         }
         if wants_parent {
             folder = move_folder_for(&state.db, &caller.id, &id, parent_id.as_deref()).await?;
+        }
+        if wants_name {
+            folder = rename_folder_for(&state.db, &caller.id, &id, body.get("name")).await?;
         }
         if wants_public {
             let public = body["isPublic"].as_bool().unwrap_or(false);

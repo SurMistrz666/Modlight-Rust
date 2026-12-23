@@ -212,18 +212,17 @@ async fn move_unfiled_to_folder(ctx: ActionCtx) -> ActionResult {
 
 /// No ORDER BY, as upstream: rows come back in whatever order Postgres finds them.
 ///
-/// `count` is 0 for every folder, as upstream answers it: drizzle renders the
-/// columns of a single-table select's SQL fields WITHOUT their table
-/// (`buildSelection(.., { isSingleTable: true })`), so the subquery upstream
-/// meant as "live files in this folder" reaches Postgres as
-/// `where "folder_id" = "id"`, and inside it both names resolve to `uploads`
-/// (a file whose folder is itself). Verified on the reference; kept 1:1.
+/// Not upstream: `count` is what it says, the live files directly in the folder. There it
+/// is 0 for every folder: drizzle renders the columns of a single-table select's SQL fields
+/// WITHOUT their table (`buildSelection(.., { isSingleTable: true })`), so the subquery
+/// reaches Postgres as `where "folder_id" = "id"`, and inside it both names resolve to
+/// `uploads`. "Move to folder" said "0 files" under every folder.
 async fn list_folders(ctx: ActionCtx) -> ActionResult {
     let s = ctx.require_user().await?;
     let rows: Vec<(uuid::Uuid, Option<uuid::Uuid>, String, String, bool, i32)> = sqlx::query_as(
         r#"select "id", "parent_id", "name", "slug", "is_public", (
              select count(*)::int from "uploads"
-             where "folder_id" = "id" and "deleted_at" is null
+             where "uploads"."owner_id" = $1 and "uploads"."folder_id" = "folders"."id" and "uploads"."deleted_at" is null
            ) from "folders" where "folders"."owner_id" = $1"#,
     )
     .bind(&s.user.id)

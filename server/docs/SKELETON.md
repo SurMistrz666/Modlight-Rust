@@ -367,9 +367,9 @@ Deliberate, each for a reason:
 22. **`GET /api/link-info`** sends the handler's own `Vary: Authorization,
     Cookie` (Next replaces it with its `rsc, ...` list on every route handler;
     see 11).
-23. **Kept on purpose (upstream behaviour worth knowing)**: `listFolders`
-    always reports `count: 0` (the subquery compares `uploads` with itself).
-    (This item also listed the two behaviours items 38 and 39 now fix.)
+23. **Kept on purpose (upstream behaviour worth knowing)**: nothing any more. The item
+    listed two behaviours that items 38 and 39 fix, and `count: 0` of `listFolders`
+    (the subquery compares `uploads` with itself), which item 61 does.
 24. **A thrown error in a route handler** answers like Next: `500`, empty
     body, no `Content-Type` (`error::route_handler_error_response`; seen on
     the reference on `/api/duplicates` with an out-of-range count and on
@@ -392,7 +392,8 @@ Deliberate, each for a reason:
     rule is in its doc comment). For a file with `max_views`, and anybody but
     its owner or an administrator: a request upstream counted is counted
     (unchanged); a request upstream exempted (a `Range` not starting at 0,
-    `Sec-Fetch-Dest: image|video`, `w`/`h`/`motion`, a bot) is served without
+    `Sec-Fetch-Dest: image|video`, `w`/`h`/`motion`, a bot; since item 61 also
+    `audio`, and the `iframe` of a page of this server) is served without
     consuming only with the VIEW GRANT of a counted view, else it consumes one.
     The grant is a signed cookie `ml_view_<uploadId>` = `<exp>.<HMAC(AUTH_SECRET,
     "view|<id>|<exp>")>` (6 hours, httpOnly, `SameSite=Lax`, `Secure` in
@@ -401,15 +402,15 @@ Deliberate, each for a reason:
     its holder through when that view was the LAST one (`views == max_views`),
     which repairs two upstream failures: the page's own `<img>`/`<video>` on the
     last permitted view, and an encrypted one-time file whose second ranged
-    read 404ed (verified on the reference). It applies to everything that
+    read 404ed (verified on the reference). Since item 61 that holder may download,
+    open and convert the file as well. It applies to everything that
     carries the file's content: the stored bytes (whole or ranged) and pictures
     made of them (resized stills, moving tiles, timeline sheets); refusals and
     the cue track spend nothing. Also: a preview bot on the page of a capped
     file is not counted (as upstream) and gets no content (no inlined text, no
-    render ticket), the card of a capped text file carries no excerpt, and a
-    capped item travels in an album ZIP only by spending a view (as a download).
-    Costs: public gallery tiles of a capped file pay a view each; resuming a
-    capped download with `Range` pays a view. (The cookie is of one host, so a page
+    render ticket), and the card of a capped text file carries no excerpt. No
+    public gallery, and no album ZIP, has a capped file in it (item 61). Costs:
+    resuming a capped download with `Range` pays a view. (The cookie is of one host, so a page
     loads its file from the host it was opened on, `web/src/library/here.ts`, not
     from the owner's preferred domain, which stays in what is copied.)
 27. **Security fix 5**: the delete-by-link token is compared in constant time.
@@ -1407,10 +1408,51 @@ Deliberate, each for a reason:
     0.02%.
     `/raw` gives the bytes as they are and names the encoding in `Content-Type`, `charset=utf-8`
     for everything before (not for a `Range`). `application/x-subrip` counts as text, as its
-    label ("Subtitles") meant it to; `MediaViewer.tsx` shows whatever the server read. The way back
-    to the panel no longer lies over the first line of a text, a document or a PDF
-    (`web/src/styles/touch.css`). Tests: in the module, `tests/files_life_db.rs`,
-    `web/tests/own-host.test.tsx`.
+    label ("Subtitles") meant it to; `MediaViewer.tsx` shows whatever the server read. Tests: in
+    the module, `tests/files_life_db.rs`, `web/tests/own-host.test.tsx`.
+61. **Fixes of 2026-12-23 in folders, on public pages and in the API for programs** (upstream has
+    every one of these faults unless it says otherwise). No migration, no new setting. Tests:
+    `tests/panel_pages_db.rs`, `tests/media_serving_db.rs`, `tests/vault_db.rs`,
+    `web/tests/{folders,panel-details,accounts-and-links,user-manager}.test.tsx`.
+    - *A one-time file could be looked at and not had* (`media_action::spend_view`): its page spent
+      the only view, and "Download", "Open original", "Download as", the frame of a PDF and the
+      player of a sound answered 404 to the person who had just opened it. The holder of the grant
+      of the last view has the file now (item 26). And one visit counted twice for a sound and
+      three times for a PDF (`is_preview_fetch`), so a limit of four let two people in.
+    - *Public folders, profiles and their ZIP* list no file with an end or a limit of views
+      (`get_public_folder`, `load_gallery`). The window where a folder is shared promises that; the
+      tile of a one-time file used it up before anybody had opened it.
+    - *`/{code}/raw`, `/download`, `/convert`, `/timeline`* without the owner's tag named whose a
+      private, expired or used-up file is, to anybody. They answer like a code that never was.
+    - *`GET /api/link-info`* said of a file with a limit that its moving thumbnail costs no view
+      (the port's own fault: item 26 makes it cost one).
+    - *"Tidy up loose files"* looked for the folder by its slug, and a name without a Latin letter
+      has none: files meant for "Документы" went into "Фото". The name decides.
+    - *The window where a folder is shared* showed the folder as it was when it was opened: made
+      public it was still "Only you can see this folder", or offered the link of another folder.
+    - *A drag of files from several folders* onto the folder of the one that was grabbed did
+      nothing. *In "All files"* a file moved into a folder left the list. *"Move to folder"* said
+      "0 files" under every folder (item 23).
+    - *A folder that was just deleted* leads to the folders, not to "You have no files yet" or
+      "Page not found".
+    - *The numbers on the buttons of the kinds* are those of the folder and the search they stand
+      over (`kind_counts_of`). *"Today", "7 days", "30 days"* begin at the reader's midnight, not at
+      the server's. *Names* are in the order of the alphabet, whatever the database's collation
+      (in the image of the compose file it is the order of the bytes).
+    - *"Upload" over an open folder* uploads into it; an empty "Unsorted" says so; "Clear filters"
+      stays where it was pressed; "Browse all files" shows all files.
+    - *A change through the API that is refused changes nothing*: `PATCH /api/uploads` and
+      `PATCH /api/folders` wrote one field after the other until one was refused.
+    - *A program is given addresses that lead nowhere else* (the port's own fault: upstream's
+      Windows app followed redirects). With "leave my tag out of links" an address of the file is a
+      redirect, and the desktop app, which sends its token, follows none: it showed no thumbnail
+      and could download nothing. `thumbUrl` and `motionThumbUrl` have the tag, and `baseUrl` is new.
+    - *The way back to the panel* on the page of a file lay on "Source", on the first line of a
+      document and of an encrypted text, and on the first button of a PDF: the click led to the
+      panel or to its login (`data-stage` in the viewers' ports, `web/src/styles/touch.css`).
+    - *Smaller*: code that was selected on the page of a file and copied had an invisible character
+      (U+200B) on every empty line; a paste called "Документы" was `-.txt`; "2 linii · 3 znaków" in
+      the paste editor; an account can be deleted only once the window has said what it holds.
 
 ## 10. Verified on 2026-10-18
 

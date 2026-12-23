@@ -488,7 +488,7 @@ function Stage({
 
   if (kind === "pdf") {
     return (
-      <div data-stage="pdf" className="h-full w-full px-3 py-3 sm:px-4">
+      <div data-stage="below" className="h-full w-full px-3 py-3 sm:px-4">
         <iframe
           src={here(rawUrl)}
           title={filename}
