@@ -86,6 +86,8 @@ STORAGE_DRIVER=local
 # Read once, on the first start; afterwards the switch lives in the admin
 # panel. The very first account may always register and becomes the admin.
 REGISTRATION_ENABLED=false
+# Sizes are bytes, or have a unit: 500MB, 10GB, 1.5TB. The largest file (0: any)
+# and the space of a new account (-1: any).
 MAX_UPLOAD_SIZE=0
 DEFAULT_USER_QUOTA=-1
 TUS_CHUNK_SIZE=52428800

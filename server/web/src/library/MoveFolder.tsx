@@ -22,6 +22,7 @@ import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { moveFolder } from "@/app/actions/folders";
+import type { ServerError } from "../runtime/errors";
 
 /** `MAX_FOLDER_DEPTH` in server/src/folders.rs. */
 export const DEEPEST = 8;
@@ -47,13 +48,11 @@ export function useMoveFolder(): { move: (folder: FolderToMove, to: Place) => vo
   const router = useRouter();
   const [moving, start] = useTransition();
 
-  /** The refusals of `move_folder_for` (server/src/folders.rs), in the reader's language. */
+  /** The refusals of `move_folder_for` (server/src/folders.rs) say why. */
   const refused = useCallback(
     (error: unknown) => {
-      const why = error instanceof Error ? error.message : "";
-      if (why.includes("nested at most")) return t("deepest", { limit: DEEPEST });
-      if (why.includes("inside itself")) return t("inside");
-      return t(why === "Folder not found" ? "gone" : "failed");
+      const { reason, message } = error as ServerError;
+      return reason ? message : t("failed");
     },
     [t],
   );

@@ -11,7 +11,8 @@
  *   {"redirect": "<url>",                 navigate there (push unless redirectType says
  *    "redirectType"?: "push"|"replace"}   "replace") and reject with Next's redirect error
  *   {"notFound": true}                    reject with Next's not-found error
- *   {"error": {"message", "digest"?}}     reject with Error(message) (+ .digest)
+ *   {"error": {"message", "digest"?,      reject with Error(message) (+ .digest)
+ *    "reason"?}}
  *   ...plus "revalidate": true            the current page's data is fetched again
  *                                         before the promise settles
  *
@@ -20,9 +21,15 @@
  * arrives with the result; a redirect navigates AND rejects the call with a
  * NEXT_REDIRECT error marked `handled`; a thrown error reaches the caller with
  * the production-masked message and a digest.
+ *
+ * Not upstream: that message, and what Next says when nothing came back, are sentences about
+ * React and `fetch` in English, and the panel shows them, also when somebody typed an address that
+ * is taken. Here a refusal says its `reason` and the rest what it comes to, in the language of the
+ * page, with the same class of error and the same digest.
  */
 import { encodeTagged, decodeTagged } from "./tagged-json";
 import { makeNotFoundError, makeRedirectError, makeServerError, MASKED_SERVER_ERROR } from "./errors";
+import { ownWords } from "./messages";
 import { navigate, refresh } from "./navigation";
 
 interface Envelope {
@@ -30,7 +37,7 @@ interface Envelope {
   redirect?: string;
   redirectType?: "push" | "replace";
   notFound?: boolean;
-  error?: { message?: string; digest?: string };
+  error?: { message?: string; digest?: string; reason?: string };
   revalidate?: boolean;
 }
 
@@ -62,11 +69,11 @@ export const httpTransport: ActionTransport = async (module, name, args, headers
     res = await fetch(`/_rpc/${encodeURIComponent(module)}/${encodeURIComponent(name)}`, init);
   } catch {
     // Next rejects a server action whose request failed with this message.
-    throw new TypeError("Failed to fetch");
+    throw new TypeError(ownWords("noAnswer", "Failed to fetch"));
   }
   const type = res.headers.get("content-type") ?? "";
   if (!type.includes("application/json")) {
-    throw new Error("An unexpected response was received from the server.");
+    throw new Error(ownWords("noAnswer", "An unexpected response was received from the server."));
   }
   return decodeTagged<Envelope>(await res.json());
 };
@@ -210,7 +217,12 @@ async function runAction<T>(module: string, name: string, args: unknown[]): Prom
   }
   if (envelope.notFound) throw makeNotFoundError();
   if (envelope.error) {
-    throw makeServerError(envelope.error.message || MASKED_SERVER_ERROR, envelope.error.digest);
+    const { digest, reason } = envelope.error;
+    const said = envelope.error.message || MASKED_SERVER_ERROR;
+    const failed = said === MASKED_SERVER_ERROR ? ownWords("actionFailed", said) : said;
+    const error = makeServerError(reason ? ownWords(`refused.${reason}`, failed) : failed, digest);
+    if (reason) error.reason = reason;
+    throw error;
   }
   return envelope.ok as T;
 }

@@ -93,6 +93,38 @@ cache.
 The volumes live in the Colima virtual machine (the profile `modlight`). `docker compose
 down` does not remove them; only `down -v` or `colima delete` would.
 
+### Limits
+
+In `server/docker/.env`, read when the application starts (`up -d` after a change):
+
+| Setting | What it is |
+|---|---|
+| `MAX_UPLOAD_SIZE` | the largest file; `0`: any |
+| `DEFAULT_USER_QUOTA` | the space of a new account; `-1`: any. That of an account that is there already is changed in Admin → Użytkownicy (Admin → Users) |
+| `MIN_FREE_DISK_BYTES` | what always stays free on the disk, `10GB` unless you say otherwise; uploads are refused before that |
+
+A size is a number of bytes or has a unit (`500MB`, `10GB`, `1.5TB`, of 1024). One that cannot be
+read is no limit, and the log says so at the start.
+
+### Files in an S3 bucket instead of on the disk
+
+Any S3-compatible service will do. In `server/docker/.env`:
+
+```sh
+STORAGE_DRIVER=s3
+S3_BUCKET=my-bucket
+S3_ACCESS_KEY_ID=...
+S3_SECRET_ACCESS_KEY=...
+S3_ENDPOINT=https://s3.example.com   # leave it out for Amazon
+S3_REGION=auto                       # Amazon: the bucket's, e.g. eu-central-1
+S3_FORCE_PATH_STYLE=true             # MinIO and others without a subdomain for each bucket
+S3_PREFIX=modlight                   # a folder of a bucket that is shared with other programs
+```
+
+The bucket should be private: the server checks who may see a file and passes it on. Files that are
+on the disk already are not moved over, so choose before the first upload. The same goes for
+`S3_PREFIX`: files sent earlier are looked for below the new one.
+
 ### Backups
 
 The database (a consistent dump while the server is running):

@@ -67,6 +67,11 @@ pub enum ActionError {
     NotFound,
     /// `throw new Error(message)`
     Thrown(String),
+    /// `throw new UploadOpError(reason, message)`, or `FolderOpError`: not a failure, a refusal.
+    /// Masked as any throw is. Not upstream: the reason goes along, and the panel says it in the
+    /// reader's language. In production a taken address was "An error occurred in the Server
+    /// Components render", as if the server were broken.
+    Refused { message: String, reason: &'static str },
     /// Anything unexpected (also a throw upstream; logged).
     Internal(anyhow::Error),
 }
@@ -275,6 +280,8 @@ where
 #[derive(Default)]
 pub struct RpcRegistry {
     actions: HashMap<String, Arc<dyn Action>>,
+    /// Those that take more than [`RPC_BODY_LIMIT`], from who is signed in.
+    large: HashMap<String, usize>,
 }
 
 impl RpcRegistry {
@@ -285,6 +292,12 @@ impl RpcRegistry {
         if self.actions.insert(key.clone(), Arc::new(action)).is_some() {
             panic!("server action {key} registered twice");
         }
+    }
+
+    /// Not upstream: an action whose arguments may be larger than the others'.
+    pub fn register_large(&mut self, module: &str, export: &str, limit: usize, action: impl Action) {
+        self.register(module, export, action);
+        self.large.insert(format!("{module}/{export}"), limit);
     }
 
     pub fn get(&self, module: &str, export: &str) -> Option<Arc<dyn Action>> {
@@ -371,7 +384,8 @@ async fn read_limited(body: Body, limit: usize) -> Result<Bytes, Box<Response>> 
         let chunk = chunk.map_err(|_| Box::new(refusal(StatusCode::BAD_REQUEST, "Body could not be read.")))?;
         buf.extend_from_slice(&chunk);
         if buf.len() > limit {
-            return Err(Box::new(refusal(StatusCode::PAYLOAD_TOO_LARGE, "Body exceeded 1 MB limit.")));
+            let message = format!("Body exceeded {} MB limit.", limit / RPC_BODY_LIMIT);
+            return Err(Box::new(refusal(StatusCode::PAYLOAD_TOO_LARGE, &message)));
         }
     }
     Ok(Bytes::from(buf))
@@ -421,13 +435,22 @@ async fn handle(
         return refusal(StatusCode::NOT_FOUND, "Server action not found.");
     };
 
+    let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+    let cookies = parts.extensions.get::<ResponseCookies>().cloned().unwrap_or_default();
+    let headers = Arc::new(headers);
+    let session = RequestSession::new(state.clone(), headers.clone(), RefreshPolicy::DbAndCookie, cookies.clone());
+
     let (args, form) = if kind == "form" {
         match read_form(&headers, body).await {
             Ok(form) => (ActionArgs::default(), Some(form)),
             Err(res) => return *res,
         }
     } else {
-        let bytes = match read_limited(body, RPC_BODY_LIMIT).await {
+        let limit = match state.rpc.large.get(&format!("{module}/{export}")) {
+            Some(limit) if matches!(session.get().await, Ok(Some(_))) => *limit,
+            _ => RPC_BODY_LIMIT,
+        };
+        let bytes = match read_limited(body, limit).await {
             Ok(b) => b,
             Err(res) => return *res,
         };
@@ -437,10 +460,6 @@ async fn handle(
         }
     };
 
-    let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
-    let cookies = parts.extensions.get::<ResponseCookies>().cloned().unwrap_or_default();
-    let headers = Arc::new(headers);
-    let session = RequestSession::new(state.clone(), headers.clone(), RefreshPolicy::DbAndCookie, cookies.clone());
     let revalidate = Arc::new(AtomicBool::new(false));
     let ctx = ActionCtx {
         state: state.clone(),
@@ -459,6 +478,11 @@ async fn handle(
         Err(ActionError::Redirect(url)) => json!({ "redirect": url }),
         Err(ActionError::NotFound) => json!({ "notFound": true }),
         Err(ActionError::Thrown(message)) => error_envelope(&state, &module, &export, message),
+        Err(ActionError::Refused { message, reason }) => {
+            let mut body = error_envelope(&state, &module, &export, message);
+            body["error"]["reason"] = json!(reason);
+            body
+        }
         Err(ActionError::Internal(err)) => {
             tracing::error!(error = ?err, "server action {module}.{export} failed");
             error_envelope(&state, &module, &export, err.to_string())

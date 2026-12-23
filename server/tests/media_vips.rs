@@ -132,7 +132,8 @@ async fn timeout_kills_an_evaluation_that_reports_progress() {
     let err = result.expect_err("a 300-sigma blur of 9 Mpx cannot finish in a second");
     assert!(err.is_timeout(), "{err}");
     assert!(err.message().contains("killed"), "{err}");
-    assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+    // Ten seconds on a computer that was busy with fifty other programs; the whole blur takes minutes.
+    assert!(started.elapsed() < Duration::from_secs(40), "{:?}", started.elapsed());
 }
 
 #[tokio::test]

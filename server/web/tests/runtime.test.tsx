@@ -9,12 +9,12 @@ import { decodeTagged, encodeTagged } from "../src/runtime/tagged-json";
 import { callAction, httpTransport, isBeingChanged, setActionTransport } from "../src/runtime/rpc";
 import { useRouter } from "next/navigation";
 import { fetchPagePayload, isFailure, pageDataUrl, type PageOk } from "../src/runtime/payload";
-import { resetMessages } from "../src/runtime/messages";
+import { acceptMessages, resetMessages } from "../src/runtime/messages";
 import { isRedirectError, MASKED_SERVER_ERROR } from "../src/runtime/errors";
 import { installRouter, isSpaPath } from "../src/runtime/navigation";
 import { routes } from "../src/routes/tree";
 import { resetLoader, setLoaderRoutes, setPageSource, settle } from "../src/routes/loader";
-import { expandFixture, FIXTURES } from "../src/fixtures/source";
+import { expandFixture, fixtureMessages, FIXTURES } from "../src/fixtures/source";
 import * as uploads from "../src/rpc/actions/uploads";
 import * as account from "../src/rpc/actions/account";
 import { settled } from "./settled";
@@ -103,6 +103,34 @@ describe("RPC", () => {
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).message).toBe(MASKED_SERVER_ERROR);
     expect((err as { digest?: string }).digest).toBe("123");
+  });
+
+  // The toasts of a Polish panel showed that sentence, and "Failed to fetch".
+  it("says in the language of the page that it failed", async () => {
+    acceptMessages({ locale: "pl", messagesHash: "h", messages: fixtureMessages("pl") } as never);
+    const why = async () => {
+      const err = await uploads.trashUpload("x").catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      return (err as Error).message;
+    };
+    try {
+      setActionTransport(async () => ({ error: { message: MASKED_SERVER_ERROR, digest: "123" } }));
+      expect(await why()).toBe("Serwer nie mógł tego zrobić. Spróbuj jeszcze raz.");
+      // A refusal says its reason: a taken address was that sentence too.
+      setActionTransport(async () => ({ error: { message: MASKED_SERVER_ERROR, digest: "1", reason: "code-taken" } }));
+      expect(await why()).toBe("Ten adres jest już zajęty.");
+      setActionTransport(async () => ({ error: { message: MASKED_SERVER_ERROR, reason: "one-of-a-later-server" } }));
+      expect(await why()).toBe("Serwer nie mógł tego zrobić. Spróbuj jeszcze raz.");
+      // What is not masked stays as it is.
+      setActionTransport(async () => ({ error: { message: "Folder not found" } }));
+      expect(await why()).toBe("Folder not found");
+      setActionTransport(httpTransport);
+      vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new TypeError("Load failed"));
+      expect(await why()).toBe("Serwer nie odpowiada. Sprawdź połączenie i spróbuj ponownie.");
+    } finally {
+      vi.restoreAllMocks();
+      resetMessages();
+    }
   });
 
   it("rejects with Next's redirect error on a redirect envelope", async () => {

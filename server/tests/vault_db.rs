@@ -755,7 +755,8 @@ async fn grants_expire_can_be_revoked_and_die_with_a_password_change() {
     .fetch_one(&w.pool)
     .await
     .unwrap();
-    assert!((86_000.0..=86_400.0).contains(&left), "{left}");
+    // The database has a clock of its own, some milliseconds behind on a busy computer.
+    assert!((86_000.0..=86_460.0).contains(&left), "{left}");
     let second = grant_cookie(&cookies, &owner).unwrap();
     assert_eq!(w.get(&raw, &[("cookie", &second)]).await.status, StatusCode::OK);
 

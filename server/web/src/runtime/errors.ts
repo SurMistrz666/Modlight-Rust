@@ -62,6 +62,8 @@ export function isNotFoundError(error: unknown): error is NotFoundError {
 /** An error reported by the server for a page or an action (masked in production). */
 export interface ServerError extends Error {
   digest?: string;
+  /** Not upstream: why an action was refused ("code-taken"); its message says it. */
+  reason?: string;
 }
 
 export function makeServerError(message: string, digest?: string): ServerError {

@@ -4,8 +4,11 @@
 //!
 //! A reset token is a `verification` row `reset-password:<24 x [A-Za-z0-9]>`
 //! holding the user id, valid for an hour. Asking for a reset never says
-//! whether the address exists. lib/auth.ts sets no `revokeSessionsOnPasswordReset`
-//! and no `onPasswordReset`, so a reset leaves the account's sessions alone.
+//! whether the address exists.
+//!
+//! Not upstream: a reset signs the account out everywhere. lib/auth.ts sets no
+//! `revokeSessionsOnPasswordReset`, though its panel ends the other sessions when the password
+//! is changed there: whoever took the reset because somebody had got in left them in.
 
 use axum::http::Method;
 use futures_util::future::BoxFuture;
@@ -178,6 +181,7 @@ fn reset_password(ctx: &mut EndpointCtx) -> BoxFuture<'_, HandlerResult> {
         // Not upstream: the account's other links that set a password end with this one. Each
         // stayed good for its hour (an invitation for its week) after the password was changed.
         crate::invites::revoke_password_links(ctx.db(), &user_id).await?;
+        adapter::delete_user_sessions(ctx.db(), &user_id).await?;
         ctx.json(json!({ "status": true }))
     })
 }

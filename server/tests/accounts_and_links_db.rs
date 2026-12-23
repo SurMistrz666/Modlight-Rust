@@ -824,12 +824,17 @@ async fn a_short_links_password_opens_it_as_it_was_typed() {
 }
 
 /// Every "forgotten password" link stayed good for its hour after the password was changed,
-/// with another link or by the person in the profile.
+/// with another link or by the person in the profile. And whoever was signed in stayed so after
+/// such a link was used, also who had got in and was the reason for it.
 #[tokio::test]
 async fn a_changed_password_ends_the_links_sent_before() {
     let bench = bench!();
     bench.user("bob", "user").await;
-    let mut bob = bench.signed_in("bob", "192.0.2.171").await;
+    bench.user("ola", "user").await;
+    bench.signed_in("ola", "192.0.2.170").await;
+    bench.signed_in("bob", "192.0.2.171").await;
+    let sessions = r#"select count(*) from "session" where "user_id" = 'bob'"#;
+    assert_eq!(bench.scalar(sessions).await, 1);
     for token in ["AaAaAaAaAaAaAaAaAaAaAaAa", "BbBbBbBbBbBbBbBbBbBbBbBb", "CcCcCcCcCcCcCcCcCcCcCcCc"] {
         sqlx::query(
             r#"insert into "verification" ("id", "identifier", "value", "expires_at", "created_at", "updated_at")
@@ -853,6 +858,10 @@ async fn a_changed_password_ends_the_links_sent_before() {
             }
         }
     }
+    assert_eq!(bench.scalar(sessions).await, 0);
+    assert_eq!(bench.scalar(r#"select count(*) from "session""#).await, 1, "nobody else is signed out");
+    let mut bob = Browser::new(&bench, "192.0.2.173");
+    assert_eq!(bob.sign_in("bob", "chosen after forgetting").await, "ok");
     let r = bob
         .post(
             "/api/auth/change-password",

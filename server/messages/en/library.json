@@ -59,9 +59,6 @@
     "done": "{name} is now in {folder}",
     "doneTop": "{name} is now at the top level",
     "back": "{name} is back where it was",
-    "deepest": "Folders can be nested at most {limit, number} levels deep.",
-    "inside": "A folder can't go into itself.",
-    "gone": "That folder is not there any more.",
     "failed": "Couldn't move the folder. Try again."
   },
   "zipFiles": "Download {count, plural, one {# file} other {# files}} as a ZIP",
@@ -253,5 +250,24 @@
     "failed": "This file could not be opened. Download it to see what is in it.",
     "previous": "Previous file",
     "next": "Next file"
+  },
+  "pasteTooLong": "The text is too long for a paste (5 million characters at most). Upload it as a file instead.",
+  "pasteNoSpace": "There is no room left on your account for this paste.",
+  "actionFailed": "The server could not do this. Please try again.",
+  "noAnswer": "The server does not answer. Check the connection and try again.",
+  "refused": {
+    "not-found": "This is not there any more. Reload the page.",
+    "invalid-code": "This address cannot be used. It needs at least one letter or digit.",
+    "code-too-long": "This address is too long.",
+    "code-reserved": "The app uses this address itself. Choose another one.",
+    "code-taken": "This address is already taken.",
+    "invalid-date": "This is not a date.",
+    "invalid-views": "The view limit has to be a number.",
+    "password-too-long": "This password is too long.",
+    "invalid-name": "This name cannot be used.",
+    "name-too-long": "This name is too long.",
+    "too-deep": "Folders can be nested at most 8 levels deep.",
+    "cycle": "A folder can't go into itself.",
+    "too-many": "These are too many folders at once."
   }
 }

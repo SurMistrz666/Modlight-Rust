@@ -274,7 +274,7 @@ Every variable upstream reads (`process.env.*` in `lib/`, `app/`, `server.ts`,
 
 | Variable | Rust |
 |---|---|
-| `NODE_ENV`, `NEXT_PHASE`, `SKIP_ENV_VALIDATION`, `AUTH_SECRET`, `DATABASE_URL`, `APP_URL`, `APP_DOMAINS`, `APP_NAME`, `EMBED_BRAND`, `SHORTLINK_URL`, `PORT`, `TRUST_PROXY`, `REGISTRATION_ENABLED`, `STORAGE_DRIVER`, `STORAGE_LOCAL_PATH`, `MAX_UPLOAD_SIZE`, `MIN_FREE_DISK_BYTES`, `TUS_CHUNK_SIZE`, `TUS_TMP_PATH`, `UPLOAD_TMP_PATH`, `DEFAULT_USER_QUOTA`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_SECURE`, `SMTP_SECURITY`, `MAIL_FROM`, `MAIL_FROM_NAME` | `config.rs` (`ENV_VARS`, same parsing and production refusals) |
+| `NODE_ENV`, `NEXT_PHASE`, `SKIP_ENV_VALIDATION`, `AUTH_SECRET`, `DATABASE_URL`, `APP_URL`, `APP_DOMAINS`, `APP_NAME`, `EMBED_BRAND`, `SHORTLINK_URL`, `PORT`, `TRUST_PROXY`, `REGISTRATION_ENABLED`, `STORAGE_DRIVER`, `STORAGE_LOCAL_PATH`, `MAX_UPLOAD_SIZE`, `MIN_FREE_DISK_BYTES`, `TUS_CHUNK_SIZE`, `TUS_TMP_PATH`, `UPLOAD_TMP_PATH`, `DEFAULT_USER_QUOTA`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_SECURE`, `SMTP_SECURITY`, `MAIL_FROM`, `MAIL_FROM_NAME` | `config.rs` (`ENV_VARS`, same parsing and production refusals; not upstream: the sizes may have a unit) |
 | `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_FORCE_PATH_STYLE`, `S3_PREFIX` | `storage/s3.rs`, `upload/tus_server/s3_store.rs` (read from the environment, as upstream) |
 | `SETTINGS_ENCRYPTION_KEY` | `secret_box.rs` |
 | `FFMPEG_PATH`, `FFPROBE_PATH`, `PATH` | `media/ffmpeg.rs` |

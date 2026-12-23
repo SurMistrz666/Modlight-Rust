@@ -227,8 +227,8 @@ behaviour; the program itself was not run against the server.
 
 ## 6. Limits
 
-- The account's quota, the server's free space and `MAX_UPLOAD_SIZE` (bytes; 0,
-  the default, is no limit).
+- The account's quota, the server's free space and `MAX_UPLOAD_SIZE` (bytes, or
+  with a unit: `10GB`; 0, the default, is no limit).
 - A proxy in front may cap a request (Cloudflare: 100 MB on most plans). ShareX
   sends a file in one request, so larger ones have to go through the panel or
   the desktop app, which upload in pieces.

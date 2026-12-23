@@ -59,9 +59,6 @@
     "done": "Folder {name} jest teraz w folderze {folder}",
     "doneTop": "Folder {name} jest teraz na najwyższym poziomie",
     "back": "Folder {name} wrócił na swoje miejsce",
-    "deepest": "Foldery mogą mieć najwyżej {limit, number} poziomów.",
-    "inside": "Folder nie może trafić do samego siebie.",
-    "gone": "Tego folderu już nie ma.",
     "failed": "Nie udało się przenieść folderu. Spróbuj ponownie."
   },
   "zipFiles": "Pobierz {count, plural, one {# plik} few {# pliki} many {# plików} other {# pliku}} jako ZIP",
@@ -253,5 +250,24 @@
     "failed": "Nie udało się otworzyć tego pliku. Pobierz go, żeby zobaczyć zawartość.",
     "previous": "Poprzedni plik",
     "next": "Następny plik"
+  },
+  "pasteTooLong": "Tekst jest za długi na wklejkę (najwyżej 5 milionów znaków). Wyślij go jako plik.",
+  "pasteNoSpace": "Na Twoim koncie nie ma już miejsca na tę wklejkę.",
+  "actionFailed": "Serwer nie mógł tego zrobić. Spróbuj jeszcze raz.",
+  "noAnswer": "Serwer nie odpowiada. Sprawdź połączenie i spróbuj ponownie.",
+  "refused": {
+    "not-found": "Tego już tu nie ma. Odśwież stronę.",
+    "invalid-code": "Tego adresu nie można użyć. Musi mieć przynajmniej jedną literę lub cyfrę.",
+    "code-too-long": "Ten adres jest za długi.",
+    "code-reserved": "Tego adresu używa sama aplikacja. Wybierz inny.",
+    "code-taken": "Ten adres jest już zajęty.",
+    "invalid-date": "To nie jest data.",
+    "invalid-views": "Limit wyświetleń musi być liczbą.",
+    "password-too-long": "To hasło jest za długie.",
+    "invalid-name": "Tej nazwy nie można użyć.",
+    "name-too-long": "Ta nazwa jest za długa.",
+    "too-deep": "Foldery mogą mieć najwyżej 8 poziomów.",
+    "cycle": "Folder nie może trafić do samego siebie.",
+    "too-many": "To za dużo folderów naraz."
   }
 }

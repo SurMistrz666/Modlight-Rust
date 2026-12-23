@@ -16,12 +16,16 @@ use crate::js_value::{is_nullish, prop, to_number, truthy};
 use crate::rpc::{ActionCtx, ActionError, ActionResult, RpcRegistry};
 
 pub fn register(reg: &mut RpcRegistry) {
-    reg.register("pastes", "createPaste", create_paste);
+    reg.register_large("pastes", "createPaste", MAX_BODY, create_paste);
 }
 
-/// `content.length` ceiling, in UTF-16 units (unreachable over RPC: the 1 MiB
-/// body limit trips first, as Next's did).
+/// `content.length` ceiling, in UTF-16 units.
 const MAX_PASTE_LENGTH: usize = 5_000_000;
+
+/// Room for a text of that length in the request, three bytes to a unit. Not upstream, where
+/// the limit of every action (1 MiB) came first: a text of 2 MB, a log, was refused, with an
+/// error in place of a reason.
+const MAX_BODY: usize = 16 * 1024 * 1024;
 
 /// View budgets are an int4; a million opens is far beyond what "burn after
 /// N views" is for, and the cap keeps a hand-crafted call inside the column.
@@ -118,8 +122,10 @@ async fn create_paste(ctx: ActionCtx) -> ActionResult {
     if crate::config::js_trim(&content).is_empty() {
         return Err(ActionError::thrown("Paste is empty"));
     }
+    // Not upstream, which throws here and for a full account: in production the panel gets a
+    // sentence about "Server Components" for that, and showed it.
     if content.encode_utf16().count() > MAX_PASTE_LENGTH {
-        return Err(ActionError::thrown("Paste is too large (max ~5MB)"));
+        return Ok(json!({ "refused": "tooLong" }));
     }
 
     // `(input.language || "text").toLowerCase()`. Only the closed LANG_EXT
@@ -148,7 +154,7 @@ async fn create_paste(ctx: ActionCtx) -> ActionResult {
     match crate::upload::finalize::reserve_quota(db, &session.user.id, size).await {
         Ok(()) => {}
         Err(crate::upload::finalize::FinalizeError::QuotaExceeded) => {
-            return Err(ActionError::thrown("Quota exceeded"));
+            return Ok(json!({ "refused": "quota" }));
         }
         Err(err) => return Err(ActionError::Internal(anyhow::Error::from(err))),
     }

@@ -329,6 +329,17 @@ async fn timelines_and_motion_tiles_never_hand_back_the_file_or_spend_a_view() {
 
 // ── raw, thumbnails, cache headers ──────────────────────────────────────────
 
+/// Statistics and small pictures are written behind the answer: waits until they are. (A third of
+/// a second was too short for a machine with other work.)
+async fn until(there: impl AsyncFn() -> bool) {
+    for _ in 0..400 {
+        if there().await {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+}
+
 #[tokio::test]
 async fn raw_ranges_thumbnails_and_cache_policy() {
     let Some(w) = World::new().await else { return eprintln!("skipped") };
@@ -351,8 +362,7 @@ async fn raw_ranges_thumbnails_and_cache_policy() {
     assert_eq!(&a.body[8..12], b"WEBP");
     let a = w.get("/rw/img/download", &[]).await;
     assert!(a.header("content-disposition").unwrap().starts_with("attachment;"));
-    // Statistics are written in the background; give them a moment.
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    until(async || w.views(id).await == (2, 1)).await;
     assert_eq!(w.views(id).await, (2, 1));
     // Uploaded markup stays inert text on /raw.
     w.file("rw", "mk", "x.html", "text/html", DOCUMENT).await;
@@ -370,14 +380,13 @@ async fn a_public_thumbnail_is_kept_and_a_private_one_never() {
     let png = std::fs::read(Paths::crate_dir().public.join("apple-icon.png")).unwrap();
     let id = w.file("tk", "pic", "p.png", "image/png", &png).await;
     let kept = async || {
-        // Written behind the answer.
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         let dir = w.storage.join(format!("derived/{id}"));
         std::fs::read_dir(dir).map(|d| d.map(|e| e.unwrap().path()).collect::<Vec<_>>()).unwrap_or_default()
     };
     let url = "/tk/pic/raw?w=64&h=64";
     w.set(id, r#""published" = false"#).await;
     w.get(url, &[]).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(kept().await.is_empty(), "a private file leaves nothing behind");
 
     w.set(id, r#""published" = true"#).await;
@@ -385,6 +394,8 @@ async fn a_public_thumbnail_is_kept_and_a_private_one_never() {
     assert_eq!(first.header("content-type").as_deref(), Some("image/webp"));
     // A shape nothing asks for is made, not kept.
     assert_eq!(w.get("/tk/pic/raw?w=64&h=800", &[]).await.status, StatusCode::OK);
+    let whole = |file: &std::path::PathBuf| std::fs::read(file).is_ok_and(|bytes| bytes == first.body);
+    until(async || kept().await.first().is_some_and(whole)).await;
     let files = kept().await;
     assert_eq!(files.len(), 1, "{files:?}");
     // The next one comes from there: the kept file is told apart by its last byte.
@@ -398,6 +409,7 @@ async fn a_public_thumbnail_is_kept_and_a_private_one_never() {
     // Half a file (another request is still writing it) is not an answer.
     std::fs::write(&files[0], &marked[..marked.len() / 2]).unwrap();
     assert_eq!(w.get(url, &[]).await.body, first.body);
+    assert_eq!(kept().await.len(), 1);
     // Hidden again, the kept one opens to nobody.
     w.set(id, r#""published" = false"#).await;
     assert!(!w.get(url, &[]).await.status.is_success());
@@ -778,7 +790,7 @@ async fn the_media_page() {
     assert_eq!(viewer["posterUrl"], "/pg/clip/raw?w=800");
     assert_eq!(viewer["timelineTrack"], "/pg/clip/timeline.vtt");
     assert_eq!(viewer["canEncode"], false);
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    until(async || w.views(id).await.0 == 1).await;
     assert_eq!(w.views(id).await.0, 1);
     let owner = w.session_cookie("pg").await;
     let page = w.get("/_page?path=%2Fpg%2Fclip", &[("cookie", &owner)]).await.json();

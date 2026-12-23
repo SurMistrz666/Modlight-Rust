@@ -56,6 +56,16 @@ export function messagesHeader(): string | null {
   return current;
 }
 
+/**
+ * A sentence of the panel's own (messages/<locale>/library.json, "group.key" in a group) for
+ * code that is no component.
+ */
+export function ownWords(key: string, otherwise: string): string {
+  let words: unknown = current ? held.get(current)?.library : undefined;
+  for (const step of key.split(".")) words = (words as Messages | undefined)?.[step];
+  return typeof words === "string" ? words : otherwise;
+}
+
 /** Forget everything (tests). */
 export function resetMessages(): void {
   held.clear();

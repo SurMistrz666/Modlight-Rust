@@ -122,8 +122,17 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
 - **A suspended account cannot finish uploads it had begun.**
 - **Nothing is left in the storage** by a paste that failed, nor by a server that was killed while it
   was writing a file.
-- **A limit that cannot be read** (`MAX_UPLOAD_SIZE=2GB`) is pointed out in the log at the start. It
-  counted as "no limit", without a word.
+- **Sizes in the server's settings may have a unit**: `MAX_UPLOAD_SIZE=10GB`, `DEFAULT_USER_QUOTA=1.5TB`.
+  Written like that they counted as "no limit", without a word. What cannot be read is pointed out in
+  the log at the start.
+- **A paste can be 5 million characters long.** From about a million on it was refused with an error
+  that did not say why.
+- **The panel says why something was refused**: that an address is taken, a folder too deep or the
+  account full, and that the server does not answer, in the language of the panel. All of it was one
+  English paragraph about "Server Components".
+- **A password reset by mail signs the account out everywhere**, as changing it in the panel does.
+- **What is left of a build of the app that was never sent to its end** goes after a day. It could take
+  4 GB until the next one was sent.
 
 ## 0.14.0 (2026-12-23)
 

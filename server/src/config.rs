@@ -131,6 +131,30 @@ pub fn js_number(s: &str) -> f64 {
     t.parse::<f64>().unwrap_or(f64::NAN)
 }
 
+/// Not upstream: a size as people write it (`10GB`, `1.5 TB`, `500m`), in the units the panel
+/// shows ([`crate::format::human_file_size`]): a kilobyte is 1024 bytes. A bare number is one of
+/// bytes, as upstream reads it. NaN for anything else.
+pub fn size_number(s: &str) -> f64 {
+    let bytes = js_number(s);
+    if !bytes.is_nan() {
+        return bytes;
+    }
+    let text = js_trim(s);
+    let number = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let power = match text[number.len()..].to_ascii_lowercase().as_str() {
+        "b" => 0,
+        "k" | "kb" | "kib" => 1,
+        "m" | "mb" | "mib" => 2,
+        "g" | "gb" | "gib" => 3,
+        "t" | "tb" | "tib" => 4,
+        _ => return f64::NAN,
+    };
+    if js_trim(number).is_empty() {
+        return f64::NAN;
+    }
+    js_number(number) * 1024f64.powi(power)
+}
+
 /// `Math.round(n)`: halves round towards +Infinity (`-2.5` -> `-2`), NaN and
 /// the infinities pass through.
 pub fn js_round(n: f64) -> f64 {
@@ -554,20 +578,29 @@ impl Config {
             }
         };
 
-        // Not upstream, which took a number it could not read ("10GB") for a variable that is
-        // not set, and said nothing: the server had no limit where its owner had written one.
+        // Not upstream, which took a number it could not read for a variable that is not set, and
+        // said nothing: the server had no limit where its owner had written one.
         let number = |key: &str, fallback: f64| {
             let value = env.get(key);
             if value.is_some_and(|v| !js_number(v).is_finite()) {
+                let fallback = format_js_number(fallback);
+                warn(key, &format!("{key} is not a number — using the default, {fallback}."));
+            }
+            env_number(value, fallback)
+        };
+        // "10GB" was such a one.
+        let size = |key: &str, fallback: f64| {
+            let bytes = env.get(key).map(size_number);
+            if bytes.is_some_and(|b| !b.is_finite()) {
+                let fallback = format_js_number(fallback);
                 warn(
                     key,
                     &format!(
-                        "{key} is not a number — using the default, {}. Sizes are written in bytes: 10 GB is 10000000000.",
-                        format_js_number(fallback)
+                        "{key} is not a size — using the default, {fallback}. It is written in bytes or as 10GB, 500 MB."
                     ),
                 );
             }
-            env_number(value, fallback)
+            bytes.filter(|b| b.is_finite()).unwrap_or(fallback)
         };
 
         let auth_secret = {
@@ -699,13 +732,13 @@ impl Config {
                 local_path: env.or("STORAGE_LOCAL_PATH", "./data/storage"),
             },
             uploads: UploadsConfig {
-                max_size: as_i64(number("MAX_UPLOAD_SIZE", 0.0)),
-                min_free_bytes: as_i64(number("MIN_FREE_DISK_BYTES", 10.0 * 1024.0 * 1024.0 * 1024.0)),
-                tus_chunk_size: as_i64(number("TUS_CHUNK_SIZE", 50.0 * 1024.0 * 1024.0)),
+                max_size: as_i64(size("MAX_UPLOAD_SIZE", 0.0)),
+                min_free_bytes: as_i64(size("MIN_FREE_DISK_BYTES", 10.0 * 1024.0 * 1024.0 * 1024.0)),
+                tus_chunk_size: as_i64(size("TUS_CHUNK_SIZE", 50.0 * 1024.0 * 1024.0)),
                 tus_tmp_path: env.or("TUS_TMP_PATH", "./data/tus"),
                 tmp_path: env.or("UPLOAD_TMP_PATH", "./data/tmp"),
             },
-            default_user_quota: as_i64(number("DEFAULT_USER_QUOTA", -1.0)),
+            default_user_quota: as_i64(size("DEFAULT_USER_QUOTA", -1.0)),
             mail: MailConfig {
                 host: env.or("SMTP_HOST", ""),
                 port: as_i64(number("SMTP_PORT", 587.0)),
@@ -925,8 +958,25 @@ mod tests {
 
     /// A size with a unit was read as "not set" (upstream too): no limit, and not a word of it.
     #[test]
+    fn a_size_may_have_a_unit() {
+        let c = cfg(&[("MAX_UPLOAD_SIZE", "2GB"), ("DEFAULT_USER_QUOTA", " 1.5 tb "), ("MIN_FREE_DISK_BYTES", "")]);
+        let c = c.unwrap();
+        assert_eq!((c.uploads.max_size, c.default_user_quota), (2 << 30, 3 << 39));
+        assert_eq!(c.uploads.min_free_bytes, 0, "as upstream reads an empty one");
+        assert_eq!(crate::format::human_file_size(size_number("250 MB"), 1), "250.0 MB");
+        for (text, bytes) in [("512", 512.0), ("512B", 512.0), ("4k", 4096.0), ("1 GiB", 1024f64.powi(3)), ("-1", -1.0)]
+        {
+            assert_eq!(size_number(text), bytes, "{text}");
+        }
+        for text in ["GB", "ten GB", "10 parsecs", "1,5 GB", "10GB per person"] {
+            assert!(size_number(text).is_nan(), "{text}");
+        }
+    }
+
+    /// What cannot be read is still no limit, but it is said.
+    #[test]
     fn a_limit_that_is_no_number_is_pointed_out() {
-        let c = cfg(&[("MAX_UPLOAD_SIZE", "2GB"), ("MIN_FREE_DISK_BYTES", "1e9")]).unwrap();
+        let c = cfg(&[("MAX_UPLOAD_SIZE", "a lot"), ("MIN_FREE_DISK_BYTES", "1e9")]).unwrap();
         assert_eq!((c.uploads.max_size, c.uploads.min_free_bytes), (0, 1_000_000_000));
         let said = WARNED.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
         assert!(said.contains("MAX_UPLOAD_SIZE"));

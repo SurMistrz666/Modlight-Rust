@@ -892,10 +892,8 @@ async fn pastes_write_bytes_count_quota_and_stamp_passwords() {
 
     // The session's own quota numbers decide (read fresh on every call).
     let err = |v: Value| v["error"]["message"].as_str().unwrap_or("").to_string();
-    assert_eq!(
-        err(h.rpc(Some(&me), "pastes", "createPaste", json!([{ "content": "1234567" }])).await),
-        "Quota exceeded"
-    );
+    let full = h.rpc(Some(&me), "pastes", "createPaste", json!([{ "content": "1234567" }])).await;
+    assert_eq!(full["ok"], json!({ "refused": "quota" }));
     assert_eq!(err(h.rpc(Some(&me), "pastes", "createPaste", json!([{ "content": " \n " }])).await), "Paste is empty");
 
     // With no password typed, the account default is stamped with its generation.
@@ -994,6 +992,28 @@ async fn short_links_and_the_unlock_cookie() {
     h.drop().await;
 }
 
+/// The page takes texts of up to five million characters, and every one over 1 MiB was refused:
+/// that is as much as an action could be sent.
+#[tokio::test]
+async fn a_long_text_can_be_pasted() {
+    let Some(h) = Harness::new().await else { return };
+    h.user("me", "me", "user").await;
+    let me = h.session("me").await;
+    let paste = |length: usize| json!([{ "content": "ż".repeat(length) }]);
+    let made = h.rpc(Some(&me), "pastes", "createPaste", paste(1_000_000)).await;
+    assert!(made["ok"]["code"].is_string(), "{made}");
+    assert_eq!(h.scalar_i64(r#"select "size" from "uploads""#).await, 2_000_000);
+    let longer = h.rpc(Some(&me), "pastes", "createPaste", paste(5_000_001)).await;
+    assert_eq!(longer["ok"], json!({ "refused": "tooLong" }));
+    // Nobody else may send that much, and no other action takes it.
+    let refused = "Body exceeded 1 MB limit.";
+    let stranger = h.rpc(None, "pastes", "createPaste", paste(1_000_000)).await;
+    assert_eq!(stranger["error"]["message"], refused);
+    let other = h.rpc(Some(&me), "uploads", "trashUpload", paste(1_000_000)).await;
+    assert_eq!(other["error"]["message"], refused);
+    h.drop().await;
+}
+
 /// Hunt 2026-11-11 round 2 (SRVF-N6): a paste reserves its bytes against the
 /// quota in one statement, as an upload does. It used to compare the quota
 /// numbers of the session with its size and add them afterwards, so pastes
@@ -1013,7 +1033,7 @@ async fn parallel_pastes_cannot_overrun_the_quota() {
     assert_eq!(made, 1, "{a} {b} {c}");
     for r in [&a, &b, &c] {
         if !r["ok"]["code"].is_string() {
-            assert_eq!(r["error"]["message"], "Quota exceeded", "{r}");
+            assert_eq!(r["ok"]["refused"], "quota", "{r}");
         }
     }
     assert_eq!(h.scalar_i64(r#"select "used_quota" from "user" where "id" = 'me'"#).await, 8);

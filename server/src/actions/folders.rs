@@ -33,7 +33,7 @@ pub fn register(reg: &mut RpcRegistry) {
 impl From<FolderError> for ActionError {
     fn from(e: FolderError) -> Self {
         match e {
-            FolderError::Op(op) => ActionError::Thrown(op.message),
+            FolderError::Op(op) => ActionError::Refused { message: op.message, reason: op.reason.as_str() },
             FolderError::Other(err) => ActionError::Internal(err),
         }
     }

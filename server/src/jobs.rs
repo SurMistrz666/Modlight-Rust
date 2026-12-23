@@ -5,6 +5,7 @@
 //! | tus sweep | immediately at boot | every hour from boot | `sweepTusUploads` (lib/upload/tus.ts) |
 //! | trash purge | 60 s after boot | every 6 hours from boot | `purgeExpiredTrash` (lib/maintenance/trash.ts) |
 //! | temp sweep | immediately at boot | every hour from boot | none ([`crate::maintenance::temp_files`]) |
+//! | unfinished app builds | immediately at boot | every hour from boot | none ([`crate::downloads`]) |
 //! | mail settings warm-up | once, before listening (not awaited) | - | `warmMailSettings` (lib/mail-settings.ts) |
 //! | space of interrupted uploads | once, at boot | - | none ([`crate::upload::finalize::settle_reservations`]) |
 //! | parts of stored objects | once, 70 min after boot | - | none ([`crate::maintenance::temp_files::sweep_parts`]) |
@@ -71,6 +72,13 @@ fn temp_sweep(state: AppState) -> BoxFuture<'static, ()> {
     })
 }
 
+/// They went only when the next build was sent, up to 4 GB each.
+fn staged_builds_sweep(state: AppState) -> BoxFuture<'static, ()> {
+    Box::pin(async move {
+        crate::downloads::sweep_staged_uploads(&state.config, std::time::SystemTime::now()).await;
+    })
+}
+
 /// Every periodic job. ONE ENTRY PER JOB.
 pub fn jobs() -> Vec<Job> {
     vec![
@@ -94,6 +102,12 @@ pub fn jobs() -> Vec<Job> {
             first_run: Some(Duration::ZERO),
             every: crate::maintenance::temp_files::TEMP_SWEEP_INTERVAL,
             run: temp_sweep,
+        },
+        Job {
+            name: "staged-builds-sweep",
+            first_run: Some(Duration::ZERO),
+            every: crate::maintenance::temp_files::TEMP_SWEEP_INTERVAL,
+            run: staged_builds_sweep,
         },
     ]
 }
@@ -178,5 +192,8 @@ mod tests {
         let temp = jobs.iter().find(|j| j.name == "temp-sweep").unwrap();
         assert_eq!(temp.first_run, Some(Duration::ZERO));
         assert_eq!(temp.every, Duration::from_secs(3600));
+        // And what was never finished of a new build of the app: it went with the next one only.
+        let builds = jobs.iter().find(|j| j.name == "staged-builds-sweep").unwrap();
+        assert_eq!((builds.first_run, builds.every), (temp.first_run, temp.every));
     }
 }

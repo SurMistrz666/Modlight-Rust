@@ -169,6 +169,26 @@ describe("a new paste", () => {
     expect(await create(false, "pl")).toContain("link otworzysz tylko Ty");
   });
 
+  // The toast said "An error occurred in the Server Components render. ..." for both.
+  it("that is refused says why, and the text stays", async () => {
+    let reason = "quota";
+    answer(() => ({ refused: reason }));
+    const view = await mount("dashboard-paste", "pl");
+    const text = () => view.container.querySelector("textarea")!;
+    const create = () => press(screen.getByRole("button", { name: "Utwórz wklejkę" }));
+    fireEvent.change(text(), { target: { value: "hello" } });
+    await create();
+    expect(document.body.textContent).toContain("nie ma już miejsca na tę wklejkę");
+    expect(text().value).toBe("hello");
+    reason = "tooLong";
+    await create();
+    expect(document.body.textContent).toContain("Tekst jest za długi na wklejkę");
+    // One that cannot be taken is not sent.
+    fireEvent.change(text(), { target: { value: "x".repeat(5_000_001) } });
+    await create();
+    expect(actions).toHaveLength(2);
+  });
+
   // It said "2 linii · 3 znaków" for every number but one ("2 linii", "3 znaków").
   it("counts its lines and characters in Polish", async () => {
     const view = await mount("dashboard-paste", "pl");

@@ -4,6 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { MASKED_SERVER_ERROR } from "../src/runtime/errors";
 import { httpTransport, setActionTransport } from "../src/runtime/rpc";
 import type { PagePayload } from "../src/runtime/payload";
 import { openPanel, page, pause } from "./panel";
@@ -322,12 +323,16 @@ describe("moving a folder", () => {
     view.unmount();
   });
 
-  // The server's words are English whatever the panel's language.
-  it("says why not, in the language of the panel", async () => {
-    setActionTransport(async () => ({ error: { message: "Folders can be nested at most 8 levels deep" } }));
+  // The server's words are masked in production, and only "Couldn't move the folder" was left.
+  it("says why not", async () => {
+    let reason: string | undefined = "too-deep";
+    setActionTransport(async () => ({ error: { message: MASKED_SERVER_ERROR, digest: "1", reason } }));
     const { view } = await openPanel("/dashboard?all=1", () => page("dashboard"));
     drag(row(DOCS), row(SHOTS));
     await said("Folders can be nested at most 8 levels deep.");
+    reason = undefined;
+    drag(row(DOCS), row(SHOTS));
+    await said("Couldn't move the folder. Try again.");
     view.unmount();
   });
 });

@@ -3,7 +3,8 @@
 // Fix (2026-12-23): with "Private by default" on, a new paste opens for its owner
 // only. The page said "Your paste is live. Share the link below.", and whoever got the
 // link saw a 404 (`published` in the answer is the server's own addition). Two or more
-// lines and characters have the plural of their number ("2 linii", "3 znaków").
+// lines and characters have the plural of their number ("2 linii", "3 znaków"). A text that is
+// too long and an account that is full are said to be (`refused` in the answer).
 "use client";
 
 import { useMemo, useState, useTransition } from "react";
@@ -95,9 +96,13 @@ function CopyButton({
   );
 }
 
+/** What the server takes (server/src/actions/pastes.rs). */
+const MAX_LENGTH = 5_000_000;
+
 export function PasteEditor() {
   const t = useTranslations("paste");
   const tCommon = useTranslations("common");
+  const tLibrary = useTranslations("library");
   const [content, setContent] = useState("");
   const [title, setTitle] = useState("");
   const [language, setLanguage] = useState("text");
@@ -137,6 +142,11 @@ export function PasteEditor() {
       return;
     }
 
+    if (content.length > MAX_LENGTH) {
+      toast.error(tLibrary("pasteTooLong"));
+      return;
+    }
+
     const maxViews = resolveMaxViews();
     if (maxViews === undefined) {
       toast.error(t("viewsInvalid"));
@@ -154,6 +164,11 @@ export function PasteEditor() {
           password: password ? password : undefined,
           maxViews,
         });
+        const { refused } = res as { refused?: "quota" | "tooLong" };
+        if (refused) {
+          toast.error(tLibrary(refused === "quota" ? "pasteNoSpace" : "pasteTooLong"));
+          return;
+        }
         setResult(res);
         toast.success(t("pasteCreated"));
       } catch (err) {

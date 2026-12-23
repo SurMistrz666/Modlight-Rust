@@ -16,7 +16,8 @@
 //!   (`upload.json` plus one file per chunk). `finish` joins the chunks in
 //!   order while hashing them and hands the result to the driver
 //!   (`ingest_local_file`: a rename on the local driver, an upload on S3).
-//!   An upload nobody touched for a day is swept ([`sweep_staged_uploads`]).
+//!   An upload nobody touched for a day is swept ([`sweep_staged_uploads`]), every hour and
+//!   when the next one starts.
 //!
 //! The HTTP side (who may call what, status codes) is
 //! `routes::api::downloads`; this module holds the rules and the work.
@@ -788,6 +789,25 @@ pub fn content_type_for(filename: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_abandoned_build_goes_after_a_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().to_str().unwrap().to_string();
+        let env = std::collections::HashMap::from([("UPLOAD_TMP_PATH".to_string(), tmp)]);
+        let config = Config::from_env_map(&env).unwrap();
+        let start = parse_start(&body(valid()), now()).unwrap();
+        let upload = begin_upload(&config, start, TOKEN_UPLOADER).await.unwrap();
+        // Not one of ours.
+        std::fs::create_dir(staging_root(&config).join("notes")).unwrap();
+        let soon = SystemTime::now();
+        assert_eq!(sweep_staged_uploads(&config, soon).await, 1);
+        assert!(upload_dir(&config, &upload).exists());
+        let later = soon + UPLOAD_TTL + Duration::from_secs(60);
+        assert_eq!(sweep_staged_uploads(&config, later).await, 0);
+        assert!(!upload_dir(&config, &upload).exists());
+        assert!(staging_root(&config).join("notes").exists());
+    }
 
     fn body(v: Value) -> Map<String, Value> {
         v.as_object().unwrap().clone()

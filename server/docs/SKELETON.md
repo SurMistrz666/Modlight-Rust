@@ -1521,10 +1521,29 @@ Deliberate, each for a reason:
     - *A paste that fails* leaves no text in the storage. *A server that is killed* while it writes
       an object leaves a hidden `.part` file in the local storage: swept once, 70 minutes after the
       start (`maintenance::temp_files::sweep_parts`).
-    - *A limit with a unit* (`MAX_UPLOAD_SIZE=2GB`) is still no limit, and the log says so at the
-      start. *An address with a NUL* is answered 400, no longer 500.
+    - *An address with a NUL* is answered 400, no longer 500.
     Tests: `tests/{behind_the_panel_db,s3_prefix_db,tus_s3_store,releases}.rs`, unit tests beside
     the code. `tests/s3_common/fake.rs` stands in for a bucket that refuses things.
+65. **Limits that mean what they say, refusals that say why** (2026-12-23, upstream has these faults).
+    - *A size in the environment may have a unit*: `MAX_UPLOAD_SIZE=10GB`, `DEFAULT_USER_QUOTA=1.5TB`,
+      also `MIN_FREE_DISK_BYTES` and `TUS_CHUNK_SIZE`. Upstream reads such a value as `NaN`, which is
+      "no limit". Units are of 1024, as the panel shows sizes; a bare number is bytes, as before.
+      What is no size at all is still no limit, and the log says so at the start
+      (`config::size_number`).
+    - *A paste may be as long as its own limit*, 5,000,000 characters. The limit of every action,
+      1 MiB, came first: a log of 2 MB was refused with a sentence about "Server Components". The
+      larger body (16 MiB) is read only for somebody who is signed in
+      (`RpcRegistry::register_large`).
+    - *A refused action says why*, and in the language of the panel: that an address is taken, a
+      folder too deep, the account full. In production Next masks every thrown error with one
+      English paragraph, and the panel showed that. The reason goes along in the envelope
+      (`ActionError::Refused`); a real failure is still masked, with a sentence that says what to do.
+    - *A password reset by mail signs the account out everywhere*, as changing the password in the
+      panel does. Whoever took the reset because somebody else had got in left them in.
+    - *A build of the app that was never sent to its end* (up to 4 GB) goes after a day. It went
+      when the next build was sent, or never.
+    Tests: `config`, `downloads`, `jobs`, `tests/{accounts_and_links_db,library_actions_db}.rs`,
+    `web/tests/{runtime,folders,accounts-and-links}.test.tsx`.
 
 ## 10. Verified on 2026-10-18
 

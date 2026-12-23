@@ -2335,7 +2335,7 @@ does), a refusal answers a non-200 status with the JSON body
 |---|---|---|
 | `X-Modlight-Rpc` missing, or `Origin` naming another host than the request's (PORT.md section 7) | 403 | `Invalid Server Actions request.` |
 | unknown module or export | 404 | `Server action not found.` |
-| body over **1 MiB** (Next's default `serverActions.bodySizeLimit`) | 413 | `Body exceeded 1 MB limit.` |
+| body over **1 MiB** (Next's default `serverActions.bodySizeLimit`); not upstream: over 16 MiB for `pastes.createPaste` from somebody who is signed in | 413 | `Body exceeded 1 MB limit.` (`16 MB`) |
 | body unreadable or not a JSON array | 400 | `Invalid RPC request.` |
 
 Upstream's wire differs for these, but its caller also just sees a rejected
@@ -2355,6 +2355,7 @@ tagged JSON envelope, plus any `Set-Cookie`:
 | `redirect(url)` (only via `requireUser`/`requireAdmin`) | `{"redirect": "<url>"}` (type `push`; `"redirectType": "replace"` would make it a replace) |
 | `notFound()` (no action calls it) | `{"notFound": true}` |
 | threw | production: `{"error": {"message": "<masked text, section 4.4>", "digest": "<id>"}}`; development: the real message, no digest (as `next dev`) |
+| threw `UploadOpError` or `FolderOpError` | the same, and not upstream `"reason"` in `error` (section 11, "refusals say why") |
 
 and `"revalidate": true` added to any of them when either
 
@@ -2380,7 +2381,8 @@ What the browser does with it (matching Next 16's
 - a refusal (the table above): rejects with `Error(message)`;
 - a response that is not JSON (a proxy's error page): rejects with
   `Error("An unexpected response was received from the server.")`, a network
-  failure with `TypeError("Failed to fetch")`, as Next does.
+  failure with `TypeError("Failed to fetch")`, as Next does (not upstream: with a
+  message in the language of the page, section 11, "refusals say why").
 
 The rest of this section is the per-action work order: conventions (7.2), a
 summary table (7.3), every action (7.4) and the quirks to confirm (7.5).
@@ -2465,7 +2467,7 @@ Next 16 detail: an action that sets or deletes **any** cookie makes Next send `x
 - **No runtime type checks** unless a block says so. A wrong JSON type typically ends in a `TypeError` (for example `tag.trim()` on a number) or a Postgres error, and both become the error envelope.
 - **uuid columns**: `uploads.id`, `uploads.folder_id`, `folders.id`, `api_tokens.id`, `short_links.id` and `user.default_folder_id` are uuid. Where an action passes a caller string to them unchecked, a non-uuid makes Postgres raise `22P02` and the action ends in the error envelope. Each block says whether its ids are guarded. `user.id` is `text` and never errors.
 - Any uncaught DB or storage exception becomes the error envelope.
-- Next refuses, before the action runs, request bodies over **1 MiB** (`serverActions.bodySizeLimit` is not configured upstream, so the default applies) and calls with more than 1000 arguments. Both become the error envelope (masked; Next's own messages are "Body exceeded 1mb limit..." and "Server Action arguments list is too long (n)...").
+- Next refuses, before the action runs, request bodies over **1 MiB** (`serverActions.bodySizeLimit` is not configured upstream, so the default applies; not upstream: `pastes.createPaste` takes 16 MiB) and calls with more than 1000 arguments. Both become the error envelope (masked; Next's own messages are "Body exceeded 1mb limit..." and "Server Action arguments list is too long (n)...").
 
 #### 7.2.7 Shared mechanics
 
@@ -3935,9 +3937,9 @@ The settings rows are written by `setSetting(key, value)` = `INSERT INTO setting
 - Does:
   1. `content = input.content ?? ""`.
      - Blank after trim: throws `Error("Paste is empty")` [masked].
-     - `content.length > 5_000_000` (UTF-16 units): throws `Error("Paste is too large (max ~5MB)")` [masked]. This is unreachable over RPC, because the 1 MiB body limit trips first.
+     - `content.length > 5_000_000` (UTF-16 units): throws `Error("Paste is too large (max ~5MB)")` [masked]. This is unreachable over RPC upstream, because the 1 MiB body limit trips first. Here the limit of the body is 16 MiB, and a longer text returns `{ refused: "tooLong" }`.
   2. `lang = (language || "text").toLowerCase()`. `ext = LANG_EXT[lang] ?? "txt"` (lib/paste-languages.ts, 28 languages). `language` is stored as `lang` even when unknown; it is varchar(32), so a longer value gives a DB error.
-  3. Quota check uses the session's `maxQuota`/`usedQuota`: when `maxQuota` is non-null and not -1 and `used + bytes > maxQuota`, throws `Error("Quota exceeded")` [masked]. Other negative limits count as real limits.
+  3. Quota check uses the session's `maxQuota`/`usedQuota`: when `maxQuota` is non-null and not -1 and `used + bytes > maxQuota`, throws `Error("Quota exceeded")` [masked]. Other negative limits count as real limits. Here it returns `{ refused: "quota" }`.
   4. Code: `humanCode(10)` (8 alternating consonant/vowel letters + 2 digits), unique among `uploads.code`. After 50 failed tries it throws `Error("Could not allocate a unique code")` [masked].
   5. Storage write at `<user_code ?? "u">/<code>.<ext>`.
   6. Filename: `(title?.trim() || "paste")`, with every run of characters outside `[a-zA-Z0-9._-]` replaced by `-`, cut to 80, empty falls back to `"paste"`, then `.<ext>`.
@@ -3958,7 +3960,7 @@ The settings rows are written by `setSetting(key, value)` = `INSERT INTO setting
   - `expiresAt`: ISO or null
   - `maxViews`
   - `hasPassword`
-- Errors (masked): `"Paste is empty"`, `"Paste is too large (max ~5MB)"`, `"Quota exceeded"`, `"Could not allocate a unique code"`. A `language` longer than 32 chars gives a DB error.
+- Errors (masked): `"Paste is empty"`, `"Could not allocate a unique code"`; upstream also `"Paste is too large (max ~5MB)"` and `"Quota exceeded"`, which are answers here (above). A `language` longer than 32 chars gives a DB error.
 - Redirect / notFound: `{"redirect":"/login"}` when there is no session (requireUser). Never notFound.
 - Revalidate: `/dashboard` (after the insert).
 - Cookies: none beyond the session maintenance in 7.2.3.
@@ -4452,7 +4454,7 @@ Unknown or foreign ids give a silent no-op.
    - any action during which better-auth refreshed or expired the session cookie (7.2.3)
 2. **Decided (7.1): `{"ok":{"$undefined":1}}`.** **Void results.** The proposal is `{"ok":{"$undefined":1}}`. The stub also works when `ok` is omitted. Pick one so differential tests are stable.
 3. **Session maintenance on RPC.** Every non-public action can extend the session row and re-issue the session cookie, or expire a stale cookie (7.2.3). This belongs to the PORT.md 9 auth layer, but it must run on `/_rpc/*` exactly as it does on `/api/auth/get-session`.
-4. **Decided (7.1): yes, 1 MiB, error envelope.** **Body limit.** Next refuses action bodies over 1 MiB before the action runs. The Rust `/_rpc` endpoint needs the same limit, answered with the error envelope. Without it, `createPaste` would accept up to 5,000,000 chars where upstream cannot.
+4. **Decided (7.1): yes, 1 MiB, error envelope.** **Body limit.** Next refuses action bodies over 1 MiB before the action runs. The Rust `/_rpc` endpoint needs the same limit, answered with the error envelope. Without it, `createPaste` would accept up to 5,000,000 chars where upstream cannot. (Since 2026-12-23 it does, on purpose: that is the limit upstream's own code names. SKELETON.md section 9, item 65.)
 5. **Non-uuid ids in SQL.** These upstream paths answer with the masked error envelope instead of a typed refusal: #6, #22, #40 to #43, #77, #78, #81, #82, and `createFolder` with `parentId: ""`. Keep this as is for 1:1?
 6. **Upstream quirks a strict 1:1 port keeps.** None of them is in the PORT.md 12 fix list. Please confirm each:
    - a. (Not kept, SKELETON.md section 9, item 52.) #84: the "remember this file" cookie lives 30 days but carries a 24 h token.
@@ -4959,6 +4961,21 @@ withheld from the visitor.
   is damaged at its beginning (later on the answer ends early). Of two files with one path it is
   the later one. Neither a view nor a download is counted; a file with a limit of views wants the
   page's grant, or a view is spent.
+
+**Not upstream: refusals say why** (SKELETON.md section 9 item 65).
+
+- The error envelope of an action that threw `UploadOpError` or `FolderOpError` has the error's
+  `reason` beside the masked `message`: `{"error": {"message", "digest", "reason": "code-taken"}}`.
+  The reasons: `not-found`, `invalid-code`, `code-too-long`, `code-reserved`, `code-taken`,
+  `invalid-date`, `invalid-views`, `password-too-long`, `invalid-name`, `name-too-long`, `too-deep`,
+  `cycle`, `too-many`. The panel rejects the call with the sentence for it
+  (`library.refused.<reason>` in the messages) and the reason on the error; any other masked error,
+  a failed request and an answer that is no JSON have a sentence of their own too, all in the
+  language of the page. Class and digest of the error are as before.
+- `pastes.createPaste` returns `{ refused: "tooLong" }` for a text over 5,000,000 UTF-16 units and
+  `{ refused: "quota" }` for an account with no room for it. Its body may have 16 MiB when somebody
+  is signed in; everybody else's is cut off at 1 MiB, as every other action's.
+- `POST /api/auth/reset-password` deletes the sessions of the account.
 
 **Not upstream: the Graphite skin and layout** (the default skin).
 

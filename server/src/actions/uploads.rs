@@ -36,8 +36,7 @@ pub fn register(reg: &mut RpcRegistry) {
 impl From<UploadError> for ActionError {
     fn from(e: UploadError) -> Self {
         match e {
-            // `UploadOpError` is an Error with its message: a plain throw.
-            UploadError::Op(op) => ActionError::Thrown(op.message),
+            UploadError::Op(op) => ActionError::Refused { message: op.message, reason: op.reason.as_str() },
             UploadError::Other(err) => ActionError::Internal(err),
         }
     }
