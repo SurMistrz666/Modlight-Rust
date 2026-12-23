@@ -268,6 +268,12 @@ cp "$binary" "$bundle/Contents/MacOS/$name"
 cp "$work/$name.icns" "$bundle/Contents/Resources/$name.icns"
 printf 'APPL????' > "$bundle/Contents/PkgInfo"
 
+# What the image editor opens (`image_decode::is_picture_file`).
+pictures=$(for type in public.png public.jpeg com.compuserve.gif com.microsoft.bmp com.microsoft.ico \
+    public.tiff org.webmproject.webp public.heic public.heif public.avif public.jpeg-xl; do
+    printf '                <string>%s</string>\n' "$type"
+done)
+
 cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -277,6 +283,48 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <string>en</string>
     <key>CFBundleDisplayName</key>
     <string>$name</string>
+    <!-- "Open With", a double click on the app's own kinds, and the Dock icon
+         (crates/modlight-app/src/opened.rs). -->
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Image</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+$pictures
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>ShareX image effects or custom uploader</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Owner</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.getsharex.image-effects</string>
+                <string>com.getsharex.custom-uploader</string>
+            </array>
+        </dict>
+        <!-- Any file may be dropped on the Dock icon; the rank keeps the app out of "Open
+             With" (as Apple's Mail does it). -->
+        <dict>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>None</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.item</string>
+            </array>
+        </dict>
+    </array>
     <key>CFBundleExecutable</key>
     <string>$name</string>
     <key>CFBundleIconFile</key>
@@ -330,6 +378,23 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
                 <string>public.item</string>
             </array>
         </dict>
+        <dict>
+            <key>NSMenuItem</key>
+            <dict>
+                <key>default</key>
+                <string>Edit with Modlight</string>
+            </dict>
+            <key>NSMessage</key>
+            <string>editPictures</string>
+            <key>NSPortName</key>
+            <string>$name</string>
+            <key>NSRequiredContext</key>
+            <dict/>
+            <key>NSSendFileTypes</key>
+            <array>
+$pictures
+            </array>
+        </dict>
     </array>
     <key>NSHumanReadableCopyright</key>
     <string>GPL-3.0-or-later. Based on ShareX.</string>
@@ -337,15 +402,58 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <string>NSApplication</string>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>com.getsharex.image-effects</string>
+            <key>UTTypeDescription</key>
+            <string>ShareX image effects</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>sxie</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>com.getsharex.custom-uploader</string>
+            <key>UTTypeDescription</key>
+            <string>ShareX custom uploader</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.json</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>sxcu</string>
+                </array>
+            </dict>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST
 plutil -lint "$bundle/Contents/Info.plist" >/dev/null
 
-# The service's name in Polish (the menu item's key is its English text).
+# The services' names in Polish (a menu item's key is its English text).
 mkdir -p "$bundle/Contents/Resources/en.lproj" "$bundle/Contents/Resources/pl.lproj"
-printf '"Upload with Modlight" = "Upload with Modlight";\n' > "$bundle/Contents/Resources/en.lproj/ServicesMenu.strings"
-printf '"Upload with Modlight" = "Prześlij za pomocą Modlight";\n' > "$bundle/Contents/Resources/pl.lproj/ServicesMenu.strings"
+cat > "$bundle/Contents/Resources/en.lproj/ServicesMenu.strings" <<'STRINGS'
+"Upload with Modlight" = "Upload with Modlight";
+"Edit with Modlight" = "Edit with Modlight";
+STRINGS
+cat > "$bundle/Contents/Resources/pl.lproj/ServicesMenu.strings" <<'STRINGS'
+"Upload with Modlight" = "Prześlij za pomocą Modlight";
+"Edit with Modlight" = "Edytuj za pomocą Modlight";
+STRINGS
 
 # --- Signature ------------------------------------------------------------------
 # macOS keeps the Screen Recording permission (and the others) for one signature. An ad

@@ -2,11 +2,12 @@
 //!
 //! Cheap to clone: everything inside is reference counted. Feature modules
 //! that need process-wide state of their own (an in-memory rate limiter, a
-//! mail settings snapshot, the tus store) keep it in their module behind a
+//! mail settings snapshot) keep it in their module behind a
 //! `OnceLock`/`Mutex` the way upstream keeps module-level singletons, or add a
-//! field here when several modules must share it.
+//! field here when several modules must share it, or when it holds on to the
+//! database (the tus server).
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use sqlx::PgPool;
 
@@ -22,6 +23,7 @@ use crate::paths::Paths;
 use crate::rpc::RpcRegistry;
 use crate::storage::Storage;
 use crate::turnstile::Turnstile;
+use crate::upload::tus_server::server::TusServer;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -46,6 +48,8 @@ pub struct AppState {
     /// Not upstream: the optional Cloudflare Turnstile check (its settings
     /// snapshot, HTTPS client and siteverify endpoint).
     pub turnstile: Arc<Turnstile>,
+    /// The one tus server (its lock table and store), built on first use.
+    pub tus: Arc<OnceLock<TusServer>>,
 }
 
 impl AppState {
@@ -77,6 +81,7 @@ impl AppState {
             pages: Arc::new(pages),
             shell: Arc::new(shell),
             turnstile: Arc::new(Turnstile::new()),
+            tus: Arc::default(),
         })
     }
 }

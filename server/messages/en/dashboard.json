@@ -172,6 +172,8 @@
     "limitedToViews": "Limited to {count, plural, one {<strong>#</strong> view} other {<strong>#</strong> views}}.",
     "noViewLimit": "No view limit.",
     "limitedToViewsToast": "Limited to {count, plural, one {# view} other {# views}}",
+    "viewsLeft": "{count, plural, =0 {No views left: the link no longer opens.} one {<strong>#</strong> view left.} other {<strong>#</strong> views left.}}",
+    "viewsSoFar": "Counted from now on: the link has been opened {count, plural, one {# time} other {# times}} so far.",
     "oneTimeLinkSet": "One-time link set",
     "viewLimitRemoved": "View limit removed",
     "couldntUpdateViewLimit": "Couldn't update view limit",

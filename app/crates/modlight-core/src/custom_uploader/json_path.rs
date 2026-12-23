@@ -32,6 +32,16 @@ pub fn select_token<'a>(root: &'a Json, path: &str) -> Result<Option<&'a Json>, 
     Ok(found.first().copied())
 }
 
+/// The path as `{json}` reads it: from the root, whether it says so (`$.a`, `$[0]`) or not
+/// (`a`, `[0]`). Not upstream: `$[0]`, which became `$.$[0]` there and found nothing.
+pub fn rooted(path: &str) -> Cow<'_, str> {
+    if path.starts_with("$.") || path.starts_with("$[") {
+        Cow::Borrowed(path)
+    } else {
+        Cow::Owned(format!("$.{path}"))
+    }
+}
+
 /// Whether `path` can be parsed (the import's check).
 pub fn check(path: &str) -> Result<(), String> {
     parse(path).map(|_| ())

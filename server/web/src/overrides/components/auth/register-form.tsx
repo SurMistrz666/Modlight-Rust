@@ -119,7 +119,17 @@ export function RegisterForm({
 
     if (err) {
       const captchaKey = captchaErrorKey(err);
-      const msg = captchaKey ? tCaptcha(captchaKey) : authErrorMessage(err, t("register.couldNotCreate"));
+      // The refusals people meet, in their own language: Better Auth's words are English.
+      const known: Record<string, string> = {
+        USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL: t("register.emailTaken"),
+        REGISTRATION_KEY_INVALID: t("register.keyInvalid"),
+        REGISTRATION_KEY_REQUIRED: t("register.keyRequired"),
+        REGISTRATION_DISABLED: t("register.closedDescription"),
+        SIGNUP_RATE_LIMITED: t("login.tooManyAttempts"),
+      };
+      const msg = captchaKey
+        ? tCaptcha(captchaKey)
+        : (known[(err as { code?: string }).code ?? ""] ?? authErrorMessage(err, t("register.couldNotCreate")));
       setError(msg);
       toast.error(msg);
       setPending(false);

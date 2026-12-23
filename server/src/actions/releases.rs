@@ -90,13 +90,20 @@ fn notes_of(value: Option<&Value>) -> ReleaseNotes<'_> {
 /// with an extension. The extension is decorative in this app's URLs (it is
 /// trimmed at the dot), so it is trimmed here too rather than being sent on to
 /// fail a lookup.
+///
+/// Not upstream: the direct link (`/tag/code/raw.exe`) as well. It is one of the two the
+/// panel copies, and the form said "No file with that link" to it.
 pub fn last_path_segment(raw: &str) -> String {
     let trimmed = js_trim(raw);
     if trimmed.is_empty() {
         return String::new();
     }
     let without_query = trimmed.split(['?', '#']).next().unwrap_or("");
-    let segment = without_query.split('/').rfind(|s| !s.is_empty()).unwrap_or("");
+    let mut segments = without_query.rsplit('/').filter(|s| !s.is_empty());
+    let mut segment = segments.next().unwrap_or("");
+    if segment == "raw" || segment.starts_with("raw.") {
+        segment = segments.next().unwrap_or(segment);
+    }
     match segment.find('.') {
         Some(dot) if dot > 0 => segment[..dot].to_string(),
         _ => segment.to_string(),
@@ -162,8 +169,12 @@ mod tests {
             ("https://host.example.com/alicja/abcde12345.exe", "abcde12345"),
             ("https://host.example.com/alicja/abcde12345", "abcde12345"),
             ("  https://h.example.com/alicja/abcde12345.exe?x=1  ", "abcde12345"),
-            // The documented edges: a raw link names `raw`, a leading dot stays.
-            ("https://h/tag/abc/raw.png", "raw"),
+            // The direct link, with the tag and without (upstream: `raw`).
+            ("https://h/tag/abc/raw.exe", "abc"),
+            ("https://h/abc/raw.exe", "abc"),
+            ("https://h/tag/abc/raw", "abc"),
+            ("raw", "raw"),
+            // The documented edge: a leading dot stays.
             (".hidden", ".hidden"),
             ("a/b#frag/c", "b"),
             ("   ", ""),

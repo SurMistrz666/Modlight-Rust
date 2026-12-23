@@ -26,7 +26,31 @@ where
     if value.is_null() {
         return Ok(T::default());
     }
-    Ok(serde_json::from_value(value).unwrap_or_default())
+    Ok(read_members(value))
+}
+
+/// A group of settings, or the whole file: a member that cannot be read (of a wrong type,
+/// `null` where there is none) keeps its default and the others are read, as upstream's
+/// `Serializer_Error` passes over one value ("Error converting value").
+pub fn read_members<T: Default + serde::de::DeserializeOwned>(value: Value) -> T {
+    let Value::Object(members) = value else {
+        return serde_json::from_value(value).unwrap_or_default();
+    };
+    if let Ok(read) = serde_json::from_value(Value::Object(members.clone())) {
+        return read;
+    }
+    let readable = members
+        .into_iter()
+        .filter(|(name, member)| {
+            let one = serde_json::Map::from_iter([(name.clone(), member.clone())]);
+            let read = serde_json::from_value::<T>(Value::Object(one)).is_ok();
+            if !read {
+                log::warn!("Settings: {name} cannot be read and keeps its default");
+            }
+            read
+        })
+        .collect();
+    serde_json::from_value(Value::Object(readable)).unwrap_or_default()
 }
 
 /// A `[Flags]` enum as a set of bits, with the names upstream gives them.
@@ -725,7 +749,7 @@ impl TaskSettings {
     pub fn defaults_from(config: &AppConfig) -> TaskSettings {
         config
             .get("DefaultTaskSettings")
-            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .map(|value| read_members(value.clone()))
             .unwrap_or_default()
     }
 
@@ -826,7 +850,7 @@ impl Default for AppUploadSettings {
 
 impl AppUploadSettings {
     pub fn from_config(config: &AppConfig) -> AppUploadSettings {
-        serde_json::from_value(Value::Object(config.values().clone())).unwrap_or_default()
+        read_members(Value::Object(config.values().clone()))
     }
 
     /// The upload buffer: 2^BufferSizePower KiB.
@@ -939,6 +963,50 @@ mod tests {
         );
         let settings = TaskSettings::defaults_from(&config);
         assert_eq!(settings.image_settings.image_format, ImageFormat::PNG);
+    }
+
+    /// One member of a wrong type (a file edited by hand, written by another program, or
+    /// damaged) loses that member only. It took every setting beside it along: uploads that
+    /// were switched off went out again, captures left the folder chosen for them.
+    #[test]
+    fn a_member_of_a_wrong_type_loses_only_itself() {
+        let mut config = AppConfig::in_memory();
+        config.set("UploadLimit", json!(null));
+        config.set("DisableUpload", json!(true));
+        config.set("UseCustomScreenshotsPath", json!(true));
+        config.set("CustomScreenshotsPath", json!("/Users/a/Shots"));
+        let app = AppUploadSettings::from_config(&config);
+        assert!(app.disable_upload);
+        assert!(app.use_custom_screenshots_path);
+        assert_eq!(
+            app.custom_screenshots_path.as_deref(),
+            Some("/Users/a/Shots")
+        );
+        assert_eq!(app.upload_limit, AppUploadSettings::default().upload_limit);
+
+        config.set(
+            "DefaultTaskSettings",
+            json!({
+                "AfterCaptureJob": "SaveImageToFile",
+                "WatchFolderEnabled": null,
+                "UploadSettings": {
+                    "NameFormatPattern": "%y-%mo-%d",
+                    "FileUploadUseNamePattern": "yes",
+                    "ClipboardUploadURLContents": true
+                },
+                "ImageSettings": { "ImageFormat": "WEBP", "ImageJPEGQuality": 70 }
+            }),
+        );
+        let settings = TaskSettings::defaults_from(&config);
+        assert_eq!(
+            settings.after_capture_job,
+            AfterCaptureTasks::SaveImageToFile
+        );
+        assert_eq!(settings.upload_settings.name_format_pattern, "%y-%mo-%d");
+        assert!(settings.upload_settings.clipboard_upload_url_contents);
+        assert!(!settings.upload_settings.file_upload_use_name_pattern);
+        assert_eq!(settings.image_settings.image_format, ImageFormat::PNG);
+        assert_eq!(settings.image_settings.image_jpeg_quality, 70);
     }
 
     /// `ShowLargeFileSizeWarning` comes from the settings file: a huge value is a

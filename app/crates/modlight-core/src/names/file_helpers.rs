@@ -48,6 +48,41 @@ fn is_directory_separator(c: char) -> bool {
     c == '/' || (cfg!(windows) && c == '\\')
 }
 
+/// The longest name a disk takes: 255 UTF-16 units, on a Mac (APFS) as on Windows.
+const MAX_NAME: usize = 255;
+
+/// What is left free behind a file's name for its extension and for what the app adds to
+/// it (" (2)", "-thumbnail").
+const ROOM_BEHIND_NAME: usize = 30;
+
+/// `name` cut to `most` UTF-16 units, without white space at the cut.
+fn cut_name(name: &str, most: usize) -> &str {
+    let mut used = 0;
+    let end = name.char_indices().find_map(|(index, c)| {
+        used += c.len_utf16();
+        (used > most).then_some(index)
+    });
+    end.map_or(name, |end| name[..end].trim_end())
+}
+
+/// `path` with every name in it cut to what a disk takes ([`MAX_NAME`]). Not upstream: a
+/// folder named after a window's title (`%t`) could not be made for a title that is longer
+/// (a browser's, over a long post), and the capture was not saved.
+pub fn limit_folder_names(path: &str) -> String {
+    let mut limited = String::with_capacity(path.len());
+    for part in path.split_inclusive(is_directory_separator) {
+        let name = part.trim_end_matches(is_directory_separator);
+        limited.push_str(cut_name(name, MAX_NAME));
+        limited.push_str(&part[name.len()..]);
+    }
+    limited
+}
+
+/// The same for a file's name without its extension.
+pub fn limit_file_stem(stem: &str) -> &str {
+    cut_name(stem, MAX_NAME - ROOM_BEHIND_NAME)
+}
+
 /// Extensions read as part of a double extension (`archive.tar.gz` is "tar.gz").
 const KNOWN_SECOND_EXTENSIONS: [&str; 1] = ["tar"];
 
@@ -544,6 +579,13 @@ pub fn expand_folder_variables(path: &str, support_custom_special_folders: bool)
         return String::new();
     }
     let mut path = path.to_string();
+    // Not upstream: the way a folder of one's own is written on a Mac (Terminal, "Go to
+    // Folder"). Left as it was it is a relative path, and those are taken from the
+    // program's folder: inside the app, which the next update replaces.
+    #[cfg(not(windows))]
+    if path == "~" || path.starts_with("~/") {
+        path.replace_range(..1, home_directory().trim_end_matches('/'));
+    }
     if support_custom_special_folders {
         for (name, folder) in custom_special_folders() {
             path = replace_ignore_case(&path, &format!("%{name}%"), &folder);
@@ -1341,6 +1383,43 @@ mod tests {
             path::get_full_path(&format!("{base}ffmpeg"))
         );
         assert_eq!(get_absolute_path(""), path::get_full_path(&base));
+    }
+
+    /// Names are cut where a disk refuses them, and nowhere before.
+    #[test]
+    fn a_name_is_cut_to_what_a_disk_takes() {
+        let fits = format!("/a/{}/{}/b", "a".repeat(255), "\u{65e5}".repeat(255));
+        assert_eq!(limit_folder_names(&fits), fits);
+        let longer = format!("/a/{} x/{}/b", "a".repeat(254), "\u{1f642}".repeat(128));
+        assert_eq!(
+            limit_folder_names(&longer),
+            format!("/a/{}/{}/b", "a".repeat(254), "\u{1f642}".repeat(127))
+        );
+        assert_eq!(limit_folder_names("~/ä b/%"), "~/ä b/%");
+        let stem = "\u{65e5}".repeat(300);
+        assert_eq!(limit_file_stem(&stem).chars().count(), 225);
+        assert_eq!(limit_file_stem("Screenshot 1"), "Screenshot 1");
+    }
+
+    /// A folder typed as `~/Pictures/Shots` is the one under the home folder. It was a
+    /// relative path, taken from the program's folder: captures went into the app itself.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_tilde_is_the_home_folder() {
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(
+            get_absolute_path("~/Pictures/Shots"),
+            format!("{home}/Pictures/Shots")
+        );
+        assert_eq!(get_absolute_path("~"), home);
+        assert_eq!(
+            expand_folder_variables("~/Shots", true),
+            format!("{home}/Shots")
+        );
+        // Only at the start, and only the person's own home.
+        assert_eq!(expand_folder_variables("/a/~/b", false), "/a/~/b");
+        assert_eq!(expand_folder_variables("/a/b~", false), "/a/b~");
+        assert_eq!(expand_folder_variables("~other/b", false), "~other/b");
     }
 
     #[cfg(not(windows))]

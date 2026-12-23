@@ -38,10 +38,8 @@ pub fn install(wake: impl Fn() + Send + Sync + 'static) {
 mod mac {
     use std::sync::atomic::Ordering;
 
-    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+    use objc2::runtime::{AnyObject, Imp, Sel};
     use objc2::sel;
-    use objc2_app_kit::NSApplication;
-    use objc2_foundation::MainThreadMarker;
 
     /// `NSApplicationTerminateReply`.
     const CANCEL: usize = 0;
@@ -64,34 +62,16 @@ mod mac {
     }
 
     pub fn install() {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return;
-        };
-        let app = NSApplication::sharedApplication(mtm);
-        let Some(delegate) = app.delegate() else {
-            return;
-        };
-        let object: &AnyObject = (*delegate).as_ref();
-        let class: *const AnyClass = object.class();
-        // SAFETY: the function has the signature the type string names (an NSUInteger from
-        // self, _cmd and one object), and the class is a live one. A class that already
-        // answers keeps its own method.
+        // SAFETY: the function has the signature the type string names: an NSUInteger from
+        // self, _cmd and one object.
         let added = unsafe {
             let method = std::mem::transmute::<
                 unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> usize,
                 Imp,
             >(should_terminate);
-            objc2::ffi::class_addMethod(
-                class.cast_mut(),
-                sel!(applicationShouldTerminate:),
-                method,
-                c"Q@:@".as_ptr(),
-            )
+            crate::delegate::add_method(sel!(applicationShouldTerminate:), method, c"Q@:@")
         };
-        if added.as_bool() {
-            // AppKit may remember what a delegate answers to from when it was set.
-            app.setDelegate(Some(&delegate));
-        } else {
+        if !added {
             log::warn!("Modlight: quitting cannot be held back for unsaved work");
         }
     }

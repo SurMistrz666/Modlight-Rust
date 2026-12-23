@@ -120,12 +120,13 @@ impl RecentTaskManager {
         }
     }
 
-    /// `InitItems`: what the settings kept, up to the limit.
+    /// `InitItems`: what the settings kept, up to the limit. The newest of them, which
+    /// are the last ones (upstream's `Take` keeps the oldest).
     pub fn init(&mut self, max_count: i64, saved: Option<Vec<RecentTask>>) {
-        self.set_max_count(max_count);
         if let Some(saved) = saved {
-            self.tasks = saved.into_iter().take(self.max_count).collect();
+            self.tasks = saved.into();
         }
+        self.set_max_count(max_count);
     }
 
     pub fn add(&mut self, task: RecentTask) {
@@ -163,6 +164,23 @@ mod tests {
         recent.set_max_count(0);
         assert_eq!(recent.max_count(), 1);
         assert_eq!(recent.tasks.len(), 1);
+    }
+
+    /// Fewer entries than the settings kept: the newest ones stay, as when a task is added.
+    #[test]
+    fn the_newest_of_the_saved_tasks_are_kept() {
+        let saved: Vec<RecentTask> = (0..5)
+            .map(|i| RecentTask {
+                url: format!("https://h/{i}"),
+                ..RecentTask::default()
+            })
+            .collect();
+        let mut recent = RecentTaskManager::default();
+        recent.init(2, Some(saved.clone()));
+        let kept: Vec<&str> = recent.tasks.iter().map(|task| task.url.as_str()).collect();
+        assert_eq!(kept, ["https://h/3", "https://h/4"]);
+        recent.init(10, Some(saved));
+        assert_eq!(recent.tasks.len(), 5);
     }
 
     #[test]

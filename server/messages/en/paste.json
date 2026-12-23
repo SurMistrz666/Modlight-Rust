@@ -11,6 +11,7 @@
   "createError": "Couldn't create paste",
   "successHeading": "Paste created",
   "successDescription": "Your paste is live. Share the link below.",
+  "successPrivate": "It is private, as your profile asks: the link opens for you only. Make it public in your library before you share it.",
   "shareableLink": "Shareable link",
   "viewRaw": "View raw",
   "newPaste": "New paste",

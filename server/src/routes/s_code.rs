@@ -6,20 +6,26 @@
 
 use axum::Router;
 use axum::extract::{Path, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, Method};
 use axum::response::Response;
 use axum::routing::get;
 
 use crate::error::AppResult;
 use crate::http::cookies::parse_cookies_next;
-use crate::shortlinks::redirect_short_link;
+use crate::shortlinks::{is_a_click, redirect_short_link};
 use crate::state::AppState;
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/s/{code}", get(resolve))
 }
 
-async fn resolve(State(state): State<AppState>, Path(code): Path<String>, headers: HeaderMap) -> AppResult<Response> {
+async fn resolve(
+    State(state): State<AppState>,
+    Path(code): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+) -> AppResult<Response> {
     let jar = parse_cookies_next(&headers);
-    Ok(redirect_short_link(&state.db, &state.config, &code, |name| jar.get(name).cloned()).await?)
+    let click = is_a_click(&method, &headers);
+    Ok(redirect_short_link(&state.db, &state.config, &code, click, |name| jar.get(name).cloned()).await?)
 }

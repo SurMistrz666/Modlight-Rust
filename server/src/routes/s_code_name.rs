@@ -6,14 +6,14 @@
 
 use axum::Router;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 
 use crate::error::AppResult;
 use crate::http::cookies::parse_cookies_next;
 use crate::naming::scoped_short_code;
-use crate::shortlinks::{redirect_short_link, text_response};
+use crate::shortlinks::{is_a_click, redirect_short_link, text_response};
 use crate::state::AppState;
 
 pub fn routes() -> Router<AppState> {
@@ -23,6 +23,7 @@ pub fn routes() -> Router<AppState> {
 async fn resolve(
     State(state): State<AppState>,
     Path((tag, name)): Path<(String, String)>,
+    method: Method,
     headers: HeaderMap,
 ) -> AppResult<Response> {
     // The static unlock page wins over this route; belt and braces in case
@@ -32,5 +33,6 @@ async fn resolve(
     }
     let jar = parse_cookies_next(&headers);
     let stored = scoped_short_code(Some(&tag), &name);
-    Ok(redirect_short_link(&state.db, &state.config, &stored, |cookie| jar.get(cookie).cloned()).await?)
+    let click = is_a_click(&method, &headers);
+    Ok(redirect_short_link(&state.db, &state.config, &stored, click, |cookie| jar.get(cookie).cloned()).await?)
 }

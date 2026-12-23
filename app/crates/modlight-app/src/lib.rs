@@ -30,6 +30,7 @@ pub mod media;
 pub mod menus;
 pub mod myspace;
 pub mod notification;
+pub mod opened;
 #[cfg(windows)]
 pub mod personal_folder;
 pub mod qa;

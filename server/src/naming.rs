@@ -40,7 +40,7 @@ fn transliterate(ch: char) -> Option<&'static str> {
 }
 
 /// TRANSLITERATE, then NFD with the combining accents (U+0300-U+036F) removed.
-fn fold_latin(input: &str) -> String {
+pub(crate) fn fold_latin(input: &str) -> String {
     let mapped: String =
         input.chars().map(|ch| transliterate(ch).map(str::to_string).unwrap_or_else(|| ch.to_string())).collect();
     mapped.nfd().filter(|c| !('\u{0300}'..='\u{036f}').contains(c)).collect()
@@ -152,6 +152,9 @@ pub const RESERVED_TAGS: &[&str] = &[
     "links",
     "folders",
     "folder",
+    // Not upstream, where it was free: every link of an account with this tag opened the
+    // invitation page (/invite/{token}) and said that the invitation had expired.
+    "invite",
     // Not upstream: Downloads, served at /downloads/{id}/{filename} and stored
     // under releases/ beside the accounts' own `{tag}/` folders (src/downloads.rs).
     "downloads",
@@ -650,6 +653,7 @@ mod tests {
         }
         assert_eq!(check_tag("dashboard"), Err(TagProblem::Reserved));
         assert_eq!(check_tag("api"), Err(TagProblem::Reserved));
+        assert_eq!(check_tag("invite"), Err(TagProblem::Reserved));
         assert_eq!(check_tag("Login"), Err(TagProblem::Reserved));
         assert_eq!(check_tag("s"), Err(TagProblem::TooShort));
         assert_eq!(check_tag("a/b"), Err(TagProblem::Charset));

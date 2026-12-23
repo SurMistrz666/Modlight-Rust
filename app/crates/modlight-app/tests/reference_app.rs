@@ -16,6 +16,7 @@ use modlight_app::dialogs::folder_delete::FolderDeleteChoice;
 use modlight_app::dialogs::prompt::PromptOutcome;
 use modlight_app::signin::SignInAction;
 use modlight_app::state::{AppState, Env};
+use modlight_app::uploads::DroppedOn;
 use modlight_core::account::{AccountStore, FileCredentialStore};
 use modlight_core::config::AppConfig;
 
@@ -203,7 +204,7 @@ fn the_app_signs_in_and_manages_the_library_on_the_reference_server() {
     harness
         .state_mut()
         .state
-        .upload_paths_to(vec![file.clone()], Some(id.clone()));
+        .upload_dropped(vec![file.clone()], DroppedOn::Folder(id.clone()));
     wait(&mut harness, "the upload", 30, |s| {
         s.space.files.iter().any(|f| f.file.name == "qa-pixel.png")
     });
@@ -422,7 +423,7 @@ fn the_upload_windows_drive_the_task_flow_on_the_reference_server() {
     let mut uploaded = names.clone();
     {
         let state = &mut harness.state_mut().state;
-        state.upload_paths_to(files.clone(), None);
+        state.upload_dropped(files.clone(), DroppedOn::MySpace);
         assert!(
             state.uploads.windows.multi_upload.is_some(),
             "eleven files are asked about first"

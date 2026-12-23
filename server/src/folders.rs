@@ -103,9 +103,17 @@ pub async fn get_owned_folder(db: &PgPool, user_id: &str, id: &str) -> FolderRes
 }
 
 /// Slugs are unique per (owner, parent): pick a friendly free slug instead of
-/// surfacing a constraint violation. Does NOT exclude the folder itself
-/// (renaming to the same name moves the slug to `-2`, as upstream).
-async fn free_slug(db: &mut PgConnection, user_id: &str, parent_id: Option<&str>, name: &str) -> FolderResult<String> {
+/// surfacing a constraint violation. Not upstream: `this` folder itself is no
+/// clash, and a `public` folder also steps aside for the owner's other public
+/// ones ([`public_twin`]).
+async fn free_slug(
+    db: &mut PgConnection,
+    user_id: &str,
+    parent_id: Option<&str>,
+    name: &str,
+    this: Option<Uuid>,
+    public: bool,
+) -> FolderResult<String> {
     let base = {
         let s = slugify_name(name);
         if s.is_empty() { "folder".to_string() } else { s }
@@ -113,28 +121,7 @@ async fn free_slug(db: &mut PgConnection, user_id: &str, parent_id: Option<&str>
     let mut slug = base.clone();
     let mut i: u32 = 2;
     loop {
-        let clash: Option<Uuid> = match parent_id {
-            None => {
-                sqlx::query_scalar(
-                    r#"select "id" from "folders" where ("folders"."owner_id" = $1 and "folders"."parent_id" is null and "folders"."slug" = $2) limit 1"#,
-                )
-                .bind(user_id)
-                .bind(&slug)
-                .fetch_optional(&mut *db)
-                .await?
-            }
-            Some(parent) => {
-                sqlx::query_scalar(
-                    r#"select "id" from "folders" where ("folders"."owner_id" = $1 and "folders"."parent_id" = $2::uuid and "folders"."slug" = $3) limit 1"#,
-                )
-                .bind(user_id)
-                .bind(parent)
-                .bind(&slug)
-                .fetch_optional(&mut *db)
-                .await?
-            }
-        };
-        if clash.is_none() {
+        if !slug_taken(db, user_id, parent_id, &slug, this, public).await? {
             return Ok(slug);
         }
         slug = format!("{base}-{i}");
@@ -143,6 +130,44 @@ async fn free_slug(db: &mut PgConnection, user_id: &str, parent_id: Option<&str>
         }
         i += 1;
     }
+}
+
+/// Does another folder of this owner have `slug` there ([`free_slug`])?
+async fn slug_taken(
+    db: &mut PgConnection,
+    user_id: &str,
+    parent_id: Option<&str>,
+    slug: &str,
+    this: Option<Uuid>,
+    public: bool,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        r#"select exists (select 1 from "folders"
+           where "folders"."owner_id" = $1 and "folders"."slug" = $2 and "folders"."id" is distinct from $3
+             and ("folders"."parent_id" is not distinct from $4::uuid or ($5 and "folders"."is_public")))"#,
+    )
+    .bind(user_id)
+    .bind(slug)
+    .bind(this)
+    .bind(parent_id)
+    .bind(public)
+    .fetch_one(db)
+    .await
+}
+
+/// Is another public folder of this owner at the same address? `/a/{tag}/{slug}`
+/// names no parent, so of `Family/Photos` and `Work/Photos`, both public, only
+/// the older one could be opened, under either link.
+async fn public_twin(db: &mut PgConnection, user_id: &str, f: &Folder) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        r#"select exists (select 1 from "folders" where "folders"."owner_id" = $1 and "folders"."slug" = $2
+             and "folders"."id" <> $3 and "folders"."is_public")"#,
+    )
+    .bind(user_id)
+    .bind(&f.slug)
+    .bind(f.id)
+    .fetch_one(db)
+    .await
 }
 
 /// One folder of an owner's tree: its id and its parent.
@@ -259,7 +284,7 @@ pub async fn create_folder_for(
         }
     }
     let clean = clean_name(name, Some("Folder"))?;
-    let slug = free_slug(&mut tx, user_id, parent_id, &clean).await?;
+    let slug = free_slug(&mut tx, user_id, parent_id, &clean, None, false).await?;
     let sql = format!(
         r#"insert into "folders" ("owner_id", "parent_id", "name", "slug") values ($1, $2::uuid, $3, $4) returning {}"#,
         Folder::COLUMNS
@@ -280,7 +305,14 @@ pub async fn rename_folder_for(
     // No fallback: renaming to nothing is a mistake.
     let clean = clean_name(name, None)?;
     let parent = f.parent_id.map(|p| p.to_string());
-    let slug = free_slug(&mut *db.acquire().await?, user_id, parent.as_deref(), &clean).await?;
+    // Not upstream: the address changes with the word it is made of, and only then.
+    // Correcting a capital letter moved a public folder from `trip` to `trip-2`, and
+    // the link that was sent answered 404.
+    let slug = if slugify_name(&clean) == slugify_name(&f.name) {
+        f.slug.clone()
+    } else {
+        free_slug(&mut *db.acquire().await?, user_id, parent.as_deref(), &clean, Some(f.id), f.is_public).await?
+    };
     let sql = format!(
         r#"update "folders" set "name" = $1, "slug" = $2 where ("folders"."id" = $3::uuid and "folders"."owner_id" = $4) returning {}"#,
         Folder::COLUMNS
@@ -319,20 +351,42 @@ pub async fn delete_folder_for(
     if !with_contents {
         // The parent as it is under the lock (a move may have changed it).
         let parent = rows.iter().find(|(r, _)| *r == root).and_then(|(_, p)| *p);
+        // Not upstream: the folder goes first, and a subfolder whose name is taken one
+        // level up gets the next free address there. The move broke the unique index:
+        // the page said "something went wrong" and the folder could not be deleted.
+        sqlx::query(r#"delete from "folders" where ("folders"."id" = $1 and "folders"."owner_id" = $2)"#)
+            .bind(f.id)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(
-            r#"update "folders" set "parent_id" = $1 where ("folders"."parent_id" = $2 and "folders"."owner_id" = $3)"#,
+            r#"update "folders" set "parent_id" = $1 where ("folders"."parent_id" = $2 and "folders"."owner_id" = $3)
+                 and not exists (select 1 from "folders" s where s."owner_id" = $3
+                   and s."parent_id" is not distinct from $1 and s."slug" = "folders"."slug")"#,
         )
         .bind(parent)
         .bind(f.id)
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
+        let taken: Vec<(Uuid, String, bool)> = sqlx::query_as(
+            r#"select "id", "name", "is_public" from "folders" where ("folders"."parent_id" = $1 and "folders"."owner_id" = $2)"#,
+        )
+        .bind(f.id)
+        .bind(user_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let up = parent.map(|p| p.to_string());
+        for (child, name, public) in taken {
+            let slug = free_slug(&mut tx, user_id, up.as_deref(), &name, Some(child), public).await?;
+            sqlx::query(r#"update "folders" set "parent_id" = $1, "slug" = $2 where "folders"."id" = $3"#)
+                .bind(parent)
+                .bind(&slug)
+                .bind(child)
+                .execute(&mut *tx)
+                .await?;
+        }
         sqlx::query(r#"update "uploads" set "folder_id" = null where ("uploads"."folder_id" = $1 and "uploads"."owner_id" = $2)"#)
-            .bind(f.id)
-            .bind(user_id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(r#"delete from "folders" where ("folders"."id" = $1 and "folders"."owner_id" = $2)"#)
             .bind(f.id)
             .bind(user_id)
             .execute(&mut *tx)
@@ -411,7 +465,12 @@ pub async fn move_folder_for(
     if above >= MAX_FOLDER_DEPTH || too_high {
         return Err(too_deep().into());
     }
-    let slug = free_slug(&mut tx, user_id, new_parent_id, &f.name).await?;
+    // Not upstream: a move keeps the address where it is free, for the same reason.
+    let slug = if slug_taken(&mut tx, user_id, new_parent_id, &f.slug, Some(f.id), f.is_public).await? {
+        free_slug(&mut tx, user_id, new_parent_id, &f.name, Some(f.id), f.is_public).await?
+    } else {
+        f.slug.clone()
+    };
     let sql = format!(
         r#"update "folders" set "parent_id" = $1::uuid, "slug" = $2 where ("folders"."id" = $3::uuid and "folders"."owner_id" = $4) returning {}"#,
         Folder::COLUMNS
@@ -430,12 +489,24 @@ pub async fn set_folder_visibility_for(
     is_public: bool,
 ) -> FolderResult<FolderRecord> {
     let f = get_owned_folder(db, user_id, id).await?;
+    // Not upstream: an address of its own ([`public_twin`]). Under the tree lock,
+    // so two folders shared at once cannot both take it.
+    let mut tx = db.begin().await?;
+    lock_tree(&mut tx, user_id).await?;
+    let slug = if is_public && !f.is_public && public_twin(&mut tx, user_id, &f).await? {
+        let parent = f.parent_id.map(|p| p.to_string());
+        free_slug(&mut tx, user_id, parent.as_deref(), &f.name, Some(f.id), true).await?
+    } else {
+        f.slug.clone()
+    };
     let sql = format!(
-        r#"update "folders" set "is_public" = $1 where ("folders"."id" = $2::uuid and "folders"."owner_id" = $3) returning {}"#,
+        r#"update "folders" set "is_public" = $1, "slug" = $2 where ("folders"."id" = $3::uuid and "folders"."owner_id" = $4) returning {}"#,
         Folder::COLUMNS
     );
-    let row: Option<Folder> = sqlx::query_as(&sql).bind(is_public).bind(id).bind(user_id).fetch_optional(db).await?;
-    Ok(row.unwrap_or(Folder { is_public, ..f }))
+    let row: Option<Folder> =
+        sqlx::query_as(&sql).bind(is_public).bind(&slug).bind(id).bind(user_id).fetch_optional(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(row.unwrap_or(Folder { is_public, slug, ..f }))
 }
 
 /// Move files into a folder (or out of every folder when `folder_id` is

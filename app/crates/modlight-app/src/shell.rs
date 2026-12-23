@@ -1264,14 +1264,18 @@ fn toasts(ui: &mut Ui, state: &mut AppState, full: Rect) {
 
 /// Files from Finder over the window (`DropOverlay`).
 fn drop_overlay(ui: &mut Ui, state: &mut AppState, full: Rect) {
-    if !state.drop_hover {
+    // Over a folder the hint says it, with its name.
+    if !state.drop_hover || state.folder_under_drop().is_some() {
         return;
     }
     let colors = state.colors.clone();
-    // Not upstream: where they go, when a custom uploader takes them. My space is Modlight's.
-    let custom = state
-        .where_dropped_files_go()
-        .filter(|_| !state.shows_tab(crate::state::Tab::MySpace));
+    // Not upstream: where they go, when a custom uploader takes them. My space is Modlight's:
+    // there it is a folder.
+    let custom = if state.shows_tab(crate::state::Tab::MySpace) {
+        state.where_my_space_puts_dropped_files()
+    } else {
+        state.where_dropped_files_go()
+    };
     let (heading, description) = match &custom {
         _ if state.drop_import => (
             t(port::CustomUploaderPageDropImport),

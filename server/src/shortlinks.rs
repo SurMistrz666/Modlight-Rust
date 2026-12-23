@@ -6,7 +6,7 @@
 //! domain serves it, so there is exactly one implementation and both entry
 //! points go through it.
 
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use serde_json::Value;
@@ -14,6 +14,8 @@ use sqlx::PgPool;
 
 use crate::config::{Config, js_trim};
 use crate::db::models::{Columns, JsDate, ShortLink};
+use crate::media::bots::is_preview_bot;
+use crate::media::serve::first_header;
 use crate::naming::{SHORT_CODE_MAX, scoped_short_code};
 
 /// Why a short link could not be created (`ShortLinkIssue`).
@@ -239,7 +241,10 @@ pub async fn create_short_link_for(
     if stored.encode_utf16().count() > SHORT_CODE_MAX {
         return Ok(Refused(ShortLinkIssue::CodeTooLong));
     }
-    if custom.is_some() && is_code_taken(db, &stored).await? {
+    // `/s/{tag}/unlock` is the password page of the link `/s/{tag}`: a link with that address
+    // was created, listed, and answered 404.
+    let unlock_page = tag.is_some() && code == "unlock";
+    if custom.is_some() && (unlock_page || is_code_taken(db, &stored).await?) {
         return Ok(Refused(ShortLinkIssue::CodeTaken));
     }
     let password = optional_trim(input.password.as_ref(), "password")?.filter(|p| !p.is_empty());
@@ -286,13 +291,21 @@ pub fn redirect_302(location: &str) -> Response {
     res
 }
 
+/// Whether a request for a short link is somebody opening it. Not upstream, which counted
+/// every request: a link pasted into a chat had its first clicks from the programs that draw
+/// its preview (a file's views leave the same programs out), and `HEAD` opens nothing.
+pub fn is_a_click(method: &Method, headers: &HeaderMap) -> bool {
+    method != Method::HEAD && !is_preview_bot(first_header(headers, "user-agent").as_deref())
+}
+
 /// Resolve a stored short-link code to its redirect: 404 unknown, 410 expired,
 /// the unlock page for a password-protected link without a valid token, else
-/// a 302 to the target (the click is counted in the background).
+/// a 302 to the target (the click is counted in the background, when it [`is_a_click`]).
 pub async fn redirect_short_link(
     db: &PgPool,
     config: &Config,
     stored: &str,
+    click: bool,
     read_cookie: impl Fn(&str) -> Option<String>,
 ) -> anyhow::Result<Response> {
     let sql =
@@ -316,6 +329,9 @@ pub async fn redirect_short_link(
             // `stored` may contain a slash; it is already a path.
             return Ok(redirect_302(&format!("{}/s/{stored}/unlock", config.app_url)));
         }
+    }
+    if !click {
+        return Ok(redirect_302(&link.target));
     }
     let pool = db.clone();
     let id = link.id;

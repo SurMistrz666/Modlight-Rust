@@ -692,9 +692,6 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="MySpaceDuplicatesGroup" xml:space="preserve">
     <value>Kopii: {0}, każda po {1} - do odzyskania {2}</value>
   </data>
-  <data name="MySpaceLinkViewLimit" xml:space="preserve">
-    <value>Limit wyświetleń: {0}.</value>
-  </data>
   <data name="MySpaceZipNone" xml:space="preserve">
     <value>Nie ma pliku ZIP do pobrania</value>
   </data>
@@ -898,5 +895,32 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   </data>
   <data name="MySpaceDownloadAll" xml:space="preserve">
     <value>Pobierz wszystko jako ZIP</value>
+  </data>
+  <data name="MySpaceDropIntoOpen" xml:space="preserve">
+    <value>Upuszczone tutaj pliki trafią do folderu „{0}”.</value>
+  </data>
+  <data name="MySpaceDropOnFolder" xml:space="preserve">
+    <value>Aby trafiły do wybranego folderu, upuść je na nim.</value>
+  </data>
+  <data name="EditPicturesQuestion" xml:space="preserve">
+    <value>Otworzyć obrazy ({0}), każdy w osobnym oknie?</value>
+  </data>
+  <data name="MySpaceLinkViewsLeft" xml:space="preserve">
+    <value>Pozostało wyświetleń: {0}.</value>
+  </data>
+  <data name="MySpaceLinkNoViewsLeft" xml:space="preserve">
+    <value>Limit wyczerpany: link już się nie otwiera.</value>
+  </data>
+  <data name="MySpaceLinkViewsSoFar" xml:space="preserve">
+    <value>Liczone od teraz. Wyświetleń do tej pory: {0}.</value>
+  </data>
+  <data name="ActionNoProgram" xml:space="preserve">
+    <value>Akcja „{0}”: nie ma programu {1}</value>
+  </data>
+  <data name="ActionNotStarted" xml:space="preserve">
+    <value>Nie udało się uruchomić akcji „{0}”: {1}</value>
+  </data>
+  <data name="ActionFailed" xml:space="preserve">
+    <value>Akcja „{0}” zakończyła się błędem ({1}). Plik zostaje bez zmian.</value>
   </data>
 </root>

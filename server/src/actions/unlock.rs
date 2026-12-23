@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::js_value::{js_string, truthy};
 use crate::password::{
-    REMEMBER_TTL, UnlockScope, check_rate_limit_default, mint_owner_unlock_token, mint_unlock_token,
+    REMEMBER_TTL, UnlockScope, check_rate_limit_default, mint_media_unlock_token, mint_owner_unlock_token,
     owner_unlock_cookie_name, reset_rate_limit, unlock_cookie, unlock_cookie_name, verify_password,
 };
 use crate::rpc::tagged::undefined;
@@ -87,7 +87,9 @@ async fn verify_media_password(ctx: ActionCtx) -> ActionResult {
     // stretches that from a day to a month; it never shortens it.
     ctx.set_cookie(unlock_cookie(
         unlock_cookie_name(UnlockScope::Media, &id),
-        mint_unlock_token(secret, UnlockScope::Media, &id, None),
+        // Not upstream: the token lasts as long as its cookie. It was good for a day, so
+        // "remember this file" asked for the password again the next day.
+        mint_media_unlock_token(secret, &id, &hash, remember.then_some(REMEMBER_TTL)),
         UnlockScope::Media,
         remember.then_some(REMEMBER_TTL),
         is_prod,

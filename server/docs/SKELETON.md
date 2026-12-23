@@ -1007,6 +1007,9 @@ Deliberate, each for a reason:
       `swap_filename_ext` for conversions): a name over 512 characters is cut, its
       extension kept, and an extension over 32 characters is stored as none;
       both failed the whole upload with a 500, as upstream's do.
+    - *Names from a Mac* (`clamp_filename`): macOS writes "ż" as two characters, and that is
+      how a name was stored and given back, so on other systems it looked torn apart and was
+      not found. A letter and its accent are stored as one character (NFC).
     - Tests: `api_scopes::tests`, `api_token::tests`, `actions::tokens::tests`,
       `routes::api::me::tests`, `http::linger::tests`, `upload::busboy::tests`,
       `tests/token_scope_coverage.rs`, `tests/sharex_db.rs` (requests as both
@@ -1223,6 +1226,55 @@ Deliberate, each for a reason:
       the unit tests of `archiver`, `media::mime` and `routes::api::uploads_zip`;
       `web/tests/download-zip.test.tsx`, `web/tests/selection-menu.test.tsx`,
       `web/tests/trash.test.tsx`, `web/tests/library-refresh.test.tsx`.
+52. **Fixes of 2026-12-23 in accounts, links and settings** (upstream has every one of these
+    faults). No migration, no new setting. Tests: `tests/accounts_and_links_db.rs`,
+    `web/tests/accounts-and-links.test.tsx`, `tests/library_db.rs`.
+    - *A link mailed earlier does not outlive the change it was replaced by*
+      (`invites::revoke_password_links`): after an administrator changed an account's address
+      or password, or the person changed theirs, a "forgotten password" link or an invitation
+      sent before still set a new one, from the old mailbox.
+    - *A file's password* (`password::mint_media_unlock_token`): the token that remembers it is
+      bound to the password the file has. Whoever knew the old one kept getting in for a day
+      after it was changed. "Remember this file" lasts its 30 days; the token in the cookie was
+      good for one. Everybody who had unlocked a file types its password once more after this
+      update.
+    - *Public folders* (`folders::free_slug`): two of the same name shared `/a/{tag}/{slug}`,
+      which showed one of them. Correcting a capital letter, or moving a folder to where it is,
+      gave it a new address (`-2`). "Delete the folder only" failed when a folder in it had a
+      namesake one level up.
+    - *"New accounts must confirm their address"* locked everybody out who had an account,
+      the administrator who had switched it on included. Accounts with a password count as
+      confirmed at that moment (`mail_settings.rs`), as migration 0007 did once.
+    - *A panel on several addresses* (`APP_DOMAINS`): the account's functions answered
+      "Invalid origin" on all but the first (`auth/origin.rs`).
+    - *Two-factor sign-in*: "Enable" pressed in a tab opened before replaced the authenticator
+      in use (now `TWO_FACTOR_ALREADY_ENABLED`); switching it off forgot one trusted device,
+      not all; the words said 60 days, the server means 30.
+    - *A view limit counts from now on* (`uploads::set_max_views_for`, `from_now`): the column
+      is compared with all views, so "One-time link" on a file opened ten times ended its link
+      at once. The panel sends `{ fromNow: true }`, the app `viewsLeft` beside `maxViews`. A
+      `HEAD` costs no view.
+    - *The owner's own files* open for them, and for administrators, after the link has expired
+      or is used up (`Lookup::Over`); it was a 404, with the file in the library.
+    - *Ten right sign-ins* from one address (an office, a family) shut it out for a quarter of
+      an hour: a right password gives its attempt back (`password::refund_attempt`).
+    - *An invitation* that has expired can be sent again; one that could not be sent leaves the
+      earlier link working (`invites::add_invite`).
+    - *Mail*: a confirmation link nobody took was reported as sent; it was in the language of
+      whoever asked, not of who reads it; the test message named the wrong cause.
+    - *Short links*: a program that draws a chat's preview, and a `HEAD`, are no clicks
+      (`shortlinks::is_a_click`); a password is compared as it was stored, trimmed; a link
+      called `unlock` under a tag was the password page of the tag.
+    - *A deleted account* takes its picture and wallpaper from the disk; a profile answers under
+      the tag it had before; the tag `invite` is reserved.
+    - *The panel says what happened*: "Private by default" announced a paste nobody else could
+      open as shared; a server that did not answer left forms shut or replaced the page by
+      "Something went wrong"; Better Auth's English refusals are translated; on a phone the
+      names of tokens and links, and who is suspended, can be read.
+    - *Letters without a plain form* ("Święta") make `swieta` in addresses and names of pastes,
+      not `wi-ta` (`ids::slugify`).
+    - The tus server belongs to the application's state, not to the process: a test program
+      that starts two applications got the first one's database for the second.
 
 ## 10. Verified on 2026-10-18
 

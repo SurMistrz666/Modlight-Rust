@@ -266,7 +266,11 @@ impl ModlightApp {
             crate::platform::integration::install_services_provider();
             let wake = ctx.clone();
             #[cfg(not(windows))]
-            crate::platform::quit::install(move || crate::main_loop::prompt(&wake));
+            {
+                let opened = ctx.clone();
+                crate::platform::open::set_waker(move || crate::main_loop::prompt(&opened));
+                crate::platform::quit::install(move || crate::main_loop::prompt(&wake));
+            }
             #[cfg(windows)]
             if let Some(window) = crate::win32::window_handle(cc) {
                 use modlight_core::recording::session::finish_active;
@@ -347,30 +351,8 @@ impl ModlightApp {
             state.space_look_again(false);
         }
         self.focused = focused;
-        // Files from Finder: the overlay while they hover, an upload into the open
-        // folder when they land.
-        let (hovering, dropped) =
-            ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone()));
-        // Over the open custom uploaders page, files that can be imported there.
-        state.drop_import = hovering
-            && state.takes_dropped_sxcu()
-            && ctx.input(|i| {
-                i.raw.hovered_files.iter().all(|f| {
-                    let path = f.path.as_deref();
-                    path.is_some_and(crate::custom_uploaders_page::is_sxcu)
-                })
-            });
-        state.drop_hover = hovering
-            && (state.drop_import || state.account.is_signed_in() || state.custom_takes_uploads());
-        let paths: Vec<std::path::PathBuf> = dropped
-            .iter()
-            .map(|f| f.path().to_path_buf())
-            .filter(|p| !p.as_os_str().is_empty())
-            .collect();
-        if !paths.is_empty() && self.mode != Mode::Shot {
-            // `DragDropUpload`: the default settings; the open folder is the ambient
-            // target the task picks up.
-            state.drop_on_main_window(paths);
+        if self.mode != Mode::Shot {
+            state.files_from_finder(ctx);
         }
         let modal = state.windows.modal_open() || state.uploads.modal_open();
         // My space on screen, not under a settings or Information page of the side panel.

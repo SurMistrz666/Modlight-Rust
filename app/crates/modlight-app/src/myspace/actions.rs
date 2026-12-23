@@ -1035,14 +1035,17 @@ impl AppState {
             ConfirmAction::RemoveComponent(id) => {
                 crate::components_window::remove_confirmed(self, &id)
             }
-            ConfirmAction::UploadSxcu(paths, to_my_space) => {
-                self.drop_on_window_for(paths, to_my_space)
-            }
+            ConfirmAction::UploadSxcu(paths, on) => self.upload_dropped(paths, on),
             ConfirmAction::DeleteCustomUploader(index, name) => {
                 self.remove_custom_uploader(index, &name)
             }
             ConfirmAction::ResetSettings => self.reset_settings_confirmed(),
             ConfirmAction::EnableImageEffects => self.enable_image_effects(),
+            ConfirmAction::EditPictures(pictures) => {
+                for picture in pictures {
+                    self.annotate_file(&picture);
+                }
+            }
             ConfirmAction::OpenScreenRecordingSettings => {
                 if !crate::platform::integration::open_screen_recording_settings() {
                     log::warn!("System Settings could not be opened");
@@ -1963,7 +1966,7 @@ pub(crate) mod tests {
     }
 
     /// Run completions until `done` or ten seconds.
-    fn settle(state: &mut AppState, done: impl Fn(&AppState) -> bool) {
+    pub(crate) fn settle(state: &mut AppState, done: impl Fn(&AppState) -> bool) {
         let ctx = egui::Context::default();
         let started = std::time::Instant::now();
         while !done(state) && started.elapsed().as_secs() < 10 {

@@ -25,7 +25,7 @@ use sqlx::PgPool;
 
 use crate::actions::account::js::{Js, js};
 use crate::auth::server::{ServerCallError, call_endpoint};
-use crate::password::check_rate_limit;
+use crate::password::{check_rate_limit, refund_attempt};
 use crate::rpc::{ActionCtx, ActionError, ActionResult, RpcRegistry};
 use crate::turnstile::Verdict;
 
@@ -101,8 +101,8 @@ async fn sign_in_with_identifier(ctx: ActionCtx) -> ActionResult {
 
     // Better Auth's own limiter only covers /api/auth/*; a Server Action is a
     // different door into the same lock, so it needs its own bolt.
-    let ip = ctx.throttle_ip();
-    if !check_rate_limit(&format!("{ip}|signin"), 10, 15 * 60 * 1000).allowed {
+    let bucket = format!("{}|signin", ctx.throttle_ip());
+    if !check_rate_limit(&bucket, 10, 15 * 60 * 1000).allowed {
         return status("rate-limited");
     }
 
@@ -138,6 +138,9 @@ async fn sign_in_with_identifier(ctx: ActionCtx) -> ActionResult {
 
     match call.json() {
         Ok(data) => {
+            // Not upstream: only misses are counted. Ten people behind one office address
+            // signing in with the right password shut the eleventh out for 15 minutes.
+            refund_attempt(&bucket);
             if crate::auth::validate::js_truthy(data.get("twoFactorRedirect")) {
                 status("two-factor")
             } else {

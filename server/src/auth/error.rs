@@ -84,6 +84,9 @@ pub mod two_factor {
     pub const OTP_HAS_EXPIRED: ErrorCode = ec("OTP_HAS_EXPIRED", "OTP has expired");
     pub const TOTP_NOT_ENABLED: ErrorCode = ec("TOTP_NOT_ENABLED", "TOTP not enabled");
     pub const TWO_FACTOR_NOT_ENABLED: ErrorCode = ec("TWO_FACTOR_NOT_ENABLED", "Two factor isn't enabled");
+    /// Not upstream (see `two_factor::enable`).
+    pub const TWO_FACTOR_ALREADY_ENABLED: ErrorCode =
+        ec("TWO_FACTOR_ALREADY_ENABLED", "Two-factor authentication is already on. Reload the page.");
     pub const BACKUP_CODES_NOT_ENABLED: ErrorCode = ec("BACKUP_CODES_NOT_ENABLED", "Backup codes aren't enabled");
     pub const INVALID_BACKUP_CODE: ErrorCode = ec("INVALID_BACKUP_CODE", "Invalid backup code");
     pub const INVALID_CODE: ErrorCode = ec("INVALID_CODE", "Invalid code");

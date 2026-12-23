@@ -543,6 +543,11 @@ impl AppState {
             let settings = self.default_task_settings();
             self.upload_files_with(files, settings);
         }
+        #[cfg(not(windows))]
+        {
+            self.edit_pictures(crate::platform::integration::take_service_pictures());
+            self.open_files(crate::platform::open::take());
+        }
     }
 
     fn take_capture(&mut self, item: Scheduled) {
@@ -817,6 +822,10 @@ impl AppState {
 
     fn start_image_task(&mut self, pending: PendingImage, custom_name: Option<String>) {
         let ctx = self.uploads.ctx.clone();
+        // Not upstream: a slash typed into the name is a part of it ("Invoice 12/2026"),
+        // not a folder to make or a way out of the screenshots folder.
+        let custom_name = custom_name
+            .map(|name| modlight_core::names::file_helpers::sanitize_file_name_with(&name, "_"));
         match pending.file {
             Some(path) => {
                 // `FinishRecording`: a new name renames the file first.
@@ -1252,7 +1261,6 @@ impl AppState {
         let delay = self.captures.auto_capture.delay;
         self.captures.auto_capture.waited_from = now;
         self.captures.auto_capture.next_at = now + delay;
-        self.captures.auto_capture.count += 1;
         let rect = self.auto_capture_region();
         if rect.is_empty() {
             return;
@@ -1279,26 +1287,39 @@ impl AppState {
             let picture = source.capture_rect(rect, cursor);
             move |state: &mut AppState, _ctx: &egui::Context| {
                 state.captures.busy = false;
-                if let Ok(picture) = picture {
-                    // `RunImageTask(bitmap, settings, true, true)`: no menu, no window.
-                    let mut settings = settings;
-                    settings.after_capture_job = settings
-                        .after_capture_job
-                        .remove(AfterCaptureTasks::ShowQuickTaskMenu)
-                        .remove(AfterCaptureTasks::ShowAfterCaptureWindow);
-                    state.start_image_task(
-                        PendingImage {
-                            metadata: TaskMetadata {
-                                image: Some(Arc::new(picture)),
-                                ..TaskMetadata::default()
-                            },
-                            settings,
-                            file: None,
-                            skip_quick_menu: true,
-                        },
-                        None,
-                    );
+                let picture = match picture {
+                    Ok(picture) => picture,
+                    // Not upstream, which counted it as taken: with the permission off it
+                    // went on for hours, "42 captures", and there was not one.
+                    Err(error) => {
+                        if matches!(error, CaptureError::NotPermitted) {
+                            state.stop_auto_capture();
+                        }
+                        state.capture_failed(Some(error));
+                        return;
+                    }
+                };
+                if state.captures.auto_capture.running {
+                    state.captures.auto_capture.count += 1;
                 }
+                // `RunImageTask(bitmap, settings, true, true)`: no menu, no window.
+                let mut settings = settings;
+                settings.after_capture_job = settings
+                    .after_capture_job
+                    .remove(AfterCaptureTasks::ShowQuickTaskMenu)
+                    .remove(AfterCaptureTasks::ShowAfterCaptureWindow);
+                state.start_image_task(
+                    PendingImage {
+                        metadata: TaskMetadata {
+                            image: Some(Arc::new(picture)),
+                            ..TaskMetadata::default()
+                        },
+                        settings,
+                        file: None,
+                        skip_quick_menu: true,
+                    },
+                    None,
+                );
             }
         });
     }
@@ -1544,6 +1565,7 @@ pub fn hotkey_problem(state: &AppState) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use modlight_core::capture::source::{CaptureSource, ScreenInfo, WindowCapture, WindowInfo};
 
     /// A registration like macOS's: one per app. While another one lives, a new one takes
     /// no key (Carbon refuses a second handler, and `GlobalHotKeyManager::new` fails).
@@ -1580,6 +1602,56 @@ mod tests {
         }
 
         fn unregister(&mut self, _: u32) {}
+    }
+
+    /// A name typed into the after-capture window is the name of the file, a slash in it
+    /// included: "Invoice 12/2026" made the folder "Invoice 12" with the picture "2026" in
+    /// it, "../x" left the screenshots folder, and a recording could not be renamed.
+    #[test]
+    fn a_slash_in_a_typed_name_makes_no_folder() {
+        use modlight_core::tasks::TaskStatus;
+        let profile = tempfile::tempdir().unwrap();
+        for (typed, wanted) in [
+            ("Invoice 12/2026", "Invoice 12_2026.png"),
+            ("../x", ".._x.png"),
+            ("/tmp/x", "_tmp_x.png"),
+            ("plain", "plain.png"),
+        ] {
+            let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+            state.uploads.ctx.personal_folder = profile.path().to_path_buf();
+            let mut settings = state.default_task_settings();
+            settings.after_capture_job =
+                AfterCaptureTasks::SaveImageToFile.with(AfterCaptureTasks::ShowAfterCaptureWindow);
+            let folder = state.uploads.ctx.screenshots_folder(&settings, None);
+            state.run_image_task(PendingImage {
+                metadata: TaskMetadata {
+                    image: Some(Arc::new(image::RgbaImage::new(8, 8))),
+                    ..TaskMetadata::default()
+                },
+                settings: settings.clone(),
+                file: None,
+                skip_quick_menu: false,
+            });
+            let key = state.captures.after_capture[0].0.key;
+            state.after_capture_finished(
+                key,
+                AfterCaptureOutcome::Continue {
+                    settings: Box::new(settings),
+                    file_name: typed.into(),
+                },
+            );
+            let task = state.uploads.tasks.tasks.last().unwrap().clone();
+            let started = std::time::Instant::now();
+            while task.status() != TaskStatus::Completed {
+                assert!(started.elapsed().as_secs() < 10, "{:?}", task.status());
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(
+                std::path::Path::new(task.info().file_path()),
+                folder.join(wanted)
+            );
+            assert!(folder.join(wanted).is_file());
+        }
     }
 
     /// "Toggle tray menu" answered that it comes later.
@@ -1627,6 +1699,89 @@ mod tests {
         state.capture_failed(Some(CaptureError::Nothing));
         assert!(state.windows.confirm.is_none());
         assert!(state.uploads.windows.messages.is_empty());
+    }
+
+    /// A screen that takes pictures only while it may.
+    struct Guarded(FakeSource, std::sync::atomic::AtomicBool);
+
+    impl CaptureSource for Guarded {
+        fn screens(&self) -> Vec<ScreenInfo> {
+            self.0.screens()
+        }
+
+        fn cursor_position(&self) -> (i32, i32) {
+            self.0.cursor_position()
+        }
+
+        fn windows(&self) -> Vec<WindowInfo> {
+            self.0.windows()
+        }
+
+        fn active_window(&self) -> Option<WindowInfo> {
+            self.0.active_window()
+        }
+
+        fn capture_rect(
+            &self,
+            rect: IRect,
+            cursor: bool,
+        ) -> Result<image::RgbaImage, CaptureError> {
+            match self.1.load(std::sync::atomic::Ordering::SeqCst) {
+                true => self.0.capture_rect(rect, cursor),
+                false => Err(CaptureError::NotPermitted),
+            }
+        }
+
+        fn capture_window(
+            &self,
+            window: &WindowInfo,
+            how: WindowCapture,
+        ) -> Result<image::RgbaImage, CaptureError> {
+            self.0.capture_window(window, how)
+        }
+    }
+
+    /// Auto capture counted every tick as a picture. With the permission off it said
+    /// "42 captures" after an hour, and there was not one; now it stops and says why.
+    #[test]
+    fn an_auto_capture_counts_what_it_took_and_stops_when_it_may_not() {
+        use std::sync::atomic::Ordering;
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let source = Arc::new(Guarded(crate::qa_capture::qa_desktop(), true.into()));
+        state.captures.source = source.clone();
+        let mut settings = state.default_task_settings();
+        settings.after_capture_job = AfterCaptureTasks::None;
+        let region = IRect::new(0, 0, 64, 48).to_text();
+        state
+            .config
+            .set("AutoCaptureRegion", serde_json::json!(region));
+        state
+            .config
+            .set("AutoCaptureWaitUpload", serde_json::json!(false));
+        state.start_auto_capture(settings);
+        let window = egui::Context::default();
+        let shot = |state: &mut AppState| {
+            state.time = state.captures.auto_capture.next_at;
+            state.tick_auto_capture(&window);
+            let started = std::time::Instant::now();
+            while state.captures.busy {
+                assert!(started.elapsed().as_secs() < 10);
+                for done in state.rt.drain() {
+                    done(state, &window);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        shot(&mut state);
+        shot(&mut state);
+        assert_eq!(state.captures.auto_capture.count, 2);
+        source.1.store(false, Ordering::SeqCst);
+        shot(&mut state);
+        assert!(!state.captures.auto_capture.running);
+        assert_eq!(
+            state.windows.confirm.map(|asked| asked.action),
+            Some(crate::dialogs::confirm::ConfirmAction::OpenScreenRecordingSettings)
+        );
     }
 
     /// A settings document that comes in again (sync, import, reset) registers the

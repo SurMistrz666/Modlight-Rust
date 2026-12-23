@@ -163,6 +163,16 @@ pub struct Uploads {
 /// Where a watched file is now, and the settings it is to be uploaded with.
 type MovedFile = (PathBuf, TaskSettings);
 
+/// What was under files when they were dropped on the window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DroppedOn {
+    /// A folder of My space, by its id.
+    Folder(String),
+    /// My space elsewhere: into the folder that is open.
+    MySpace,
+    Window,
+}
+
 /// Whose task settings a watched folder uploads with (`WatchFolder.TaskSettings`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum WatchSource {
@@ -1023,6 +1033,7 @@ impl AppState {
             TaskEffect::Ocr(image, settings) => self.ocr_image((*image).clone(), None, *settings),
             TaskEffect::AnalyzeImage(file, settings) => self.task_analyze_image(file, *settings),
             TaskEffect::ScanQrCode(file) => self.open_qr_code_scan(Some(file), None),
+            TaskEffect::ScanQrCodeIn(image) => self.open_qr_code_scan_of(image),
             TaskEffect::ShowQrCode(text) => self.open_qr_code(Some(text)),
             TaskEffect::PrintImage(image) => self.print_image((*image).clone()),
             TaskEffect::DisableLargeFileWarning => {
@@ -1368,23 +1379,21 @@ impl AppState {
         }
     }
 
-    /// Files dropped on a folder tile (`TargetedSettings(folder.Id)`).
-    pub fn upload_paths_to(&mut self, paths: Vec<PathBuf>, folder: Option<String>) {
-        let settings = self.targeted_settings(folder);
-        self.upload_files_with(paths, settings);
+    /// Files dropped on the window: on a folder they are for it
+    /// (`TargetedSettings(folder.Id)`), elsewhere the settings are the default ones
+    /// (`DragDropUpload`).
+    pub fn settings_of_drop(&self, on: DroppedOn) -> TaskSettings {
+        match on {
+            DroppedOn::Folder(id) => self.targeted_settings(Some(id)),
+            DroppedOn::MySpace | DroppedOn::Window => TaskSettings {
+                modlight_only: on == DroppedOn::MySpace,
+                ..self.default_task_settings()
+            },
+        }
     }
 
-    /// Files dropped anywhere else on the window (`DragDropUpload` with the defaults).
-    /// Dropped on My space they are for it.
-    pub fn drop_on_window(&mut self, paths: Vec<PathBuf>) {
-        let to_my_space = self.shows_tab(crate::state::Tab::MySpace);
-        self.drop_on_window_for(paths, to_my_space);
-    }
-
-    /// The same, with where they were dropped known from before.
-    pub fn drop_on_window_for(&mut self, paths: Vec<PathBuf>, to_my_space: bool) {
-        let mut settings = self.default_task_settings();
-        settings.modlight_only = to_my_space;
+    pub fn upload_dropped(&mut self, paths: Vec<PathBuf>, on: DroppedOn) {
+        let settings = self.settings_of_drop(on);
         self.upload_files_with(paths, settings);
     }
 
@@ -1799,6 +1808,7 @@ impl AppState {
     pub fn play_sound(sound: NotificationSound, custom: Option<String>) {
         // A custom sound is played and nothing else, even when it cannot be.
         if let Some(path) = custom.filter(|p| !p.is_empty()) {
+            let path = modlight_core::names::file_helpers::get_absolute_path(&path);
             if !crate::platform::sound::play_file(Path::new(&path)) {
                 log::warn!("Modlight: the custom sound could not be played: {path}");
             }
@@ -2552,6 +2562,9 @@ mod tests {
 
         state.windows.notification = Some(notice_for(&png));
         state.notification_action(ToastAction::AnnotateImage, true);
+        crate::myspace::actions::tests::settle(&mut state, |s| {
+            !s.windows.editors.sessions.is_empty()
+        });
         assert_eq!(state.windows.editors.sessions.len(), 1, "the picture opens");
     }
 
@@ -2999,6 +3012,59 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(shows(&state, "last"));
+    }
+
+    /// An upload the offline queue took over is listed as waiting there. It stood in the
+    /// history as "Cancelled" as well, with a "Retry" that sent the file a second time.
+    #[test]
+    fn an_upload_waiting_in_the_queue_is_not_a_cancelled_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("a.bin");
+        std::fs::write(&file, "x").unwrap();
+        // Nobody listens on this port any more: the server cannot be reached.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let account: AccountSlot = Arc::new(RwLock::new(Some(QueueAccount {
+            host,
+            token: "stand-in-token".into(),
+            tag: String::new(),
+            display_name: "QA".into(),
+        })));
+        let ctx = &mut state.uploads.ctx;
+        ctx.settings.write().unwrap().max_upload_fail_retry = 0;
+        ctx.queue = UploadQueue::new(
+            QueueStore::new(folder.path()),
+            account.clone(),
+            Arc::new(ApiTransport::with_tus(ctx.api.clone(), ctx.tus.clone())),
+            Arc::new(|| true),
+        );
+        ctx.account = account;
+        let ctx = ctx.clone();
+        let settings = state.default_task_settings();
+        let task =
+            modlight_core::tasks::worker::WorkerTask::file_upload(&file, settings, &ctx).unwrap();
+        state.uploads.tasks.start(task.clone(), &ctx);
+        let window = egui::Context::default();
+        while task.status() != TaskStatus::Stopped || state.uploads.tasks.is_busy() {
+            let wait = std::time::Duration::from_secs(20);
+            match state.uploads.receiver.recv_timeout(wait).unwrap() {
+                TaskMessage::Event { task, event } => state.task_event(task, event, &window),
+                TaskMessage::Ask { question, .. } => panic!("not expected: {question:?}"),
+                TaskMessage::Effect(_) => {}
+            }
+        }
+        for message in state.uploads.receiver.try_iter().collect::<Vec<_>>() {
+            if let TaskMessage::Event { task, event } = message {
+                state.task_event(task, event, &window);
+            }
+        }
+        assert_eq!(ctx.queue.snapshot().len(), 1, "it goes up later");
+        assert!(
+            state.upload_tab.history.is_empty(),
+            "and only then it is listed"
+        );
     }
 
     /// Only what did not go up can be tried again; for the rest nobody asks the disk.

@@ -184,6 +184,8 @@ pub enum PatchValue {
     Bool(bool),
     Date(Option<JsDate>),
     Num(Option<f64>),
+    /// The views the row has when it is written, and so many more.
+    ViewsAnd(f64),
     Text(Option<String>),
 }
 
@@ -203,8 +205,9 @@ async fn apply_to_uploads(
     }
     let updated_at = JsDate::now();
     let mut sets: Vec<String> = Vec::new();
-    for (i, (column, _)) in patch.iter().enumerate() {
-        sets.push(format!(r#""{column}" = ${}"#, i + 1));
+    for (i, (column, value)) in patch.iter().enumerate() {
+        let views = if matches!(value, PatchValue::ViewsAnd(_)) { r#""views" + "# } else { "" };
+        sets.push(format!(r#""{column}" = {views}${}"#, i + 1));
     }
     let n = patch.len();
     sets.push(format!(r#""updated_at" = ${}"#, n + 1));
@@ -215,6 +218,7 @@ async fn apply_to_uploads(
             PatchValue::Bool(b) => q.bind(*b),
             PatchValue::Date(d) => q.bind(*d),
             PatchValue::Num(n) => q.bind(*n),
+            PatchValue::ViewsAnd(n) => q.bind(*n),
             PatchValue::Text(t) => q.bind(t.clone()),
         };
     }
@@ -235,6 +239,7 @@ async fn apply_to_uploads(
                     ("published", PatchValue::Bool(b)) => r.published = *b,
                     ("expires_at", PatchValue::Date(d)) => r.expires_at = *d,
                     ("max_views", PatchValue::Num(v)) => r.max_views = v.map(|v| v as i32),
+                    ("max_views", PatchValue::ViewsAnd(v)) => r.max_views = Some(r.views.saturating_add(*v as i32)),
                     ("password_hash", PatchValue::Text(t)) => r.password_hash = t.clone(),
                     ("password_version", PatchValue::Num(v)) => r.password_version = v.map(|v| v as i32),
                     _ => {}
@@ -379,11 +384,15 @@ pub async fn set_expiry_for(
 }
 
 /// Set a view cap (burn after N views), or null to clear. Floored at 1.
+///
+/// Not upstream: `from_now`, a cap on the views still to come. The column counts all of them,
+/// so "One-time link" on a file that had been opened ten times ended its link at once.
 pub async fn set_max_views_for(
     db: &PgPool,
     actor: &UploadActor,
     ids: &[Value],
     max_views: Option<&Value>,
+    from_now: bool,
 ) -> UploadResult<Vec<Upload>> {
     let value = match max_views {
         None | Some(Value::Null) => None,
@@ -405,9 +414,15 @@ pub async fn set_max_views_for(
         db,
         actor,
         ids,
-        &[("max_views", PatchValue::Num(value))],
+        &[(
+            "max_views",
+            match value {
+                Some(n) if from_now => PatchValue::ViewsAnd(n),
+                _ => PatchValue::Num(value),
+            },
+        )],
         "admin.upload.link_changed",
-        detail(vec![("maxViews", shown)]),
+        detail(vec![(if from_now { "viewsLeft" } else { "maxViews" }, shown)]),
     )
     .await
 }

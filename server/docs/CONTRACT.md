@@ -2687,7 +2687,7 @@ type TagCheckResult = { status: "ok" } | { status: "current" } | { status: "unav
 
 - length below 2 gives `too-short`; above 32 gives `too-long` (UTF-16 code units).
 - Not matching `/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/` gives `charset`.
-- In `RESERVED_TAGS` (lib/naming.ts, compared case-insensitively) gives `reserved`.
+- In `RESERVED_TAGS` (lib/naming.ts, compared case-insensitively) gives `reserved`. Not upstream: `invite` is one of them, the address of invitations.
 - Tag ownership comparisons in SQL are case-sensitive equality on `user.user_code` and `user_code_aliases.code`.
 
 ##### account.updatePreferences
@@ -3909,7 +3909,7 @@ The settings rows are written by `setSetting(key, value)` = `INSERT INTO setting
 ##### pastes.createPaste
 - Signature: `createPaste(input: CreatePasteInput): Promise<PasteResult>`. Types:
   - `CreatePasteInput = { content: string; language?: string; title?: string; expiresInDays?: number | null; expiresInMinutes?: number | null; password?: string | null; maxViews?: number | null }`
-  - `PasteResult = { code: string; url: string; rawUrl: string; expiresAt: string | null; maxViews: number | null; hasPassword: boolean }`
+  - `PasteResult = { code: string; url: string; rawUrl: string; expiresAt: string | null; maxViews: number | null; hasPassword: boolean }`. Not upstream: also `published: boolean`, false when the profile asks for private files, and the panel says so.
 - Auth: requireUser.
 - Does:
   1. `content = input.content ?? ""`.
@@ -4071,7 +4071,7 @@ The release lives in the `settings` row `release_app`. Its value is JSON `{versi
   1. A falsy `code`, or a `password` that is not a non-empty string, returns `{ok:false}` without counting.
   2. Rate limit: key `<clientIp>|shortlink:<code>` with the defaults (5 per 15 min). It counts attempts for unknown codes too. Over the limit returns `{ok:false, error:"rate-limited"}`.
   3. `SELECT id, password_hash FROM short_links WHERE code = $code`. `code` is the stored code, possibly scoped as `tag/leaf`. No row, or no hash, returns `{ok:false}`.
-  4. `verifyPassword` (format F) with the password **untrimmed**. A mismatch returns `{ok:false}`.
+  4. `verifyPassword` (format F). Upstream compares the password untrimmed, although #76 stores it trimmed; the server trims it here too. A mismatch returns `{ok:false}`.
   5. Success: reset the bucket and set the cookie.
 - Returns: `{ok:true}` (no `remembered` key) or `{ok:false[, error]}`.
 - Errors: none of its own; the common failure modes in 7.2.6 apply.
@@ -4100,10 +4100,10 @@ The release lives in the `settings` row `release_app`. Its value is JSON `{versi
   2. The owner's prefs are missing: `error`.
   3. Scope: `useUserCode !== false` means the link is prefixed with the user's tag (no `user_code` gives `no-tag`). Otherwise the link sits at the root, which is allowed only for `role === "admin"` or `allow_root_short_links`; else `root-not-allowed`.
   4. Code:
-     - `customCode?.trim()`, when given: more than 256 chars gives `code-too-long`; then `slugify` (lowercase, runs of non `[a-z0-9]` become `-`, dashes trimmed), and an empty result gives `invalid-code`.
+     - `customCode?.trim()`, when given: more than 256 chars gives `code-too-long`; then `slugify` (lowercase, runs of non `[a-z0-9]` become `-`, dashes trimmed; not upstream: letters with accents become plain ones first), and an empty result gives `invalid-code`. Not upstream: `unlock` under a tag gives `code-taken` (it is the address of the password page).
      - Otherwise `humanCode(7)` (6 letters + 1 digit), unique among stored codes. After 50 failed tries it throws `"Could not allocate a unique code"` [masked].
   5. `stored = tag ? "<tag>/<code>" : code`. Longer than 64 gives `code-too-long`. A custom code that is already stored gives `code-taken`.
-  6. `password?.trim()`, when non-empty, is hashed in format (F). It is **trimmed here, but not when verified** (#75).
+  6. `password?.trim()`, when non-empty, is hashed in format (F).
   7. `expires_at`: when `expiresInDays` is a finite number above 0, `now + min(days, 3650) days`; else NULL.
   8. `INSERT short_links {owner_id, code: stored, target, expires_at, password_hash}`. Unique violation `23505` gives `code-taken`; any other error gives `error`.
 - Returns: `{ok:true, code: stored, url}`. `url = SHORTLINK_URL + "/" + stored` when `SHORTLINK_URL` differs from APP_URL, else `APP_URL + "/s/" + stored`.
@@ -4237,7 +4237,7 @@ part of `write` there.)
 - Errors: none of its own; the common failure modes in 7.2.6 apply.
 - Redirect / notFound: none. Never notFound.
 - Cookies on ok:
-  - Always: `ml_unlock_<uploadId>=<exp>.<sig>` (parts `["media", id]`). The token TTL is **always 86400**. The cookie `Max-Age` is 2592000 when `remember`, else 86400. Attributes: `HttpOnly; Path=/; SameSite=lax`, plus `Secure` in production. As a result the "remember this file" cookie outlives its token, which stops verifying after 24 h.
+  - Always: `ml_unlock_<uploadId>=<exp>.<sig>` (parts `["media", id]`). The token TTL and the cookie's `Max-Age` are 2592000 when `remember`, else 86400 (upstream: the token always 86400). Not upstream: the signature covers the file's password as well, so a changed password ends it. Attributes: `HttpOnly; Path=/; SameSite=lax`, plus `Secure` in production.
   - When `remember && onCurrentDefault`: also `ml_dpw_<ownerId>=<exp>.<sig>` (parts `["owner", ownerId, "v<password_version>"]`), with TTL and `Max-Age` both 2592000 and the same attributes.
 - Revalidate: none.
 - Headers: X-Real-IP.
@@ -4390,12 +4390,12 @@ Unknown or foreign ids give a silent no-op.
 - Upstream: uploads.ts:187 -> lib/uploads.ts:setExpiryFor.
 
 ##### uploads.setUploadMaxViews
-- Signature: `setUploadMaxViews(id: string, maxViews: number | null): Promise<void>`
+- Signature: `setUploadMaxViews(id: string, maxViews: number | null): Promise<void>`. Not upstream: a third argument `{ fromNow: true }`, with which the number is added to the views the file has; the panel always sends it (`src/library/actions.ts`, `setViewsLeft`).
 - Auth: session-or-throw.
 - Does:
   1. null or undefined gives NULL. A non-number or non-finite value throws. Otherwise `max(1, floor(n))`. There is no upper cap: values above the int4 maximum give a DB error.
   2. `applyToUploads(..., {max_views})`.
-  3. Foreign rows get audit `admin.upload.link_changed {..., maxViews}`.
+  3. Foreign rows get audit `admin.upload.link_changed {..., maxViews}` (`viewsLeft` with `fromNow`).
 - Returns: undefined.
 - Errors: `"Unauthorized"`, `"View limit must be a number"` [masked]. An unknown or foreign id is a silent no-op.
 - Redirect / notFound: none (no session is an error, not a redirect). Never notFound.
@@ -4434,10 +4434,10 @@ Unknown or foreign ids give a silent no-op.
 4. **Decided (7.1): yes, 1 MiB, error envelope.** **Body limit.** Next refuses action bodies over 1 MiB before the action runs. The Rust `/_rpc` endpoint needs the same limit, answered with the error envelope. Without it, `createPaste` would accept up to 5,000,000 chars where upstream cannot.
 5. **Non-uuid ids in SQL.** These upstream paths answer with the masked error envelope instead of a typed refusal: #6, #22, #40 to #43, #77, #78, #81, #82, and `createFolder` with `parentId: ""`. Keep this as is for 1:1?
 6. **Upstream quirks a strict 1:1 port keeps.** None of them is in the PORT.md 12 fix list. Please confirm each:
-   - a. #84: the "remember this file" cookie lives 30 days but carries a 24 h token.
-   - b. #76 trims the short-link password; #75 verifies it untrimmed.
+   - a. (Not kept, SKELETON.md section 9, item 52.) #84: the "remember this file" cookie lives 30 days but carries a 24 h token.
+   - b. (Not kept, the same item.) #76 trims the short-link password; #75 verifies it untrimmed.
    - c. #73 writes `release_app` even when it then answers `not-public` (upload with an expiry, or without an owner).
-   - d. #49 and #51: renaming to the same name, or moving within the same parent, changes the slug to `-2`.
+   - d. (Not kept, the same item.) #49 and #51: renaming to the same name, or moving within the same parent, changes the slug to `-2`.
    - e. #51 checks only the new parent's depth, so a subtree can end up deeper than 8 levels.
    - f. #67: a negative `expiresInDays` creates an already-expired paste; the returned URL ignores `skip_tag_in_url`; the default folder is not applied.
    - g. #42: an unknown `mode` replaces the file but is audited as `convert.copy`. #43: a non-uuid id aborts the batch after earlier commits, with no revalidate and no audit. A copy does not carry `duration_seconds`/`fps`.
@@ -4478,7 +4478,9 @@ fields named below, so those must match Better Auth exactly.
 
 `components/auth/auth-error.ts` turns an error into text: `error.message` when
 present, else a translated fallback, so Better Auth's English messages show
-as they do upstream.
+as they do upstream. Not upstream: the refusals people meet (a wrong password or
+code, an address that is taken, a missing or wrong registration key) are said in the
+reader's language by their `code`, in the forms themselves.
 
 Not upstream: while the optional Cloudflare Turnstile check is on (section 11),
 `POST /api/auth/sign-in/email`, `/sign-up/email` and `/request-password-reset`
@@ -5038,9 +5040,10 @@ numbers and append new items at the end.
 21. **Dev server port.** `npm run dev` uses `127.0.0.1:5173` (PORT.md section 3
     has no row for it).
 22. **Server-action quirks** (7.5, items 5 to 8): non-uuid ids answered with a
-    masked database error instead of a typed refusal, eleven behaviours a strict
-    1:1 port keeps (a 30-day cookie carrying a 24 h token, the short-link password
-    trimmed on save but not on check, `publishAppRelease` saving before refusing,
+    masked database error instead of a typed refusal, eleven behaviours of upstream, of
+    which three are fixed by now (a 30-day cookie carrying a 24 h token, the short-link
+    password trimmed on save but not on check, a folder renamed to its own name getting a
+    new address) and eight kept (`publishAppRelease` saving before refusing,
     any role string accepted by `setRole`, `resendInvite` for any account, ...),
     two unordered queries, and per-process rate limits. Each needs a keep-or-fix
     decision; none is on PORT.md's security-fix list.

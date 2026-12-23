@@ -61,9 +61,13 @@ pub enum Lookup {
     /// Everything `getMedia` checks passed except the view budget, which is
     /// spent EXACTLY (`views == max_views`): the file is gone for everybody,
     /// except a request holding the view grant of the view that spent it
-    /// (security fix 1). A budget overspent by the owner lowering the cap
-    /// (`views > max_views`) is [`Lookup::Missing`].
+    /// (security fix 1), its owner and administrators.
     Spent(MediaLookup),
+    /// Not upstream: the link has expired, or its budget is overspent because the owner
+    /// lowered the cap (`views > max_views`). Missing for everybody but the owner and
+    /// administrators, who had a 404 for the file itself: no picture in the library, nothing
+    /// to open or to download, until they took the limit off.
+    Over(MediaLookup),
     Missing,
 }
 
@@ -130,14 +134,9 @@ pub async fn lookup_media(db: &PgPool, user_code: &str, media_code: &str) -> any
         }
     }
     // expiry / burn-after-views
-    if media.expires_at.is_some_and(|e| e.millis() <= JsDate::now().millis()) {
-        return Ok(Lookup::Missing);
-    }
-    let spent = match media.max_views {
-        Some(max) if media.views > max => return Ok(Lookup::Missing),
-        Some(max) => media.views >= max,
-        None => false,
-    };
+    let over = media.expires_at.is_some_and(|e| e.millis() <= JsDate::now().millis())
+        || media.max_views.is_some_and(|max| media.views > max);
+    let spent = media.max_views.is_some_and(|max| media.views >= max);
     // A paste's stored type was a placeholder, so every reader of this row is
     // given the type its language declares. Nothing changes on the wire:
     // `stream_media` still runs it through `serve_decision`.
@@ -155,7 +154,11 @@ pub async fn lookup_media(db: &PgPool, user_code: &str, media_code: &str) -> any
         },
         owner_vault: vault,
     };
-    Ok(if spent { Lookup::Spent(found) } else { Lookup::Live(found) })
+    Ok(match (over, spent) {
+        (true, _) => Lookup::Over(found),
+        (false, true) => Lookup::Spent(found),
+        (false, false) => Lookup::Live(found),
+    })
 }
 
 // ── Who is looking ──────────────────────────────────────────────────────────

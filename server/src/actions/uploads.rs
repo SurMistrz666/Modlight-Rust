@@ -171,9 +171,11 @@ async fn set_upload_expiry(ctx: ActionCtx) -> ActionResult {
 }
 
 /// Set a view cap (burn after N views), or null to clear. 1 = one-time link.
+/// Not upstream: a third argument, `{ fromNow: true }`.
 async fn set_upload_max_views(ctx: ActionCtx) -> ActionResult {
     let a = actor(&ctx).await?;
-    set_max_views_for(&ctx.state.db, &a, &one(&ctx), ctx.args.raw(1)).await?;
+    let from_now = ctx.args.raw(2).and_then(|v| v.get("fromNow")) == Some(&Value::Bool(true));
+    set_max_views_for(&ctx.state.db, &a, &one(&ctx), ctx.args.raw(1), from_now).await?;
     ctx.revalidate_path("/dashboard");
     crate::rpc::void()
 }

@@ -149,6 +149,9 @@ async fn seed(pool: &PgPool) {
                ('u2', 'Bob', 'bob@example.test', false, 'user', 'bob', NULL,
                 now() - interval '1 hour', now() - interval '1 hour', NULL, NULL, 70, NULL, 0, NULL, NULL, NULL, NULL);
         INSERT INTO "user_code_aliases" ("code", "user_id") VALUES ('old-bob', 'u2');
+        -- An account with no password is one still waiting for its invitation.
+        INSERT INTO "account" ("id", "account_id", "provider_id", "user_id", "password", "created_at", "updated_at")
+        SELECT 'a-' || "id", "id", 'credential', "id", 'x:y', now(), now() FROM "user";
         INSERT INTO "folders" ("id", "owner_id", "parent_id", "name", "slug", "sort_order") VALUES
             ('11111111-1111-4111-8111-111111111111', 'u1', NULL, 'A', 'a', 0),
             ('22222222-2222-4222-8222-222222222222', 'u1', '11111111-1111-4111-8111-111111111111', 'B', 'b', 0),

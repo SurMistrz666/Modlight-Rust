@@ -8,6 +8,7 @@
 
 use serde_json::{Value, json};
 
+use crate::config::js_trim;
 use crate::js_value::{js_string, truthy};
 use crate::password::{
     UnlockScope, check_rate_limit_default, mint_unlock_token, reset_rate_limit, unlock_cookie, unlock_cookie_name,
@@ -22,7 +23,9 @@ pub fn register(reg: &mut RpcRegistry) {
 async fn verify_shortlink_password(ctx: ActionCtx) -> ActionResult {
     let code = ctx.args.raw(0);
     let password = match ctx.args.raw(1) {
-        Some(Value::String(p)) if !p.is_empty() => p.clone(),
+        // Not upstream: without the spaces around it, as it was when the link was made. A
+        // password chosen, or copied, with a space at the end was refused exactly as typed.
+        Some(Value::String(p)) if !js_trim(p).is_empty() => js_trim(p).to_string(),
         _ => return Ok(json!({ "ok": false })),
     };
     let Some(code) = code.filter(|c| truthy(Some(c))) else {
@@ -49,7 +52,6 @@ async fn verify_shortlink_password(ctx: ActionCtx) -> ActionResult {
     let Some((id, Some(hash))) = link else {
         return Ok(json!({ "ok": false }));
     };
-    // Verified untrimmed (creation trimmed it: an upstream quirk kept 1:1).
     if !verify_password(&password, Some(&hash)).await {
         return Ok(json!({ "ok": false }));
     }

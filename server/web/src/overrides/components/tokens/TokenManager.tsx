@@ -6,7 +6,9 @@
 // upstream wrote whatever scope was made, `full` included, into it), built by
 // src/sharex/sxcu.ts, and the bash uploader only for a token that may upload;
 // for the other scopes the dialog's first line does not promise one;
-// the dialogs scroll on a short screen, the picker having grown a row.
+// the dialogs scroll on a short screen, the picker having grown a row; on a phone the
+// buttons of a token stand under it (2026-12-23: beside it they cut every name to
+// "Deskt…", and which one was being revoked could not be told).
 "use client";
 
 import { useState, useTransition } from "react";
@@ -323,7 +325,7 @@ export function TokenManager({
                       </span>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 max-sm:w-full max-sm:justify-end">
                     {/* Offered only when there is somewhere narrower to go. A
                         button that opens a dialog with nothing in it is worse
                         than no button. Widening is never offered anywhere: it

@@ -29,11 +29,13 @@ pub enum ConfirmAction {
     DeleteCustomUploader(usize, String),
     /// Custom uploaders' files dropped on the window, off their page: up as ordinary
     /// files, to My space or where the settings say.
-    UploadSxcu(Vec<std::path::PathBuf>, bool),
+    UploadSxcu(Vec<std::path::PathBuf>, crate::uploads::DroppedOn),
     /// Settings -> Backup, Reset settings (`ResetAsync`).
     ResetSettings,
     /// A `.sxie` was imported: turn "Add image effects" on (`ImportImageEffect`).
     EnableImageEffects,
+    /// Many pictures were opened from Finder: an editor for each.
+    EditPictures(Vec<std::path::PathBuf>),
     /// macOS refused the screen: open System Settings where Screen Recording is allowed.
     OpenScreenRecordingSettings,
 }

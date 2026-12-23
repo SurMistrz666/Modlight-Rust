@@ -1,3 +1,9 @@
+// Port of upstream components/links/LinkManager.tsx, verbatim except for the deviation below.
+// @upstream components/links/LinkManager.tsx
+// Fix (2026-12-23): on a phone the address of a link starts at "/s/". The row has room
+// for some twenty characters there, all of them the host name, so every link in the
+// list looked the same. "Święta" as an own address is `swieta` (was: `wi-ta`), as the
+// server has it (src/ids.rs).
 "use client";
 
 import { useState, useTransition } from "react";
@@ -80,6 +86,9 @@ function prettyTarget(url: string): string {
   return url.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
 }
 
+/** Letters without an accent to take off (src/naming.rs, `transliterate`). */
+const PLAIN: Record<string, string> = { ł: "l", đ: "d", ð: "d", ø: "o", æ: "ae", œ: "oe", ß: "ss", þ: "th" };
+
 /**
  * Mirrors `slugify()` in lib/ids.ts so the preview matches what the server will
  * actually store. That module pulls in node:crypto and cannot be imported here.
@@ -87,6 +96,9 @@ function prettyTarget(url: string): string {
 function slugPreview(input: string): string {
   return input
     .toLowerCase()
+    .replace(/[łđðøæœßþ]/g, (c) => PLAIN[c])
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
 }
@@ -414,7 +426,8 @@ export function LinkManager({
                         {/* The full destination, so it can be read (and trusted)
                             without hovering — short links live on their own host. */}
                         <code className="text-foreground bg-muted truncate rounded px-1.5 py-0.5 font-mono text-xs">
-                          {prettyTarget(url)}
+                          <span className="max-sm:hidden">{prettyTarget(base)}</span>
+                          {`/s/${l.code}`}
                         </code>
                         {l.hasPassword && (
                           <Badge

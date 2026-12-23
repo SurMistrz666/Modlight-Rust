@@ -807,7 +807,7 @@ pub fn resolve_task_settings(task: &Value, defaults: &Value) -> crate::tasks::Ta
             merged.insert("WatchFolderList".into(), list);
         }
     }
-    serde_json::from_value(Value::Object(merged)).unwrap_or_default()
+    crate::tasks::settings::read_members(Value::Object(merged))
 }
 
 /// What registers a key with the system (`HotkeyForm.RegisterHotkey`): the Mac's

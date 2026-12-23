@@ -39,9 +39,10 @@ pub fn user_code(length: usize) -> String {
 }
 
 /// Vanity slug sanitizer: lowercases, collapses runs of non-alphanumerics to a
-/// single dash, trims dashes.
+/// single dash, trims dashes. Not upstream: accented letters become plain ones first, as in
+/// the address of a folder ("Święta" was `wi-ta`, and "Łódź" `d`).
 pub fn slugify(input: &str) -> String {
-    let lower = input.to_lowercase();
+    let lower = crate::naming::fold_latin(input).to_lowercase();
     let mut out = String::new();
     let mut pending_dash = false;
     for c in lower.chars() {
@@ -86,7 +87,7 @@ mod tests {
     fn user_code_and_slug() {
         assert_eq!(user_code(6).len(), 6);
         assert_eq!(slugify("  Hello, World!  "), "hello-world");
-        assert_eq!(slugify("Zażółć gęślą"), "za-g-l");
+        assert_eq!(slugify("Zażółć gęślą"), "zazolc-gesla");
         assert_eq!(slugify("---"), "");
     }
 
@@ -101,7 +102,7 @@ mod tests {
         assert!(set.len() > 495);
         assert_eq!(slugify("Hello World!!"), "hello-world");
         assert_eq!(slugify("  a__b  "), "a-b");
-        assert_eq!(slugify("Łódź 2024"), "d-2024");
+        assert_eq!(slugify("Łódź 2024"), "lodz-2024");
     }
 
     #[test]

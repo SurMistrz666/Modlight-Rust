@@ -258,15 +258,21 @@ async fn tagless_action_redirect(
 /// page's spelling of both params (CONTRACT 5.3: encoded).
 async fn media_page(ctx: &PageCtx, user_code: &str, media_code: &str, search: &SearchParams) -> PageResult {
     let found = match lookup_media(&ctx.state.db, user_code, media_code).await? {
-        Lookup::Live(found) => found,
-        // The page always counts a view, so a spent budget is a missing file.
-        Lookup::Spent(_) | Lookup::Missing => {
-            // Might be a tagless action (/{code}/raw) rather than a missing file.
-            if let Some(canonical) = tagless_action_redirect(ctx, user_code, media_code, search).await? {
-                return Err(PageError::redirect(canonical));
-            }
-            return Err(PageError::NotFound);
+        Lookup::Live(found) => Some(found),
+        // The page always counts a view, so a spent budget is a missing file: except to the
+        // owner and administrators, whose views are not counted.
+        Lookup::Spent(found) | Lookup::Over(found) => {
+            let rel = viewer_relation(&ctx.state.db, &ctx.headers, &ctx.session, &found.owner_id).await?;
+            rel.privileged.then_some(found)
         }
+        Lookup::Missing => None,
+    };
+    let Some(found) = found else {
+        // Might be a tagless action (/{code}/raw) rather than a missing file.
+        if let Some(canonical) = tagless_action_redirect(ctx, user_code, media_code, search).await? {
+            return Err(PageError::redirect(canonical));
+        }
+        return Err(PageError::NotFound);
     };
     let meta = media_metadata(ctx, &found).await;
     let state = &ctx.state;
@@ -331,6 +337,7 @@ async fn media_page(ctx: &PageCtx, user_code: &str, media_code: &str, search: &S
                 media_id: media.id.to_string(),
                 owner_id: media.owner_id.clone(),
                 password_version: media.password_version.map(i64::from),
+                password_hash: media.password_hash.clone(),
             },
             |name| jar.get(name).cloned(),
         );
@@ -378,9 +385,10 @@ async fn media_page(ctx: &PageCtx, user_code: &str, media_code: &str, search: &S
             .flatten()
             .unwrap_or(false);
 
-    // Count the view once the gate has been cleared; crawlers are excluded.
+    // Count the view once the gate has been cleared; crawlers are excluded, and (not
+    // upstream) so is a `HEAD`, which used up a one-time link without showing it.
     let mut counted = false;
-    if !privileged && !is_bot {
+    if !privileged && !is_bot && !ctx.head {
         if !consume_view(&state.db, media, false).await? {
             return Err(PageError::NotFound);
         }

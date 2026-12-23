@@ -111,9 +111,12 @@ async fn folders_core() {
     }
     // An empty-string parent is not normalised: Postgres refuses it.
     assert!(matches!(create_folder_for(db, "u1", None, Some("")).await, Err(FolderError::Other(_))));
-    // Renaming to the same name moves the slug, as upstream.
+    // Renaming to the same name keeps the address (upstream: `docs-3`, the folder being its
+    // own namesake); a name another folder has does not.
     let renamed = rename_folder_for(db, "u1", &docs.id.to_string(), Some(&json!("Docs"))).await.unwrap();
-    assert_eq!(renamed.slug, "docs-3");
+    assert_eq!(renamed.slug, "docs");
+    let renamed = rename_folder_for(db, "u1", &docs2.id.to_string(), Some(&json!("Docs"))).await.unwrap();
+    assert_eq!(renamed.slug, "docs-2");
     assert!(matches!(
         rename_folder_for(db, "u1", &docs.id.to_string(), Some(&json!(" "))).await,
         Err(FolderError::Op(FolderOpError { reason: FolderIssue::InvalidName, .. }))
@@ -171,7 +174,7 @@ async fn folders_core() {
     let root = tree.iter().find(|n| n.id == docs.id).unwrap();
     assert_eq!((root.count, root.total_count, root.total_size), (0, 1, 10));
     let crumbs = modlight_server::data::folders::folder_path(db, "u1", &child.id.to_string()).await.unwrap();
-    assert_eq!(crumbs.iter().map(|c| c.slug.as_str()).collect::<Vec<_>>(), vec!["docs-3", "zrodla"]);
+    assert_eq!(crumbs.iter().map(|c| c.slug.as_str()).collect::<Vec<_>>(), vec!["docs", "zrodla"]);
 
     let moved = move_unfiled_to_folder_for(db, "u1", None).await.unwrap();
     assert_eq!((moved.moved, moved.folder_name.as_str()), (1, "Wszystko"));
@@ -313,9 +316,18 @@ async fn listing_and_operations() {
     let err = set_vanity_for(db, &me, Some(&json!(a.to_string())), Some(&json!("beta"))).await.unwrap_err();
     assert_eq!(err.to_string(), "That URL is already taken");
 
-    let rows = set_max_views_for(db, &me, &[json!(a.to_string())], Some(&json!(0))).await.unwrap();
+    let rows = set_max_views_for(db, &me, &[json!(a.to_string())], Some(&json!(0)), false).await.unwrap();
     assert_eq!(rows[0].max_views, Some(1));
-    assert!(set_max_views_for(db, &me, &[json!(a.to_string())], Some(&json!(1e20))).await.is_err());
+    assert!(set_max_views_for(db, &me, &[json!(a.to_string())], Some(&json!(1e20)), false).await.is_err());
+    // From now on: whatever was counted since the caller last looked is on top.
+    sqlx::query(r#"update "uploads" set "views" = 10 where "id" = $1"#).bind(a).execute(db).await.unwrap();
+    let rows = set_max_views_for(db, &me, &[json!(a.to_string())], Some(&json!(1)), true).await.unwrap();
+    assert_eq!(rows[0].max_views, Some(11));
+    let stored: Option<i32> =
+        sqlx::query_scalar(r#"select "max_views" from "uploads" where "id" = $1"#).bind(a).fetch_one(db).await.unwrap();
+    assert_eq!(stored, Some(11));
+    let rows = set_max_views_for(db, &me, &[json!(a.to_string())], Some(&json!(null)), true).await.unwrap();
+    assert_eq!(rows[0].max_views, None);
     let rows = set_password_for(db, &me, &[json!(a.to_string())], Some(&json!("hunter2"))).await.unwrap();
     assert!(rows[0].password_hash.as_deref().unwrap().starts_with("scrypt$"));
     let rows =

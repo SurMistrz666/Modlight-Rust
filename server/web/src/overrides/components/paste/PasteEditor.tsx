@@ -1,3 +1,8 @@
+// Port of upstream components/paste/PasteEditor.tsx, verbatim except for the deviation below.
+// @upstream components/paste/PasteEditor.tsx
+// Fix (2026-12-23): with "Private by default" on, a new paste opens for its owner
+// only. The page said "Your paste is live. Share the link below.", and whoever got the
+// link saw a 404 (`published` in the answer is the server's own addition).
 "use client";
 
 import { useMemo, useState, useTransition } from "react";
@@ -177,7 +182,9 @@ export function PasteEditor() {
           <div className="space-y-1">
             <h2 className="text-lg font-semibold tracking-tight">{t("successHeading")}</h2>
             <p className="text-sm text-muted-foreground">
-              {t("successDescription")}
+              {(result as PasteResult & { published?: boolean }).published === false
+                ? t("successPrivate")
+                : t("successDescription")}
             </p>
           </div>
         </div>

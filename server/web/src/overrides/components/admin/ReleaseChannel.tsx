@@ -1,3 +1,8 @@
+// Port of upstream components/admin/ReleaseChannel.tsx, verbatim except for the deviation below.
+// @upstream components/admin/ReleaseChannel.tsx
+// Fix (2026-12-23, as WEB-08): a request that gets no answer is said in a toast. The
+// error left the transition, and the whole page gave way to "Something went wrong",
+// with everything typed on it.
 "use client";
 
 import { useEffect, useState, useTransition } from "react";
@@ -26,6 +31,7 @@ import {
  */
 export function ReleaseChannel() {
   const t = useTranslations("admin");
+  const tCommon = useTranslations("common");
   const [state, setState] = useState<ReleaseState | null>(null);
   const [version, setVersion] = useState("");
   const [code, setCode] = useState("");
@@ -48,7 +54,11 @@ export function ReleaseChannel() {
 
   function onPublish(force = false) {
     startTransition(async () => {
-      const res = await publishAppRelease({ version, code, notes, allowVersionMismatch: force });
+      const res = await publishAppRelease({ version, code, notes, allowVersionMismatch: force }).catch(() => null);
+      if (!res) {
+        toast.error(tCommon("error"));
+        return;
+      }
       if (res.ok) {
         toast.success(t("release.published", { version: res.manifest.version }));
         setCode("");
@@ -85,7 +95,11 @@ export function ReleaseChannel() {
 
   function onUnpublish() {
     startTransition(async () => {
-      await unpublishAppRelease();
+      const done = await unpublishAppRelease().then(() => true, () => false);
+      if (!done) {
+        toast.error(tCommon("error"));
+        return;
+      }
       toast.success(t("release.unpublished"));
       refresh();
     });

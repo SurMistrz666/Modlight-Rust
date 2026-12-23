@@ -285,6 +285,13 @@ impl UploadEdit {
         )
     }
 
+    /// Not upstream: a budget for the views still to come, on a file that has `views` already.
+    /// A server that does not know `viewsLeft` gets their sum.
+    pub fn set_views_left(self, left: i64, views: i64) -> Self {
+        self.set_max_views(Some(views.saturating_add(left)))
+            .set("viewsLeft", left.into())
+    }
+
     /// A per-file password, or `None` to remove the one that is set.
     pub fn set_password(self, password: Option<&str>) -> Self {
         self.set(

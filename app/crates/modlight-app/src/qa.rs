@@ -29,6 +29,7 @@ pub const SCREENS: &[&str] = &[
     "my-space-empty",
     "my-space-search",
     "my-space-search-nothing",
+    "my-space-drop",
     "my-space-error",
     "my-space-loading",
     "my-space-pager",
@@ -787,6 +788,12 @@ pub fn prepare(screen: &str, state: &mut AppState, ctx: &egui::Context) -> Vec2 
                     true,
                 );
             }
+        }
+        // A file from Finder, over a folder of the shelf.
+        "my-space-drop" => {
+            load_library(state, ctx, files(), 9);
+            state.drop_hover = true;
+            state.drop_at = Some(egui::pos2(330.0, 200.0));
         }
         "my-space-panel" => {
             load_library(state, ctx, files(), 9);

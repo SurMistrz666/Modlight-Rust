@@ -15,6 +15,8 @@
 
 pub mod ax;
 pub mod capture;
+#[cfg(target_os = "macos")]
+mod delegate;
 pub mod dock;
 pub mod editor;
 pub mod hotkeys;
@@ -24,6 +26,7 @@ pub mod keychain;
 pub mod keys;
 pub mod menu;
 pub mod network;
+pub mod open;
 pub mod pasteboard;
 pub mod pictures;
 pub mod print;

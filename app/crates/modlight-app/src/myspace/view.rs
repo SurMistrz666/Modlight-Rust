@@ -562,9 +562,7 @@ fn library_panel(ui: &mut Ui, state: &mut AppState, host: Rect, out: f32) {
                             folder.depth,
                         );
                         let response = response.on_hover_text(folder.tooltip());
-                        if state.drag.is_active() && response.contains_pointer() {
-                            state.note_drag_over(folder);
-                        }
+                        state.note_drag_over(ui, &response, folder);
                         if response.clicked() {
                             state.push(Command::NavigateTo(Some(folder.id.clone())));
                         }
@@ -1051,9 +1049,7 @@ fn folder_tile(
     let selected = state.space.selected_folder.as_deref() == Some(folder.id.as_str());
     let dropping = state.is_drop_target(&folder.id);
     let landed = state.space.is_flashing(&folder.id, state.time);
-    if state.drag.is_active() && response.contains_pointer() {
-        state.note_drag_over(folder);
-    }
+    state.note_drag_over(ui, &response, folder);
     if landed {
         ui.ctx().request_repaint();
     }

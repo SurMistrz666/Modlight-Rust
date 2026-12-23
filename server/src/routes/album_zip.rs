@@ -29,7 +29,7 @@ use std::collections::HashSet;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use bytes::Bytes;
@@ -101,7 +101,8 @@ async fn zip(
         Upload::TABLE
     );
     let capped: Vec<Upload> = sqlx::query_as(&sql).bind(&ids).fetch_all(&state.db).await?;
-    if !capped.is_empty() {
+    // (A `HEAD` takes nothing along, so it pays nothing.)
+    if !capped.is_empty() && req.method() != Method::HEAD {
         let privileged = viewer_relation(&state.db, req.headers(), &session, &data.owner.id).await?.privileged;
         if !privileged {
             let mut refused = Vec::new();

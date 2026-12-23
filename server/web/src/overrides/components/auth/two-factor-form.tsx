@@ -57,7 +57,10 @@ export function TwoFactorForm({ next }: { next: string }) {
       const msg =
         (err as { status?: number }).status === 429
           ? t("login.tooManyAttempts")
-          : authErrorMessage(err, t("twoFactor.codeMismatch"));
+          : // Better Auth's own words are English in every language.
+            ["INVALID_CODE", "INVALID_BACKUP_CODE"].includes((err as { code?: string }).code ?? "")
+            ? t("twoFactor.codeMismatch")
+            : authErrorMessage(err, t("twoFactor.codeMismatch"));
       setError(msg);
       toast.error(msg);
       setPending(false);

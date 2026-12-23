@@ -256,6 +256,11 @@ async fn set_verification_required(ctx: ActionCtx) -> ActionResult {
 // ── The test button ─────────────────────────────────────────────────────────
 
 /// Map nodemailer's error vocabulary onto something an operator can act on.
+///
+/// Not upstream: a connection that never came about ("connect ECONNREFUSED ...") is a wrong
+/// address or port. nodemailer calls every fault of a socket ESOCKET, and the card said
+/// "The encrypted connection failed. Try a different encryption setting." of a server that
+/// was off, with encryption set to none.
 pub fn classify(failure: &SmtpFailure) -> (&'static str, Option<f64>) {
     let code = failure.code.unwrap_or("");
     let smtp_code = failure.response_code;
@@ -264,6 +269,8 @@ pub fn classify(failure: &SmtpFailure) -> (&'static str, Option<f64>) {
         "auth"
     } else if code == "EENVELOPE" || is(550.0) || is(553.0) || is(554.0) {
         "recipient"
+    } else if code == "ESOCKET" && failure.message.starts_with("connect ") {
+        "connection"
     } else if code == "ETLS" || code == "ESOCKET" {
         "tls"
     } else if code == "ECONNECTION" || code == "ETIMEDOUT" || code == "EDNS" {
@@ -398,8 +405,11 @@ mod tests {
         assert_eq!(classify(&failure(Some("EENVELOPE"), Some(550.0))).0, "recipient");
         assert_eq!(classify(&failure(Some("EPROTOCOL"), Some(554.0))).0, "recipient");
         // nodemailer labels every socket error ESOCKET, a refused connection
-        // included: upstream reports it as a TLS problem.
+        // included: upstream reports that one as a TLS problem as well.
         assert_eq!(classify(&failure(Some("ESOCKET"), None)).0, "tls");
+        let refused =
+            SmtpFailure { message: "connect ECONNREFUSED 127.0.0.1:587".into(), ..failure(Some("ESOCKET"), None) };
+        assert_eq!(classify(&refused).0, "connection");
         assert_eq!(classify(&failure(Some("ETLS"), Some(454.0))), ("tls", Some(454.0)));
         assert_eq!(classify(&failure(Some("ETIMEDOUT"), None)).0, "connection");
         assert_eq!(classify(&failure(Some("EDNS"), None)).0, "connection");

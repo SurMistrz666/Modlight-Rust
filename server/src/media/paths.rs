@@ -2,6 +2,8 @@
 //! storage keys. Dependency-free on purpose (the browser side of the
 //! conversion menu shares it upstream).
 
+use unicode_normalization::UnicodeNormalization;
+
 /// Strip a trailing extension to recover the bare code (codes never contain
 /// dots).
 ///
@@ -49,12 +51,16 @@ pub fn stored_ext(filename: &str) -> String {
     if ext.chars().count() > EXT_MAX { String::new() } else { ext }
 }
 
-/// `filename` cut to what a row holds, its extension kept. Not upstream, where
-/// a longer name failed the whole upload with a 500.
+/// `filename` as a row holds it. Not upstream, which stores what came: each letter and its
+/// accent are one character (NFC; a Mac sends the two apart, and such a name neither looks
+/// nor is found right on other systems), and it is cut to the column's length, its
+/// extension kept (a longer name failed the whole upload with a 500).
 pub fn clamp_filename(filename: &str) -> String {
+    let filename: String = filename.nfc().collect();
     if filename.chars().count() <= FILENAME_MAX {
-        return filename.to_string();
+        return filename;
     }
+    let filename = filename.as_str();
     let ext = stored_ext(filename);
     if ext.is_empty() {
         return filename.chars().take(FILENAME_MAX).collect();
@@ -101,6 +107,8 @@ mod tests {
         assert_eq!(stored_ext(&format!("model.{}", &sha[..EXT_MAX + 1])), "");
         assert_eq!(stored_ext(&format!("model.{sha}")), "");
         assert_eq!(clamp_filename("shot.PNG"), "shot.PNG");
+        // From a Mac: "Zdjęcie ż.png", its accents apart.
+        assert_eq!(clamp_filename("Zdje\u{328}cie z\u{307}.png"), "Zdj\u{119}cie \u{17c}.png");
         assert_eq!(clamp_filename(""), "");
         for name in [
             format!("{}.PNG", "a".repeat(509)),

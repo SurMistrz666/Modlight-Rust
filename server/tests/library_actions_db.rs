@@ -678,14 +678,14 @@ async fn folder_actions_move_count_and_list() {
         "A folder cannot be moved inside itself"
     );
     assert_eq!(err(h.rpc(Some(&me), "folders", "moveFolder", json!(["nope", null])).await), "Folder not found");
-    // Moving within the same parent moves the slug (upstream quirk).
+    // Moving to where it is already keeps the address (upstream: `b-2`).
     let out = h.rpc(Some(&me), "folders", "moveFolder", json!([b_id, a_id])).await;
     assert_eq!(out, json!({ "ok": { "$undefined": 1 }, "revalidate": true }));
     let slug: String = sqlx::query_scalar(&format!(r#"select "slug" from "folders" where "id" = '{b_id}'"#))
         .fetch_one(&h.pool)
         .await
         .unwrap();
-    assert_eq!(slug, "b-2");
+    assert_eq!(slug, "b");
     h.rpc(Some(&me), "folders", "moveFolder", json!([b_id, c_id])).await;
     let parent: Uuid = sqlx::query_scalar(&format!(r#"select "parent_id" from "folders" where "id" = '{b_id}'"#))
         .fetch_one(&h.pool)
@@ -833,13 +833,14 @@ async fn short_links_and_the_unlock_cookie() {
     assert!(listed[0]["createdAt"]["$date"].is_string(), "dates travel as Dates");
     let id = listed[0]["id"].as_str().unwrap().to_string();
 
-    // Created trimmed, verified untrimmed (upstream quirk kept).
+    // Created and verified without the spaces around it (upstream: verified with them).
     let verify = |pw: &str| {
         let pw = pw.to_string();
         let h = &h;
         async move { h.rpc_full(None, "shortlink-unlock", "verifyShortlinkPassword", json!(["me/gate", pw])).await }
     };
-    assert_eq!(verify("  pw  ").await.0, json!({ "ok": { "ok": false } }));
+    assert_eq!(verify("p w").await.0, json!({ "ok": { "ok": false } }));
+    assert_eq!(verify("  pw  ").await.0["ok"], json!({ "ok": true }));
     let (out, cookies) = verify("pw").await;
     assert_eq!(out, json!({ "ok": { "ok": true }, "revalidate": true }), "a cookie set is a revalidation");
     assert_eq!(cookies.len(), 1);

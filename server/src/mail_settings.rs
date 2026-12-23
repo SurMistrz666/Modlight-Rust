@@ -465,7 +465,24 @@ pub async fn clear_mail_password(state: &AppState) -> sqlx::Result<()> {
 }
 
 /// `setEmailVerificationRequired(required)`.
+///
+/// Not upstream: switching it on leaves the accounts that exist alone, as the card says
+/// ("Existing accounts are unaffected"). The sign-in asks whether THIS address is
+/// confirmed, and nobody had confirmed one while nothing asked for it: at their next
+/// sign-in everybody was refused, the administrator who had switched it on included. So
+/// whoever has a password by now counts as confirmed (migration 0007 did the same once).
+/// An invited account has none yet, and its invitation confirms the address.
 pub async fn set_email_verification_required(state: &AppState, required: bool) -> sqlx::Result<()> {
+    let before = get_settings(&state.db, &[keys::EMAIL_VERIFICATION_REQUIRED]).await?;
+    if required && !is_on(before.get(keys::EMAIL_VERIFICATION_REQUIRED).map(String::as_str)) {
+        sqlx::query(
+            r#"UPDATE "user" SET "email_verified" = true
+               WHERE "email_verified" = false AND EXISTS (SELECT 1 FROM "account"
+                 WHERE "account"."user_id" = "user"."id" AND "account"."password" IS NOT NULL)"#,
+        )
+        .execute(&state.db)
+        .await?;
+    }
     set_setting(&state.db, keys::EMAIL_VERIFICATION_REQUIRED, Some(if required { "on" } else { "off" })).await?;
     invalidate_mail_settings();
     Ok(())

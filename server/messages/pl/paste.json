@@ -11,6 +11,7 @@
   "createError": "Nie udało się utworzyć wklejki",
   "successHeading": "Wklejka utworzona",
   "successDescription": "Twoja wklejka jest już dostępna. Udostępnij link poniżej.",
+  "successPrivate": "Jest prywatna, zgodnie z ustawieniem w profilu: link otworzysz tylko Ty. Zanim go wyślesz, ustaw ją w bibliotece jako publiczną.",
   "shareableLink": "Link do udostępniania",
   "viewRaw": "Zobacz surowy tekst",
   "newPaste": "Nowa wklejka",

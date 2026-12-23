@@ -28,7 +28,8 @@ Everything not listed behaves as upstream does. The per-screen state is in
 | Taskbar progress (`TaskbarManager`, `TaskbarProgressEnabled`) | A bar over the Dock icon (`modlight-macos/src/dock.rs`, `NSDockTile`), with the average of the uploads under way, as the task bar button shows it on Windows | The switch is called "Show progress on the Dock icon". The icon is drawn again only when the percentage changes. |
 | Inno Setup installer | `scripts/build-app.sh`: release build, `Modlight.app` with `Info.plist`, `.icns` cut from `ShareX/Modlight_Icon.ico`, signed with the Keychain's Apple Development certificate when there is one (the same signature every build, so macOS keeps the app's permissions), ad hoc otherwise (`MODLIGHT_SIGN_IDENTITY` chooses); then `Modlight-<version>-<build>-macos-<arch>.zip`, published to the server's Downloads when configured (see "Updates and publishing") | Bundle id `org.modlight.Modlight` (to confirm with the owner). The script never starts the app. A DMG and components downloaded from the Components window come with phase 3. |
 | Start with Windows (`StartupManager`) | Login item through `SMAppService.mainApp` | Only a copy inside an app bundle can register; the check box says why it cannot change (turned off in System Settings, waiting for approval, not an app bundle) and offers System Settings' Login Items. |
-| Explorer context menu "Upload with Modlight" and "Send to" | Finder Services: `NSServices` in `Info.plist` (`uploadFiles`, any file or folder), provider installed at start | macOS lists the service by itself; it cannot be switched on or off from the app, so the integration page and the first-run window explain where it is and open the Services shortcuts. Files arrive through `uploadFiles:userData:error:` and go through the task flow. The Polish name is upstream's "Prześlij za pomocą Modlight" (`ServicesMenu.strings`). |
+| Explorer context menu "Upload with Modlight" and "Send to" | Finder Services: `NSServices` in `Info.plist` (`uploadFiles`, any file or folder; `editPictures`, "Edit with Modlight" for pictures), provider installed at start | macOS lists the service by itself; it cannot be switched on or off from the app, so the integration page and the first-run window explain where they are and open the Services shortcuts. Files arrive through `uploadFiles:userData:error:` and go through the task flow. The Polish name is upstream's "Prześlij za pomocą Modlight" (`ServicesMenu.strings`). |
+| Files on the command line (uploaded), `-ImageEditor <file>`, the file associations of `.sxie` and `.sxcu` | "Open With" and the Dock icon: `CFBundleDocumentTypes` in `Info.plist`, `application:openURLs:` added to winit's delegate (`modlight_macos::open`) before the app starts, so a file it is started with is there in the first frame | `crates/modlight-app/src/opened.rs`: a picture opens in the image editor (more than five at once are asked about), a `.sxie` in the presets, a `.sxcu` on the custom uploaders page, anything else is uploaded. "Open With" offers Modlight for pictures only; any file can be dropped on the Dock icon. |
 | Print Screen and global hotkeys (`RegisterHotKey`) | `global-hotkey` (Carbon `RegisterEventHotKey`, no permission) | Mapping: `Control` = Cmd, `Alt` = Option, `Win` = Control, `Shift` = Shift. Print Screen, Scroll Lock and Pause are F13, F14 and F15 (their place on Apple keyboards) and are labelled so; typing F13 stores Print Screen, so a binding means the same key on Windows. Defaults avoid the system's Cmd+Shift+3/4/5/6: region Cmd+Shift+2, full screen Cmd+Shift+1, active window Cmd+Shift+7, recording Cmd+Shift+8, GIF Cmd+Shift+9. Registered in the real app only. |
 | Typing a hotkey on the shortcuts page (`IgnoreHotkeys` while capturing) | Every hotkey is unregistered while one is typed, and registered again after | A combination the system already delivers to this app as a hotkey would never arrive as a key press. The AppKit key monitor reports the keys egui makes something else of: Cmd+C, Cmd+X and Cmd+V with another modifier (copy, cut and paste, so Cmd+Shift+C could not be bound) and the number pad (its 5 was bound as the 5 above T). |
 | `DisableHotkeysOnFullscreen` | The active app's presentation options include full screen | |
@@ -40,7 +41,7 @@ Everything not listed behaves as upstream does. The per-screen state is in
 | `TaskHelpers.CheckFFmpeg` | Same: the components window offers FFmpeg and the recording goes on when it arrives | |
 | WebView2 (YouTube sign-in) | WKWebView | See the components rows below. |
 | `DebugHelper.Logger` and `Logs\Modlight-Log-yyyy-MM.txt` | The same line format in `Logs/Modlight-Log-yyyy-MM.txt` of the personal folder; the app's crates from Info, others from Warn | Upstream's main menu no longer reaches the Debug log window; the port links it from About. "Loaded assemblies" is not ported (there are none). |
-| Installer's first-time configuration (`FirstTimeConfigWindow`) | Opens on the first launch of the app bundle (no settings file yet) | Its Windows options become the login item and the note on the Finder service. |
+| Installer's first-time configuration (`FirstTimeConfigWindow`) | Opens on the first launch of the app bundle (no settings file yet) | Its Windows options become the login item and the note on the Finder services. |
 | Settings backup (`.sxb`: ApplicationConfig, UploadersConfig, HotkeysConfig, History) | ApplicationConfig.json, HotkeysConfig.json and History.db | There is no UploadersConfig.json on a Mac (the token stays in the Keychain). Import restores exactly `ApplicationConfig.json` and `HotkeysConfig.json`, by name; `History.db` is passed over as upstream does. Upstream took any `.json`/`.xml` entry: every other entry (`UploadersConfig.json`, `Queue.json`, any name with a folder, `..` or a dot first) is left out and named in a message after the import. |
 | Personal folder setting (`PersonalPath.cfg` next to the exe) | Fixed at `~/Library/Application Support/Modlight` | The page shows it with Open; Browse stays off. |
 | Advanced paths: `UseMachineSpecificUploadersConfig`, `CustomUploadersConfigPath`, `CustomHotkeysConfigPath` | Not offered (see "Settings that did nothing") | There is no `UploadersConfig.json` on a Mac (the token is in the Keychain). `HotkeysConfig.json` stays in the personal folder: a hotkeys file read from a path the settings name would bypass the checks a backup import makes on the hotkeys it restores (a backup could point it at a file that starts programs). `CustomScreenshotsPath2` is applied. |
@@ -83,7 +84,7 @@ Everything not listed behaves as upstream does. The per-screen state is in
 | GDI+ (`System.Drawing`) of the classic effects (`ShareX.ImageEffectsLib`, the task settings' presets) | The same operations written out over Skia-style rasterisation (`modlight_effects::classic::gdi`) | System.Drawing exists only on Windows in .NET 10, so no goldens can be made in a container: the classic effects are covered by unit tests of their arithmetic and a contact sheet (`contact_sheet` test, ignored). Bicubic resampling is Catmull-Rom with GDI+'s widened kernel; text is drawn with the fonts above. A bitmap GDI+ could not make (more than 2 GiB of pixels, from margins, sizes or scales up to the options panel's million) is refused before anything is allocated, with GDI+'s "Parameter is not valid." (`refused_by_gdi`); `classic_edge` runs every class at the panel's ends. |
 | `%ShareXImageEffects%`, `Documents\Modlight\ImageEffects` | `~/Library/Application Support/Modlight/ImageEffects` | Packages (`.sxie`) unpack there; imported presets keep picture paths only inside it. |
 | `TryGetSafeLocalPath`: no reparse point on the way to a picture | No symbolic link on the way, except macOS's own `/tmp`, `/var` and `/etc` (links into `/private` that every temporary path passes through) | |
-| `.sxie` file association and `ShareX.exe -ImageEffect <file>` | Dropping a `.sxie` on the Image effects window | The app has no document types or command line yet; `AppState::import_image_effect` (unpack, presets window, "enable image effects?") is ready for them. |
+| `.sxie` file association and `ShareX.exe -ImageEffect <file>` | A double click on a `.sxie` in Finder, or dropping one on the Dock icon or the Image effects window | `AppState::import_image_effect` (unpack, presets window, "enable image effects?"). |
 | `ColorView` in the options panel and the gradient flyout | The editor's colour panel (see the editor rows) | |
 | "Image effects page..." (getsharex.com) | Not drawn | As the other help buttons. |
 | Tray: "Add image effects" with its presets as children of a checked item | A submenu whose first item is the "Enable add image effects" check | Menu bar menus cannot both check an item and open a submenu from it. |
@@ -296,6 +297,47 @@ own output and two Developer ID apps.
   that is only passed by is not asked for (its larger picture waits 150 ms).
 - **"Moved to the trash" can be undone** in its notice (or with Cmd+Z while it shows, 12
   seconds).
+- **Files from Finder can be dropped on a folder**, a tile or a row of the list on the left
+  (`myspace/drag.rs`), and go there; anywhere else in My space they go into the folder that is
+  open, as upstream's. What is under the pointer is marked, and the words over the window say
+  which folder it is. winit tells a Mac nothing about the pointer during a drag, so the app
+  asks the system for its place.
+- **A view limit counts from now on** (`dialogs/link_settings.rs`). The server compares its
+  number with all views, so upstream's "One-time link" on a file that had been opened ten times
+  ended the link at once. The window shows what is left and how often the link was opened. The
+  app sends `viewsLeft`, which the server adds to the views it has by then, beside the
+  `maxViews` for a server that does not know it.
+- **Tasks after a capture** (`modlight-core/src/tasks/`), where upstream loses a picture or
+  says nothing:
+  - an action that converts pictures takes a free name for its result unless "If file exists"
+    says "Overwrite", and only what this run has written counts as its result. With one name
+    for a day upstream goes on with the picture made first and deletes the new one. An action
+    whose program is gone, or ended with an error, says so in a notice;
+  - on a Mac an application (a folder ending in `.app`) can be an action: `open -n -W -a`, and
+    the task waits until it is quit, as for any other program;
+  - with "Process images during file upload" an action does not run on the person's own file:
+    its result replaced the picture that had been annotated;
+  - "Scan QR code" and "Save thumbnail" work without "Save image to file"; the thumbnail never
+    takes the name of its picture;
+  - "Show after upload window" does not need the notice; a recording takes one number of the
+    counter (`%i`), whichever way it is encoded;
+  - names of files and folders are cut to the 255 characters a disk takes, a pattern that gives
+    nothing falls back to the default one, and a "/" typed into the name after a capture
+    becomes "_";
+  - an auto capture counts the pictures it took, not its attempts, and stops when macOS
+    refuses the screen.
+- **An upload that waits in the queue** has its row there alone. Upstream lists it as
+  "Cancelled" too, with a "Retry" that sends the file a second time.
+- **A folder typed as `~/Pictures`** is the one in the home folder
+  (`file_helpers::expand_folder_variables`); as a relative path it was a folder inside the app.
+- **A setting that cannot be read** (a wrong type, `null`) keeps its default, and the log names
+  it; the settings beside it are read (`tasks::settings::read_members`).
+- **A restored backup and "Reset settings" are changes of the person's.** Signed in, they go to
+  the account at the next round, and so to the other computers. Upstream takes the machine for
+  one that lags behind and puts the account's settings back over them.
+- **Custom uploaders**: a file older than 13.7.1 keeps the backslashes of its regular
+  expressions (the original's migration drops them, and `\d+` found nothing);
+  `{json:$[0].url}` reads the first entry of a list.
 - **Refresh keeps the page, the place on it and the selection**; upstream starts over at the
   first page. The files are read again too when somebody comes back to the window after more
   than half a minute: what was sent from another computer meanwhile is there.

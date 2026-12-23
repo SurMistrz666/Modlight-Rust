@@ -1,3 +1,8 @@
+// Port of upstream components/profile/DuplicatesSection.tsx, verbatim except for the deviation below.
+// @upstream components/profile/DuplicatesSection.tsx
+// Fix (2026-12-23, as WEB-08): a request that gets no answer is said in a toast. The
+// error left the transition, and the whole page gave way to "Something went wrong",
+// with everything typed on it.
 "use client";
 
 import { useMemo, useState, useTransition } from "react";
@@ -39,7 +44,7 @@ import {
   selectedIds,
   selectionTotals,
   toggleSelection,
-} from "./duplicate-selection";
+} from "@/components/profile/duplicate-selection";
 
 /**
  * "Find duplicates" — retroactive, by checksum, on files that are already here.
@@ -51,6 +56,7 @@ import {
  */
 export function DuplicatesSection() {
   const t = useTranslations("profile.duplicates");
+  const tCommon = useTranslations("common");
   const router = useRouter();
 
   const [scan, setScan] = useState<DuplicateScan | null>(null);
@@ -64,7 +70,11 @@ export function DuplicatesSection() {
 
   function run(after?: (found: DuplicateScan) => void) {
     startScan(async () => {
-      const result = await scanMyDuplicates();
+      const result = await scanMyDuplicates().catch(() => null);
+      if (!result) {
+        toast.error(tCommon("error"));
+        return;
+      }
       if (!result.ok) {
         toast.error(t(`error.${result.error}`));
         return;
@@ -80,7 +90,11 @@ export function DuplicatesSection() {
     if (ids.length === 0 || busy) return;
 
     startDelete(async () => {
-      const result = await trashDuplicates(ids);
+      const result = await trashDuplicates(ids).catch(() => null);
+      if (!result) {
+        toast.error(tCommon("error"));
+        return;
+      }
       if (!result.ok) {
         toast.error(t(`error.${result.error}`));
         return;

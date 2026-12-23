@@ -904,6 +904,7 @@ type AdminUserSql = (
     Option<i64>,
     Option<i64>,
     Option<bool>,
+    bool,
 );
 
 /// The user table for Admin -> Users, joined with the two numbers an operator
@@ -914,7 +915,9 @@ pub async fn admin_user_rows(db: &PgPool) -> anyhow::Result<Vec<AdminUserRow>> {
     let users = async {
         sqlx::query_as::<_, AdminUserSql>(
             r#"SELECT "id", "name", "email", "email_verified", "role", "banned", "created_at", "user_code", "image",
-                      "used_quota", "max_quota", "allow_root_short_links"
+                      "used_quota", "max_quota", "allow_root_short_links",
+                      EXISTS (SELECT 1 FROM "account" WHERE "account"."user_id" = "user"."id"
+                        AND "account"."password" IS NOT NULL)
                FROM "user" ORDER BY "created_at" ASC"#,
         )
         .fetch_all(db)
@@ -939,25 +942,44 @@ pub async fn admin_user_rows(db: &PgPool) -> anyhow::Result<Vec<AdminUserRow>> {
         counts.into_iter().map(|(owner, n)| (owner, i64::from(n))).collect();
     Ok(users
         .into_iter()
-        .map(|(id, name, email, email_verified, role, banned, created_at, tag, image, used, max, allow_root)| {
-            AdminUserRow {
-                avatar: avatar_url(tag.as_deref(), image.as_deref()),
-                files: by_owner.get(&id).copied().unwrap_or(0),
-                invite_pending: invited.contains(&id),
-                encryption: vaults.get(&id).cloned(),
+        .map(
+            |(
                 id,
                 name,
                 email,
-                role,
-                banned: banned.unwrap_or(false),
-                created_at: Some(created_at.to_iso_string()),
-                tag,
-                used_quota: used.unwrap_or(0),
-                max_quota: max.unwrap_or(UNLIMITED_QUOTA),
-                allow_root_short_links: allow_root.unwrap_or(false),
                 email_verified,
-            }
-        })
+                role,
+                banned,
+                created_at,
+                tag,
+                image,
+                used,
+                max,
+                allow_root,
+                password,
+            )| {
+                AdminUserRow {
+                    avatar: avatar_url(tag.as_deref(), image.as_deref()),
+                    files: by_owner.get(&id).copied().unwrap_or(0),
+                    // Not upstream: also once the invitation ran out, or its address was
+                    // corrected. Nobody can sign in to an account without a password, and
+                    // "Send the invitation again" hangs on this badge.
+                    invite_pending: invited.contains(&id) || !password,
+                    encryption: vaults.get(&id).cloned(),
+                    id,
+                    name,
+                    email,
+                    role,
+                    banned: banned.unwrap_or(false),
+                    created_at: Some(created_at.to_iso_string()),
+                    tag,
+                    used_quota: used.unwrap_or(0),
+                    max_quota: max.unwrap_or(UNLIMITED_QUOTA),
+                    allow_root_short_links: allow_root.unwrap_or(false),
+                    email_verified,
+                }
+            },
+        )
         .collect())
 }
 

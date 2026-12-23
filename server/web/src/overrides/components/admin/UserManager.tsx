@@ -9,7 +9,9 @@
 // delete dialogs drop an answer that arrives after they were reopened for
 // another account (`editRequest`, `removeRequest`). WEB-09: initials are whole
 // characters (src/avatar/initials.ts). An empty limit is not "no limit", and the
-// field says how much the entry is (`enteredQuota`): "5" is five bytes.
+// field says how much the entry is (`enteredQuota`): "5" is five bytes. On a phone,
+// where the status column is hidden, a suspended, invited or unconfirmed account says so
+// under its address (2026-12-23: it looked like any other).
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -794,6 +796,12 @@ export function UserManager({
                             <span className="text-muted-foreground block truncate text-xs">
                               {u.email}
                             </span>
+                            {(u.banned || u.invitePending || !u.emailVerified) && (
+                              <span className="mt-1 flex flex-wrap gap-1 sm:hidden">
+                                {u.banned && <BannedBadge />}
+                                <WaitingBadge u={u} />
+                              </span>
+                            )}
                           </div>
                         </div>
                       </TableCell>
@@ -826,32 +834,16 @@ export function UserManager({
                       <TableCell className="hidden sm:table-cell">
                         <div className="flex flex-wrap items-center gap-1.5">
                           {u.banned ? (
-                            <Badge variant="destructive" className="gap-1">
-                              <Ban className="size-3" /> {t("banned")}
-                            </Badge>
+                            <BannedBadge />
                           ) : (
                             <span className="inline-flex items-center gap-1.5 text-xs text-emerald-500">
                               <span className="size-1.5 rounded-full bg-emerald-500" /> {t("active")}
                             </span>
                           )}
-                          {/* Who cannot sign in yet, and why. An invitation that is
-                              still outstanding is a different state from an address
-                              that was never confirmed, and the fix differs too. */}
                           {(u as AdminUserRow & { encryption?: string }).encryption ? (
                             <EncryptedBadge />
                           ) : null}
-                          {u.invitePending ? (
-                            <Badge
-                              variant="outline"
-                              className="gap-1 border-amber-500/30 text-amber-600 dark:text-amber-400"
-                            >
-                              <Send className="size-3" /> {t("invited")}
-                            </Badge>
-                          ) : !u.emailVerified ? (
-                            <Badge variant="outline" className="text-muted-foreground gap-1">
-                              <MailWarning className="size-3" /> {t("unconfirmed")}
-                            </Badge>
-                          ) : null}
+                          <WaitingBadge u={u} />
                         </div>
                       </TableCell>
                       <TableCell className="text-muted-foreground hidden text-xs xl:table-cell">
@@ -1540,6 +1532,34 @@ function DispositionCard({
       </span>
       <span className="text-muted-foreground text-xs leading-relaxed">{description}</span>
     </button>
+  );
+}
+
+function BannedBadge() {
+  const t = useTranslations("admin.users");
+  return (
+    <Badge variant="destructive" className="gap-1">
+      <Ban className="size-3" /> {t("banned")}
+    </Badge>
+  );
+}
+
+/** Who cannot sign in yet, and why. An invitation that is still outstanding is a different
+ *  state from an address that was never confirmed, and the fix differs too. */
+function WaitingBadge({ u }: { u: AdminUserRow }) {
+  const t = useTranslations("admin.users");
+  if (u.invitePending) {
+    return (
+      <Badge variant="outline" className="gap-1 border-amber-500/30 text-amber-600 dark:text-amber-400">
+        <Send className="size-3" /> {t("invited")}
+      </Badge>
+    );
+  }
+  if (u.emailVerified) return null;
+  return (
+    <Badge variant="outline" className="text-muted-foreground gap-1">
+      <MailWarning className="size-3" /> {t("unconfirmed")}
+    </Badge>
   );
 }
 

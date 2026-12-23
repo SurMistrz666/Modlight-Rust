@@ -164,6 +164,25 @@ pub fn verify_unlock_token(secret: &str, token: Option<&str>, scope: UnlockScope
     verify_at(secret, token, &[scope.as_str(), id], now_ms())
 }
 
+/// Not upstream: the unlock token of one file, bound to the password the file has now. It
+/// named the file alone, so whoever had unlocked it kept getting in for a day after the
+/// owner had changed the password (the panel says the old one "stops working everywhere").
+pub fn mint_media_unlock_token(secret: &str, id: &str, password_hash: &str, ttl_seconds: Option<i64>) -> String {
+    let parts = [UnlockScope::Media.as_str(), id, &password_mark(password_hash)];
+    mint_at(secret, &parts, ttl_seconds.unwrap_or(UnlockScope::Media.ttl()), now_ms())
+}
+
+fn verify_media_unlock_token(secret: &str, token: Option<&str>, id: &str, password_hash: &str) -> bool {
+    verify_at(secret, token, &[UnlockScope::Media.as_str(), id, &password_mark(password_hash)], now_ms())
+}
+
+/// Which password (its salted hash, so every change counts) a token was given for. It is
+/// only ever signed over, never sent.
+fn password_mark(password_hash: &str) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(password_hash.as_bytes()))
+}
+
 /// A token that opens every file of `owner_id` carrying generation `version` of
 /// that owner's default file password. The generation is INSIDE the signature,
 /// which is what makes changing the default password revoke the remembered
@@ -211,6 +230,8 @@ pub struct MediaUnlockSubject {
     /// uploads.passwordVersion: the generation of the owner's DEFAULT password
     /// this file was created under, or None when its password was set by hand.
     pub password_version: Option<i64>,
+    /// uploads.passwordHash: the password the file has now.
+    pub password_hash: Option<String>,
 }
 
 /// Has this visitor cleared the password gate for `subject`? A token minted for
@@ -218,7 +239,8 @@ pub struct MediaUnlockSubject {
 /// the file records.
 pub fn is_media_unlocked(secret: &str, subject: &MediaUnlockSubject, read: impl Fn(&str) -> Option<String>) -> bool {
     let own = read(&unlock_cookie_name(UnlockScope::Media, &subject.media_id));
-    if verify_unlock_token(secret, own.as_deref(), UnlockScope::Media, &subject.media_id) {
+    let hash = subject.password_hash.as_deref().unwrap_or_default();
+    if verify_media_unlock_token(secret, own.as_deref(), &subject.media_id, hash) {
         return true;
     }
     // Hand-picked password, or an orphan with no owner to scope a token to.
@@ -425,6 +447,17 @@ fn count_attempt(b: &mut Buckets, key: &str, max: u32, window_ms: i64, now: i64)
     }
 }
 
+/// Not upstream: give one counted attempt back, for a caller that turned out to be right.
+/// Unlike [`reset_rate_limit`] it leaves the misses counted, so nobody clears an address's
+/// budget by signing in to an account of their own between guesses.
+pub fn refund_attempt(key: &str) {
+    let mut guard = BUCKETS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(bucket) = guard.as_mut().and_then(|b| b.map.get_mut(bucket_key(key).as_ref())) {
+        bucket.count = bucket.count.saturating_sub(1);
+        bucket.spent = false;
+    }
+}
+
 /// `resetRateLimit(key)`: clear the bucket after a success.
 pub fn reset_rate_limit(key: &str) {
     let key = bucket_key(key);
@@ -532,13 +565,17 @@ mod tests {
         assert!(!verify_owner_unlock_token(SECRET, Some(&t), Some("owner1"), Some(4)));
         assert!(!verify_owner_unlock_token(SECRET, Some(&t), None, Some(3)));
         assert!(mint_owner_unlock_token(SECRET, "owner1", -1, None).is_err());
-        let subject =
-            MediaUnlockSubject { media_id: MEDIA.into(), owner_id: Some("owner1".into()), password_version: Some(3) };
+        let subject = MediaUnlockSubject {
+            media_id: MEDIA.into(),
+            owner_id: Some("owner1".into()),
+            password_version: Some(3),
+            password_hash: Some("scrypt$a$b".into()),
+        };
         let cookie = |name: &str| (name == "ml_dpw_owner1").then(|| t.clone());
         assert!(is_media_unlocked(SECRET, &subject, cookie));
         let hand_picked = MediaUnlockSubject { password_version: None, ..subject.clone() };
         assert!(!is_media_unlocked(SECRET, &hand_picked, |name| (name == "ml_dpw_owner1").then(|| t.clone())));
-        let own = mint_unlock_token(SECRET, UnlockScope::Media, MEDIA, None);
+        let own = mint_media_unlock_token(SECRET, MEDIA, "scrypt$a$b", None);
         assert!(
             is_media_unlocked(SECRET, &hand_picked, |name| (name == format!("ml_unlock_{MEDIA}")).then(|| own.clone()))
         );
@@ -657,12 +694,18 @@ mod default_password_tests {
     const OTHER_OWNER: &str = "usr_9b3e77d1";
     const FILE_A: &str = "9d2e1a54-0000-4000-8000-00000000000a";
     const FILE_B: &str = "9d2e1a54-0000-4000-8000-00000000000b";
+    const HASH: &str = "scrypt$c2FsdA$a2V5";
 
     fn on_default(media: &str, v: i64, owner: &str) -> MediaUnlockSubject {
-        MediaUnlockSubject { media_id: media.into(), owner_id: Some(owner.into()), password_version: Some(v) }
+        MediaUnlockSubject { password_version: Some(v), owner_id: Some(owner.into()), ..hand_picked(media) }
     }
     fn hand_picked(media: &str) -> MediaUnlockSubject {
-        MediaUnlockSubject { media_id: media.into(), owner_id: Some(OWNER.into()), password_version: None }
+        MediaUnlockSubject {
+            media_id: media.into(),
+            owner_id: Some(OWNER.into()),
+            password_version: None,
+            password_hash: Some(HASH.into()),
+        }
     }
     fn owner_token(owner: &str, v: i64, ttl: Option<i64>) -> String {
         mint_owner_unlock_token(SECRET, owner, v, ttl).unwrap()
@@ -706,11 +749,12 @@ mod default_password_tests {
 
     #[test]
     fn who_gets_in() {
-        let file_a = vec![(
-            unlock_cookie_name(UnlockScope::Media, FILE_A),
-            mint_unlock_token(SECRET, UnlockScope::Media, FILE_A, None),
-        )];
+        let file_a =
+            vec![(unlock_cookie_name(UnlockScope::Media, FILE_A), mint_media_unlock_token(SECRET, FILE_A, HASH, None))];
         assert!(unlocked(&hand_picked(FILE_A), &file_a));
+        // The owner changed the password: what the old one opened is shut.
+        let changed = MediaUnlockSubject { password_hash: Some("scrypt$bmV3$a2V5".into()), ..hand_picked(FILE_A) };
+        assert!(!unlocked(&changed, &file_a));
         assert!(!unlocked(&hand_picked(FILE_B), &file_a));
         assert!(!unlocked(&on_default(FILE_B, 0, OWNER), &file_a));
         let remembered = vec![(owner_unlock_cookie_name(OWNER), owner_token(OWNER, 0, None))];
@@ -723,7 +767,7 @@ mod default_password_tests {
         assert!(!unlocked(&on_default(FILE_A, 0, OWNER), &[(owner_unlock_cookie_name(OWNER), "1".into())]));
         let expired = vec![(owner_unlock_cookie_name(OWNER), owner_token(OWNER, 0, Some(-1)))];
         assert!(!unlocked(&on_default(FILE_A, 0, OWNER), &expired));
-        let orphan = MediaUnlockSubject { media_id: FILE_A.into(), owner_id: None, password_version: Some(0) };
+        let orphan = MediaUnlockSubject { owner_id: None, ..on_default(FILE_A, 0, OWNER) };
         assert!(!unlocked(&orphan, &remembered));
         assert!(!unlocked(&on_default(FILE_A, 0, OWNER), &[]));
         assert!(!unlocked(&hand_picked(FILE_A), &[]));

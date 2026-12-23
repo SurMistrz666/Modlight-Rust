@@ -2,8 +2,8 @@
 //! press that may become a drag, the folder under the pointer, and the ghost that
 //! follows it with a picture, a count and a sentence saying what a drop would do.
 
-use egui::{Color32, Modifiers, Order, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
-use modlight_core::l10n::{Arg, format, s, t};
+use egui::{Color32, Modifiers, Order, Pos2, Rect, Response, Stroke, StrokeKind, Ui, pos2, vec2};
+use modlight_core::l10n::{Arg, format, port, s, t};
 use modlight_core::library::CloudFolder;
 
 use crate::state::AppState;
@@ -65,9 +65,74 @@ impl AppState {
             .any(|file| file.folder_id != target)
     }
 
-    /// A folder tile or row says the pointer is over it during a drag.
-    pub fn note_drag_over(&mut self, folder: &CloudFolder) {
-        if !self.drag.is_active() {
+    /// Files from Finder: the overlay while they hover, an upload into the open folder, or
+    /// the one they were over, when they land.
+    pub fn files_from_finder(&mut self, ctx: &egui::Context) {
+        let (hovering, dropped) =
+            ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone()));
+        // Over the open custom uploaders page, files that can be imported there.
+        self.drop_import = hovering
+            && self.takes_dropped_sxcu()
+            && ctx.input(|i| {
+                i.raw.hovered_files.iter().all(|f| {
+                    let path = f.path.as_deref();
+                    path.is_some_and(crate::custom_uploaders_page::is_sxcu)
+                })
+            });
+        self.drop_hover = hovering
+            && (self.drop_import || self.account.is_signed_in() || self.custom_takes_uploads());
+        self.drop_at = None;
+        if self.drop_hover {
+            let (inside, native) = ctx.input(|i| {
+                let viewport = i.viewport();
+                (viewport.inner_rect, viewport.native_pixels_per_point)
+            });
+            if let Some(inside) = inside.filter(|_| !self.drop_import) {
+                self.drop_at = Some(pointer_in_window(
+                    self.captures.source.cursor_position(),
+                    inside,
+                    native.unwrap_or(1.0),
+                    ctx.pixels_per_point(),
+                ));
+            }
+            // Nothing else says that the pointer moved.
+            ctx.request_repaint();
+        }
+        let paths: Vec<std::path::PathBuf> = dropped
+            .iter()
+            .map(|f| f.path().to_path_buf())
+            .filter(|p| !p.as_os_str().is_empty())
+            .collect();
+        if !paths.is_empty() {
+            // `DragDropUpload`: the default settings; the open folder is the ambient
+            // target the task picks up. Over a folder, where the last frame said.
+            let folder = self.folder_under_drop().map(str::to_string);
+            self.drop_on_main_window(paths, folder);
+        }
+    }
+
+    /// A folder tile or row was drawn: `response` is over it while cards, or files of
+    /// another program, are dragged over the window.
+    pub fn note_drag_over(&mut self, ui: &Ui, response: &Response, folder: &CloudFolder) {
+        if self.drag.is_active() {
+            if !response.contains_pointer() {
+                return;
+            }
+        } else {
+            // Only a real folder can be aimed at: over the shelf of loose files the answer
+            // is that of the window.
+            let on_top = |at| ui.ctx().layer_id_at(at) == Some(response.layer_id);
+            let over = |at: &Pos2| response.interact_rect.contains(*at) && on_top(*at);
+            if self.drop_at.filter(over).is_some() && folder.is_real_folder() {
+                self.drag.over_next = Some(Over {
+                    folder: folder.id.clone(),
+                    accepts: true,
+                    hint: format(
+                        t(s::MySpace_DragUploadTo),
+                        &[Arg::from(folder.name.as_str())],
+                    ),
+                });
+            }
             return;
         }
         let accepts = self.can_drop_on(folder);
@@ -83,6 +148,32 @@ impl AppState {
             accepts,
             hint,
         });
+    }
+
+    /// Not upstream: the open folder and the others, for the overlay's words. `None`: neither
+    /// is there.
+    pub fn where_my_space_puts_dropped_files(&self) -> Option<String> {
+        let open = self.space.current_folder_view();
+        let open = open.filter(|f| f.is_real_folder() && self.space.can_upload());
+        let into = match open {
+            Some(folder) => format(
+                t(port::MySpaceDropIntoOpen),
+                &[Arg::from(folder.name.as_str())],
+            ),
+            None => t(s::MainWindow_FilesDroppedUploadDescription).to_string(),
+        };
+        let folders = self.space.visible_folders();
+        if self.folders_section && folders.iter().any(|f| f.is_real_folder()) {
+            return Some(format!("{into}\n{}", t(port::MySpaceDropOnFolder)));
+        }
+        open.map(|_| into)
+    }
+
+    /// The folder that files of another program would go to if they were let go now.
+    pub fn folder_under_drop(&self) -> Option<&str> {
+        let over = self.drag.over.as_ref();
+        over.filter(|_| !self.drag.is_active())
+            .map(|over| over.folder.as_str())
     }
 
     pub fn is_drop_target(&self, folder_id: &str) -> bool {
@@ -165,6 +256,7 @@ impl AppState {
     /// Paint the ghost next to the pointer (`ShowDragGhost`).
     pub fn paint_drag_ghost(&self, ctx: &egui::Context) {
         if !self.drag.is_active() {
+            self.paint_drop_hint(ctx);
             return;
         }
         let Some(pointer) = ctx.input(|i| i.pointer.hover_pos()) else {
@@ -255,6 +347,59 @@ impl AppState {
                 );
             });
     }
+
+    /// "Upload to X" (`ShowDragHint`). Not upstream: above the pointer, since the system
+    /// draws what is dragged under it.
+    fn paint_drop_hint(&self, ctx: &egui::Context) {
+        let (Some(at), Some(over)) = (self.drop_at, &self.drag.over) else {
+            return;
+        };
+        let colors = &self.colors;
+        let screen = ctx.content_rect();
+        egui::Area::new(egui::Id::new("drop-hint"))
+            .order(Order::Tooltip)
+            .interactable(false)
+            .fixed_pos(pos2(0.0, 0.0))
+            .show(ctx, |ui| {
+                let galley = layout(
+                    ui,
+                    trimmed(&over.hint, 13.0, Weight::SemiBold, colors.text(), 260.0, 1),
+                );
+                let size = galley.size() + vec2(18.0, 18.0);
+                let room = screen.shrink(4.0);
+                let corner = pos2(
+                    (at.x + GHOST_OFFSET).min(room.right() - size.x),
+                    at.y - 2.0 * GHOST_OFFSET - size.y,
+                );
+                let rect = Rect::from_min_size(corner.max(room.min), size);
+                let painter = ui.painter();
+                painter.rect_filled(rect, 10.0, colors.background_popup());
+                painter.rect_stroke(
+                    rect,
+                    10.0,
+                    Stroke::new(1.0, colors.accent_start()),
+                    StrokeKind::Inside,
+                );
+                painter.galley(rect.min + vec2(9.0, 9.0), galley, colors.text());
+            });
+    }
+}
+
+/// Where the pointer is in the window whose inside is `inside`. A Mac gives the pointer in
+/// the desktop's points, Windows in its pixels.
+pub fn pointer_in_window(
+    pointer: (i32, i32),
+    inside: Rect,
+    native_scale: f32,
+    pixels_per_point: f32,
+) -> Pos2 {
+    let unit = if cfg!(target_os = "macos") {
+        native_scale
+    } else {
+        1.0
+    };
+    let pointer = vec2(pointer.0 as f32, pointer.1 as f32) * unit / pixels_per_point;
+    (pointer - inside.min.to_vec2()).to_pos2()
 }
 
 /// Paint a texture filling `rect` with the edges cut off (`Stretch.UniformToFill`),
@@ -297,4 +442,153 @@ pub fn paint_contain(painter: &egui::Painter, rect: Rect, texture: &egui::Textur
         Color32::WHITE,
     );
     shown
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::myspace::actions::tests::{listing, offline_state};
+    use crate::uploads::DroppedOn;
+    use modlight_core::capture::source::FakeSource;
+
+    #[derive(Debug)]
+    struct Dropped(std::path::PathBuf);
+
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            Err("the app takes the path".into())
+        }
+    }
+
+    /// The window in the middle of the desktop, with a folder on the shelf and in the panel.
+    fn window() -> egui_kittest::Harness<'static, AppState> {
+        let mut state = offline_state();
+        listing(&mut state, 1, 30, 1, &["a"]);
+        let folder = |id: &str| {
+            CloudFolder::new(&modlight_api::Folder {
+                id: Some(id.into()),
+                name: Some(id.into()),
+                ..Default::default()
+            })
+        };
+        state.space.folders = vec![folder("one"), folder("two")];
+        state.space.unfiled = Some(CloudFolder::unfiled("root", 1, 100));
+        let fonts_in = std::rc::Rc::new(std::cell::Cell::new(false));
+        let ready = fonts_in.clone();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(1200.0, 800.0))
+            .build_ui_state(
+                move |ui, state: &mut AppState| {
+                    if ready.get() {
+                        state.time = ui.input(|i| i.time);
+                        state.files_from_finder(ui.ctx());
+                        crate::myspace::view::ui(ui, state);
+                        state.update_drag(ui.ctx());
+                        state.paint_drag_ghost(ui.ctx());
+                    }
+                },
+                state,
+            );
+        harness.ctx.set_fonts(crate::theme::fonts());
+        harness.step();
+        fonts_in.set(true);
+        harness.run_steps(3);
+        harness
+    }
+
+    /// Hold a file over `at`, a place in the window.
+    fn hold(harness: &mut egui_kittest::Harness<'static, AppState>, at: Pos2) {
+        let corner = vec2(100.0, 60.0);
+        let source = FakeSource::sample();
+        let place = at + corner;
+        source.set_cursor(place.x.round() as i32, place.y.round() as i32);
+        harness.state_mut().captures.source = std::sync::Arc::new(source);
+        let input = harness.input_mut();
+        let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        viewport.inner_rect = Some(Rect::from_min_size(corner.to_pos2(), vec2(1200.0, 800.0)));
+        viewport.native_pixels_per_point = Some(1.0);
+        input.hovered_files = vec![egui::HoveredFile {
+            path: Some("/tmp/photo.png".into()),
+            ..Default::default()
+        }];
+        harness.run_steps(2);
+    }
+
+    fn tile(harness: &egui_kittest::Harness<'static, AppState>, id: &str) -> Rect {
+        let id = egui::Id::new(("folder-tile", id));
+        harness.ctx.read_response(id).expect("it is drawn").rect
+    }
+
+    /// The system tells nothing of the pointer during a drag from Finder, and a file let go
+    /// over a folder went to the one that was open.
+    #[test]
+    fn a_file_from_finder_goes_to_the_folder_it_is_over() {
+        let mut harness = window();
+        let under = |harness: &egui_kittest::Harness<'static, AppState>| {
+            harness.state().folder_under_drop().map(str::to_string)
+        };
+        let at = tile(&harness, "two").center();
+        hold(&mut harness, at);
+        assert_eq!(under(&harness).as_deref(), Some("two"));
+        assert!(harness.state().is_drop_target("two"));
+
+        // Beside it, and over the shelf of the files that are in none: the whole window.
+        let at = tile(&harness, "two").right_top() + vec2(6.0, 20.0);
+        hold(&mut harness, at);
+        assert_eq!(under(&harness), None);
+        assert!(harness.state().drop_hover);
+        let at = tile(&harness, "root").center();
+        hold(&mut harness, at);
+        assert_eq!(under(&harness), None);
+
+        // Taken away again, nothing is left of it; let go, it goes there.
+        let at = tile(&harness, "one").center();
+        hold(&mut harness, at);
+        harness.input_mut().hovered_files.clear();
+        harness.step();
+        assert_eq!(under(&harness), None);
+        assert!(!harness.state().drop_hover);
+        hold(&mut harness, at);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("photo.txt");
+        std::fs::write(&file, "a").unwrap();
+        let input = harness.input_mut();
+        input.hovered_files.clear();
+        input.dropped_files.push(std::sync::Arc::new(Dropped(file)));
+        harness.step();
+        let tasks = &harness.state().uploads.tasks.tasks;
+        assert_eq!(tasks.len(), 1);
+        let settings = tasks[0].info().settings;
+        assert_eq!(settings.modlight_folder_id.as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn what_was_under_the_files_says_where_they_go() {
+        let state = offline_state();
+        for (on, folder, my_space) in [
+            (DroppedOn::Folder("one".into()), Some("one"), true),
+            (DroppedOn::MySpace, None, true),
+            (DroppedOn::Window, None, false),
+        ] {
+            let settings = state.settings_of_drop(on);
+            assert_eq!(settings.modlight_folder_id.as_deref(), folder);
+            assert_eq!(settings.modlight_only, my_space);
+        }
+    }
+
+    #[test]
+    fn the_pointer_is_found_in_the_window() {
+        let inside = Rect::from_min_size(pos2(100.0, 60.0), vec2(900.0, 600.0));
+        let pointer = if cfg!(target_os = "macos") {
+            (150, 80)
+        } else {
+            (300, 160)
+        };
+        let at = pointer_in_window(pointer, inside, 2.0, 2.0);
+        assert_eq!(at, pos2(50.0, 20.0));
+    }
 }

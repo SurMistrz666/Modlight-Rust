@@ -1912,7 +1912,25 @@ impl crate::state::AppState {
     /// and writes every file at once (`SaveAllSettings`), so the next start finds the
     /// defaults rather than falling back to those backups.
     fn reload_settings_files(&mut self, reset: bool) {
+        // Not upstream: signed in, the note of what this installation last had in common
+        // with the account stays. The backup brings the one of the day it was made and a
+        // reset leaves none; with either the next round of the account's settings took
+        // this machine for one that lags behind and put the server's settings back over
+        // the ones just restored. Signed out, the account's settings still win at the next
+        // sign-in, as on a new computer.
+        let in_common = self.account.is_signed_in().then(|| {
+            (
+                self.config.cloud_marker(),
+                self.options.skin_confirmed.clone(),
+            )
+        });
         self.config = modlight_core::config::AppConfig::load_with(&self.env.profile, !reset);
+        if let Some((marker, skin_confirmed)) = in_common {
+            self.config.set_cloud_marker(&marker);
+            let mut options = self.config.theme_options();
+            options.skin_confirmed = skin_confirmed;
+            self.config.set_theme_options(&options);
+        }
         // The tasks name files with a counter of their own: without this the next capture
         // carried on from the old one and wrote it over the restored value.
         let counter = modlight_core::tasks::AppUploadSettings::from_config(&self.config)
@@ -2316,6 +2334,112 @@ mod tests {
         );
         let config = modlight_core::config::AppConfig::load(profile);
         crate::state::AppState::new(env, config, account)
+    }
+
+    /// Settings brought back from a backup, or reset, are the person's newest wish: the
+    /// next round of the account's settings sends them. Both used to look like a machine
+    /// that lags behind (the backup carries the note of the day it was made, after a reset
+    /// there was none), so the server's settings replaced them within a minute; the same
+    /// with the skin at the next start.
+    #[test]
+    fn a_restored_backup_and_a_reset_are_changes_to_send() {
+        use modlight_core::account::{AccountStore, StoredAccount};
+        use modlight_core::config::{AppConfig, CloudMarker};
+        use modlight_core::sync::{SyncAction, decide, document};
+        let digest = |config: &AppConfig| document::digest(Some(&document::build(config)));
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        let mut state = profile_state(&profile);
+        // Nobody listens on this port any more, and no round is started here.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        state.account = AccountStore::in_memory(
+            StoredAccount {
+                host,
+                tag: "alex".into(),
+                ..StoredAccount::default()
+            },
+            "stand-in-token",
+        );
+        let key = state.account.account_key();
+        state.start_hotkeys();
+        // Picked once, or come from the account: then an import adds nothing by itself.
+        state.set_language_setting(modlight_core::l10n::LanguageSetting::Automatic);
+        // The settings as they are now, and the account has the same as `version`.
+        let in_step = |state: &mut crate::state::AppState, limit: i64, skin: &str, version: i64| {
+            state.config.set("UploadLimit", json!(limit));
+            state.options.skin = skin.into();
+            state.options.skin_confirmed = skin.into();
+            state.config.set_theme_options(&state.options);
+            state.save_hotkeys();
+            let digest = digest(&state.config);
+            state.config.set_cloud_marker(&CloudMarker {
+                account: key.clone(),
+                version,
+                digest: digest.clone(),
+            });
+            state.save_config();
+            digest
+        };
+        in_step(&mut state, 3, "terminal", 3);
+        let archive = dir.path().join("backup.sxb");
+        modlight_core::backup::export(&profile, &archive, true, false).unwrap();
+
+        // Changed since, and the server has it.
+        let server = in_step(&mut state, 7, "synthwave", 9);
+        let next = |config: &AppConfig| {
+            let marker = config.cloud_marker();
+            decide(
+                Some(&key),
+                Some(&marker.account),
+                marker.version,
+                Some(&marker.digest),
+                Some(&digest(config)),
+                9,
+                Some(&server),
+            )
+            .action
+        };
+        assert_eq!(next(&state.config), SyncAction::Nothing);
+
+        modlight_core::backup::import(&archive, &profile).unwrap();
+        state.reload_settings_files(false);
+        assert_eq!(state.config.get("UploadLimit"), Some(&json!(3)));
+        assert_eq!(next(&state.config), SyncAction::Push);
+        assert_eq!(state.options.skin, "terminal");
+        assert_eq!(state.options.skin_confirmed, "synthwave");
+        let saved = AppConfig::load(&profile);
+        assert_eq!(next(&saved), SyncAction::Push, "after a restart too");
+        assert_eq!(saved.theme_options().skin_confirmed, "synthwave");
+
+        let server = in_step(&mut state, 7, "synthwave", 9);
+        state.reset_settings_confirmed();
+        assert_eq!(state.config.get("UploadLimit"), None);
+        let marker = state.config.cloud_marker();
+        assert_eq!(
+            decide(
+                Some(&key),
+                Some(&marker.account),
+                marker.version,
+                Some(&marker.digest),
+                Some(&digest(&state.config)),
+                9,
+                Some(&server),
+            )
+            .action,
+            SyncAction::Push
+        );
+        assert_ne!(state.options.skin, "synthwave");
+        assert_eq!(state.options.skin_confirmed, "synthwave");
+
+        // Signed out nothing is noted: the next sign-in brings the account's settings.
+        in_step(&mut state, 7, "synthwave", 9);
+        state.account = AccountStore::in_memory(StoredAccount::default(), "");
+        state.reset_settings_confirmed();
+        assert_eq!(state.config.cloud_marker(), CloudMarker::default());
+        assert_eq!(state.options.skin_confirmed, state.options.skin);
     }
 
     /// `SettingManager.ResetSettings` loads without fallback support: the settings that

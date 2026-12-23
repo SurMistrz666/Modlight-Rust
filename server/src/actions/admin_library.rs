@@ -190,6 +190,10 @@ async fn delete_user_account(ctx: ActionCtx) -> ActionResult {
         tx.commit().await?;
     }
 
+    // Not upstream, which left them on the disk: nothing but the account's row names them,
+    // and the storage scan does not look at them.
+    let pictures = own_pictures(&ctx.state.db, &user_id).await?;
+
     let mut deleted = 0i64;
     let mut bytes = 0i64;
     // Rows storage refused: parked, excluded from every later query, and left
@@ -214,6 +218,12 @@ async fn delete_user_account(ctx: ActionCtx) -> ActionResult {
         // still there, and the operator is told so.
         return refuse(if deleted > 0 { "files-removed" } else { "forbidden" });
     }
+    for key in pictures {
+        let gone = async { ctx.state.storage.get()?.delete(&key).await };
+        if let Err(err) = gone.await {
+            tracing::error!("[admin] a picture of a deleted account stays in storage: {key} {err}");
+        }
+    }
 
     ctx.revalidate_path("/dashboard/admin");
     ctx.revalidate_path("/dashboard");
@@ -225,6 +235,21 @@ async fn delete_user_account(ctx: ActionCtx) -> ActionResult {
         "failed": failed,
         "orphaned": if disposition == Some("keep") { impact.files } else { failed },
     }))
+}
+
+/// The profile picture and the wallpaper this server stored for the account. `image` is
+/// also what a caller of `update-user` says it is, so only a key of this very account.
+async fn own_pictures(db: &sqlx::PgPool, user_id: &str) -> sqlx::Result<Vec<String>> {
+    let row: Option<(Option<String>, Option<String>)> =
+        sqlx::query_as(r#"SELECT "image", "background_key" FROM "user" WHERE "id" = $1"#)
+            .bind(user_id)
+            .fetch_optional(db)
+            .await?;
+    let (image, background) = row.unwrap_or_default();
+    let image =
+        image.filter(|k| crate::avatar::is_avatar_key(Some(k)) && k.starts_with(&format!("avatars/{user_id}-")));
+    let background = background.filter(|k| k.starts_with(&format!("backgrounds/{user_id}-")));
+    Ok(image.into_iter().chain(background).collect())
 }
 
 /// How often the final step may find new files and send the deletion round

@@ -208,6 +208,8 @@ pub fn run(
         hook(&mut builder);
     }
     let mut event_loop = builder.build()?;
+    #[cfg(not(windows))]
+    crate::platform::open::install();
     let main = Rc::new(OnceCell::new());
     let started = Rc::new(Cell::new(false));
     let create: eframe::AppCreator<'static> = {

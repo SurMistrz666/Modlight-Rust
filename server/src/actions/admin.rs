@@ -30,23 +30,23 @@ use super::registration::{NotSerializable, json_of};
 use crate::admin_users::{
     AdminUserDetail, AdminUserRow, PASSWORD_MAX, PASSWORD_MIN, is_valid_email, is_valid_username,
 };
-use crate::auth::server::{
-    ServerCall, ban_user, create_user, revoke_user_sessions, send_verification_email, set_role, unban_user,
-};
+use crate::auth::email::create_email_verification_token;
+use crate::auth::server::{ServerCall, ban_user, create_user, revoke_user_sessions, set_role, unban_user};
 use crate::auth::session::AuthSession;
-use crate::auth_helpers::headers_without_session;
 use crate::avatar::avatar_url;
 use crate::config::{js_round, js_trim};
 use crate::credentials::write_credential_password;
 use crate::data::sessions::js_slice;
 use crate::db::models::{Columns, User};
 use crate::db::types::JsDate;
-use crate::invites::{create_invite, has_pending_invite, revoke_invites};
+use crate::invites::{
+    add_invite, create_invite, has_pending_invite, revoke_other_invites, revoke_password_links, withdraw_invite,
+};
 use crate::mail::{MailMessage, send_mail};
 use crate::mail_settings::mail_ready;
 use crate::mail_templates::{
     MailLocale, MailTexts, RenderedMail, pick_mail_locale, render_account_invited, render_email_changed,
-    render_password_changed,
+    render_password_changed, render_verify_email,
 };
 use crate::quota::{UNLIMITED_QUOTA, is_safe_integer};
 use crate::rpc::{ActionCtx, ActionError, ActionResult, RpcRegistry};
@@ -755,8 +755,11 @@ async fn update_user_account_with(ctx: &ActionCtx, user_id_raw: Option<&Value>, 
     // that mailbox must stop being a way in; otherwise "move this account to a
     // new email" leaves the previous holder able to reclaim it at any point in
     // the next seven days. The administrator can always issue a fresh one.
-    if previous_email.is_some() {
-        revoke_invites(db, &target.id).await?;
+    // Not upstream: a "forgotten password" link sent to the old address is the same
+    // way in, and a password set by hand ends both kinds as well (it is often set to
+    // lock somebody out, and the account stayed "Invited").
+    if previous_email.is_some() || new_password.is_some() {
+        revoke_password_links(db, &target.id).await?;
     }
 
     let name = columns.name.clone().unwrap_or_else(|| target.name.clone());
@@ -1031,15 +1034,18 @@ async fn resend_invite(ctx: ActionCtx) -> ActionResult {
         return invite_refused("not-found");
     };
 
-    let token = create_invite(db, &target.id).await?;
-    let url = format!("{}/invite/{token}", ctx.state.config.app_url);
+    // Not upstream: the earlier link goes once the new one has left, not before.
+    let invite = add_invite(db, &target.id).await?;
+    let url = format!("{}/invite/{}", ctx.state.config.app_url, invite.token);
     let locale = mail_locale_for(&ctx, target.locale.as_deref());
     let mail = render_account_invited(&mail_texts(&ctx), locale, &target.email, &url);
 
     if let Err(err) = send_mail(&ctx.state, &MailMessage::from_rendered(&target.email, &mail)).await {
         tracing::error!("[mail] invitation not delivered: {err}");
+        withdraw_invite(db, &invite.id).await?;
         return invite_refused("send-failed");
     }
+    revoke_other_invites(db, &target.id, &invite.id).await?;
 
     let detail = detail(
         &session,
@@ -1109,18 +1115,19 @@ async fn send_verification_link(ctx: ActionCtx) -> ActionResult {
         return invite_refused("not-found");
     };
 
-    // WITHOUT the administrator's session. Better Auth's
-    // /send-verification-email is two endpoints in one: with a session it
-    // means "resend MY link" and rejects any other address outright
-    // (EMAIL_MISMATCH), so forwarding the caller's cookie made this button
-    // fail 100% of the time, for every user, with nothing but a console line.
-    // Session-less it looks the account up by address, which is what an
-    // administrator sending somebody else's link needs.
-    let headers = headers_without_session(&ctx.headers);
-    let call = send_verification_email(&ctx.state, &headers, ctx.peer, &target.email, "/dashboard").await;
-    call.apply_cookies(&ctx);
-    if let Err(err) = call.json() {
-        tracing::error!("[mail] verification link not delivered: {}", err.message());
+    // Not through Better Auth's /send-verification-email (upstream): it logs what the mail
+    // server refused and answers as if the mail had left, so "send-failed" never came about
+    // and the panel said "Confirmation link sent". A confirmed address gets none, as there.
+    if target.email_verified {
+        return Ok(json!({ "ok": true }));
+    }
+    let config = &ctx.state.config;
+    let token = create_email_verification_token(&config.auth.secret, &target.email, None, None);
+    let url = format!("{}/api/auth/verify-email?token={token}&callbackURL=%2Fdashboard", config.app_url);
+    let locale = mail_locale_for(&ctx, target.locale.as_deref());
+    let mail = render_verify_email(&mail_texts(&ctx), locale, &target.email, &url);
+    if let Err(err) = send_mail(&ctx.state, &MailMessage::from_rendered(&target.email, &mail)).await {
+        tracing::error!("[mail] verification link not delivered: {err}");
         return invite_refused("send-failed");
     }
     Ok(json!({ "ok": true }))

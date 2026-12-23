@@ -1,3 +1,9 @@
+// Port of upstream components/dashboard/LinkSettingsDialog.tsx, verbatim except for the deviation below.
+// @upstream components/dashboard/LinkSettingsDialog.tsx
+// Fix (2026-12-23): a view limit counts from the moment it is set. The server
+// compares it with every view the file ever had, so "One-time link" on a file that
+// had been opened ten times ended the link at once, and the dialog said "One-time
+// link set". The field and the line under it show what is left.
 "use client";
 
 import { useEffect, useState, useTransition } from "react";
@@ -28,12 +34,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  setUploadExpiry,
-  setUploadMaxViews,
-  setUploadPassword,
-} from "@/app/actions/uploads";
-import type { FileItem } from "./types";
+import { setUploadExpiry, setUploadPassword } from "@/app/actions/uploads";
+import { setViewsLeft } from "../../../library/actions";
+import type { FileItem } from "@/components/dashboard/types";
 
 const EXPIRY_PRESETS: { key: string; ms: number | null }[] = [
   { key: "preset1h", ms: 60 * 60 * 1000 },
@@ -70,7 +73,7 @@ export function LinkSettingsDialog({
   onOpenChange: (v: boolean) => void;
   item: Pick<
     FileItem,
-    "id" | "filename" | "expiresAt" | "maxViews" | "hasPassword"
+    "id" | "filename" | "expiresAt" | "maxViews" | "views" | "hasPassword"
   >;
 }) {
   const t = useTranslations("dashboard");
@@ -238,21 +241,23 @@ function ExpirySection({
 function ViewLimitSection({
   item,
 }: {
-  item: Pick<FileItem, "id" | "maxViews">;
+  item: Pick<FileItem, "id" | "maxViews" | "views">;
 }) {
   const t = useTranslations("dashboard");
   const router = useRouter();
   const [pending, startTransition] = useTransition();
-  const [value, setValue] = useState(item.maxViews != null ? String(item.maxViews) : "");
+  // Not upstream: views still to come, not all views ever (`max_views` counts those).
+  const left = item.maxViews != null ? Math.max(0, item.maxViews - item.views) : null;
+  const [value, setValue] = useState(left ? String(left) : "");
 
   useEffect(() => {
-    setValue(item.maxViews != null ? String(item.maxViews) : "");
-  }, [item.maxViews]);
+    setValue(left ? String(left) : "");
+  }, [left]);
 
-  function apply(maxViews: number | null, message: string) {
+  function apply(views: number | null, message: string) {
     startTransition(async () => {
       try {
-        await setUploadMaxViews(item.id, maxViews);
+        await setViewsLeft(item.id, views);
         toast.success(message);
         router.refresh();
       } catch {
@@ -282,6 +287,7 @@ function ViewLimitSection({
       </div>
       <p className="text-muted-foreground text-xs">
         {t("linkSettings.viewLimitDesc")}
+        {item.views > 0 ? ` ${t("linkSettings.viewsSoFar", { count: item.views })}` : null}
       </p>
 
       <div className="flex items-end gap-2">
@@ -337,10 +343,10 @@ function ViewLimitSection({
       </div>
 
       <p className="text-xs">
-        {item.maxViews != null ? (
+        {left != null ? (
           <span className="text-foreground">
-            {t.rich("linkSettings.limitedToViews", {
-              count: item.maxViews,
+            {t.rich("linkSettings.viewsLeft", {
+              count: left,
               strong: (chunks) => <span className="font-medium">{chunks}</span>,
             })}
           </span>

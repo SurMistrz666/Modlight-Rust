@@ -227,7 +227,9 @@ fn upload_status(reason: UploadIssue) -> StatusCode {
 }
 
 /// PATCH: change files. Body `{ ids: [...] }` plus any of `folderId`,
-/// `published`, `code` (one id only), `expiresAt`, `maxViews`, `password`.
+/// `published`, `code` (one id only), `expiresAt`, `maxViews`, `password`; not upstream:
+/// `viewsLeft`, a cap on the views still to come. A client sends it beside the `maxViews` it
+/// worked out itself, for the servers that do not know it.
 async fn patch(State(state): State<AppState>, Sessions(session): Sessions, req: Request) -> AppResult<Response> {
     let (parts, body) = req.into_parts();
     // Before the body, so an unauthenticated caller cannot make us buffer one.
@@ -257,7 +259,8 @@ async fn patch(State(state): State<AppState>, Sessions(session): Sessions, req: 
     let wants_published = supplied(&body, "published");
     let wants_code = supplied(&body, "code");
     let wants_expiry = supplied(&body, "expiresAt");
-    let wants_max_views = supplied(&body, "maxViews");
+    let wants_views_left = body.get("viewsLeft").is_some_and(crate::api_json::is_js_number);
+    let wants_max_views = supplied(&body, "maxViews") || wants_views_left;
     let wants_password = supplied(&body, "password");
 
     if !(wants_folder || wants_published || wants_code || wants_expiry || wants_max_views || wants_password) {
@@ -297,7 +300,10 @@ async fn patch(State(state): State<AppState>, Sessions(session): Sessions, req: 
     if wants_expiry && !(body["expiresAt"].is_null() || body["expiresAt"].is_string()) {
         return Ok(message(StatusCode::BAD_REQUEST, "`expiresAt` must be an ISO date string or null."));
     }
-    if wants_max_views && !(body["maxViews"].is_null() || crate::api_json::is_js_number(&body["maxViews"])) {
+    if wants_max_views
+        && !wants_views_left
+        && !(body["maxViews"].is_null() || crate::api_json::is_js_number(&body["maxViews"]))
+    {
         return Ok(message(StatusCode::BAD_REQUEST, "`maxViews` must be a number or null."));
     }
     if wants_password && !(body["password"].is_null() || body["password"].is_string()) {
@@ -340,6 +346,7 @@ async fn patch(State(state): State<AppState>, Sessions(session): Sessions, req: 
             code: wants_code,
             expiry: wants_expiry,
             max_views: wants_max_views,
+            views_left: wants_views_left,
             password: wants_password,
         },
     )
@@ -373,6 +380,7 @@ struct Wants {
     code: bool,
     expiry: bool,
     max_views: bool,
+    views_left: bool,
     password: bool,
 }
 
@@ -409,7 +417,8 @@ async fn apply_patch(
             set_expiry_for(db, actor, ids, Some(&body["expiresAt"])).await?;
         }
         if wants.max_views {
-            set_max_views_for(db, actor, ids, Some(&body["maxViews"])).await?;
+            let views = &body[if wants.views_left { "viewsLeft" } else { "maxViews" }];
+            set_max_views_for(db, actor, ids, Some(views), wants.views_left).await?;
         }
         if wants.password {
             set_password_for(db, actor, ids, Some(&body["password"])).await?;

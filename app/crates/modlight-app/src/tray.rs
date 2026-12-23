@@ -477,6 +477,12 @@ fn shows_windows(command: &Command) -> bool {
     )
 }
 
+/// A label as muda takes it: a single "&" would mark an access key and disappear, and a
+/// window called "Q&A" was listed as "QA".
+fn menu_label(label: &str) -> String {
+    label.replace('&', "&&")
+}
+
 fn append(
     target: &dyn Fn(&dyn IsMenuItem) -> Result<(), tray_icon::menu::Error>,
     entries: &[Entry],
@@ -499,9 +505,17 @@ fn append(
                 };
                 match toggle {
                     Toggle::Check(checked) | Toggle::Radio(checked) => {
+                        // On a Mac muda leaves the text of these as it is.
+                        let label = if cfg!(target_os = "macos") {
+                            label.clone()
+                        } else {
+                            menu_label(label)
+                        };
                         target(&CheckMenuItem::with_id(id, label, *enabled, *checked, None))?
                     }
-                    Toggle::None => target(&MenuItem::with_id(id, label, *enabled, None))?,
+                    Toggle::None => {
+                        target(&MenuItem::with_id(id, menu_label(label), *enabled, None))?
+                    }
                 }
             }
             Entry::Submenu {
@@ -510,7 +524,7 @@ fn append(
                 children,
                 ..
             } => {
-                let submenu = Submenu::new(label, *enabled);
+                let submenu = Submenu::new(menu_label(label), *enabled);
                 append(&|item| submenu.append(item), children, commands)?;
                 target(&submenu)?;
             }
@@ -1093,6 +1107,39 @@ mod tests {
         let mut state = crate::qa::state(&crate::qa::Look::default(), false);
         state.run(Command::Quit, &egui::Context::default());
         assert!(state.quit_requested, "the window saves and closes");
+    }
+
+    /// A window called "Q&A" was listed as "QA": a single "&" marks an access key for the
+    /// system's menus, and what stands in this one is people's titles and file names.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_ampersand_in_a_title_is_shown() {
+        use tray_icon::menu::MenuItemKind;
+
+        let title = "Q&A - Rock & Roll";
+        let entry = |toggle| Entry::Item {
+            label: title.to_string(),
+            icon: None,
+            enabled: true,
+            toggle,
+            command: None,
+        };
+        let shown = std::cell::RefCell::new(Vec::new());
+        let collect = |item: &dyn IsMenuItem| {
+            shown.borrow_mut().push(match item.kind() {
+                MenuItemKind::MenuItem(item) => item.text(),
+                MenuItemKind::Check(item) => item.text(),
+                _ => String::new(),
+            });
+            Ok(())
+        };
+        append(
+            &collect,
+            &[entry(Toggle::None), entry(Toggle::Check(true))],
+            &mut MenuCommands::default(),
+        )
+        .unwrap();
+        assert_eq!(shown.into_inner(), [title, title]);
     }
 
     /// "Expand the capture menu by itself" was stored and nothing read it.

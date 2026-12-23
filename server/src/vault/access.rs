@@ -19,6 +19,7 @@ use super::keys::{AccountSecret, server_key, unbox_for_job, unwrap_grant};
 use super::{UNLOCK_HEADER, VaultState, cookie_name, store};
 use crate::db::models::FileVault;
 use crate::http::cookies::parse_cookies_next;
+use crate::media::serve::Lookup;
 use crate::state::AppState;
 
 /// One account's files, as this request may see them.
@@ -192,9 +193,7 @@ pub async fn owner_of_path(state: &AppState, next: &str) -> anyhow::Result<Optio
         [tag, code, ..] if !tag.is_empty() && !code.is_empty() => {
             let code = crate::http::cookies::encode_uri_component(code);
             Ok(match crate::media::serve::lookup_media(&state.db, tag, &code).await {
-                Ok(crate::media::serve::Lookup::Live(found) | crate::media::serve::Lookup::Spent(found)) => {
-                    Some(found.owner_id)
-                }
+                Ok(Lookup::Live(found) | Lookup::Spent(found) | Lookup::Over(found)) => Some(found.owner_id),
                 _ => None,
             })
         }

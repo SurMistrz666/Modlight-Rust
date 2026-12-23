@@ -10,9 +10,10 @@
 //!
 //! The mail language follows lib/auth.ts `localeFor(user, request)`: the
 //! account's own `locale` when it is "pl" or "en", else the request's
-//! Accept-Language, which exists only for calls that came over HTTP (a
-//! server-side `auth.api.*` call has no Request, so it is English unless the
-//! account says otherwise).
+//! Accept-Language. Not upstream: that of a server action too, which hands its
+//! caller's headers on. (A server-side `auth.api.*` call has no Request: of the
+//! confirmation mails only the first, sent on signing up, was in Polish, and
+//! those of "Send the link again" and of a sign-in before confirming in English.)
 
 use serde_json::{Map, Value};
 
@@ -47,12 +48,8 @@ pub fn create_email_verification_token(
 
 /// The language of a mail to `user` (`localeFor(user, request)`).
 fn locale_for(ctx: &EndpointCtx, user: &User) -> crate::mail_templates::MailLocale {
-    let accept = if ctx.is_request {
-        ctx.headers.get("accept-language").and_then(|v| v.to_str().ok()).map(str::to_string)
-    } else {
-        None
-    };
-    pick_mail_locale(user.locale.as_deref(), accept.as_deref())
+    let accept = ctx.headers.get("accept-language").and_then(|v| v.to_str().ok());
+    pick_mail_locale(user.locale.as_deref(), accept)
 }
 
 fn texts(ctx: &EndpointCtx) -> MailTexts {

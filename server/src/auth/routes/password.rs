@@ -175,7 +175,9 @@ fn reset_password(ctx: &mut EndpointCtx) -> BoxFuture<'_, HandlerResult> {
         } else {
             adapter::update_password(ctx.db(), &user_id, &hash).await?;
         }
-        adapter::delete_verification_by_identifier(ctx.db(), &identifier).await?;
+        // Not upstream: the account's other links that set a password end with this one. Each
+        // stayed good for its hour (an invitation for its week) after the password was changed.
+        crate::invites::revoke_password_links(ctx.db(), &user_id).await?;
         ctx.json(json!({ "status": true }))
     })
 }

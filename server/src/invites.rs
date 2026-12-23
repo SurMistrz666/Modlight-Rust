@@ -37,6 +37,21 @@ fn digest(token: &str) -> String {
 /// impossible without knowing how many were issued.
 pub async fn create_invite(db: &PgPool, user_id: &str) -> anyhow::Result<String> {
     revoke_invites(db, user_id).await?;
+    Ok(add_invite(db, user_id).await?.token)
+}
+
+/// An invitation: its row and what its link carries.
+pub struct Invite {
+    pub id: String,
+    pub token: String,
+}
+
+/// Not upstream: an invitation beside the earlier ones, for sending it again. Upstream
+/// withdrew those first: with the mail server down the link the person had already stopped
+/// working, and none came instead. The caller ends the others ([`revoke_other_invites`]) once
+/// this one has left, or this one ([`withdraw_invite`]) when it could not.
+pub async fn add_invite(db: &PgPool, user_id: &str) -> anyhow::Result<Invite> {
+    let id = uuid::Uuid::new_v4().to_string();
     let token = crate::ids::secure_token(32);
     let now = JsDate::now();
     let expires = JsDate::from_millis(now.millis() + TTL_MS).unwrap_or(now);
@@ -44,14 +59,44 @@ pub async fn create_invite(db: &PgPool, user_id: &str) -> anyhow::Result<String>
         r#"INSERT INTO "verification" ("id", "identifier", "value", "expires_at", "created_at", "updated_at")
            VALUES ($1, $2, $3, $4, $5, $5)"#,
     )
-    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(&id)
     .bind(format!("{PREFIX}{}", digest(&token)))
     .bind(user_id)
     .bind(expires)
     .bind(now)
     .execute(db)
     .await?;
-    Ok(token)
+    Ok(Invite { id, token })
+}
+
+/// Not upstream: every mailed link that sets this account's password, invitations and
+/// "forgotten password" links alike. After an administrator changed the address, or the
+/// password was changed by anybody, none of the links sent before may still open the account.
+pub async fn revoke_password_links(db: &PgPool, user_id: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        r#"DELETE FROM "verification"
+           WHERE ("identifier" LIKE 'invite:%' OR "identifier" LIKE 'reset-password:%') AND "value" = $1"#,
+    )
+    .bind(user_id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Ends one invitation.
+pub async fn withdraw_invite(db: &PgPool, id: &str) -> sqlx::Result<()> {
+    sqlx::query(r#"DELETE FROM "verification" WHERE "id" = $1"#).bind(id).execute(db).await?;
+    Ok(())
+}
+
+/// Ends the account's invitations but this one.
+pub async fn revoke_other_invites(db: &PgPool, user_id: &str, id: &str) -> sqlx::Result<()> {
+    sqlx::query(r#"DELETE FROM "verification" WHERE "identifier" LIKE 'invite:%' AND "value" = $1 AND "id" <> $2"#)
+        .bind(user_id)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 pub async fn revoke_invites(db: &PgPool, user_id: &str) -> sqlx::Result<()> {

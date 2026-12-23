@@ -22,7 +22,7 @@
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use axum::routing::get;
 use bytes::Bytes;
@@ -163,6 +163,9 @@ fn status(code: u16) -> StatusCode {
 
 /// The request as the handler reads it.
 struct Ask {
+    /// A `HEAD` request: the answer leaves without its body, so it costs no view. Not
+    /// upstream, where a program that only asked whether a one-time link works used it up.
+    head: bool,
     headers: HeaderMap,
     cookies: ResponseCookies,
     query: Query,
@@ -195,6 +198,7 @@ pub(crate) async fn handle(
     let controller = AbortController::new();
     let guard = controller.abort_on_drop();
     let ask = Ask {
+        head: parts.method == Method::HEAD,
         cookies: parts.extensions.get::<ResponseCookies>().cloned().unwrap_or_default(),
         query: Query::parse(parts.uri.query()),
         raw_path: parts.uri.path().to_string(),
@@ -222,28 +226,35 @@ async fn dispatch(
         return render_sandboxed(state, session, user_code, media_code, ask).await;
     }
 
-    let (found, spent) = match lookup_media(&state.db, user_code, media_code).await? {
-        Lookup::Live(found) => (found, false),
-        Lookup::Spent(found) => (found, true),
+    let (found, spent, over) = match lookup_media(&state.db, user_code, media_code).await? {
+        Lookup::Live(found) => (found, false, false),
+        Lookup::Spent(found) => (found, true, false),
+        Lookup::Over(found) => (found, false, true),
         Lookup::Missing => return trashed_tile(state, session, user_code, media_code, action, ask).await,
     };
     let media = &found.media;
     let secret = &state.config.auth.secret;
     let media_id = media.id.to_string();
     let grant = media.max_views.is_some() && has_view_grant(secret, &ask.headers, &media_id);
+
+    // The owner (and admins) see everything and are exempt from the counters -
+    // checking your own upload should not spend its view budget. Not upstream: that
+    // includes a file whose link has expired or is used up.
+    let privileged = is_privileged_viewer(&state.db, &ask.headers, session, &found.owner_id).await?;
+    if over && !privileged {
+        return Ok(not_found());
+    }
+
     // Security fix 1: a budget spent EXACTLY is still open to the holder of the
     // grant of the view that spent it, for the requests that belong to that
     // view (the bytes, ranged or not, and their derived previews). Everything
     // else answers what upstream answered: not found.
-    let grant_only = spent;
-    if spent && !(grant && matches!(action_kind(action), ActionKind::Raw | ActionKind::Download | ActionKind::Timeline))
+    let grant_only = spent && !privileged;
+    if grant_only
+        && !(grant && matches!(action_kind(action), ActionKind::Raw | ActionKind::Download | ActionKind::Timeline))
     {
         return Ok(not_found());
     }
-
-    // The owner (and admins) see everything and are exempt from the counters -
-    // checking your own upload should not spend its view budget.
-    let privileged = is_privileged_viewer(&state.db, &ask.headers, session, &found.owner_id).await?;
 
     // Unpublished media is visible only to its owner or an admin.
     if !media.published && !privileged {
@@ -275,10 +286,12 @@ async fn dispatch(
     // counts every request instead.
     let bot_exempt = media.max_views.is_none() && is_preview_bot(first_header(&ask.headers, "user-agent").as_deref());
     let should_count = !privileged
+        && !ask.head
         && is_initial_request(range.as_deref())
         && !is_preview_fetch(&ask.query, dest.as_deref())
         && !bot_exempt;
-    let gate = Gate { state, media, privileged, should_count, grant, grant_only, cookies: &ask.cookies };
+    let gate =
+        Gate { state, media, privileged, should_count, head: ask.head, grant, grant_only, cookies: &ask.cookies };
 
     match action_kind(action) {
         ActionKind::Download => {
@@ -340,6 +353,7 @@ fn unlocked(state: &AppState, ask: &Ask, media: &Upload) -> bool {
             media_id: media.id.to_string(),
             owner_id: media.owner_id.clone(),
             password_version: media.password_version.map(i64::from),
+            password_hash: media.password_hash.clone(),
         },
         |name| jar.get(name).cloned(),
     )
@@ -353,6 +367,8 @@ struct Gate<'a> {
     privileged: bool,
     /// What upstream's `shouldCount` says.
     should_count: bool,
+    /// Nothing of the file goes out (see [`Ask::head`]).
+    head: bool,
     /// The request carries the view grant of this (capped) file.
     grant: bool,
     /// The budget is spent: only a grant may serve, nothing may be counted.
@@ -375,6 +391,9 @@ impl Gate<'_> {
     /// stored bytes, or a picture made of them (a resized still, a moving tile,
     /// a timeline sprite sheet).
     async fn admit_content(&self, download: bool) -> anyhow::Result<bool> {
+        if self.head {
+            return Ok(true);
+        }
         match view_budget(self.media, self.privileged, self.should_count, self.grant) {
             ViewBudget::Free | ViewBudget::Granted => Ok(true),
             ViewBudget::Consume => self.consume(download).await,
@@ -981,7 +1000,7 @@ async fn convert_action(state: &AppState, media: &Upload, privileged: bool, ask:
                 dry_run: check,
                 // No `isPreviewFetch` exemption: a conversion is always a
                 // deliberate download.
-                admit: if privileged {
+                admit: if privileged || ask.head {
                     None
                 } else {
                     Some(Box::new(move || {
@@ -1019,7 +1038,7 @@ async fn convert_action(state: &AppState, media: &Upload, privileged: bool, ask:
 
     // A conversion is a download, and a view-capped file pays for it. Skipped for
     // a check, which must not be able to burn a one-time link.
-    if !check && !privileged && !consume_view(&state.db, media, true).await? {
+    if !check && !privileged && !ask.head && !consume_view(&state.db, media, true).await? {
         return Ok(not_found());
     }
 
@@ -1170,13 +1189,13 @@ async fn render_sandboxed(
     if !media.published && !privileged {
         return Ok(not_renderable());
     }
-    if media.expires_at.is_some_and(|e| e.millis() <= crate::db::types::JsDate::now().millis()) {
+    if !privileged && media.expires_at.is_some_and(|e| e.millis() <= crate::db::types::JsDate::now().millis()) {
         return Ok(not_renderable());
     }
     // Strictly greater, not >=: the preview page that issued this ticket already
     // spent one view, so on the last permitted view the counter has ALREADY
     // reached the cap by the time the toggle can be clicked.
-    if media.max_views.is_some_and(|max| media.views > max) {
+    if !privileged && media.max_views.is_some_and(|max| media.views > max) {
         return Ok(not_renderable());
     }
     // Password: the ticket is not a substitute for the unlock cookie.

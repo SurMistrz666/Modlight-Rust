@@ -1,3 +1,8 @@
+// Port of upstream components/profile/TagSection.tsx, verbatim except for the deviation below.
+// @upstream components/profile/TagSection.tsx
+// Fix (2026-12-23, as WEB-08): a request that gets no answer is said in a toast. The
+// error left the transition, and the whole page gave way to "Something went wrong",
+// with everything typed on it.
 "use client";
 
 import { useEffect, useRef, useState, useTransition } from "react";
@@ -72,6 +77,7 @@ interface TagSectionProps {
 
 export function TagSection({ appUrl, tag, isAdmin, skipTagInUrl }: TagSectionProps) {
   const t = useTranslations("profile.tag");
+  const tCommon = useTranslations("common");
   const router = useRouter();
 
   const current = tag ?? "";
@@ -122,7 +128,11 @@ export function TagSection({ appUrl, tag, isAdmin, skipTagInUrl }: TagSectionPro
   function save() {
     if (!changed || saving) return;
     startSave(async () => {
-      const result = await updateTag(trimmed);
+      const result = await updateTag(trimmed).catch(() => null);
+      if (!result) {
+        toast.error(tCommon("error"));
+        return;
+      }
       if (!result.ok) {
         setAvailability({ state: "unavailable", reason: result.reason });
         toast.error(t(`issue.${result.reason}`));

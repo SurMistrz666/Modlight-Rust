@@ -276,21 +276,22 @@ impl AppState {
             self.notice(modlight_core::icons::INFO, &text, "", true);
             return;
         }
-        match load_image(path) {
-            Some(image) => self.open_editor(
-                Some(image),
-                Some(path.to_path_buf()),
-                false,
-                false,
-                Finish::RunImageTask,
-            ),
-            None => self.notice(
-                modlight_core::icons::INFO,
-                &path.display().to_string(),
-                "",
-                true,
-            ),
-        }
+        // Not upstream: read off the windows' thread, and one that cannot be read is said
+        // with why.
+        let path = path.to_path_buf();
+        self.rt.spawn_blocking(move || {
+            let picture = crate::tools::files::read_image(&path);
+            move |state: &mut AppState, _ctx: &egui::Context| match picture {
+                Ok(picture) => state.open_editor(
+                    Some(picture),
+                    Some(path),
+                    false,
+                    false,
+                    Finish::RunImageTask,
+                ),
+                Err(error) => state.show_error(&error),
+            }
+        });
     }
 
     /// `TaskHelpers.AnnotateImage(…, taskMode: true)` (and `BeautifyImage` with the

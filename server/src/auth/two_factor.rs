@@ -342,14 +342,19 @@ fn enable(ctx: &mut EndpointCtx) -> BoxFuture<'_, HandlerResult> {
     Box::pin(async move {
         let session = ctx.session.clone().expect("session middleware ran");
         require_password_valid(ctx, &session.user.id).await?;
+        // Not upstream, which stored the new secret as confirmed when 2FA was on already:
+        // "Enable" pressed in a tab opened earlier replaced the authenticator and the
+        // backup codes at once, and whoever closed that tab could not sign in again.
+        // Switching off and on is the way to a new authenticator.
+        if session.user.two_factor_enabled == Some(true) {
+            return Err(ApiError::from("BAD_REQUEST", codes::TWO_FACTOR_ALREADY_ENABLED).into());
+        }
         let secret = generate_random_string(32);
         let encrypted_secret = symmetric_encrypt(ctx.secret(), &secret);
         let backup_codes = generate_backup_codes();
         let encrypted_codes = encode_backup_codes(ctx.secret(), &backup_codes);
-        let existing = adapter::find_two_factor(ctx.db(), &session.user.id).await?;
         adapter::delete_two_factor(ctx.db(), &session.user.id).await?;
-        let verified = existing.is_some_and(|e| e.verified != Some(false));
-        adapter::create_two_factor(ctx.db(), &session.user.id, &encrypted_secret, &encrypted_codes, verified).await?;
+        adapter::create_two_factor(ctx.db(), &session.user.id, &encrypted_secret, &encrypted_codes, false).await?;
         let issuer = ctx
             .body_str("issuer")
             .filter(|i| !i.is_empty())
@@ -380,10 +385,13 @@ fn disable(ctx: &mut EndpointCtx) -> BoxFuture<'_, HandlerResult> {
         set_session_cookie(ctx, AuthSession { session: new_session, user: updated }, None, None);
         adapter::delete_session(ctx.db(), &session.session.token).await?;
         let trust_cookie = auth_cookie(ctx, TRUST_DEVICE_COOKIE_NAME, Some(TRUST_DEVICE_MAX_AGE));
-        if let Some(value) = ctx.signed_cookie_value(&trust_cookie.name) {
-            if let Some(trust_id) = value.split('!').nth(1).filter(|t| !t.is_empty()) {
-                adapter::delete_verification_by_identifier(ctx.db(), trust_id).await?;
-            }
+        // Not upstream, which forgot the browser that switched 2FA off and no other: with
+        // 2FA on again (a lost phone, a stolen laptop) the others still skipped the code.
+        sqlx::query(r#"DELETE FROM "verification" WHERE "identifier" LIKE 'trust-device-%' AND "value" = $1"#)
+            .bind(&session.user.id)
+            .execute(ctx.db())
+            .await?;
+        if ctx.signed_cookie_value(&trust_cookie.name).is_some() {
             ctx.expire_cookie(&trust_cookie);
         }
         ctx.json(json!({ "status": true }))

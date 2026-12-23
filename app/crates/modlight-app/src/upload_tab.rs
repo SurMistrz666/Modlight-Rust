@@ -313,10 +313,13 @@ impl UploadTab {
         self.history.truncate(MAX_HISTORY_ROWS);
     }
 
-    /// A task ended: its row goes into the history (replacing any it had).
+    /// A task ended: its row goes into the history (replacing any it had). Not upstream:
+    /// one the offline queue took over has its row there, and gets one here from the queue
+    /// ([`UploadTab::row_from_queue`]); "Cancelled" was untrue, and its Retry sent the file
+    /// a second time.
     pub fn task_finished(&mut self, id: u64, state: &TaskState) {
         self.history.retain(|row| row.task != Some(id));
-        if !is_upload(state) || state.status.is_busy() {
+        if !is_upload(state) || state.status.is_busy() || state.handed_over {
             return;
         }
         let row = self.row_from_task(id, state);

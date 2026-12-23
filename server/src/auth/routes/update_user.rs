@@ -182,6 +182,8 @@ fn change_password(ctx: &mut EndpointCtx) -> BoxFuture<'_, HandlerResult> {
             return Err(ApiError::from("BAD_REQUEST", base::INVALID_PASSWORD).into());
         }
         adapter::update_account_password(ctx.db(), &account.id, &hash).await?;
+        // Not upstream: a link asked for before ("forgotten password") may not replace it.
+        crate::invites::revoke_password_links(ctx.db(), &session.user.id).await?;
         let mut token = Value::Null;
         if revoke {
             adapter::delete_user_sessions(ctx.db(), &session.user.id).await?;

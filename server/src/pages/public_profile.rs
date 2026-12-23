@@ -65,12 +65,16 @@ struct Gallery {
     items: Vec<PublicTileItem>,
 }
 
-/// `loadGallery(userCode)`: the user by tag (no alias fallback), only when the
-/// public profile is on, and their PUBLIC, live, unprotected file uploads.
+/// `loadGallery(userCode)`: the user by tag, only when the public profile is on, and
+/// their PUBLIC, live, unprotected file uploads. Not upstream: a tag its owner had
+/// before leads here too, as it does for files, albums and short links (the profile
+/// says links sent earlier never stop working; this one answered 404).
 async fn load_gallery(ctx: &PageCtx, user_code: &str) -> Result<Option<Gallery>, PageError> {
     let owner: Option<GalleryUser> = sqlx::query_as(
         r#"select "id", "name", "user_code", "theme", "preferred_domain", "public_profile", "background_key", "background_dim", "image"
-           from "user" where "user"."user_code" = $1 limit 1"#,
+           from "user" where "user"."user_code" = $1
+             or "user"."id" = (select "user_id" from "user_code_aliases" where "user_code_aliases"."code" = $1 limit 1)
+           order by "user"."user_code" = $1 desc nulls last limit 1"#,
     )
     .bind(user_code)
     .fetch_optional(&ctx.state.db)

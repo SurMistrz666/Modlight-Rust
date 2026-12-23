@@ -41,7 +41,7 @@
     <value>Login Items...</value>
   </data>
   <data name="FinderServiceHint" xml:space="preserve">
-    <value>Upload with Modlight is in the Services menu of Finder: right-click files, then Services. Its keyboard shortcut is set in System Settings.</value>
+    <value>Upload with Modlight and Edit with Modlight are in the Services menu of Finder: right-click files, then Services. Their keyboard shortcuts are set in System Settings. A file dropped on Modlight in the Dock is uploaded, a picture opens in the image editor.</value>
   </data>
   <data name="FinderServiceButton" xml:space="preserve">
     <value>Services shortcuts...</value>
@@ -72,7 +72,7 @@
     <value>macOS integration</value>
   </data>
   <data name="HintMacIntegration" xml:space="preserve">
-    <value>Opening at login, and Upload with Modlight in Finder's Services menu.</value>
+    <value>Opening at login, and Modlight in Finder's Services menu.</value>
   </data>
   <data name="PageLocalFolders" xml:space="preserve">
     <value>Folders on this Mac</value>

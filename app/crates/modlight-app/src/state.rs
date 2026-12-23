@@ -131,6 +131,8 @@ pub struct AppState {
     pub bring_into_view: Option<crate::myspace::keys::Place>,
     /// Files dragged in from Finder are over the window.
     pub drop_hover: bool,
+    /// Where: egui hears nothing of the pointer during such a drag.
+    pub drop_at: Option<egui::Pos2>,
     /// What hovers is for the custom uploaders page, not for an upload.
     pub drop_import: bool,
     /// The details drawer was the last thing clicked: arrows and Escape go to it.
@@ -254,6 +256,7 @@ impl AppState {
             grid_shape: Default::default(),
             bring_into_view: None,
             drop_hover: false,
+            drop_at: None,
             drop_import: false,
             drawer_has_keys: false,
             mode: crate::app::Mode::Normal,

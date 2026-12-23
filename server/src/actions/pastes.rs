@@ -65,13 +65,14 @@ fn lifetime_minutes(input: Option<&Value>) -> f64 {
 }
 
 /// `(title?.trim() || "paste").replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 80) || "paste"`
+/// Not upstream: accented letters become plain ones first (`ids::slugify`).
 fn file_stem(title: Option<&Value>) -> Result<String, ActionError> {
     let trimmed = match title {
         _ if is_nullish(title) => String::new(),
         Some(Value::String(s)) => crate::config::js_trim(s).to_string(),
         _ => return Err(ActionError::thrown("input.title?.trim is not a function")),
     };
-    let base = if trimmed.is_empty() { "paste".to_string() } else { trimmed };
+    let base = if trimmed.is_empty() { "paste".to_string() } else { crate::naming::fold_latin(&trimmed) };
     let mut out = String::new();
     let mut in_run = false;
     for c in base.chars() {
@@ -241,10 +242,10 @@ async fn create_paste(ctx: ActionCtx) -> ActionResult {
         .execute(&mut *tx)
         .await?;
         crate::upload::finalize::commit_reserved_row(tx, &session.user.id, size).await?;
-        Ok((code, user_code, expires_at, max_views, password_hash.is_some()))
+        Ok((code, user_code, expires_at, max_views, password_hash.is_some(), published))
     }
     .await;
-    let (code, user_code, expires_at, max_views, has_password) = match stored {
+    let (code, user_code, expires_at, max_views, has_password, published) = match stored {
         Ok(stored) => stored,
         Err(err) => {
             if let Err(e) = crate::upload::finalize::release_quota(db, &session.user.id, size).await {
@@ -268,6 +269,9 @@ async fn create_paste(ctx: ActionCtx) -> ActionResult {
         "expiresAt": expires_at.map(|d| d.to_iso_string()),
         "maxViews": max_views,
         "hasPassword": has_password,
+        // Not upstream: false with "Private by default" on. The page said "Your paste is
+        // live. Share the link below.", and everybody else got a 404.
+        "published": published,
     }))
 }
 
@@ -305,7 +309,7 @@ mod tests {
         assert_eq!(file_stem(None).unwrap(), "paste");
         assert_eq!(file_stem(Some(&json!("  "))).unwrap(), "paste");
         assert_eq!(file_stem(Some(&json!("My notes: v2!"))).unwrap(), "My-notes-v2-");
-        assert_eq!(file_stem(Some(&json!("Zażółć gęślą"))).unwrap(), "Za-g-l-");
+        assert_eq!(file_stem(Some(&json!("Zażółć gęślą"))).unwrap(), "Zazolc-gesla");
         assert_eq!(file_stem(Some(&json!("x".repeat(100)))).unwrap().len(), 80);
         assert!(file_stem(Some(&json!(5))).is_err());
     }

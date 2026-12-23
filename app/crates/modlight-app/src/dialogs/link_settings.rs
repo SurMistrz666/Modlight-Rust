@@ -1,5 +1,9 @@
 //! Expiry, view limit and password of one file's link (`ModlightLinkSettingsWindow`).
 //! Only what the person touched is sent: an untouched section is left out of the PATCH.
+//!
+//! Not upstream: the view limit is what is left of it. The server compares its own with every
+//! view the file ever had, and "One-time link" on a file that had been opened ten times ended
+//! the link at once.
 
 use chrono::{DateTime, Duration, Utc};
 use egui::{Rect, Sense, Ui, pos2, vec2};
@@ -25,6 +29,9 @@ pub struct LinkSettings {
     pub wants_expiry: bool,
     pub expiry: Option<DateTime<Utc>>,
     pub wants_view_limit: bool,
+    /// The views so far.
+    pub views: i64,
+    /// The views still to come.
     pub view_limit: Option<i64>,
     pub view_limit_text: String,
     pub wants_password: bool,
@@ -49,6 +56,8 @@ const PRESETS: [(Key, i64); 5] = [
 
 impl LinkSettings {
     pub fn new(file: &CloudFile) -> LinkSettings {
+        let views = file.row.views;
+        let left = file.row.max_views.map(|all| (all - views).max(0));
         LinkSettings {
             file_id: file.id.clone(),
             file_name: file.name.clone(),
@@ -56,12 +65,9 @@ impl LinkSettings {
             wants_expiry: false,
             expiry: file.row.expires_at,
             wants_view_limit: false,
-            view_limit: file.row.max_views,
-            view_limit_text: file
-                .row
-                .max_views
-                .map(|v| v.to_string())
-                .unwrap_or_default(),
+            views,
+            view_limit: left,
+            view_limit_text: left.map(|v| v.to_string()).unwrap_or_default(),
             wants_password: false,
             password: String::new(),
             content_height: 640.0,
@@ -75,7 +81,10 @@ impl LinkSettings {
             edit = edit.set_expiry(self.expiry);
         }
         if self.wants_view_limit {
-            edit = edit.set_max_views(self.view_limit);
+            edit = match self.view_limit {
+                Some(left) => edit.set_views_left(left, self.views),
+                None => edit.set_max_views(None),
+            };
         }
         if self.wants_password {
             edit = edit.set_password((!self.password.is_empty()).then_some(self.password.as_str()));
@@ -94,10 +103,16 @@ impl LinkSettings {
     }
 
     fn view_limit_state(&self) -> String {
-        match self.view_limit {
+        let mut state = match self.view_limit {
             None => t(s::MySpace_LinkNoViewLimit).to_string(),
-            Some(limit) => format(t(port::MySpaceLinkViewLimit), &[Arg::Int(limit)]),
+            Some(0) => t(port::MySpaceLinkNoViewsLeft).to_string(),
+            Some(left) => format(t(port::MySpaceLinkViewsLeft), &[Arg::Int(left)]),
+        };
+        if self.views > 0 {
+            state.push(' ');
+            state += &format(t(port::MySpaceLinkViewsSoFar), &[Arg::Int(self.views)]);
         }
+        state
     }
 
     fn password_state(&self) -> &'static str {
@@ -442,6 +457,7 @@ mod tests {
             id: Some("f".into()),
             filename: Some("a.png".into()),
             has_password,
+            views: 3,
             max_views: Some(5),
             ..Default::default()
         })
@@ -506,9 +522,25 @@ mod tests {
         let Some(LinkSettingsOutcome::Save(edit)) = harness.state().1.clone() else {
             panic!("Enter did not save: {:?}", harness.state().1);
         };
-        assert_eq!(
-            edit.fields(),
-            &[("maxViews".to_string(), serde_json::json!(3))]
+        let sent = |name: &str, value: i64| (name.to_string(), serde_json::json!(value));
+        assert_eq!(edit.fields(), &[sent("maxViews", 6), sent("viewsLeft", 3)]);
+    }
+
+    /// "One-time link" on a file somebody had opened was a link nobody could open again.
+    #[test]
+    fn a_view_limit_counts_from_now_on() {
+        let dialog = LinkSettings::new(&file(false));
+        assert_eq!(dialog.view_limit, Some(2), "of five, three are used");
+        assert_eq!(dialog.view_limit_text, "2");
+        assert!(dialog.view_limit_state().contains('3'));
+        let mut used_up = file(false);
+        used_up.row.views = 7;
+        let dialog = LinkSettings::new(&used_up);
+        assert_eq!(dialog.view_limit, Some(0));
+        assert!(
+            dialog
+                .view_limit_state()
+                .starts_with(t(port::MySpaceLinkNoViewsLeft))
         );
     }
 }

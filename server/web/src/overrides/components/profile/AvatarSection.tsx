@@ -1,3 +1,8 @@
+// Port of upstream components/profile/AvatarSection.tsx, verbatim except for the deviation below.
+// @upstream components/profile/AvatarSection.tsx
+// Fix (2026-12-23, as WEB-08): a request that gets no answer is said in a toast. The
+// error left the transition, and the whole page gave way to "Something went wrong",
+// with everything typed on it.
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
@@ -238,6 +243,7 @@ function AvatarPicker({
   onChoose: (id: string) => void;
 }) {
   const t = useTranslations("profile.avatar");
+  const tCommon = useTranslations("common");
   const [items, setItems] = useState<AvatarPick[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -248,14 +254,18 @@ function AvatarPicker({
   const load = useCallback(
     (nextPage: number, query: string) => {
       startLoading(async () => {
-        const result = await listAvatarPicks({ page: nextPage, search: query });
+        const result = await listAvatarPicks({ page: nextPage, search: query }).catch(() => null);
+        if (!result) {
+          toast.error(tCommon("error"));
+          return;
+        }
         setItems(result.items);
         setTotal(result.total);
         setPage(result.page);
         setPerPage(result.perPage);
       });
     },
-    [],
+    [tCommon],
   );
 
   // One effect for both the first load and every search after it. The first run

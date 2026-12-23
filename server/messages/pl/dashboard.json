@@ -172,6 +172,8 @@
     "limitedToViews": "Limit {count, plural, one {<strong>#</strong> wyświetlenie} few {<strong>#</strong> wyświetlenia} many {<strong>#</strong> wyświetleń} other {<strong>#</strong> wyświetlenia}}.",
     "noViewLimit": "Brak limitu wyświetleń.",
     "limitedToViewsToast": "Limit {count, plural, one {# wyświetlenie} few {# wyświetlenia} many {# wyświetleń} other {# wyświetlenia}}",
+    "viewsLeft": "{count, plural, =0 {Limit wyczerpany: link już się nie otwiera.} one {Pozostało <strong>#</strong> wyświetlenie.} few {Pozostały <strong>#</strong> wyświetlenia.} many {Pozostało <strong>#</strong> wyświetleń.} other {Pozostało <strong>#</strong> wyświetlenia.}}",
+    "viewsSoFar": "Liczone od teraz: link otwarto dotąd {count, plural, one {# raz} few {# razy} many {# razy} other {# raza}}.",
     "oneTimeLinkSet": "Ustawiono link jednorazowy",
     "viewLimitRemoved": "Usunięto limit wyświetleń",
     "couldntUpdateViewLimit": "Nie udało się zaktualizować limitu wyświetleń",

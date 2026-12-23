@@ -31,6 +31,7 @@ pub enum ScanMode {
 pub struct QrOptions {
     pub initial_text: Option<String>,
     pub initial_image_file: Option<std::path::PathBuf>,
+    pub initial_image: Option<Arc<RgbaImage>>,
     pub initial_scan_mode: Option<ScanMode>,
 }
 
@@ -133,6 +134,15 @@ impl QrWindow {
         self.pending_scan = Some((mode, now + 0.25));
     }
 
+    fn scan_image(&mut self, state: &mut AppState, image: Arc<RgbaImage>) {
+        self.scanning = true;
+        let key = self.key;
+        state.rt.spawn_blocking(move || {
+            let results = qr::scan(&image, false);
+            move |state: &mut AppState, _ctx: &egui::Context| deliver(state, key, results)
+        });
+    }
+
     fn scan_file(&mut self, state: &mut AppState, path: std::path::PathBuf) {
         self.scanning = true;
         let key = self.key;
@@ -210,6 +220,8 @@ impl ToolWindow for QrWindow {
             self.initialized = true;
             if let Some(path) = self.options.initial_image_file.clone() {
                 self.scan_file(state, path);
+            } else if let Some(image) = self.options.initial_image.take() {
+                self.scan_image(state, image);
             } else if let Some(mode) = self.options.initial_scan_mode {
                 self.start_capture_scan(ui, mode, now);
             }
@@ -472,11 +484,68 @@ impl AppState {
             ))
         });
     }
+
+    /// The same for a picture there is no file of (a capture that was not saved).
+    pub fn open_qr_code_scan_of(&mut self, image: Arc<RgbaImage>) {
+        self.tools.open_keyed(|key| {
+            Box::new(QrWindow::new(
+                key,
+                QrOptions {
+                    initial_image: Some(image),
+                    ..QrOptions::default()
+                },
+            ))
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The after-capture task "Scan QR code" for a capture that is not saved: there is no
+    /// file to read, the picture itself is scanned.
+    #[test]
+    fn a_picture_without_a_file_is_scanned() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let code = qr::generate("https://example.com/menu", 300).unwrap();
+        state.open_qr_code_scan_of(Arc::new(code));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(940.0, 610.0))
+            .build_ui_state(
+                |ui, state: &mut AppState| {
+                    ui.ctx().set_fonts(crate::theme::fonts());
+                    let key = state.tools.windows[0].key;
+                    crate::tools::with_window::<QrWindow, _>(state, key, |window, state| {
+                        // The fonts are there from the second frame on.
+                        if ui.ctx().cumulative_pass_nr() > 0 {
+                            window.ui(ui, state);
+                        }
+                    });
+                    for done in state.rt.drain() {
+                        done(state, ui.ctx());
+                    }
+                },
+                state,
+            );
+        let text = |state: &mut AppState| {
+            let key = state.tools.windows[0].key;
+            state
+                .tools
+                .window_mut::<QrWindow>(key)
+                .unwrap()
+                .text
+                .clone()
+        };
+        for _ in 0..200 {
+            harness.run_steps(1);
+            if !text(harness.state_mut()).is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(text(harness.state_mut()), "https://example.com/menu");
+    }
 
     /// "Scan region" given up with Escape leaves the text that was typed in the window.
     #[test]

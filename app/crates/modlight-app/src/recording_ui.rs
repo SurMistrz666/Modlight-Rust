@@ -611,12 +611,12 @@ impl AppState {
             .ctx
             .file_name(&settings, Some(extension), Some(&metadata));
         let path = free_path(&folder.join(&name));
-        let output_name = self.uploads.ctx.file_name(
-            &settings,
-            Some(capture.ffmpeg_options.extension()),
-            Some(&metadata),
-        );
-        let two_pass_output = free_path(&folder.join(output_name));
+        // One recording, one name. Upstream names the file of a second pass anew, and so
+        // takes a second number of the counter (`%i`) for it.
+        let second_name = folder
+            .join(&name)
+            .with_extension(capture.ffmpeg_options.extension());
+        let two_pass_output = free_path(&second_name);
         let Some(ffmpeg_path) = ffmpeg_path(&settings, &self.env.profile, self.env.qa) else {
             return;
         };
@@ -1036,6 +1036,38 @@ mod tests {
         }
         std::thread::sleep(std::time::Duration::from_millis(1000));
         assert_eq!(taken.load(Ordering::SeqCst), 1);
+    }
+
+    /// A recording is one file, so it takes one number of the counter (`%i`). A name for
+    /// the second pass was made as well, with or without one: three recordings in a row
+    /// were 1, 3 and 5, and three GIFs 2, 4 and 6.
+    #[test]
+    fn a_recording_takes_one_number_of_the_counter() {
+        use std::sync::atomic::Ordering;
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        state.captures.source = Arc::new(crate::qa_capture::qa_desktop());
+        let mut settings = state.default_task_settings();
+        settings.upload_settings.name_format_pattern = "Recording %i{3}".into();
+        let mut gif = settings.clone();
+        gif.capture_settings.ffmpeg_options.VideoCodec = FFmpegVideoCodec::gif;
+        gif.capture_settings.screen_record_two_pass_encoding = true;
+        let counter = state.uploads.ctx.auto_increment.clone();
+        let first = counter.load(Ordering::SeqCst);
+        for (taken, settings) in [(1, &settings), (2, &settings), (3, &gif), (4, &gif)] {
+            // Without an ffmpeg it ends here, after the file has its name.
+            state.begin_recording(
+                ScreenRecordOutput::FFmpeg,
+                IRect::new(0, 0, 64, 48),
+                TaskMetadata::default(),
+                settings.clone(),
+                true,
+                &egui::Context::default(),
+            );
+            if let Some(recording) = state.captures.recording.take() {
+                recording.control.abort();
+            }
+            assert_eq!(counter.load(Ordering::SeqCst) - first, taken);
+        }
     }
 
     /// `ScreenRecordStartMethod.ActiveWindow` records the window's client area when the

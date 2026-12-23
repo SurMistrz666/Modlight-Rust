@@ -38,7 +38,7 @@ Snapshots of every screen below that is drawn live in
 | Not upstream: a selection or a folder as one ZIP | done | From this port's server (`GET /api/uploads/zip`); an older one is told apart before the save panel opens. |
 | Not upstream: search, order, undo of "Move to trash", a Refresh that keeps the place | done | `myspace/search.rs`; the parameters `search` and `sort` of `GET /api/uploads`. Snapshots `my-space-search`, `my-space-search-nothing`. |
 | Duplicates window | done | |
-| Upload into a folder ("Upload here", folder tile button, Finder drop) | partial | Through the task flow and the offline queue (`TargetedSettings`). A Finder drop onto a folder *tile* uploads into the open folder instead: winit reports no pointer position during an OS drag. |
+| Upload into a folder ("Upload here", folder tile button, Finder drop) | done | Through the task flow and the offline queue (`TargetedSettings`). winit reports no pointer position during an OS drag, so the app asks the system for it (`myspace/drag.rs`, `pointer_in_window`). |
 | Not upstream: an account whose files are encrypted on the server (the server's `docs/ENCRYPTION.md`) | done | `GET /api/encryption` with every reload of the library; a `423 Locked` (never read as a refused token) or a locked state puts a banner over the files (file password, "Remember on this computer for 30 days", Unlock; wrong password and too many attempts said in it); after unlocking the pictures, the drawer's preview and the downloads the lock stopped load again; the account card and menu say the files are encrypted and offer "Lock files" / "Unlock files...". The grant is kept like the token (`MACOS.md`, "Behaviour that differs on purpose"). Snapshots `my-space-locked`, `my-space-locked-wrong`, `my-space-unlocked`; tests `modlight-api/tests/vault.rs`, `modlight-core/src/vault.rs`, `modlight-app/src/vault.rs`, `modlight-app/tests/vault_banner.rs`. Not yet tried against a real encrypted account in a window. |
 
 ## Sign-in and account
@@ -125,7 +125,7 @@ Pixel code is in `modlight-effects` (no GUI); what differs from Windows is in `M
 | Task settings "Image effects configuration..." (`OpenImageEffectsSingleton`) | done | One presets window at a time. |
 | After capture "Add image effects" (`ApplyImageEffects`): the window first when asked, random or selected preset | done | `TaskQuestion::ImageEffects`; no picture ends the task as upstream. |
 | Tray: "Add image effects" presets submenu (`BuildImageEffectPresetMenu`) | done | See `MACOS.md`. |
-| `.sxie` import (`ImportImageEffect`) | partial | By dropping on the window; no file association or command line yet (`MACOS.md`). |
+| `.sxie` import (`ImportImageEffect`) | done | By a double click in Finder, on the Dock icon or by dropping on the window (`MACOS.md`). |
 
 ## Image editor (`ShareX.ImageEditor`, crate `modlight-editor`)
 

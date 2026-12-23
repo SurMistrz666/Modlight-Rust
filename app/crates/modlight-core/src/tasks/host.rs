@@ -134,6 +134,8 @@ pub enum TaskEffect {
     AnalyzeImage(PathBuf, Box<crate::tasks::settings::TaskSettings>),
     /// `TaskHelpers.OpenQRCodeScanFromImageFile(filePath)` (phase 5).
     ScanQrCode(PathBuf),
+    /// The same for a picture that was not saved to a file.
+    ScanQrCodeIn(Arc<image::RgbaImage>),
     /// `TaskHelpers.OpenQRCode(text)`: the after-upload "Show QR code" over the link.
     ShowQrCode(String),
     /// `TaskHelpers.PrintImage(image)` (`SendImageToPrinter`, phase 5).

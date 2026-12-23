@@ -270,10 +270,11 @@ impl TaskManager {
                     } else {
                         naming::parse_upload_info(info, format_text, ctx)
                     };
+                    let quiet =
+                        general.disable_notifications_on_fullscreen && active_window_fullscreen();
                     if general.show_toast_notification_after_task_completed
                         && !text.is_empty()
-                        && (!general.disable_notifications_on_fullscreen
-                            || !active_window_fullscreen())
+                        && !quiet
                     {
                         outcome.effects.push(TaskEffect::ShowNotification(Box::new(
                             NotificationConfig {
@@ -297,16 +298,19 @@ impl TaskManager {
                                 url: info.result.to_string(),
                             },
                         )));
-                        if info
+                    }
+                    // Not upstream, where the window came only together with the notice:
+                    // it is a setting of its own.
+                    if !quiet
+                        && info
                             .settings
                             .after_upload_job
                             .has(AfterUploadTasks::ShowAfterUploadWindow)
-                            && info.is_upload_job()
-                        {
-                            outcome
-                                .effects
-                                .push(TaskEffect::ShowAfterUploadWindow(Box::new(info.clone())));
-                        }
+                        && info.is_upload_job()
+                    {
+                        outcome
+                            .effects
+                            .push(TaskEffect::ShowAfterUploadWindow(Box::new(info.clone())));
                     }
                 }
             }

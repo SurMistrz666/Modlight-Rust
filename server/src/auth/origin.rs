@@ -1,8 +1,10 @@
 //! Better Auth's CSRF and redirect-target checks
 //! (`api/middlewares/origin-check.mjs`, `auth/trusted-origins.mjs`).
 //!
-//! The trusted origins are APP_URL's origin alone (lib/auth.ts sets no
-//! `trustedOrigins`). Three checks, all skipped for server-side calls:
+//! The trusted origins are those of APP_URL and of every address in APP_DOMAINS.
+//! (Upstream: APP_URL's alone, lib/auth.ts sets no `trustedOrigins`; on a second
+//! address nobody could sign out, sign up or finish a sign-in with 2FA.) Three
+//! checks, all skipped for server-side calls:
 //!
 //! - the router middleware on every non-GET request: when the request carries
 //!   a `Cookie` header, its `Origin` (else `Referer`) must be a trusted origin
@@ -72,9 +74,13 @@ pub fn matches_origin_pattern(url: &str, pattern: &str, allow_relative: bool) ->
     }
 }
 
-/// The trusted origins (`ctx.context.trustedOrigins`).
+/// The trusted origins (`ctx.context.trustedOrigins`): APP_URL's, and, not upstream, those
+/// of APP_DOMAINS. The panel is served and signed in to on each of these addresses, but
+/// signing out, changing the password, 2FA and signing up answered "Invalid origin" on
+/// all but the first.
 pub fn trusted_origins(ctx: &EndpointCtx) -> Vec<String> {
-    get_origin(&ctx.state.config.app_url).into_iter().collect()
+    // `app_domains` starts with APP_URL.
+    ctx.state.config.app_domains.iter().filter_map(|d| get_origin(d)).collect()
 }
 
 /// `ctx.context.isTrustedOrigin(url, { allowRelativePaths })`.

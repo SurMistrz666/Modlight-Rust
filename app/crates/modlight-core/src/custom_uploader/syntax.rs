@@ -329,11 +329,7 @@ impl<'a> Evaluator<'a> {
                 if input.is_empty() || path.is_empty() {
                     return Ok(None);
                 }
-                let path = if path.starts_with("$.") {
-                    path
-                } else {
-                    format!("$.{path}")
-                };
+                let path = json_path::rooted(&path);
                 if parameters.len() > 1 {
                     let root =
                         json::parse_token(&input).map_err(|e| EvalError::InvalidJson(e.message))?;
@@ -725,6 +721,16 @@ mod tests {
             with(r"{json:files[?(@.url == 'https://h/a')].url}", body),
             "https://h/a"
         );
+    }
+
+    /// The usual way to write the first entry of an answer that is a list. It was read as
+    /// `$.$[0].src`, so the link came out empty and nothing said why.
+    #[test]
+    fn a_json_path_may_begin_at_a_list() {
+        let body = r#"[{"src":"/file/1.png"}]"#;
+        assert_eq!(with("{json:[0].src}", body), "/file/1.png");
+        assert_eq!(with("{json:$[0].src}", body), "/file/1.png");
+        assert_eq!(with("{json:$['a']}", r#"{"a":"b"}"#), "b");
     }
 
     #[test]

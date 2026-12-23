@@ -11,7 +11,7 @@ use crate::names::upload_info::{UploadInfo, UploadInfoParser, UploadLinks};
 use crate::names::url_helpers;
 use crate::tasks::context::TaskContext;
 use crate::tasks::info::{DataType, TaskInfo, TaskMetadata};
-use crate::tasks::settings::TaskSettings;
+use crate::tasks::settings::{TaskSettings, UploadSettings};
 
 /// `TaskHelpers.GetFileName`: a name from the naming pattern (the active-window one when
 /// a window title is known), with `extension` appended. Returns the name and the counter
@@ -56,6 +56,14 @@ pub fn file_name(
         settings.upload_settings.name_format_pattern.clone()
     };
     let mut name = parser.parse(&pattern).unwrap_or_default();
+    if name.is_empty() {
+        // Not upstream: nothing but an extension names a file that Finder does not show,
+        // the same one for every capture.
+        name = parser
+            .parse(&UploadSettings::default().name_format_pattern)
+            .unwrap_or_default();
+    }
+    let mut name = file_helpers::limit_file_stem(&name).to_string();
     let counter = parser.auto_increment_number as i64;
     if let Some(extension) = extension.filter(|e| !e.is_empty()) {
         name.push('.');
@@ -76,7 +84,7 @@ pub fn parse_path_pattern(pattern: &str, metadata: Option<&TaskMetadata>) -> Str
         parser.window_text = metadata.window_title.clone();
         parser.process_name = metadata.process_name.clone();
     }
-    parser.parse(pattern).unwrap_or_default()
+    file_helpers::limit_folder_names(&parser.parse(pattern).unwrap_or_default())
 }
 
 /// `FileHelpers.GetAbsolutePath`.
@@ -364,6 +372,35 @@ pub fn url_encode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name pattern that gives nothing (the field was cleared, the list `%rf` reads is
+    /// gone) made every capture ".png": a file Finder does not show, the same for each
+    /// capture. Such a name comes from the pattern the settings start with.
+    #[test]
+    fn a_pattern_that_gives_nothing_still_names_the_file() {
+        let mut settings = TaskSettings::default();
+        for pattern in ["", "   ", "%rf{/nowhere/names.txt}"] {
+            settings.upload_settings.name_format_pattern = pattern.into();
+            let (name, _) = file_name(&settings, Some("png"), None, 0);
+            assert!(!name.starts_with('.'), "{pattern:?} gave {name:?}");
+            assert_eq!(
+                name.len(),
+                "0123456789.png".len(),
+                "{pattern:?} gave {name:?}"
+            );
+        }
+        // The same for the pattern of a window's capture.
+        settings.upload_settings.name_format_pattern_active_window = "%rf{/nowhere}".into();
+        let metadata = TaskMetadata {
+            window_title: Some("Notes".into()),
+            ..TaskMetadata::default()
+        };
+        let (name, _) = file_name(&settings, Some("png"), Some(&metadata), 0);
+        assert!(!name.starts_with('.'), "gave {name:?}");
+        // A pattern that gives a name is used as it is.
+        settings.upload_settings.name_format_pattern = "shot".into();
+        assert_eq!(file_name(&settings, Some("png"), None, 0).0, "shot.png");
+    }
 
     /// Two programs that save `shot.png` at the same moment both found the name free, and
     /// the second replaced the picture of the first.

@@ -5,6 +5,69 @@ own: what a version says about them is what they do when they are built from its
 The first version listed is the one after `dd8398d9` (2026-12-01), the last build that was
 published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](docs/audit/hunt-2026-12-22/README.md).
 
+## 0.11.0 (2026-12-23)
+
+### App
+
+- **New: files from Finder can be dropped on a folder** of My space, on its tile or in the list
+  on the left, and go there. The words over the window say which folder they would go to; it
+  was always the open one.
+- **New: "Open With" and the Dock icon** on a Mac. A picture opened with Modlight, or dropped
+  on its icon in the Dock, opens in the image editor, any other file is uploaded; a double click
+  on a `.sxcu` or `.sxie` imports it. "Edit with Modlight" is in Finder's Services for
+  pictures, beside "Upload with Modlight".
+- **"One-time link" on a file somebody had opened ended the link at once.** A view limit counts
+  from now on, and its window shows what is left.
+- **Captures that got lost or mixed up.** An action that converts pictures, with one file name
+  for a day: the second capture was deleted and the first one uploaded again. An action after
+  "Annotate" sent the original without what was drawn over it. A thumbnail with no suffix took
+  the place of its picture. A window title longer than a file name may be, or a "/" typed into
+  the name, left no file, or one in another folder.
+- **Settings brought back from a backup, and "Reset settings", stay.** Signed in, the account's
+  old settings replaced them within a minute; now they go to the account and the other computers.
+- One damaged value in the settings file no longer resets everything beside it: uploads that
+  had been switched off went out again.
+- **On a Mac `~/Pictures/Shots` is the folder at home.** Captures went into the app itself, and
+  into the Trash with it at the next update. An application (Preview, Pixelmator) can be an
+  action; it was skipped without a word.
+- An action whose program is gone or fails says so. "Scan QR code" and "Save thumbnail" work
+  without "Save image to file", "Show after upload window" without the notice.
+- An upload that waits for the server is no longer listed as "Cancelled" as well, with a "Retry"
+  that sent it twice. A recording takes one number of the counter, not two. Auto capture counts
+  the pictures it took and stops when macOS refuses the screen.
+- Custom uploaders: files from before ShareX 13.7.1 with a regular expression gave a cut link,
+  `{json:$[0].url}` an empty one. In the menu bar "Q&A" was listed as "QA". Fewer "Recent tasks"
+  kept the oldest ones.
+
+### Server and panel
+
+- **A changed password shuts the door.** Links for a new password or an invitation sent before
+  still worked after the address or the password was changed; whoever knew a file's old password
+  still got in for a day. (Everybody who had unlocked a file types its password once more after
+  this update.)
+- **"New accounts must confirm their address" locked everybody out,** the administrator who
+  switched it on first. Existing accounts are left alone, as the page says.
+- **Two public folders of the same name** shared one address and one of them could not be
+  opened. Correcting a capital letter in a name broke the link that had been sent. A folder
+  could not be deleted when one in it had a namesake one level up.
+- **Two-factor sign-in**: "Enable" in a tab left open replaced the authenticator in use;
+  switching it off forgets every trusted device, not one.
+- A view limit counts from now on and the dialog shows what is left; asking whether a link works
+  (`HEAD`, a chat's preview) uses up no view and is no click. The owner can open a file whose
+  link is over.
+- A panel on a second address of `APP_DOMAINS` can change passwords and set up two-factor
+  sign-in ("Invalid origin"). Ten people signing in from one office no longer shut it out for a
+  quarter of an hour.
+- An expired invitation can be sent again; one that could not be sent leaves the old link
+  working. Confirmation mails are in the reader's language, and a refused one is said.
+- A new paste with "Private by default" on says that nobody else can open it. Forms no longer
+  hang when the server does not answer, and refusals are in the reader's language. On a phone
+  the names of tokens and links and the state of an account can be read.
+- "Święta 2026" makes the address `swieta-2026`, not `wi-ta-2026`. A deleted account leaves no
+  pictures on the disk; a profile answers under its earlier tag.
+- The name of a file sent from a Mac is stored with its accents as other systems write them:
+  "Zdjęcie.png" looked torn apart on Windows and was not found there.
+
 ## 0.10.0 (2026-12-23)
 
 ### App

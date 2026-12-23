@@ -1,6 +1,7 @@
 //! The Mac's counterparts of upstream's Windows integration (`StartupManager`,
 //! `IntegrationHelpers`): the login item instead of the Startup folder shortcut, and the
-//! Finder service "Upload with Modlight" instead of the Explorer context menu.
+//! Finder services "Upload with Modlight" and "Edit with Modlight" instead of the Explorer
+//! context menu.
 //!
 //! Both only work from the `Modlight.app` bundle (`scripts/build-app.sh`): a login item
 //! is registered for a bundle, and Finder reads services from a bundle's Info.plist.
@@ -88,10 +89,17 @@ pub fn open_login_items_settings() {
 
 /// Files Finder handed to the "Upload with Modlight" service, waiting for the window.
 static RECEIVED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// Pictures it handed to "Edit with Modlight".
+static TO_EDIT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// The files the service received since the last call.
 pub fn take_service_files() -> Vec<PathBuf> {
     std::mem::take(&mut *RECEIVED.lock().unwrap())
+}
+
+/// The pictures to edit since the last call.
+pub fn take_service_pictures() -> Vec<PathBuf> {
+    std::mem::take(&mut *TO_EDIT.lock().unwrap())
 }
 
 #[cfg(target_os = "macos")]
@@ -114,24 +122,37 @@ mod provider {
             /// `NSMessage = uploadFiles` in Info.plist's `NSServices`.
             #[unsafe(method(uploadFiles:userData:error:))]
             fn upload_files(&self, pasteboard: &NSPasteboard, _user_data: Option<&NSString>, _error: *mut *mut NSString) {
-                let mut files = Vec::new();
-                if let Some(items) = pasteboard.pasteboardItems() {
-                    for item in items.iter() {
-                        // SAFETY: the type constant is a valid pasteboard type.
-                        let kind = unsafe { NSPasteboardTypeFileURL };
-                        if let Some(text) = item.stringForType(kind)
-                            && let Some(url) = NSURL::URLWithString(&text)
-                            && let Some(path) = url.path()
-                        {
-                            files.push(std::path::PathBuf::from(path.to_string()));
-                        }
-                    }
-                }
+                let files = files_on(pasteboard);
                 log::info!("Finder service: {} file(s) to upload", files.len());
                 super::RECEIVED.lock().unwrap().extend(files);
             }
+
+            /// `NSMessage = editPictures`.
+            #[unsafe(method(editPictures:userData:error:))]
+            fn edit_pictures(&self, pasteboard: &NSPasteboard, _user_data: Option<&NSString>, _error: *mut *mut NSString) {
+                let files = files_on(pasteboard);
+                log::info!("Finder service: {} picture(s) to edit", files.len());
+                super::TO_EDIT.lock().unwrap().extend(files);
+            }
         }
     );
+
+    fn files_on(pasteboard: &NSPasteboard) -> Vec<std::path::PathBuf> {
+        let mut files = Vec::new();
+        if let Some(items) = pasteboard.pasteboardItems() {
+            for item in items.iter() {
+                // SAFETY: the type constant is a valid pasteboard type.
+                let kind = unsafe { NSPasteboardTypeFileURL };
+                if let Some(text) = item.stringForType(kind)
+                    && let Some(url) = NSURL::URLWithString(&text)
+                    && let Some(path) = url.path()
+                {
+                    files.push(std::path::PathBuf::from(path.to_string()));
+                }
+            }
+        }
+        files
+    }
 
     impl ServicesProvider {
         pub fn new() -> Retained<ServicesProvider> {
@@ -142,8 +163,8 @@ mod provider {
     }
 }
 
-/// Become the provider of the "Upload with Modlight" service. Normal mode only, on the
-/// main thread, once.
+/// Become the provider of "Upload with Modlight" and "Edit with Modlight". Normal mode only,
+/// on the main thread, once.
 pub fn install_services_provider() {
     #[cfg(target_os = "macos")]
     {

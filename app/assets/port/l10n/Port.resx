@@ -692,9 +692,6 @@ Would you like to save them before another picture takes the place of this one?<
   <data name="MySpaceDuplicatesGroup" xml:space="preserve">
     <value>Copies: {0}, {1} each - {2} to reclaim</value>
   </data>
-  <data name="MySpaceLinkViewLimit" xml:space="preserve">
-    <value>View limit: {0}.</value>
-  </data>
   <data name="MySpaceZipNone" xml:space="preserve">
     <value>There is no ZIP to download</value>
   </data>
@@ -898,5 +895,32 @@ Would you like to save them before another picture takes the place of this one?<
   </data>
   <data name="MySpaceDownloadAll" xml:space="preserve">
     <value>Download everything as ZIP</value>
+  </data>
+  <data name="MySpaceDropIntoOpen" xml:space="preserve">
+    <value>Files dropped here go to the folder "{0}".</value>
+  </data>
+  <data name="MySpaceDropOnFolder" xml:space="preserve">
+    <value>To put them in a folder, let go over it.</value>
+  </data>
+  <data name="EditPicturesQuestion" xml:space="preserve">
+    <value>Open {0} pictures, each in a window of its own?</value>
+  </data>
+  <data name="MySpaceLinkViewsLeft" xml:space="preserve">
+    <value>Views left: {0}.</value>
+  </data>
+  <data name="MySpaceLinkNoViewsLeft" xml:space="preserve">
+    <value>No views left: the link no longer opens.</value>
+  </data>
+  <data name="MySpaceLinkViewsSoFar" xml:space="preserve">
+    <value>Counted from now on. Views so far: {0}.</value>
+  </data>
+  <data name="ActionNoProgram" xml:space="preserve">
+    <value>Action "{0}": there is no program at {1}</value>
+  </data>
+  <data name="ActionNotStarted" xml:space="preserve">
+    <value>Action "{0}" could not be started: {1}</value>
+  </data>
+  <data name="ActionFailed" xml:space="preserve">
+    <value>Action "{0}" ended with an error ({1}). The file stays as it was.</value>
   </data>
 </root>

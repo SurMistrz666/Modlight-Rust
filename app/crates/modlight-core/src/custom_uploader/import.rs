@@ -464,8 +464,7 @@ impl Call {
             return Ok(());
         }
         match self.name {
-            "json" if expression.starts_with("$.") => json_path::check(expression),
-            "json" => json_path::check(&format!("$.{expression}")),
+            "json" => json_path::check(&json_path::rooted(expression)),
             "xml" => xml_path::check(expression),
             _ => pattern::check(expression),
         }

@@ -80,6 +80,12 @@ pub struct TaskState {
     pub shown_folder: Option<String>,
     /// The app is about to close ([`WorkerTask::leave`]).
     pub leaving: bool,
+    /// The offline queue has the upload now: it ended like a stopped one, but nobody
+    /// stopped it, and what becomes of it is the queue's to tell.
+    pub handed_over: bool,
+    /// The task's file is the one the person gave ("Process images during file upload"),
+    /// and not the picture made of it, which is in memory only.
+    pub file_is_source: bool,
 }
 
 /// One task, as the task list holds it.
@@ -117,6 +123,8 @@ impl WorkerTask {
                 account: None,
                 shown_folder: crate::upload::target::current(),
                 leaving: false,
+                handed_over: false,
+                file_is_source: false,
             })),
             upload_cancel: CancellationToken::new(),
         }
@@ -219,6 +227,7 @@ impl WorkerTask {
                         let picture = Arc::new(picture.into_rgba8());
                         s.info.metadata.image = Some(picture.clone());
                         s.image = Some(picture);
+                        s.file_is_source = true;
                     }
                     Err(error) => failed = Some(messages::picture(&error)),
                 }
@@ -727,6 +736,8 @@ impl WorkerTask {
             || job.has(AfterCaptureTasks::DoOCR)
             || job.has(AfterCaptureTasks::UploadImageToHost)
             || job.has(AfterCaptureTasks::AnalyzeImage)
+            // Not upstream, where the thumbnail alone was not made.
+            || job.has(AfterCaptureTasks::SaveThumbnailImageToFile)
         {
             let prepared =
                 crate::tasks::image::prepare_image(&image, &settings, ctx.png_strip_color_space());
@@ -749,6 +760,7 @@ impl WorkerTask {
                     self.with(|s| s.info.set_file_path(&path.to_string_lossy()));
                     match write_file(&path, &prepared.bytes) {
                         Ok(()) => {
+                            self.with(|s| s.file_is_source = false);
                             log::info!("Image saved to file: {}", path.display());
                         }
                         Err(error) => ctx.channel.effect(TaskEffect::MessageBox {
@@ -788,6 +800,7 @@ impl WorkerTask {
                     self.with(|s| s.info.set_file_path(&path.to_string_lossy()));
                     match write_file(&path, &prepared.bytes) {
                         Ok(()) => {
+                            self.with(|s| s.file_is_source = false);
                             log::info!("Image saved to file with dialog: {}", path.display());
                             break;
                         }
@@ -849,7 +862,13 @@ impl WorkerTask {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let name = format!("{stem}{}.jpg", images.thumbnail_name);
+        let mut name = format!("{stem}{}.jpg", images.thumbnail_name);
+        // Not upstream: without a suffix the thumbnail of a JPEG has the name of the
+        // picture just saved, and with "Overwrite" it took the picture's place.
+        let saved = !self.lock().info.file_path().is_empty();
+        if saved && name.eq_ignore_ascii_case(file_name) {
+            name = format!("{stem}-thumbnail.jpg");
+        }
         let path = self
             .handle_exists_file(&folder.join(name), settings, ctx)
             .await?;
@@ -869,12 +888,22 @@ impl WorkerTask {
     fn do_file_jobs(&self, ctx: &TaskContext) {
         let (path, settings) =
             self.with(|s| (s.info.file_path().to_string(), s.info.settings.clone()));
+        let job = settings.after_capture_job;
         if path.is_empty() || !Path::new(&path).is_file() {
+            // Not upstream, where nothing happened: a scan needs the picture, not a file.
+            let picture = self.with(|s| s.image.clone());
+            if job.has(AfterCaptureTasks::ScanQRCode)
+                && let Some(picture) = picture
+            {
+                ctx.channel.effect(TaskEffect::ScanQrCodeIn(picture));
+            }
             return;
         }
-        let job = settings.after_capture_job;
         let mut path = path;
-        if job.has(AfterCaptureTasks::PerformActions) {
+        // Not upstream: an action needs the picture's own file, as it does after a capture.
+        // On the person's file it brought the original back, which then was uploaded.
+        let is_source = self.with(|s| s.file_is_source);
+        if job.has(AfterCaptureTasks::PerformActions) && !is_source {
             let actions: Vec<_> = settings
                 .external_programs
                 .iter()
@@ -883,13 +912,27 @@ impl WorkerTask {
                 .collect();
             if !actions.is_empty() {
                 let file_name = self.lock().info.file_name.clone();
+                let overwrite = settings.image_settings.file_exist_action
+                    == crate::tasks::settings::FileExistAction::Overwrite;
                 let mut modified = false;
                 for action in actions {
-                    if let Some(result) = action.run(Path::new(&path)) {
-                        modified = true;
-                        path = result.path.to_string_lossy().into_owned();
-                        if let Some(input) = result.pending_delete {
-                            let _ = std::fs::remove_file(input);
+                    match action.run(Path::new(&path), overwrite) {
+                        Ok(Some(result)) => {
+                            modified = true;
+                            path = result.path.to_string_lossy().into_owned();
+                            if let Some(input) = result.pending_delete {
+                                let _ = std::fs::remove_file(input);
+                            }
+                        }
+                        Ok(None) => {}
+                        // The task goes on with the file as it is.
+                        Err(text) => {
+                            log::warn!("{text}");
+                            ctx.channel.effect(TaskEffect::ShowNotificationTip {
+                                text,
+                                title: "Modlight".into(),
+                                duration_ms: None,
+                            });
                         }
                     }
                 }
@@ -1403,6 +1446,7 @@ impl WorkerTask {
             };
             s.info.status = t(s::UploadQueue_StateWaiting).to_string();
             s.stop_requested = true;
+            s.handed_over = true;
         });
         true
     }
@@ -2345,6 +2389,51 @@ mod tests {
         assert_eq!(shown, ["http://127.0.0.1/u/qr"]);
     }
 
+    /// "Show after upload window" is a setting of its own: it does not need the notice that
+    /// a task has finished. With that one switched off the window never came.
+    #[test]
+    fn the_after_upload_window_does_not_need_the_notice() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let stored = stand_in(&runtime, 200, r#"{"url":"http://127.0.0.1/u/shot"}"#);
+        for notice in [true, false] {
+            let profile = tempfile::tempdir().unwrap();
+            let (ctx, receiver) = context_at(&runtime, profile.path(), Some(&stored));
+            let mut settings = TaskSettings {
+                after_capture_job: AfterCaptureTasks::UploadImageToHost,
+                after_upload_job: AfterUploadTasks::ShowAfterUploadWindow,
+                ..TaskSettings::default()
+            };
+            settings
+                .general_settings
+                .show_toast_notification_after_task_completed = notice;
+            let metadata = TaskMetadata {
+                image: Some(Arc::new(image::RgbaImage::new(16, 8))),
+                ..TaskMetadata::default()
+            };
+            let task = WorkerTask::image_upload(metadata, settings, None, &ctx);
+            task.start(&ctx);
+            wait_for_end(&receiver, task.id);
+            let mut manager = crate::tasks::manager::TaskManager::new(None);
+            manager.tasks.push(task.clone());
+            let effects = manager
+                .handle_event(task.id, TaskEvent::TaskCompleted, &ctx)
+                .effects;
+            let windows = effects
+                .iter()
+                .filter(|e| matches!(e, TaskEffect::ShowAfterUploadWindow(_)))
+                .count();
+            let notices = effects
+                .iter()
+                .filter(|e| matches!(e, TaskEffect::ShowNotification(_)))
+                .count();
+            assert_eq!((windows, notices), (1, usize::from(notice)));
+        }
+    }
+
     /// "Pin to screen" after a capture pins with the task's own settings
     /// (`TaskHelpers.PinToScreen(image, Info.TaskSettings)`): a hotkey with its own tool
     /// settings uses its pin options, and changes made in the pin go back to it. The
@@ -2385,6 +2474,209 @@ mod tests {
         assert_eq!(pinned[0].0, 16);
         assert_eq!(pinned[0].1.hotkey, Some(42));
         assert!(!pinned[0].1.use_default_tools_settings);
+    }
+
+    /// "Scan QR code" and "Save thumbnail image to file" are tasks of their own: without
+    /// "Save image to file" (or an upload) beside them they did nothing, and said nothing.
+    #[test]
+    fn a_task_that_needs_no_saved_picture_runs_without_one() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let (ctx, receiver) = context(&runtime, profile.path());
+        let mut settings = TaskSettings {
+            after_capture_job: AfterCaptureTasks::CopyImageToClipboard
+                .with(AfterCaptureTasks::ScanQRCode)
+                .with(AfterCaptureTasks::SaveThumbnailImageToFile),
+            ..TaskSettings::default()
+        };
+        settings
+            .general_settings
+            .show_toast_notification_after_task_completed = false;
+        let metadata = TaskMetadata {
+            image: Some(Arc::new(image::RgbaImage::new(640, 320))),
+            ..TaskMetadata::default()
+        };
+        let task = WorkerTask::image_upload(metadata, settings, Some("code"), &ctx);
+        task.start(&ctx);
+        let effects = effects_until_end(&receiver, task.id);
+        let scanned = effects
+            .iter()
+            .filter(|e| matches!(e, TaskEffect::ScanQrCodeIn(image) if image.width() == 640))
+            .count();
+        assert_eq!(scanned, 1, "{effects:?}");
+        let info = task.info();
+        assert_eq!(info.file_path(), "", "the picture itself is not saved");
+        let thumbnail = PathBuf::from(&info.thumbnail_file_path);
+        assert!(thumbnail.is_file(), "{thumbnail:?}");
+    }
+
+    /// "Perform actions" with a program that converts the picture, for two captures that
+    /// have the same name (a pattern of the day or of the window's title). The first
+    /// one's result lies there when the second is converted: it was written over, and
+    /// where the program does not write over files (ffmpeg) or failed, the task went on
+    /// with it: the first picture was uploaded again, and "Delete input file" deleted the
+    /// second one, the only copy.
+    #[cfg(unix)]
+    #[test]
+    fn a_converted_picture_never_takes_the_place_of_another() {
+        use crate::tasks::actions::ExternalProgram;
+        use crate::tasks::settings::{FileExistAction, ImageFormat};
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut wrong = Vec::new();
+        for (program, args, overwrite) in [
+            ("/bin/cp", "$input $output", false),
+            // Leaves alone what is there, as ffmpeg does.
+            ("/bin/cp", "-n $input $output", true),
+            ("/bin/cp", "-n $input $output", false),
+            ("/bin/cp", "$input $output", true),
+        ] {
+            let profile = tempfile::tempdir().unwrap();
+            let (ctx, receiver) = context(&runtime, profile.path());
+            let mut settings = TaskSettings {
+                after_capture_job: AfterCaptureTasks::SaveImageToFile
+                    .with(AfterCaptureTasks::PerformActions),
+                ..TaskSettings::default()
+            };
+            settings.image_settings.image_format = ImageFormat::PNG;
+            settings.image_settings.image_auto_use_jpeg = false;
+            settings.image_settings.file_exist_action = match overwrite {
+                true => FileExistAction::Overwrite,
+                false => FileExistAction::UniqueName,
+            };
+            settings
+                .general_settings
+                .show_toast_notification_after_task_completed = false;
+            settings.external_programs = vec![ExternalProgram {
+                is_active: true,
+                path: Some(program.into()),
+                args: Some(args.into()),
+                output_extension: Some("out".into()),
+                delete_input_file: true,
+                ..ExternalProgram::default()
+            }];
+            let capture = |width: u32| {
+                let metadata = TaskMetadata {
+                    image: Some(Arc::new(image::RgbaImage::new(width, 8))),
+                    ..TaskMetadata::default()
+                };
+                let task =
+                    WorkerTask::image_upload(metadata, settings.clone(), Some("Notes"), &ctx);
+                task.start(&ctx);
+                wait_for_end(&receiver, task.id);
+                PathBuf::from(task.info().file_path())
+            };
+            let width = |path: &Path| {
+                let picture = image::load_from_memory(&std::fs::read(path).unwrap()).unwrap();
+                picture.width()
+            };
+            capture(10);
+            let second = capture(20);
+            let what = format!("{program} {args}, overwrite: {overwrite}");
+            if width(&second) != 20 {
+                wrong.push(format!("{what}: went on with the older picture"));
+            }
+            let folder = std::fs::read_dir(second.parent().unwrap()).unwrap();
+            let kept: Vec<u32> = folder.flatten().map(|file| width(&file.path())).collect();
+            if !kept.contains(&20) {
+                wrong.push(format!("{what}: the new picture is gone"));
+            }
+            if !overwrite && !kept.contains(&10) {
+                wrong.push(format!("{what}: the older picture is gone"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A sub folder named after the window (`%t`) whose title is longer than a folder's
+    /// name may be (255 UTF-16 units), as a browser's over a long post. The folder could
+    /// not be made, so the capture was not saved.
+    #[test]
+    fn a_long_window_title_still_names_a_folder() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        for title in [
+            "a".repeat(256),
+            "\u{65e5}".repeat(300),
+            "\u{1f642}".repeat(128),
+        ] {
+            let profile = tempfile::tempdir().unwrap();
+            let (ctx, receiver) = context(&runtime, profile.path());
+            if let Ok(mut app) = ctx.settings.write() {
+                app.save_image_sub_folder_pattern_window = Some("%pn/%t".into());
+            }
+            let mut settings = TaskSettings {
+                after_capture_job: AfterCaptureTasks::SaveImageToFile,
+                ..TaskSettings::default()
+            };
+            settings
+                .general_settings
+                .show_toast_notification_after_task_completed = false;
+            let metadata = TaskMetadata {
+                image: Some(Arc::new(image::RgbaImage::new(16, 8))),
+                window_title: Some(title.clone()),
+                process_name: Some("Safari".into()),
+            };
+            let task = WorkerTask::image_upload(metadata, settings, Some("shot"), &ctx);
+            task.start(&ctx);
+            let effects = effects_until_end(&receiver, task.id);
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, TaskEffect::MessageBox { .. })),
+                "{effects:?}"
+            );
+            let saved = PathBuf::from(task.info().file_path());
+            assert!(saved.is_file(), "{}", saved.display());
+            let folder = saved.parent().unwrap().file_name().unwrap();
+            let folder = folder.to_string_lossy().into_owned();
+            assert!(title.starts_with(&folder) && !folder.is_empty(), "{folder}");
+        }
+    }
+
+    /// The same for the file's own name, once the limits of "Advanced" are raised or
+    /// switched off (0).
+    #[test]
+    fn a_long_window_title_still_names_a_file() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        for title in ["a".repeat(252), "\u{65e5}".repeat(300)] {
+            let profile = tempfile::tempdir().unwrap();
+            let (ctx, receiver) = context(&runtime, profile.path());
+            let mut settings = TaskSettings {
+                after_capture_job: AfterCaptureTasks::SaveImageToFile
+                    .with(AfterCaptureTasks::SaveThumbnailImageToFile),
+                ..TaskSettings::default()
+            };
+            settings.upload_settings.name_format_pattern_active_window = "%t".into();
+            settings.advanced_settings.name_pattern_max_length = 0;
+            settings.advanced_settings.name_pattern_max_title_length = 0;
+            settings.image_settings.file_exist_action =
+                crate::tasks::settings::FileExistAction::UniqueName;
+            settings
+                .general_settings
+                .show_toast_notification_after_task_completed = false;
+            let metadata = TaskMetadata {
+                image: Some(Arc::new(image::RgbaImage::new(16, 8))),
+                window_title: Some(title.clone()),
+                process_name: None,
+            };
+            // Twice: the second one is numbered.
+            for _ in 0..2 {
+                let task = WorkerTask::image_upload(metadata.clone(), settings.clone(), None, &ctx);
+                task.start(&ctx);
+                wait_for_end(&receiver, task.id);
+                let info = task.info();
+                assert!(
+                    Path::new(info.file_path()).is_file(),
+                    "{}",
+                    info.file_path()
+                );
+                let thumbnail = &info.thumbnail_file_path;
+                assert!(Path::new(thumbnail).is_file(), "{thumbnail}");
+            }
+        }
     }
 
     /// An image processed during a file upload ("Process images during file upload": the
@@ -2433,6 +2725,119 @@ mod tests {
         let sent = std::fs::read(&item.source_path).unwrap();
         assert_eq!(&sent[..2], &[0xFF, 0xD8], "the JPEG the task made");
         assert!(original.is_file(), "the original is left alone");
+    }
+
+    /// The same picture with an action switched on, whatever its program does. It was run
+    /// on the person's own file, which the task took for its result: what was drawn over
+    /// the picture was gone, and the original went out.
+    #[cfg(unix)]
+    #[test]
+    fn an_action_does_not_send_the_original_of_a_processed_picture() {
+        use crate::tasks::actions::ExternalProgram;
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let sent: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let origin = {
+            let sent = sent.clone();
+            stand_in_by(&runtime, move |asked, body| {
+                if asked.contains(" /upload") {
+                    *sent.lock().unwrap() = body.to_vec();
+                }
+                (200, r#"{"url":"http://127.0.0.1/u/abc"}"#)
+            })
+        };
+        let annotated = AfterCaptureTasks::AnnotateImage
+            .with(AfterCaptureTasks::PerformActions)
+            .with(AfterCaptureTasks::UploadImageToHost);
+        for (job, runs) in [
+            (annotated, false),
+            // Saved, the picture has a file of its own, and the action is run on that.
+            (annotated.with(AfterCaptureTasks::SaveImageToFile), true),
+        ] {
+            let profile = tempfile::tempdir().unwrap();
+            let (ctx, receiver) = context_at(&runtime, profile.path(), Some(&origin));
+            let original = profile.path().join("passport.png");
+            image::RgbaImage::new(16, 8).save(&original).unwrap();
+            let mut settings = TaskSettings {
+                after_capture_job: job,
+                ..TaskSettings::default()
+            };
+            settings.advanced_settings.process_images_during_file_upload = true;
+            settings.external_programs = vec![ExternalProgram {
+                is_active: true,
+                path: Some("/usr/bin/touch".into()),
+                args: Some("$input.seen".into()),
+                ..ExternalProgram::default()
+            }];
+            settings
+                .general_settings
+                .show_toast_notification_after_task_completed = false;
+            let task = WorkerTask::file_upload(&original, settings, &ctx).unwrap();
+            task.start(&ctx);
+            loop {
+                match receiver.recv_timeout(Duration::from_secs(10)).unwrap() {
+                    TaskMessage::Event {
+                        event: TaskEvent::TaskCompleted,
+                        ..
+                    } => break,
+                    TaskMessage::Ask {
+                        question: TaskQuestion::Annotate(_),
+                        reply,
+                        ..
+                    } => {
+                        let drawn_over = image::RgbaImage::new(33, 22);
+                        let _ = reply.send(TaskAnswer::Annotated(Some(Arc::new(drawn_over))));
+                    }
+                    TaskMessage::Ask { question, .. } => panic!("not expected: {question:?}"),
+                    _ => {}
+                }
+            }
+            let body = std::mem::take(&mut *sent.lock().unwrap());
+            let at = body.windows(4).position(|w| w == b"\x89PNG").unwrap();
+            let picture = image::load_from_memory(&body[at..]).unwrap();
+            assert_eq!(
+                (picture.width(), picture.height()),
+                (33, 22),
+                "{job:?}: the picture as it was annotated"
+            );
+            let seen = format!("{}.seen", task.info().file_path());
+            assert_eq!(Path::new(&seen).exists(), runs, "{job:?}: the action");
+        }
+    }
+
+    /// With the thumbnail's suffix cleared, the thumbnail of a JPEG has the picture's own
+    /// name: with "Overwrite" the small one took the place of the picture just saved.
+    #[test]
+    fn a_thumbnail_never_takes_its_pictures_place() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let (ctx, receiver) = context(&runtime, profile.path());
+        let mut settings = TaskSettings {
+            after_capture_job: AfterCaptureTasks::SaveImageToFile
+                .with(AfterCaptureTasks::SaveThumbnailImageToFile),
+            ..TaskSettings::default()
+        };
+        settings.image_settings.image_format = crate::tasks::settings::ImageFormat::JPEG;
+        settings.image_settings.file_exist_action =
+            crate::tasks::settings::FileExistAction::Overwrite;
+        settings.image_settings.thumbnail_name = String::new();
+        settings.image_settings.thumbnail_width = 10;
+        settings
+            .general_settings
+            .show_toast_notification_after_task_completed = false;
+        let metadata = TaskMetadata {
+            image: Some(Arc::new(image::RgbaImage::new(64, 32))),
+            ..TaskMetadata::default()
+        };
+        let task = WorkerTask::image_upload(metadata, settings, Some("shot"), &ctx);
+        task.start(&ctx);
+        wait_for_end(&receiver, task.id);
+        let info = task.info();
+        assert_eq!(image::image_dimensions(info.file_path()).unwrap(), (64, 32));
+        assert_ne!(info.thumbnail_file_path, info.file_path());
+        assert_eq!(
+            image::image_dimensions(&info.thumbnail_file_path).unwrap(),
+            (10, 5)
+        );
     }
 
     /// When the picture cannot be written where the save panel said, the panel opens

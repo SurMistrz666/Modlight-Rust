@@ -11,7 +11,7 @@
 //! single byte is stored.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -50,12 +50,9 @@ pub const FOLDER_META_KEY: &str = FOLDER_KEY;
 /// Sentinel meaning "no folder", as opposed to an absent key.
 pub const ROOT_FOLDER_META: &str = ROOT_FOLDER;
 
-/// The one tus server of the process (its lock table and store).
-static SERVER: OnceLock<Arc<TusServer>> = OnceLock::new();
-
 /// The tus server, built on first use from the application's configuration.
-pub fn tus_server(state: &AppState) -> Arc<TusServer> {
-    SERVER.get_or_init(|| Arc::new(create_tus_server(state))).clone()
+pub fn tus_server(state: &AppState) -> &TusServer {
+    state.tus.get_or_init(|| create_tus_server(state))
 }
 
 pub fn routes() -> Router<AppState> {
@@ -102,7 +99,12 @@ pub fn create_tus_server(state: &AppState) -> TusServer {
             disable_termination_for_finished_uploads: true,
             serve_finished_uploads: false,
         },
-        Arc::new(ModlightHooks { state: state.clone(), hard_max, datastore }),
+        Arc::new(ModlightHooks {
+            // Without the server that holds these hooks: they would keep each other alive.
+            state: AppState { tus: Arc::default(), ..state.clone() },
+            hard_max,
+            datastore,
+        }),
     )
 }
 

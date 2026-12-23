@@ -157,6 +157,8 @@ pub struct PageCtx {
     pub headers: Arc<HeaderMap>,
     pub peer: Option<SocketAddr>,
     pub mode: PageMode,
+    /// A `HEAD` request: it is answered without the page, so nobody has seen anything.
+    pub head: bool,
     /// `getSession()` with this load's refresh policy, shared by all loaders.
     pub session: RequestSession,
     /// What the shell and the page inside it both read of the signed-in account.
@@ -663,6 +665,7 @@ struct RequestInfo {
     peer: Option<SocketAddr>,
     cookies: ResponseCookies,
     mode: PageMode,
+    head: bool,
 }
 
 fn base_ctx(
@@ -687,6 +690,7 @@ fn base_ctx(
         headers: req.headers,
         peer: req.peer,
         mode: req.mode,
+        head: req.head,
         account: Arc::default(),
     }
 }
@@ -747,8 +751,8 @@ async fn document_response(state: &AppState, ctx: &PageCtx, outcome: PageOutcome
 /// The not-found document for a URL no route matches.
 pub async fn not_found_document(state: &AppState, uri: &Uri, headers: HeaderMap, peer: Option<SocketAddr>) -> Response {
     let route = table::find_route("/").expect("the root page exists");
-    let req =
-        RequestInfo { headers: Arc::new(headers), peer, cookies: ResponseCookies::default(), mode: PageMode::Document };
+    let cookies = ResponseCookies::default();
+    let req = RequestInfo { headers: Arc::new(headers), peer, cookies, mode: PageMode::Document, head: false };
     let ctx = base_ctx(state, route, uri.path(), IndexMap::new(), SearchParams::default(), req);
     let layouts = root_only(state, &ctx).await;
     let outcome = PageOutcome::NotFound {
@@ -783,6 +787,7 @@ async fn page_document(State(state): State<AppState>, req: axum::extract::Reques
         peer,
         cookies: cookies.unwrap_or_default(),
         mode: PageMode::Document,
+        head: parts.method == Method::HEAD,
     };
     let search = SearchParams::parse(uri.query().unwrap_or(""));
     let ctx = base_ctx(&state, matched.route, uri.path(), matched.params, search, req);
@@ -796,6 +801,7 @@ async fn page_data(State(state): State<AppState>, req: axum::extract::Request) -
     let (uri, headers) = (parts.uri, parts.headers);
     let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
     let cookies = parts.extensions.get::<ResponseCookies>().cloned();
+    let head = parts.method == Method::HEAD;
     // The first `path` is the pathname; every other pair is the page's own.
     let mut path: Option<String> = None;
     let mut rest = Vec::new();
@@ -838,7 +844,7 @@ async fn page_data(State(state): State<AppState>, req: axum::extract::Request) -
     let cookies = cookies.unwrap_or_default();
     let Some(matched) = matched else {
         let route = table::find_route("/").expect("the root page exists");
-        let req = RequestInfo { headers, peer, cookies, mode: PageMode::Navigation };
+        let req = RequestInfo { headers, peer, cookies, mode: PageMode::Navigation, head };
         let ctx = base_ctx(&state, route, &path, IndexMap::new(), search, req);
         let layouts = root_only(&state, &ctx).await;
         let outcome = PageOutcome::NotFound {
@@ -851,7 +857,7 @@ async fn page_data(State(state): State<AppState>, req: axum::extract::Request) -
     if matched.route.kind == RouteKind::Handler {
         return json_page(StatusCode::OK, &json!({ "reload": true }));
     }
-    let req = RequestInfo { headers, peer, cookies, mode: PageMode::Navigation };
+    let req = RequestInfo { headers, peer, cookies, mode: PageMode::Navigation, head };
     let ctx = base_ctx(&state, matched.route, &path, matched.params, search, req);
     let outcome = load_page(ctx).await;
     let status = match &outcome {

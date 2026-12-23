@@ -658,8 +658,9 @@ fn add_if_new(list: &mut Vec<(String, String)>, name: String, value: String) {
     }
 }
 
-/// `MigrateOldSyntax`: `$...$` becomes `{...}`, braces are escaped, and a backslash goes
-/// with the character after it, as the original does it.
+/// `MigrateOldSyntax`: `$...$` becomes `{...}` and braces are escaped. Not upstream, which
+/// leaves both out: a backslash and the character after it stay, as they mean the same in
+/// the new syntax. A regular expression (`\\d+`) could not find anything without them.
 pub fn migrate_old_syntax(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut start = true;
@@ -671,7 +672,8 @@ pub fn migrate_old_syntax(input: &str) -> String {
                 start = !start;
             }
             '\\' => {
-                chars.next();
+                out.push(c);
+                out.extend(chars.next());
             }
             '{' | '}' => {
                 out.push('\\');
@@ -971,8 +973,8 @@ mod tests {
         assert_eq!(item.request_url, "https://h/{select:a|b}");
         assert_eq!(
             item.parameters,
-            // The escaped `$` goes with its backslash, as in the original.
-            pairs(&[("p", "{input}"), ("x", "{input}")])
+            // The escaped `$` stays one (the original leaves it out).
+            pairs(&[("p", r"\${input}"), ("x", "{input}")])
         );
         assert_eq!(item.headers, pairs(&[("a", r"{filename} \{x\}")]));
         assert_eq!(item.arguments, pairs(&[("k", "{prompt:T}")]));
@@ -986,6 +988,28 @@ mod tests {
         item.check_backward_compatibility().unwrap();
         assert_eq!(item.url, "https://h/$json:id$");
         assert_eq!(item.version, "13.7.2");
+    }
+
+    /// The backslash means the same in both syntaxes: the next character as it is. A
+    /// regular expression of an old file lost it together with that character.
+    #[test]
+    fn a_regular_expression_of_the_old_syntax_still_finds() {
+        use crate::custom_uploader::syntax::{Evaluator, NoPrompter};
+
+        let mut item = read(
+            r#"{"Version":"13.7.1","RequestURL":"https://h/u",
+                "URL":"https://h/$regex:id=(\\\\d+)\\\\.|1$","ErrorMessage":"5 \\$"}"#,
+        );
+        assert_eq!(item.check_backward_compatibility(), Ok(true));
+        let response = crate::tasks::info::ResponseInfo {
+            body: "id=42.".into(),
+            ..Default::default()
+        };
+        let mut prompter = NoPrompter;
+        let mut evaluator = Evaluator::new("a.png", &mut prompter);
+        evaluator.response = Some(&response);
+        assert_eq!(evaluator.parse(&item.url).unwrap(), "https://h/42");
+        assert_eq!(evaluator.parse(&item.error_message).unwrap(), "5 $");
     }
 
     #[test]

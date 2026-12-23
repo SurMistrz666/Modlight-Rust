@@ -137,6 +137,8 @@ pub fn unreadable(path: &Path, error: &image::ImageError) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::myspace::actions::tests::settle;
+
     /// An iPhone's photo: the tools said it could not be read, and the open panels did not
     /// let it be chosen.
     #[cfg(target_os = "macos")]
@@ -164,6 +166,7 @@ mod tests {
         state.pin_file(&photo, &settings);
         state.open_image_effects(Some(photo.clone()), settings);
         state.annotate_file(&photo);
+        settle(&mut state, |s| !s.windows.editors.sessions.is_empty());
         assert!(state.uploads.windows.messages.is_empty());
         assert_eq!(state.windows.editors.sessions.len(), 1);
         assert!(state.windows.editors.sessions[0].editor.has_image());
@@ -192,9 +195,12 @@ mod tests {
         state.pin_file(&broken, &settings);
         state.ocr_file(broken.clone(), settings.clone());
         state.open_image_effects(Some(broken.clone()), settings);
+        state.annotate_file(&broken);
+        settle(&mut state, |s| s.uploads.windows.messages.len() == 5);
         assert_eq!(state.tools.windows.len(), opened);
+        assert!(state.windows.editors.sessions.is_empty());
         let messages = &state.uploads.windows.messages;
-        assert_eq!(messages.len(), 4);
+        assert_eq!(messages.len(), 5);
         for message in messages {
             let text = &message.text;
             assert!(text.starts_with(&*broken.to_string_lossy()), "{text}");

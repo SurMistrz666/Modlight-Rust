@@ -17,3 +17,9 @@ export async function restoreFiles(ids: readonly string[]): Promise<string[]> {
 export async function publishFiles(ids: readonly string[], published: boolean): Promise<string[]> {
   return callAction("library", "publishFiles", arguments);
 }
+
+/** Let a file be opened `views` more times, or as often as anybody likes (`null`). The server
+ *  adds the views it has by then: the page may have been open for an hour. */
+export async function setViewsLeft(id: string, views: number | null): Promise<void> {
+  return callAction("uploads", "setUploadMaxViews", [id, views, { fromNow: true }]);
+}

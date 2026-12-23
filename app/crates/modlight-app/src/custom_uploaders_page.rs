@@ -27,6 +27,7 @@ use crate::dialogs::{error_text, warning_text};
 use crate::settings_kit::{card, compact_button, hint, list_frame, list_row, row, rule};
 use crate::state::AppState;
 use crate::theme::{Colors, Weight};
+use crate::uploads::DroppedOn;
 use crate::widgets::{
     Content, Field, Look, button, checkbox_weighted, combo, layout, paint_text_left, text_wrapped,
     trimmed,
@@ -378,6 +379,12 @@ fn choice_when_used(custom: &CustomUploaders, kind: UploaderKind) -> Option<usiz
 }
 
 impl AppState {
+    #[cfg(test)]
+    pub(crate) fn previews_an_import(&mut self) -> bool {
+        let page = self.custom_uploaders_page();
+        page.is_some_and(|page| page.pending.is_some())
+    }
+
     fn custom_uploaders_page(&mut self) -> Option<&mut CustomUploadersPage> {
         self.windows.settings.as_mut().map(|w| &mut w.custom)
     }
@@ -507,11 +514,21 @@ impl AppState {
         settings.is_some_and(|w| w.section == SECTION)
     }
 
-    /// Files dropped on the main window. A `.sxcu` goes to the page while it is open.
+    /// Files dropped on the main window, on `folder` of My space when they were over one.
+    /// A `.sxcu` goes to the page while it is open.
     /// Elsewhere it can hold keys, so with custom uploaders on the person is asked before
     /// it goes up as a file (the answer offered is No); with them off it goes up as
     /// before and a notice says what it is.
-    pub fn drop_on_main_window(&mut self, mut paths: Vec<std::path::PathBuf>) {
+    pub fn drop_on_main_window(
+        &mut self,
+        mut paths: Vec<std::path::PathBuf>,
+        folder: Option<String>,
+    ) {
+        let on = match folder {
+            Some(id) => DroppedOn::Folder(id),
+            None if self.shows_tab(crate::state::Tab::MySpace) => DroppedOn::MySpace,
+            None => DroppedOn::Window,
+        };
         let sxcu: Vec<std::path::PathBuf> = paths.extract_if(.., |p| is_sxcu(p)).collect();
         let file_name = |path: &Path| {
             path.file_name()
@@ -532,11 +549,10 @@ impl AppState {
                     t(port::CustomUploaderPageDropQuestion),
                     &[Arg::from(names(&sxcu))],
                 );
-                let to_my_space = self.shows_tab(crate::state::Tab::MySpace);
                 self.ask_confirm(Confirm::new(
                     t(port::CustomUploaders),
                     &text,
-                    ConfirmAction::UploadSxcu(sxcu, to_my_space),
+                    ConfirmAction::UploadSxcu(sxcu, on.clone()),
                 ));
             } else {
                 let text = format(
@@ -548,7 +564,7 @@ impl AppState {
             }
         }
         if !paths.is_empty() {
-            self.drop_on_window(paths);
+            self.upload_dropped(paths, on);
         }
     }
 
@@ -2336,13 +2352,13 @@ mod tests {
             let mut state = with(config, true);
             state.show_settings(Some(SECTION));
             assert!(state.takes_dropped_sxcu());
-            state.drop_on_main_window(vec![path.clone()]);
+            state.drop_on_main_window(vec![path.clone()], None);
             assert!(state.uploads.tasks.tasks.is_empty());
             assert!(state.windows.confirm.is_none());
             assert!(state.custom_uploaders_page().unwrap().pending.is_some());
 
             state.close_settings();
-            state.drop_on_main_window(vec![path.clone()]);
+            state.drop_on_main_window(vec![path.clone()], None);
             if enabled {
                 assert!(state.uploads.tasks.tasks.is_empty());
                 let question = state.windows.confirm.take().unwrap();
