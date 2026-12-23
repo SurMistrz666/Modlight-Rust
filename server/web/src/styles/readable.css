@@ -1,0 +1,275 @@
+/*
+ * Not upstream: words that could not be read in one skin or another.
+ *
+ * Upstream draws its small words with a few habits that hold in its own look and
+ * break in others: the muted colour thinned to 60 or 70 percent, a status word in
+ * the 500 or 600 shade of its colour whether the page is light or dark, the skin's
+ * main colour as the colour of words, and plain text laid on the accent colour. Over
+ * the 15 skins in both modes that gave 1.3 : 1 for the chosen row of the menu in
+ * Windows 98 (black on navy, its icon navy on navy), 1.6 for "Off" in the light
+ * modes and 1.9 for a badge in the light Spotify. The least that small words need is
+ * 4.5 : 1 (WCAG AA), large ones 3 : 1.
+ *
+ * Kept as one file, because the components are upstream copies. The rules stand in
+ * Tailwind's own `utilities` layer and weigh as much as the class they replace, so
+ * what a component says for a pointer, an open menu or the chosen tab still wins.
+ * tests/skins-readable.test.ts works the contrasts out for every skin and mode.
+ */
+
+/* Pairs for the light and the dark mode, as the skins write theirs. */
+:root,
+.skin-scope {
+  --l-primary-text: color-mix(in oklab, var(--l-primary) 95%, var(--l-foreground));
+  --d-primary-text: color-mix(in oklab, var(--d-primary) 95%, var(--d-foreground));
+  --l-destructive-text: color-mix(in oklab, var(--l-destructive) 83%, var(--l-foreground));
+  --d-destructive-text: color-mix(in oklab, var(--d-destructive) 78%, var(--d-foreground));
+  --l-amber-text: oklch(0.473 0.137 46.201);         --d-amber-text: oklch(0.828 0.189 84.429);
+  --l-emerald-text: oklch(0.432 0.095 166.913);      --d-emerald-text: oklch(0.765 0.177 163.223);
+  --l-fuchsia-text: oklch(0.452 0.211 324.591);      --d-fuchsia-text: oklch(0.74 0.238 322.16);
+  --l-indigo-text: oklch(0.457 0.24 277.023);        --d-indigo-text: oklch(0.7 0.165 276.935);
+  --l-orange-text: oklch(0.47 0.157 37.304);         --d-orange-text: oklch(0.75 0.183 55.934);
+  --l-red-text: oklch(0.444 0.177 26.899);           --d-red-text: oklch(0.704 0.191 22.216);
+  --l-rose-text: oklch(0.455 0.188 13.697);          --d-rose-text: oklch(0.712 0.194 13.428);
+  --l-sky-text: oklch(0.443 0.11 240.79);            --d-sky-text: oklch(0.746 0.16 232.661);
+  --l-teal-text: oklch(0.437 0.078 188.216);         --d-teal-text: oklch(0.777 0.152 181.912);
+  --l-violet-text: oklch(0.491 0.27 292.581);        --d-violet-text: oklch(0.702 0.183 293.541);
+}
+
+/* A bright main colour, or grey surfaces in the middle of the scale: more of the text colour. */
+[data-theme="spotify"] {
+  --l-primary-text: color-mix(in oklab, var(--l-primary) 58%, var(--l-foreground));
+}
+[data-theme="riso"] {
+  --l-primary-text: color-mix(in oklab, var(--l-primary) 82%, var(--l-foreground));
+}
+[data-theme="discord"] {
+  --d-primary-text: color-mix(in oklab, var(--d-primary) 86%, var(--d-foreground));
+  --d-destructive-text: color-mix(in oklab, var(--d-destructive) 72%, var(--d-foreground));
+}
+[data-theme="cartoon"] {
+  --l-primary-text: color-mix(in oklab, var(--l-primary) 78%, var(--l-foreground));
+  --d-primary-text: color-mix(in oklab, var(--d-primary) 66%, var(--d-foreground));
+  --d-destructive-text: color-mix(in oklab, var(--d-destructive) 50%, var(--d-foreground));
+}
+[data-theme="win98"] {
+  --d-primary-text: color-mix(in oklab, var(--d-primary) 66%, var(--d-foreground));
+  --d-destructive-text: color-mix(in oklab, var(--d-destructive) 54%, var(--d-foreground));
+  --l-amber-text: oklch(0.37 0.1 45.904);
+  --l-emerald-text: oklch(0.37 0.076 168.94);
+  --l-fuchsia-text: oklch(0.385 0.165 325.612);
+  --l-indigo-text: oklch(0.36 0.17 277);
+  --l-orange-text: oklch(0.37 0.115 38.172);
+  --l-red-text: oklch(0.38 0.15 26.899);
+  --l-rose-text: oklch(0.375 0.15 13.697);
+  --l-sky-text: oklch(0.38 0.1 240.79);
+  --l-teal-text: oklch(0.38 0.066 188.216);
+  --l-violet-text: oklch(0.38 0.2 292.759);
+}
+/* Their dark surfaces are the lightest there are. */
+[data-theme="cartoon"],
+[data-theme="win98"] {
+  --d-fuchsia-text: oklch(0.833 0.145 321.434);
+  --d-indigo-text: oklch(0.785 0.115 274.713);
+  --d-orange-text: oklch(0.837 0.128 66.29);
+  --d-red-text: oklch(0.808 0.114 19.571);
+  --d-rose-text: oklch(0.81 0.117 11.638);
+  --d-sky-text: oklch(0.828 0.111 230.318);
+  --d-violet-text: oklch(0.811 0.111 293.571);
+}
+
+/* The same three ways globals.css resolves the shared ones. */
+:root,
+.skin-scope {
+  --primary-text: var(--l-primary-text);
+  --destructive-text: var(--l-destructive-text);
+  --amber-text: var(--l-amber-text);
+  --emerald-text: var(--l-emerald-text);
+  --fuchsia-text: var(--l-fuchsia-text);
+  --indigo-text: var(--l-indigo-text);
+  --orange-text: var(--l-orange-text);
+  --red-text: var(--l-red-text);
+  --rose-text: var(--l-rose-text);
+  --sky-text: var(--l-sky-text);
+  --teal-text: var(--l-teal-text);
+  --violet-text: var(--l-violet-text);
+}
+:root[data-mode="dark"],
+:root[data-mode="dark"] .skin-scope {
+  --primary-text: var(--d-primary-text);
+  --destructive-text: var(--d-destructive-text);
+  --amber-text: var(--d-amber-text);
+  --emerald-text: var(--d-emerald-text);
+  --fuchsia-text: var(--d-fuchsia-text);
+  --indigo-text: var(--d-indigo-text);
+  --orange-text: var(--d-orange-text);
+  --red-text: var(--d-red-text);
+  --rose-text: var(--d-rose-text);
+  --sky-text: var(--d-sky-text);
+  --teal-text: var(--d-teal-text);
+  --violet-text: var(--d-violet-text);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-mode="system"],
+  :root[data-mode="system"] .skin-scope {
+    --primary-text: var(--d-primary-text);
+    --destructive-text: var(--d-destructive-text);
+    --amber-text: var(--d-amber-text);
+    --emerald-text: var(--d-emerald-text);
+    --fuchsia-text: var(--d-fuchsia-text);
+    --indigo-text: var(--d-indigo-text);
+    --orange-text: var(--d-orange-text);
+    --red-text: var(--d-red-text);
+    --rose-text: var(--d-rose-text);
+    --sky-text: var(--d-sky-text);
+    --teal-text: var(--d-teal-text);
+    --violet-text: var(--d-violet-text);
+  }
+}
+
+@layer utilities {
+  /* The muted colour is as pale as words may be: thinned, only marks and lines. */
+  .text-muted-foreground\/60:where(:not(svg)),
+  .text-muted-foreground\/70:where(:not(svg)),
+  .text-muted-foreground\/80:where(:not(svg)),
+  .text-foreground\/60 {
+    color: var(--muted-foreground);
+  }
+  /* The large numbers of the steps to set a program up. */
+  .text-muted-foreground\/40.text-2xl {
+    color: color-mix(in oklab, var(--muted-foreground) 75%, transparent);
+  }
+
+  /* Words in a colour, on the page or on a tint of the same colour. */
+  .text-primary {
+    color: var(--primary-text);
+  }
+  .from-primary.bg-clip-text {
+    --tw-gradient-from: var(--primary-text);
+  }
+  .text-destructive,
+  .hover\:text-destructive:hover,
+  .text-destructive > [data-slot="alert-description"],
+  [role="menuitem"][data-variant="destructive"][data-variant] {
+    color: var(--destructive-text);
+  }
+  [role="menuitem"][data-variant="destructive"][data-variant] > svg {
+    color: inherit;
+  }
+  /*
+   * Each colour in one shade per mode, which its skin chose above; `[data-mode]` lets
+   * it stand for the component's own `dark:` shade as well. Not the tick in a button:
+   * a filled button is dark where the page is light.
+   */
+  .text-amber-500:where(:not([data-slot="button"] *)),
+  .text-amber-600:where(:not([data-slot="button"] *)),
+  .text-amber-700:where(:not([data-slot="button"] *)),
+  [data-mode] .dark\:text-amber-400:where(:not([data-slot="button"] *)),
+  [data-mode] .dark\:text-amber-500:where(:not([data-slot="button"] *)) {
+    color: var(--amber-text);
+  }
+  .text-emerald-400:where(:not([data-slot="button"] *)),
+  .text-emerald-500:where(:not([data-slot="button"] *)),
+  .text-emerald-600:where(:not([data-slot="button"] *)),
+  .text-emerald-700:where(:not([data-slot="button"] *)),
+  [data-mode] .dark\:text-emerald-400:where(:not([data-slot="button"] *)) {
+    color: var(--emerald-text);
+  }
+  .text-fuchsia-400,
+  .text-fuchsia-700,
+  [data-mode] .dark\:text-fuchsia-400 {
+    color: var(--fuchsia-text);
+  }
+  .text-indigo-600,
+  [data-mode] .dark\:text-indigo-400 {
+    color: var(--indigo-text);
+  }
+  .text-orange-700,
+  [data-mode] .dark\:text-orange-400 {
+    color: var(--orange-text);
+  }
+  .text-red-600,
+  [data-mode] .dark\:text-red-400 {
+    color: var(--red-text);
+  }
+  .text-rose-500,
+  .text-rose-600,
+  [data-mode] .dark\:text-rose-400 {
+    color: var(--rose-text);
+  }
+  .text-sky-500,
+  .text-sky-600,
+  .text-sky-700,
+  [data-mode] .dark\:text-sky-400 {
+    color: var(--sky-text);
+  }
+  .text-teal-600,
+  [data-mode] .dark\:text-teal-400 {
+    color: var(--teal-text);
+  }
+  .text-violet-500,
+  .text-violet-600,
+  [data-mode] .dark\:text-violet-400 {
+    color: var(--violet-text);
+  }
+
+  /* On the accent colour, the words the skin made for it. */
+  .bg-accent.text-foreground,
+  .data-\[state\=open\]\:bg-accent[data-state="open"],
+  .data-open\:bg-accent[data-state="open"] {
+    color: var(--accent-foreground);
+  }
+  .bg-accent.text-foreground :is(.text-muted-foreground, .text-muted-foreground\/60, .text-muted-foreground\/70) {
+    color: color-mix(in oklab, currentcolor 82%, transparent);
+  }
+  @media (hover: hover) {
+    .hover\:bg-accent:hover {
+      color: var(--accent-foreground);
+    }
+  }
+  /* A quiet badge is grey words on a grey ground; one skin has yellow there. */
+  [data-theme="cartoon"] .bg-secondary.text-muted-foreground {
+    color: var(--secondary-foreground);
+  }
+  /* Two skins have an accent as strong as a button. */
+  :is([data-theme="win98"], [data-theme="synthwave"]) {
+    .bg-accent.text-foreground .text-primary {
+      color: inherit;
+    }
+    @media (hover: hover) {
+      .hover\:bg-accent:hover .text-muted-foreground:not([data-slot="avatar-fallback"]) {
+        color: inherit;
+      }
+      /* Sixty percent of it is too much for the one and too little for the other. */
+      .hover\:bg-accent\/60:hover {
+        color: var(--foreground);
+        background-color: color-mix(in oklab, var(--accent) 25%, transparent);
+      }
+    }
+  }
+}
+
+/*
+ * The upload area is Uppy's, which knows a light and a dark grey and one blue link:
+ * a grey box in every skin, and a hint of 4.2 : 1. Here it is a card of the skin.
+ * (`:root` in front: Uppy's sheet comes with the page, after this one.)
+ */
+:root .uppy-Root .uppy-Dashboard-inner {
+  background-color: var(--card);
+  border-color: var(--border);
+  color: var(--card-foreground);
+}
+:root .uppy-Root .uppy-Dashboard-AddFiles {
+  border-color: color-mix(in oklab, var(--muted-foreground) 60%, transparent);
+}
+:root .uppy-Root .uppy-Dashboard-AddFiles-title {
+  color: var(--card-foreground);
+}
+:root .uppy-Root .uppy-Dashboard-note {
+  color: var(--muted-foreground);
+}
+:root .uppy-Root .uppy-Dashboard-browse {
+  color: var(--primary-text);
+}
+:root .uppy-Root .uppy-Dashboard-browse:is(:focus, :hover) {
+  border-bottom-color: currentcolor;
+}

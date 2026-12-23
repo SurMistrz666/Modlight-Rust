@@ -486,7 +486,8 @@ function KindChip({
     >
       {label}
       {typeof count === "number" && count > 0 ? (
-        <span className={cn("tabular-nums", active ? "opacity-80" : "opacity-60")}>
+        // Not upstream: at 60 percent of the muted colour the number could not be read.
+        <span className={cn("tabular-nums", active && "opacity-80")}>
           {count.toLocaleString()}
         </span>
       ) : null}

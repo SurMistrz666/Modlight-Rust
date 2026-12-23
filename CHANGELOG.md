@@ -14,6 +14,19 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   3 of them above a tenth of a second instead of 19. The dots, stitches and letters an effect
   draws by the thousand are worked out on every core together, not one after another.
 
+### Server and panel
+
+- **Every word can be read in every skin**, light and dark, on a phone as well. In Windows 98
+  the chosen row of the menu was black on navy and its icon could not be seen; "Off", "Active"
+  and "25% free" were pale yellow and green on white in every light mode, the names of the
+  menu's groups and the numbers beside them grey on grey. The area to drop files on has the
+  skin's colours; it was the same grey box in all fifteen.
+
+### Tests
+
+- Panel: the contrast of every skin's words is worked out from the stylesheets, with every
+  surface they stand on.
+
 ## 0.11.0 (2026-12-23)
 
 ### App

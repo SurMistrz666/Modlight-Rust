@@ -4824,6 +4824,8 @@ one-click button that upstream meant to show (12.18).
   `'graphite'` from migration 0014.
 - The skin's tokens and its few `data-slot` rules are `src/styles/graphite.css`,
   loaded by `src/main.tsx` right after `app/globals.css` (which stays verbatim).
+  `src/styles/touch.css` (fingers) and `src/styles/readable.css` (contrast in every
+  skin; SKELETON.md section 9, item 53) follow it.
 - `components/app-shell.tsx` is a port: the rail reads account card, navigation,
   then storage, Settings (the profile page, moved out of the Account section)
   with the theme toggle beside it, and the app name with the collapse control.

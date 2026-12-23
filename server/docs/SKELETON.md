@@ -1275,6 +1275,21 @@ Deliberate, each for a reason:
       not `wi-ta` (`ids::slugify`).
     - The tus server belongs to the application's state, not to the process: a test program
       that starts two applications got the first one's database for the second.
+53. **Every word of the panel can be read in every skin** (2026-12-23;
+    `web/src/styles/readable.css`, `web/tests/skins-readable.test.ts`). Measured on every page,
+    menu and dialog in the 15 skins, light and dark, also at 375 pixels: words with less than
+    4.5 : 1 against what they stand on (WCAG AA) were there in all of them. The chosen row of
+    the menu in Windows 98 was black on navy with an invisible icon (1.3), "Off" and "25% free"
+    in the light modes 1.6 to 2.2, a badge in the light Spotify 1.9, the names of the menu's
+    groups and the number of files 3.2 to 4.4.
+    - The components are upstream copies and stay so: the rules are one stylesheet in Tailwind's
+      `utilities` layer. The muted colour is not thinned for words; `text-primary`,
+      `text-destructive` and the status colours take `--primary-text`, `--destructive-text`,
+      `--amber-text` and so on, pairs for the light and the dark mode as the skins write theirs;
+      words on the accent colour take `--accent-foreground`.
+    - Uppy's upload area is a card of the skin (it was one grey, in every skin).
+    - The test works the contrasts out from the stylesheets and names the skin, the mode and the
+      surface that fail. A new skin, or a component with a shade of its own, has to pass it.
 
 ## 10. Verified on 2026-10-18
 
