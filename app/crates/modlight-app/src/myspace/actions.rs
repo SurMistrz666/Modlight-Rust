@@ -19,7 +19,8 @@ use crate::dialogs::duplicates::{Duplicates, DuplicatesAction};
 use crate::dialogs::folder_delete::{FolderDelete, FolderDeleteChoice};
 use crate::dialogs::link_settings::{LinkSettings, LinkSettingsOutcome};
 use crate::dialogs::prompt::{Prompt, PromptOutcome, PromptPurpose};
-use crate::state::AppState;
+use crate::myspace::search::SortBy;
+use crate::state::{AppState, UNDO_TOAST_SECONDS};
 use crate::vault::Waiting;
 
 /// Emptying the trash reads it in pages of this size...
@@ -32,6 +33,9 @@ const TRASH_SCAN_LIMIT: usize = 50_000;
 fn identity_of(credential: &Credential) -> String {
     format!("{}\n{}", credential.host, credential.token)
 }
+
+/// Coming back to the window lists the files again when they are older than this.
+const LOOK_AGAIN_SECONDS: f64 = 30.0;
 
 /// What to do with the rows a PATCH answered with.
 enum EditDone {
@@ -67,6 +71,7 @@ impl AppState {
         self.space.has_account = true;
         if identity_of(&credential) != self.space.identity {
             self.space.current_folder = None;
+            self.space.search.clear();
             self.space_reload();
             return;
         }
@@ -99,6 +104,7 @@ impl AppState {
 
     fn space_signed_out(&mut self) {
         self.space.generation += 1;
+        self.space.search.clear();
         self.clear_listing();
         self.space.folders.clear();
         self.space.unfiled = None;
@@ -126,23 +132,46 @@ impl AppState {
     }
 
     fn start_listing(&mut self, credential: Credential, reload_folders: bool, target: i64) {
-        self.space.generation += 1;
         self.clear_listing();
-        self.media.serve_host(&credential.host);
-        self.space.identity = identity_of(&credential);
         self.space.total = 0;
-        self.space.page = target.max(1);
         self.space.loaded_once = false;
         self.space.count_text.clear();
+        self.begin_listing(credential, reload_folders, target, false);
+    }
+
+    /// Not upstream: the first page for another question (a search, an order). The answer
+    /// to the last one stays on the grid until the new one is there, or every pause in the
+    /// typing would empty it.
+    pub(super) fn space_list_again(&mut self) {
+        let Some(credential) = self.credential() else {
+            self.space_signed_out();
+            return;
+        };
+        self.space.clear_selection();
+        self.begin_listing(credential, false, 1, true);
+    }
+
+    fn begin_listing(
+        &mut self,
+        credential: Credential,
+        reload_folders: bool,
+        target: i64,
+        over: bool,
+    ) {
+        self.space.generation += 1;
+        self.media.serve_host(&credential.host);
+        self.space.identity = identity_of(&credential);
+        self.space.page = target.max(1);
         self.space.set_error(false, "");
         self.space.merging = false;
         self.space.merge_queued = false;
+        self.space.refreshing = None;
         let generation = self.space.generation;
         if reload_folders {
             self.load_folders(credential.clone());
         }
         let page = self.space.page;
-        self.load_page(credential, page, generation);
+        self.load_page(credential, page, generation, over);
     }
 
     /// Read the folders and their tallies. Not upstream: the answer is dropped for a later
@@ -178,7 +207,8 @@ impl AppState {
         });
     }
 
-    fn load_page(&mut self, credential: Credential, target: i64, generation: u64) {
+    /// `over`: the rows take the place of those that are still on the grid.
+    fn load_page(&mut self, credential: Credential, target: i64, generation: u64, over: bool) {
         self.space.is_busy = true;
         let query = self.query(target);
         let api = self.api.clone();
@@ -190,8 +220,14 @@ impl AppState {
                 }
                 match answer {
                     Ok(page) => {
-                        let arrived = state.space.apply_page(page, target);
-                        state.load_thumbnails(&arrived);
+                        if over {
+                            state.scroll_to_top = true;
+                            state.rows_replaced(page);
+                        } else {
+                            let arrived = state.space.apply_page(page, target);
+                            state.load_thumbnails(&arrived);
+                        }
+                        state.space.listed_at = state.time;
                         // Not upstream: files were deleted elsewhere and this page went with
                         // them (the server answers with no files): the last one there is.
                         let last = state.space.refill_page();
@@ -221,14 +257,98 @@ impl AppState {
     }
 
     fn query(&self, page: i64) -> UploadQuery {
+        let search = &self.space.search;
         UploadQuery {
             page,
             per_page: self.space.page_size,
-            folder_id: self.space.current_folder.clone(),
-            search: None,
+            folder_id: self
+                .space
+                .current_folder
+                .clone()
+                .filter(|_| !search.is_on()),
+            search: search.is_on().then(|| search.needle.clone()),
             kind: self.space.current_kind.map(str::to_string),
             trashed: self.space.trashed,
+            sort: self.space.sort.query(),
         }
+    }
+
+    /// Other rows for the page on the grid. Cards of files that are still among them keep
+    /// their pictures.
+    fn rows_replaced(&mut self, page: modlight_api::UploadPage) {
+        let before: Vec<String> = self.space.files.iter().map(|f| f.file.id.clone()).collect();
+        let arrived = self.space.replace_rows(page);
+        self.forget_cards_gone(&before);
+        self.visible_range = None;
+        self.load_thumbnails(&arrived);
+    }
+
+    /// Refresh. Not upstream, which empties the grid and starts over at the first page:
+    /// the page, the place on it and the selection stay. Without anything to keep it is
+    /// upstream's.
+    pub fn space_refresh(&mut self) {
+        let stays = self.space.has_files() && !self.space.has_error && !self.space.is_busy;
+        match self.credential() {
+            Some(credential) if stays && identity_of(&credential) == self.space.identity => {
+                self.vault_check();
+                self.load_folders(credential.clone());
+                self.list_same(credential, true);
+            }
+            _ => self.space_reload(),
+        }
+    }
+
+    /// Somebody looks at the window again: the folders and the files as they are now. What
+    /// was sent from another computer or deleted in the web panel meanwhile did not show
+    /// until Refresh was pressed. `opened`: the window was brought up, not only switched to.
+    pub fn space_look_again(&mut self, opened: bool) {
+        let old = self.time - self.space.listed_at >= LOOK_AGAIN_SECONDS;
+        if old || opened {
+            self.refresh_folders();
+        }
+        if !old {
+            return;
+        }
+        let quiet = self.space.has_error || self.space.is_busy || self.drag.is_active();
+        if let Some(credential) = self.credential()
+            && self.space.loaded_once
+            && !quiet
+            && identity_of(&credential) == self.space.identity
+        {
+            self.list_same(credential, false);
+        }
+    }
+
+    /// The page on the grid asked for once more. `asked_for`: somebody pressed Refresh, so
+    /// a line shows that it is under way and a failure is said.
+    fn list_same(&mut self, credential: Credential, asked_for: bool) {
+        self.space.top_up += 1;
+        let (generation, asked) = (self.space.generation, self.space.top_up);
+        self.space.refreshing = asked_for.then_some(asked);
+        self.space.listed_at = self.time;
+        let query = self.query(self.space.page);
+        let api = self.api.clone();
+        self.rt.spawn(async move {
+            let answer = api.get_uploads(&credential, &query).await;
+            Box::new(move |state: &mut AppState, _ctx: &egui::Context| {
+                if state.space.refreshing == Some(asked) {
+                    state.space.refreshing = None;
+                }
+                if (state.space.generation, state.space.top_up) != (generation, asked)
+                    || state.drag.is_active()
+                {
+                    return;
+                }
+                match answer {
+                    Ok(page) => {
+                        state.rows_replaced(page);
+                        state.refill_emptied_page();
+                    }
+                    Err(error) if asked_for => state.report_failure(&error, &credential.host),
+                    Err(error) => log::debug!("Modlight: My space was not refreshed: {error}"),
+                }
+            })
+        });
     }
 
     /// The folder tallies and names changed on the server (`RefreshFolders`).
@@ -276,7 +396,10 @@ impl AppState {
         let Some(credential) = self.credential() else {
             return;
         };
-        if !self.space.loaded_once || self.space.trashed || self.space.page != 1 {
+        // Not upstream: in another order the new row may be anywhere, so the page on the
+        // grid is taken whole.
+        let sorted = self.space.sort != SortBy::Newest;
+        if !self.space.loaded_once || self.space.trashed || self.space.page != 1 && !sorted {
             return;
         }
         if self.space.merging {
@@ -286,7 +409,7 @@ impl AppState {
         self.space.merging = true;
         self.space.merge_queued = false;
         let generation = self.space.generation;
-        let query = self.query(1);
+        let query = self.query(self.space.page);
         let api = self.api.clone();
         self.rt.spawn(async move {
             let answer = api.get_uploads(&credential, &query).await;
@@ -295,8 +418,10 @@ impl AppState {
                     return;
                 }
                 state.space.merging = false;
-                if let Ok(page) = answer {
-                    state.merged(page);
+                match answer {
+                    Ok(page) if sorted => state.rows_replaced(page),
+                    Ok(page) => state.merged(page),
+                    Err(_) => {}
                 }
                 if state.space.merge_queued {
                     state.merge_newest();
@@ -341,7 +466,12 @@ impl AppState {
 
     pub fn space_navigate_to(&mut self, folder_id: Option<String>) {
         let folder_id = folder_id.filter(|id| self.space.find(id).is_some());
-        if self.space.current_folder == folder_id && self.space.loaded_once && !self.space.has_error
+        // Not upstream: a folder is opened to see what is in it, so a search ends.
+        let searched = self.space.search.clear();
+        if !searched
+            && self.space.current_folder == folder_id
+            && self.space.loaded_once
+            && !self.space.has_error
         {
             return;
         }
@@ -365,12 +495,11 @@ impl AppState {
             self.space_signed_out();
             return;
         };
-        if self.space.current_folder.is_none()
-            && self.space.current_kind == view.kind
-            && self.space.trashed == view.is_trash
-            && self.space.loaded_once
-            && !self.space.has_error
-        {
+        // Not upstream: a search goes on in another view, and ends with a click on the one
+        // it is in.
+        let current = self.space.is_view_current(view);
+        let searched = current && self.space.search.clear();
+        if current && !searched && self.space.loaded_once && !self.space.has_error {
             return;
         }
         self.space.current_kind = view.kind;
@@ -777,7 +906,27 @@ impl AppState {
         };
         let text = format(t(key), &[Arg::Int(affected)]);
         self.notice(icon, &text, "", false);
+        if mode == "trash"
+            && let Some(notice) = self.toasts.first_mut()
+        {
+            notice.undo = ids.to_vec();
+            notice.expires = self.time + UNDO_TOAST_SECONDS;
+        }
+        // Restored somewhere else than in the trash: they belong to the files on the grid.
+        if mode == "restore"
+            && !self.space.trashed
+            && self.space.loaded_once
+            && let Some(credential) = self.credential()
+        {
+            self.list_same(credential, false);
+        }
         self.refill_emptied_page();
+    }
+
+    /// Not upstream: what a "Moved to the trash" notice tells of goes back where it was.
+    pub fn undo_trash(&mut self, ids: Vec<String>) {
+        self.toasts.retain(|toast| toast.undo != ids);
+        self.remove_files(ids, "restore");
     }
 
     /// Files left the page on screen and took all of it with them while the listing
@@ -1693,9 +1842,9 @@ async fn trash_contents(
             page,
             per_page: TRASH_SCAN_PAGE,
             folder_id: None,
-            search: None,
             kind: None,
             trashed: true,
+            ..UploadQuery::default()
         };
         let listing = api.get_uploads(credential, &query).await?;
         let items = listing.items.unwrap_or_default();
@@ -2460,8 +2609,15 @@ pub(crate) mod tests {
                             Some("root") => f.1.is_none(),
                             some => f.1.as_deref() == some,
                         })
+                        .filter(|f| {
+                            get("search").is_none_or(|s| crate::myspace::search::matches(&f.0, &s))
+                        })
                         .map(|f| f.0.clone())
                         .collect();
+                    let mut all = all;
+                    if get("sort").as_deref() == Some("name") {
+                        all.sort();
+                    }
                     let items = all.iter().skip((page - 1) * per_page).take(per_page);
                     let items: Vec<Value> = items.map(|id| self.row(id)).collect();
                     json!({"page": page, "perPage": per_page, "total": all.len(), "items": items})
@@ -2855,6 +3011,235 @@ pub(crate) mod tests {
         state.move_files(&["a".into()], None);
         settle(&mut state, |s| s.space.unfiled.is_some());
         assert_eq!(state.space.unfiled.as_ref().map(|u| u.file_count), Some(1));
+    }
+
+    // ------------------------------------------------------------------ searching
+
+    /// Type into the field and let the pause pass.
+    fn search_for(state: &mut AppState, text: &str) {
+        state.space.search.text = text.into();
+        state.space_search();
+        let ctx = egui::Context::default();
+        settle(state, |s| !s.space.is_busy);
+        for completion in state.rt.drain() {
+            completion(state, &ctx);
+        }
+    }
+
+    fn listings(shelf: &Mutex<Shelf>) -> Vec<String> {
+        let shelf = shelf.lock().unwrap();
+        let files = shelf.asked.iter().filter(|r| r.contains("/api/uploads?"));
+        files.cloned().collect()
+    }
+
+    /// The one way to a file from last spring was page after page. A search goes through
+    /// every folder, whichever is open, and leads back to that one.
+    #[test]
+    fn a_search_goes_through_every_folder_and_leads_back() {
+        let files = [
+            ("may-2", Some("one"), false),
+            ("june", Some("one"), false),
+            ("may-1", None, false),
+            ("may-old", None, true),
+        ];
+        let (mut state, shelf) = Shelf::new(&files, &["one", "mayor", "two"]).serve();
+        open_library(&mut state, 30);
+        state.space_navigate_to(Some("one".into()));
+        settle(&mut state, |s| shown(s) == ["may-2", "june"]);
+
+        search_for(&mut state, "  MAY ");
+        assert_eq!(shown(&state), ["may-2", "may-1"]);
+        let last = listings(&shelf).pop().unwrap();
+        assert!(
+            last.contains("search=MAY") && !last.contains("folderId"),
+            "{last}"
+        );
+        let folders: Vec<_> = state.space.visible_folders();
+        assert_eq!(
+            folders.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            ["mayor"]
+        );
+        assert!(!state.space.can_go_up() && !state.space.can_upload());
+        assert!(state.space.crumbs().is_empty());
+
+        // The same words again ask for nothing.
+        let asked = listings(&shelf).len();
+        state.space_search();
+        assert!(!state.space.is_busy);
+        assert_eq!(listings(&shelf).len(), asked);
+
+        state.space_clear_search();
+        settle(&mut state, |s| shown(s) == ["may-2", "june"]);
+        assert_eq!(shown(&state), ["may-2", "june"]);
+        assert_eq!(state.space.search.text, "");
+        assert_eq!(state.space.current_folder.as_deref(), Some("one"));
+    }
+
+    /// The grid is not emptied at every pause in the typing: the last answer stands until
+    /// the next one is there, and an answer that was overtaken is dropped.
+    #[test]
+    fn the_last_answer_stands_until_the_next_one_is_there() {
+        let files = [
+            ("may", None, false),
+            ("june", None, false),
+            ("july", None, false),
+        ];
+        let (mut state, shelf) = Shelf::new(&files, &["one"]).serve();
+        open_library(&mut state, 30);
+        shelf.lock().unwrap().slow = Some("GET /api/uploads?page=1&perPage=30&search=j&");
+        state.space.search.text = "j".into();
+        state.space_search();
+        assert_eq!(shown(&state), ["may", "june", "july"]);
+        assert!(state.space.is_busy);
+        search_for(&mut state, "ju");
+        assert_eq!(shown(&state), ["june", "july"]);
+        search_for(&mut state, "jul");
+        assert_eq!(shown(&state), ["july"]);
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        settle(&mut state, |s| shown(s).len() > 1 || s.space.is_busy);
+        assert_eq!(shown(&state), ["july"], "the answer to \"j\" came last");
+    }
+
+    /// A folder is opened to see what is in it: the search ends. It goes on in another
+    /// view, and a click on the view it is in ends it too.
+    #[test]
+    fn a_folder_ends_the_search_and_a_view_keeps_it() {
+        let files = [("may", Some("one"), false), ("june", Some("one"), false)];
+        let (mut state, _shelf) = Shelf::new(&files, &["one"]).serve();
+        open_library(&mut state, 30);
+        search_for(&mut state, "may");
+        state.space_navigate_to(Some("one".into()));
+        settle(&mut state, |s| shown(s).len() == 2);
+        assert!(!state.space.search.is_on() && state.space.search.text.is_empty());
+
+        search_for(&mut state, "may");
+        assert!(state.space.is_view_current(&LIBRARY_VIEWS[0]));
+        assert!(!state.space.is_folder_current("one"));
+        state.space_select_view(1);
+        settle(&mut state, |s| !s.space.is_busy);
+        assert!(state.space.search.is_on());
+        assert_eq!(state.space.current_kind, LIBRARY_VIEWS[1].kind);
+        state.space_select_view(1);
+        settle(&mut state, |s| !s.space.is_busy);
+        assert!(!state.space.search.is_on());
+        assert_eq!(shown(&state).len(), 2);
+    }
+
+    /// A file moved while it is among the results is still one of them.
+    #[test]
+    fn a_moved_file_stays_among_the_results() {
+        let files = [("may-1", Some("one"), false), ("may-2", Some("one"), false)];
+        let (mut state, _shelf) = Shelf::new(&files, &["one", "two"]).serve();
+        open_library(&mut state, 30);
+        state.space_navigate_to(Some("one".into()));
+        settle(&mut state, |s| s.space.loaded_once);
+        search_for(&mut state, "may");
+        state.move_files(&["may-1".into()], Some("two".into()));
+        settle(&mut state, |s| {
+            s.space
+                .file("may-1")
+                .is_none_or(|f| f.folder_id.as_deref() == Some("two"))
+        });
+        assert_eq!(shown(&state), ["may-1", "may-2"]);
+    }
+
+    /// In another order a new file may land anywhere on the page, not on top of it.
+    #[test]
+    fn an_upload_lands_where_the_order_puts_it() {
+        let files = [("c", None, false), ("a", None, false)];
+        let (mut state, shelf) = Shelf::new(&files, &["one"]).serve();
+        open_library(&mut state, 30);
+        state.space_sort_by(SortBy::Name);
+        settle(&mut state, |s| shown(s) == ["a", "c"]);
+        assert_eq!(shown(&state), ["a", "c"]);
+        assert!(listings(&shelf).pop().unwrap().contains("&sort=name"));
+        state.space.select_file("c");
+        let new = ("b".to_string(), None, false);
+        shelf.lock().unwrap().files.insert(0, new);
+        state.note_upload_landed(None, 100);
+        settle(&mut state, |s| shown(s).len() == 3);
+        assert_eq!(shown(&state), ["a", "b", "c"]);
+        assert_eq!(state.space.selected_ids(), ["c"]);
+        assert_eq!(state.space.total, 3);
+    }
+
+    /// "Moved to the trash" comes with a way back; the files are where they were, on the
+    /// grid too.
+    #[test]
+    fn what_went_to_the_trash_comes_back_from_its_notice() {
+        let files = [
+            ("a", None, false),
+            ("b", Some("one"), false),
+            ("c", None, false),
+        ];
+        let (mut state, shelf) = Shelf::new(&files, &["one"]).serve();
+        open_library(&mut state, 30);
+        state.remove_files(vec!["a".into(), "b".into()], "trash");
+        settle(&mut state, |s| shown(s) == ["c"]);
+        let notice = state.toasts[0].clone();
+        assert_eq!(notice.undo, ["a", "b"]);
+        assert!(notice.expires >= state.time + UNDO_TOAST_SECONDS);
+        // Cmd+Z, as the button does.
+        let ctx = egui::Context::default();
+        state.my_space_key(&ctx, egui::Key::Z, egui::Modifiers::COMMAND);
+        assert_eq!(state.pending, [Command::UndoTrash(notice.undo.clone())]);
+        for command in std::mem::take(&mut state.pending) {
+            state.run(command, &ctx);
+        }
+        settle(&mut state, |s| shown(s).len() == 3);
+        assert_eq!(shown(&state), ["a", "b", "c"]);
+        assert!(state.toasts.iter().all(|t| t.undo.is_empty()));
+        assert!(shelf.lock().unwrap().files.iter().all(|f| !f.2));
+        let one = state.space.folders.iter().find(|f| f.id == "one");
+        assert_eq!(one.map(|f| f.file_count), Some(1));
+    }
+
+    /// Refresh used to empty the grid and lead back to the first page.
+    #[test]
+    fn refresh_keeps_the_page_and_the_selection() {
+        let files = [
+            ("a", None, false),
+            ("b", None, false),
+            ("c", None, false),
+            ("d", None, false),
+        ];
+        let (mut state, shelf) = Shelf::new(&files, &["one"]).serve();
+        open_library(&mut state, 2);
+        state.space.page_size = 2;
+        state.space_go_to_page(2);
+        settle(&mut state, |s| shown(s) == ["c", "d"]);
+        state.space.select_file("d");
+        state.space.page_size = 2;
+        shelf.lock().unwrap().files.remove(0);
+        let ctx = egui::Context::default();
+        state.run(Command::Reload, &ctx);
+        assert_eq!(shown(&state), ["c", "d"], "nothing is emptied meanwhile");
+        assert!(state.space.refreshing.is_some());
+        settle(&mut state, |s| shown(s) == ["d"]);
+        assert_eq!(shown(&state), ["d"]);
+        assert_eq!((state.space.page, state.space.total), (2, 3));
+        assert_eq!(state.space.selected_ids(), ["d"]);
+        assert!(state.space.refreshing.is_none());
+    }
+
+    /// Coming back to the window brings what another computer sent and what the web panel
+    /// deleted meanwhile, but does not ask at every switch between two windows.
+    #[test]
+    fn looking_at_the_window_again_brings_the_files_up_to_date() {
+        let files = [("a", None, false), ("b", None, false)];
+        let (mut state, shelf) = Shelf::new(&files, &["one"]).serve();
+        open_library(&mut state, 30);
+        let new = ("new".to_string(), None, false);
+        shelf.lock().unwrap().files = vec![new, ("b".to_string(), None, false)];
+        let asked = listings(&shelf).len();
+        state.time = LOOK_AGAIN_SECONDS - 1.0;
+        state.space_look_again(true);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(listings(&shelf).len(), asked);
+        state.time = LOOK_AGAIN_SECONDS + 1.0;
+        state.space_look_again(false);
+        settle(&mut state, |s| shown(s) == ["new", "b"]);
+        assert_eq!(shown(&state), ["new", "b"]);
     }
 
     /// An upload lands while the window with a file's address is open and pushes that file

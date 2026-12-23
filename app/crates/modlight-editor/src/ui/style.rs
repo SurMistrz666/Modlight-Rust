@@ -22,6 +22,11 @@ use modlight_core::theme::{Palette, ResolvedTheme, Rgba};
 /// `ShareX.FontSize.Default`.
 pub const FONT_SIZE: f32 = 13.0;
 
+/// How the ground of a bar senses the pointer: presses and drags. With clicks alone egui
+/// goes on looking for something that can be dragged, finds the canvas beneath, and calls
+/// that hovered and pressed too. Tab does not stop at it.
+pub const BAR: egui::Sense = egui::Sense::CLICK.union(egui::Sense::DRAG);
+
 pub const FAMILY_SEMIBOLD: &str = "inter-semibold";
 pub const FAMILY_ICON: &str = "lucide";
 

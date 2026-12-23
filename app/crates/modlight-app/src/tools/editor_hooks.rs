@@ -29,24 +29,49 @@ impl AppState {
         else {
             return;
         };
-        let hex = format!("#FF{:02X}{:02X}{:02X}", color.r, color.g, color.b);
-        let editor = &mut session.editor;
-        match target {
-            ColorTarget::Stroke => editor.set_selected_color(&hex),
-            ColorTarget::Fill => editor.set_fill_color(&hex),
-            ColorTarget::Text => editor.set_text_color(&hex),
-            ColorTarget::Shadow => {
-                let (blur, opacity, ox, oy) = (
-                    editor.tools.shadow_blur_radius,
-                    editor.tools.shadow_opacity,
-                    editor.tools.shadow_offset_x,
-                    editor.tools.shadow_offset_y,
-                );
-                editor.set_shadow_settings(&hex, blur, opacity, ox, oy, true);
+        apply_screen_color(&mut session.editor, target, color);
+    }
+}
+
+/// The colour of a pixel, as the editor's own pickers would set it.
+pub fn apply_screen_color(
+    editor: &mut modlight_editor::editor::Editor,
+    target: ColorTarget,
+    color: Color,
+) {
+    let hex = format!("#FF{:02X}{:02X}{:02X}", color.r, color.g, color.b);
+    match target {
+        ColorTarget::Stroke => editor.set_selected_color(&hex),
+        ColorTarget::Fill => editor.set_fill_color(&hex),
+        ColorTarget::Text => editor.set_text_color(&hex),
+        ColorTarget::Shadow => {
+            let (blur, opacity, ox, oy) = (
+                editor.tools.shadow_blur_radius,
+                editor.tools.shadow_opacity,
+                editor.tools.shadow_offset_x,
+                editor.tools.shadow_offset_y,
+            );
+            editor.set_shadow_settings(&hex, blur, opacity, ox, oy, true);
+        }
+        ColorTarget::Background => editor.update_background(|s| s.color = hex),
+        ColorTarget::Gradient1 => editor.update_background(|s| s.gradient1 = hex),
+        ColorTarget::Gradient2 => editor.update_background(|s| s.gradient2 = hex),
+        ColorTarget::Effect(place) => {
+            use modlight_editor::editor::SidePanel;
+            let setting = match &editor.effects_panel {
+                Some(SidePanel::Effect(dialog)) => dialog.params.get(place),
+                _ => None,
+            };
+            if let Some(key) = setting.map(|p| p.key.clone()) {
+                let color = modlight_editor::color::Color::rgba(color.r, color.g, color.b, 255);
+                editor.set_effect_value(&key, modlight_editor::effects::ParamValue::Color(color));
             }
-            ColorTarget::Background => editor.update_background(|s| s.color = hex),
-            ColorTarget::Gradient1 => editor.update_background(|s| s.gradient1 = hex),
-            ColorTarget::Gradient2 => editor.update_background(|s| s.gradient2 = hex),
+        }
+        ColorTarget::NewImage => {
+            if let Some(modlight_editor::editor::Modal::NewImage(dialog)) = &mut editor.modal {
+                dialog.background =
+                    modlight_editor::color::Color::rgba(color.r, color.g, color.b, 255);
+            }
         }
     }
 }

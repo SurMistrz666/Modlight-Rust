@@ -277,6 +277,17 @@ own output and two Developer ID apps.
 - **My space.** The trash is read again before it is emptied, and only what is still in it
   goes. When files leave the page, those that follow move up into it. The notice after an
   edit tells what the server did, not what was asked.
+- **Finding a file in My space** (`myspace/search.rs`). The Windows app has neither a search
+  nor an order there, although the server's API always took both and its web panel shows
+  them. The field in the header (Cmd+F) looks through the names of all folders, or of the
+  trash, a moment after the last key; the last answer stays on the grid until the next one is
+  there. Escape, the cross or opening a folder ends the search; another view on the left keeps
+  it. During it nothing is uploaded "here". The order is not kept after the app is closed.
+- **"Moved to the trash" can be undone** in its notice (or with Cmd+Z while it shows, 12
+  seconds).
+- **Refresh keeps the page, the place on it and the selection**; upstream starts over at the
+  first page. The files are read again too when somebody comes back to the window after more
+  than half a minute: what was sent from another computer meanwhile is there.
 - **The scrolling capture** takes blank rows as a page that moved as far as the last time
   (upstream: as the end of the page), and asks for the Accessibility permission before the
   area is chosen: without it macOS drops the scrolling.
@@ -582,6 +593,18 @@ own output and two Developer ID apps.
   the clear) and an inserted picture shrank. A picture loaded from an address on the
   start screen opens only while the start screen still waits for it; upstream opened it
   whenever the download ended, over a picture opened and annotated in the meantime.
+- **What an annotation shows** (`modlight-editor/tests/in_use.rs`). A text that gets more
+  words, a larger font or a smaller picture is given a box it fits in; upstream keeps the box
+  and cuts off what is outside. One whose box somebody resized keeps its width and grows
+  downwards. What lies under a highlighter, and a picture put into another one, keep their
+  pixels at whatever zoom they were placed. A sticker goes into the visible part of the
+  picture. "Flatten" with the Background panel open leaves the frame out of the picture (it
+  was in it twice), a ratio chosen there is that of the whole result with its padding, and a
+  right click on another annotation shows that one's options.
+- **The annotation tools of a region capture** have no Image button: its file dialog would
+  open under the frozen desktop, and the editor's question where to put the picture could
+  make that desktop larger. Cmd+V puts the clipboard's picture into the middle of the display.
+  "Pick color from screen" takes a pixel of the frozen desktop under the magnifier.
 - **Colours.** A capture, a frame of a recording and the screen colour picker have the
   colours of the screen as sRGB numbers, and the app's own windows show sRGB
   (`capture.rs in_srgb`, `windows.rs show_srgb`). ScreenCaptureKit gives the display's own

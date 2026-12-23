@@ -226,6 +226,78 @@ fn sample(src: &Planes, u: f32, v: f32, filter: Filter) -> [f32; 4] {
     }
 }
 
+/// The picture made smaller for the screen: what `image::imageops::resize` makes with
+/// its triangle, the rows shared between threads. That took 55 ms of every zoom step and
+/// every step of an effect's slider for a full screen (2880 by 1800) shown at 94 %.
+pub fn shrink(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+    let (width, height) = (width.max(1) as usize, height.max(1) as usize);
+    let (sw, sh) = (image.width() as usize, image.height() as usize);
+    let columns = triangle(sw, width);
+    let rows = triangle(sh, height);
+    let source = image.as_raw();
+    let mut out = vec![0u8; width * height * 4];
+    let threads = if sw * sh < PARALLEL_FROM {
+        1
+    } else {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+    };
+    let band = height.div_ceil(threads);
+    let make = |first: usize, part: &mut [u8]| {
+        let mut line = vec![0f32; sw * 4];
+        for (row, out) in part.chunks_exact_mut(width * 4).enumerate() {
+            line.fill(0.0);
+            let (top, weights) = &rows[first + row];
+            for (n, weight) in weights.iter().enumerate() {
+                let from = &source[(top + n) * sw * 4..][..sw * 4];
+                for (sum, v) in line.iter_mut().zip(from) {
+                    *sum += *v as f32 * weight;
+                }
+            }
+            for (pixel, (left, weights)) in out.as_chunks_mut::<4>().0.iter_mut().zip(&columns) {
+                let mut sum = [0f32; 4];
+                for (from, weight) in line[left * 4..].as_chunks::<4>().0.iter().zip(weights) {
+                    for c in 0..4 {
+                        sum[c] += from[c] * weight;
+                    }
+                }
+                for c in 0..4 {
+                    pixel[c] = sum[c].round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    };
+    if threads == 1 {
+        make(0, &mut out);
+    } else {
+        std::thread::scope(|scope| {
+            for (n, part) in out.chunks_mut(band * width * 4).enumerate() {
+                let make = &make;
+                scope.spawn(move || make(n * band, part));
+            }
+        });
+    }
+    RgbaImage::from_raw(width as u32, height as u32, out).unwrap()
+}
+
+/// For each of `to` places the first of the `from` places it is made of and their shares.
+fn triangle(from: usize, to: usize) -> Vec<(usize, Vec<f32>)> {
+    let ratio = from as f32 / to as f32;
+    let reach = ratio.max(1.0);
+    (0..to)
+        .map(|n| {
+            let middle = (n as f32 + 0.5) * ratio;
+            let first = ((middle - reach).floor().max(0.0) as usize).min(from - 1);
+            let last = ((middle + reach).ceil() as usize).clamp(first + 1, from);
+            let mut shares: Vec<f32> = (first..last)
+                .map(|x| (1.0 - ((x as f32 + 0.5 - middle) / reach).abs()).max(0.0))
+                .collect();
+            let sum: f32 = shares.iter().sum();
+            shares.iter_mut().for_each(|s| *s /= sum);
+            (first, shares)
+        })
+        .collect()
+}
+
 /// `SKImageFilter.CreateBlur(sigma, sigma)` on a premultiplied image with transparent
 /// edges (Skia's decal tiling): three box passes per axis, the SVG/Skia approximation of
 /// a Gaussian (`window = floor(sigma * 3 * sqrt(2 * pi) / 4 + 0.5)`).
@@ -455,6 +527,26 @@ mod tests {
                     planes.data[y * w + x] = *v;
                 }
             }
+        }
+    }
+
+    /// The threads change no pixel, and it is the picture the canvas showed before.
+    #[test]
+    fn shrinking_is_the_triangle_of_the_image_crate() {
+        use image::imageops::{FilterType, resize};
+        let mut seed = 7u32;
+        let image = RgbaImage::from_fn(1300, 900, |_, _| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            Rgba(seed.to_be_bytes())
+        });
+        for (w, h) in [(1299, 899), (1000, 692), (650, 450), (91, 63), (1, 1)] {
+            let (ours, theirs) = (
+                shrink(&image, w, h),
+                resize(&image, w, h, FilterType::Triangle),
+            );
+            let pairs = ours.as_raw().iter().zip(theirs.as_raw());
+            let most = pairs.map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(most <= Some(1), "{w} by {h}: {most:?}");
         }
     }
 

@@ -785,4 +785,52 @@ Would you like to save them before another picture takes the place of this one?<
   <data name="CombineTooLarge" xml:space="preserve">
     <value>The combined picture would be too large.</value>
   </data>
+  <data name="MySpaceSearch" xml:space="preserve">
+    <value>Search your files</value>
+  </data>
+  <data name="MySpaceSearchTip" xml:space="preserve">
+    <value>Finds files by name or by the code in their link ({0})</value>
+  </data>
+  <data name="MySpaceSearchResults" xml:space="preserve">
+    <value>Search results</value>
+  </data>
+  <data name="MySpaceSearchNothing" xml:space="preserve">
+    <value>Nothing found</value>
+  </data>
+  <data name="MySpaceSearchNothingBody" xml:space="preserve">
+    <value>No file matches “{0}”. The search looks at the names of files and the codes in their links.</value>
+  </data>
+  <data name="MySpaceSearchNoFiles" xml:space="preserve">
+    <value>Only folders match. No file does.</value>
+  </data>
+  <data name="MySpaceSearchClear" xml:space="preserve">
+    <value>Clear the search</value>
+  </data>
+  <data name="MySpaceSort" xml:space="preserve">
+    <value>Order of the files: {0}</value>
+  </data>
+  <data name="MySpaceSortNewest" xml:space="preserve">
+    <value>Newest first</value>
+  </data>
+  <data name="MySpaceSortOldest" xml:space="preserve">
+    <value>Oldest first</value>
+  </data>
+  <data name="MySpaceSortLargest" xml:space="preserve">
+    <value>Largest first</value>
+  </data>
+  <data name="MySpaceSortSmallest" xml:space="preserve">
+    <value>Smallest first</value>
+  </data>
+  <data name="MySpaceSortName" xml:space="preserve">
+    <value>By name</value>
+  </data>
+  <data name="MySpaceSortViews" xml:space="preserve">
+    <value>Most viewed first</value>
+  </data>
+  <data name="MySpaceUndo" xml:space="preserve">
+    <value>Undo</value>
+  </data>
+  <data name="MySpaceSearchTrash" xml:space="preserve">
+    <value>Search the trash</value>
+  </data>
 </root>

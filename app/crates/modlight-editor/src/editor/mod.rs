@@ -103,6 +103,10 @@ pub enum ColorTarget {
     Background,
     Gradient1,
     Gradient2,
+    /// A colour of the open effect dialog: its place among the dialog's settings.
+    Effect(usize),
+    /// The background of the "New image" dialog.
+    NewImage,
 }
 
 /// The modal dialogs (`ModalContent`).
@@ -454,10 +458,15 @@ impl Editor {
     /// Puts a changed annotation in the place of the one it was made from: an undo step
     /// (not upstream, see [`crate::history`]) and an unsaved change (upstream did not mark
     /// it). False when nothing about it is different.
-    pub(crate) fn edit_annotation(&mut self, what: &'static str, changed: Annotation) -> bool {
+    pub(crate) fn edit_annotation(&mut self, what: &'static str, mut changed: Annotation) -> bool {
         let id = changed.id;
-        if self.core.annotation(id).is_none_or(|a| *a == changed) {
-            return false;
+        match self.core.annotation(id) {
+            Some(before) if *before != changed => {
+                if before.start == changed.start && before.end == changed.end {
+                    crate::model::fit_text(before, &mut changed, false);
+                }
+            }
+            _ => return false,
         }
         self.record_edit(id, what);
         if let Some(slot) = self.core.annotation_mut(id) {
@@ -795,7 +804,17 @@ impl Editor {
         let Some(source) = self.core.source().cloned() else {
             return;
         };
-        let snapshot = self.flattened(&source);
+        // Only the annotations: the frame of an open Background panel is drawn round the
+        // picture anyway, and it would be in it twice.
+        let blur = self
+            .spotlight_blur_source()
+            .filter(|blur| blur.dimensions() == source.dimensions());
+        let snapshot = frame::snapshot(
+            &frame::BackgroundState::default(),
+            &source,
+            self.core.annotations(),
+            blur.as_deref(),
+        );
         if self.core.flatten_image(snapshot) {
             input::clear_selection(self);
         }
@@ -992,7 +1011,13 @@ impl Editor {
     pub fn insert_emoji(&mut self, unicode: &str, name: &str, at: Option<Point>) {
         const SIZE: f32 = 160.0;
         let (w, h) = self.core.canvas_size();
-        let pos = at.unwrap_or(Point::new(w / 2.0 - SIZE / 2.0, h / 2.0 - SIZE / 2.0));
+        let pos = at.unwrap_or_else(|| {
+            // Where one looks, as a picture does; upstream takes the middle of the image,
+            // which is out of sight in a long or a zoomed one.
+            let middle = Point::new(w / 2.0, h / 2.0);
+            let c = self.input.visible_center.unwrap_or(middle);
+            Point::new(c.x - SIZE / 2.0, c.y - SIZE / 2.0)
+        });
         let mut a = Annotation::emoji(unicode, name);
         a.start = pos;
         a.end = Point::new(pos.x + SIZE, pos.y + SIZE);

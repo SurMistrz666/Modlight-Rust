@@ -494,6 +494,17 @@ impl AppState {
             }
             self.take_capture(item);
         }
+        if self
+            .captures
+            .overlay
+            .as_mut()
+            .is_some_and(|o| o.take_paste())
+        {
+            let picture = self.clipboard_picture().map(|(picture, _)| picture);
+            if let Some(overlay) = self.captures.overlay.as_mut() {
+                overlay.paste(picture);
+            }
+        }
         if let Some(overlay) = self.captures.overlay.as_mut() {
             overlay.tick(now);
             if overlay.session.is_closed() {
@@ -617,6 +628,14 @@ impl AppState {
     fn overlay_closed(&mut self, mut overlay: RegionOverlay, ctx: &egui::Context) {
         // The annotations drawn on the desktop go with the picture (`GetSnapshot`).
         let annotated = overlay.annotated_image();
+        // The tools worked on a copy of the editor's options; upstream's work on the options
+        // themselves, so what was chosen here stays for the next capture and the editor.
+        if let Some(workspace) = &overlay.workspace {
+            let options = &workspace.editor.options;
+            if options.to_value() != self.editor_options().to_value() {
+                self.store_editor_options(options);
+            }
+        }
         let RegionOverlay {
             mut session,
             purpose,
@@ -1661,6 +1680,35 @@ mod tests {
         state.overlay_closed(overlay, &egui::Context::default());
         assert_eq!(last_region().rect, captured);
         set_last_region(LastRegion::default());
+    }
+
+    /// The annotation tools of a region capture work on upstream's
+    /// `ToolsSettings.ImageEditorOptions` itself (`CaptureRegion.cs`): a colour or a size
+    /// chosen there stays for the next capture and for the editor.
+    #[test]
+    fn what_the_annotation_tools_of_a_capture_were_set_to_is_remembered() {
+        use modlight_editor::model::EditorTool;
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let settings = state.default_task_settings();
+        let mut request = capture::region_request(
+            RegionKind::Default,
+            &settings,
+            state.captures.source.as_ref(),
+        )
+        .unwrap();
+        request.enable_annotations = true;
+        let mut session = RegionSession::new(request);
+        session.cancel();
+        let mut overlay = RegionOverlay::new(session, OverlayPurpose::Capture, settings, 0.0);
+        overlay.enable_workspace(state.editor_options());
+        let editor = &mut overlay.workspace.as_mut().expect("the tools").editor;
+        editor.select_tool(EditorTool::Rectangle);
+        editor.set_selected_color("#FF00FF00");
+        editor.set_stroke_width(9);
+        state.overlay_closed(overlay, &egui::Context::default());
+        let options = state.editor_options();
+        assert_eq!(options.border_color_hex, "#FF00FF00");
+        assert_eq!(options.thickness, 9);
     }
 
     /// The region capture works on upstream's `CaptureSettingsReference.SurfaceOptions`

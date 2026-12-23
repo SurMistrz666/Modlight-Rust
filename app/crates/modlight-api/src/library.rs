@@ -78,6 +78,9 @@ pub struct UploadQuery {
     /// image, video, audio, document, archive, paste, or `None` for every kind.
     pub kind: Option<String>,
     pub trashed: bool,
+    /// oldest, largest, smallest, name, views, or `None` for the newest first. The Windows
+    /// client never asks for an order; the server always took one (its panel does).
+    pub sort: Option<&'static str>,
 }
 
 impl UploadQuery {
@@ -107,6 +110,10 @@ impl UploadQuery {
         }
         if self.trashed {
             url.push_str("&trashed=1");
+        }
+        if let Some(sort) = self.sort {
+            url.push_str("&sort=");
+            url.push_str(sort);
         }
         url
     }
@@ -537,6 +544,7 @@ mod tests {
             search: Some("  a b ".into()),
             kind: Some("image".into()),
             trashed: true,
+            sort: None,
         };
         assert_eq!(
             query.to_path(),
@@ -551,6 +559,12 @@ mod tests {
             .to_path(),
             "/api/uploads?page=3&perPage=30"
         );
+        // The Windows client asks for no order.
+        let sorted = UploadQuery {
+            sort: Some("largest"),
+            ..query
+        };
+        assert!(sorted.to_path().ends_with("&trashed=1&sort=largest"));
     }
 
     /// A one-shot server on 127.0.0.1 that answers the first request with `reply`

@@ -21,6 +21,7 @@ use modlight_core::capture::source::ScreenInfo;
 use modlight_core::icons;
 use modlight_core::recording::ScreenRecordOutput;
 use modlight_core::tasks::settings::TaskSettings;
+use modlight_editor::editor::ColorTarget;
 
 use crate::theme::{Colors, Weight};
 use crate::widgets::{Content, Look, button_at, layout, trimmed};
@@ -61,6 +62,8 @@ pub struct RegionOverlay {
     wheel: crate::controls::Wheel,
     /// The image editor under the overlay (`EditorWorkspace`) when annotations are on.
     pub workspace: Option<RegionWorkspace>,
+    /// Cmd+V was pressed: whoever has the clipboard answers with [`RegionOverlay::paste`].
+    paste: bool,
 }
 
 /// `RegionCaptureWindow`'s editor workspace: the frozen desktop in an editor without
@@ -68,6 +71,13 @@ pub struct RegionOverlay {
 pub struct RegionWorkspace {
     pub editor: modlight_editor::editor::Editor,
     canvases: std::collections::HashMap<u32, modlight_editor::ui::canvas::Canvas>,
+    /// The sticker picker.
+    dialogs: modlight_editor::ui::dialogs::Dialogs,
+    /// "Pick color from screen" was pressed: the next click chooses a pixel of the frozen
+    /// desktop for this colour.
+    picking: Option<ColorTarget>,
+    /// This frame's press ended the choosing; it is no press of the tool.
+    picked: bool,
     /// One of the displays' windows had an edit held down in this frame.
     edit_held: bool,
 }
@@ -91,6 +101,7 @@ impl RegionOverlay {
             last_click: None,
             wheel: Default::default(),
             workspace: None,
+            paste: false,
         }
     }
 
@@ -120,9 +131,20 @@ impl RegionOverlay {
         editor.show_toolbars = false;
         editor.load_image((*image).clone(), None);
         let _ = editor.take_requests();
+        // `SetHostToolbarFilter`: neither in the strip nor by their keys. Crop and Cut out
+        // would change the frozen desktop itself; the Image tool's file dialog has no host.
+        for item in &mut editor.toolbar_items {
+            item.is_visible &= item.tool.is_some_and(|tool| {
+                use modlight_editor::model::EditorTool::{Crop, CutOut, Image};
+                !matches!(tool, Crop | CutOut | Image)
+            });
+        }
         self.workspace = Some(RegionWorkspace {
             editor,
             canvases: std::collections::HashMap::new(),
+            dialogs: Default::default(),
+            picking: None,
+            picked: false,
             edit_held: false,
         });
     }
@@ -131,10 +153,128 @@ impl RegionOverlay {
     /// any were drawn (`GetSnapshot`).
     pub fn annotated_image(&mut self) -> Option<Arc<RgbaImage>> {
         let workspace = self.workspace.as_mut()?;
-        if !workspace.editor.has_annotations() {
+        // `IsDirty`: a flattened drawing is in the picture and no annotation any more.
+        if !workspace.editor.has_annotations() && !workspace.editor.is_dirty {
             return None;
         }
         workspace.editor.snapshot().map(Arc::new)
+    }
+
+    /// `RunAnnotationRightClickAction`: the right button came up over the picture (the
+    /// editor notes where it went down) while an annotation tool is in use.
+    fn annotation_right_click(&mut self, ui: &Ui) {
+        use modlight_core::capture::options::RegionCaptureAction as Action;
+        use modlight_editor::editor::input;
+        if ui.input(|i| i.pointer.secondary_down()) {
+            return;
+        }
+        let Some(w) = self.workspace.as_mut() else {
+            return;
+        };
+        let Some(point) = w.editor.input.context_menu.take() else {
+            return;
+        };
+        let action = self
+            .session
+            .request
+            .options
+            .region_capture_action_right_click;
+        match action {
+            Action::RemoveShapeCancelCapture | Action::RemoveShape => {
+                if let Some(hit) = input::hit_test_shape(&w.editor, point) {
+                    input::set_selected_shape(&mut w.editor, hit);
+                    w.editor.delete_selected();
+                } else if action == Action::RemoveShapeCancelCapture {
+                    self.session.cancel();
+                }
+            }
+            Action::SwapToolType => self.activate_region_tool(),
+            other => self.session.run_action(other),
+        }
+    }
+
+    /// An annotation tool is in use, and no text, list or dialog of it has the keys.
+    fn tools_have_the_keys(&self) -> bool {
+        self.workspace.as_ref().is_some_and(|w| {
+            !self.session.region_tool_active
+                && w.picking.is_none()
+                && w.editor.modal.is_none()
+                && w.editor.text_editing.is_none()
+        })
+    }
+
+    /// Cmd+V, seen by the app rather than by one of the overlay's windows (a window hears
+    /// of it only when there is a text on the clipboard).
+    pub fn paste_pressed(&mut self) {
+        self.paste |= self.tools_have_the_keys();
+    }
+
+    pub fn take_paste(&mut self) -> bool {
+        std::mem::take(&mut self.paste)
+    }
+
+    /// The clipboard's picture into the middle of the display under the pointer, or, when
+    /// it has none, the annotation copied last. Never by way of the editor's question
+    /// where to put it: a canvas made larger would no longer be the desktop.
+    pub fn paste(&mut self, picture: Option<RgbaImage>) {
+        let Some(w) = self.workspace.as_mut() else {
+            return;
+        };
+        match picture {
+            Some(picture) => w
+                .editor
+                .insert_image_annotation(Arc::new(picture), None, false),
+            None => w.editor.paste_annotation(),
+        }
+    }
+
+    /// Where the pointer is while a colour is chosen, and the click that chooses it.
+    fn pick_color(&mut self, event: &egui::Event, point: impl Fn(Pos2) -> Point) {
+        let Some(target) = self.workspace.as_ref().and_then(|w| w.picking) else {
+            return;
+        };
+        let (at, chosen) = match event {
+            egui::Event::PointerMoved(pos) => (point(*pos), false),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                ..
+            } => (point(*pos), true),
+            egui::Event::PointerButton { pressed: true, .. }
+            | egui::Event::Key {
+                key: egui::Key::Escape,
+                pressed: true,
+                ..
+            } => {
+                if let Some(w) = self.workspace.as_mut() {
+                    w.picking = None;
+                    w.picked = true;
+                }
+                return;
+            }
+            _ => return,
+        };
+        self.session.last_point = at;
+        let pixel = self.pixel_at(at);
+        if chosen && let Some(w) = self.workspace.as_mut() {
+            w.picking = None;
+            w.picked = true;
+            if let Some(color) = pixel {
+                crate::tools::editor_hooks::apply_screen_color(&mut w.editor, target, color);
+            }
+        }
+    }
+
+    /// The colour of the frozen desktop there.
+    fn pixel_at(&self, point: Point) -> Option<modlight_tools::color::Color> {
+        let image = self.session.request.image.as_ref()?;
+        let pixel = image.get_pixel(
+            (point.x.max(0.0) as u32).min(image.width().checked_sub(1)?),
+            (point.y.max(0.0) as u32).min(image.height().checked_sub(1)?),
+        );
+        let [r, g, b, _] = pixel.0;
+        Some(modlight_tools::color::Color::rgb(r, g, b))
     }
 
     /// Back to the region tool (`ActivateRegionTool`): the editor's selection goes.
@@ -285,19 +425,43 @@ impl RegionOverlay {
         // With an annotation tool the pointer belongs to the editor (its canvas reads the
         // events while drawing); keys go to the editor first.
         let annotating = self.workspace.is_some() && !self.session.region_tool_active;
+        // A colour's or a list's drop-down and a text field in it have the keys themselves.
+        let in_popup = egui::Popup::is_any_open(ui.ctx()) || ui.ctx().text_edit_focused();
         for event in events {
+            if self.workspace.as_ref().is_some_and(|w| w.picking.is_some()) {
+                let scale = self.session.request.scale;
+                let first = self.to_image(screen, Pos2::ZERO);
+                self.pick_color(&event, |pos| {
+                    let pos = pos - origin;
+                    Point::new(
+                        first.x + pos.x as f64 * scale,
+                        first.y + pos.y as f64 * scale,
+                    )
+                });
+                continue;
+            }
             if annotating {
                 if let (
                     Some(w),
                     egui::Event::Key {
                         key,
                         pressed,
+                        repeat,
                         modifiers: m,
                         ..
                     },
                 ) = (self.workspace.as_mut(), &event)
                 {
-                    if w.editor.text_editing.is_some() {
+                    if w.editor.modal.is_some() {
+                        if *key == egui::Key::Escape && *pressed && !*repeat {
+                            w.editor.close_modal();
+                        }
+                        continue;
+                    }
+                    if in_popup
+                        || w.editor.text_editing.is_some()
+                        || *repeat && *key == egui::Key::Escape
+                    {
                         continue;
                     }
                     if *key == egui::Key::Escape && *pressed && w.editor.has_selection() {
@@ -312,6 +476,27 @@ impl RegionOverlay {
                     if handled {
                         continue;
                     }
+                }
+                // Cmd+X, Cmd+V and Cmd+Shift+C come without a key press.
+                let clipboard = match &event {
+                    egui::Event::Copy if modifiers.shift => Some(egui::Key::C),
+                    egui::Event::Cut => Some(egui::Key::X),
+                    egui::Event::Paste(_) => {
+                        if !in_popup && !crate::platform::keys::monitoring() {
+                            self.paste_pressed();
+                        }
+                        continue;
+                    }
+                    _ => None,
+                };
+                if let Some(key) = clipboard {
+                    let ours = !in_popup && self.tools_have_the_keys();
+                    if let Some(w) = self.workspace.as_mut().filter(|_| ours) {
+                        let mut m = egui::Modifiers::COMMAND;
+                        m.shift = key == egui::Key::C;
+                        modlight_editor::editor::input::key_down(&mut w.editor, key, m);
+                    }
+                    continue;
                 }
                 if matches!(
                     event,
@@ -462,11 +647,25 @@ impl RegionOverlay {
         // The editor workspace's annotations (under the region's dim, as upstream's
         // `EditorWorkspace` lies under `RegionTransform`).
         let origin = self.to_local(screen, full.min, Point::new(0.0, 0.0));
-        let annotating = !self.session.region_tool_active;
+        let picking = self
+            .workspace
+            .as_mut()
+            .is_some_and(|w| std::mem::take(&mut w.picked) || w.picking.is_some());
+        let annotating = !self.session.region_tool_active && !picking;
         if let Some(w) = self.workspace.as_mut() {
+            use modlight_editor::editor::Request;
             let canvas = w.canvases.entry(screen.id).or_default();
             canvas.show_fixed(ui, &mut w.editor, full, origin, 1.0 / scale, annotating);
-            let _ = w.editor.take_requests();
+            for request in w.editor.take_requests() {
+                match request {
+                    Request::Paste => self.paste = true,
+                    Request::PickScreenColor(target) => w.picking = Some(target),
+                    _ => {}
+                }
+            }
+        }
+        if !picking {
+            self.annotation_right_click(ui);
         }
         let session = &self.session;
 
@@ -547,8 +746,9 @@ impl RegionOverlay {
             }
         }
         let pointer_here = full.contains(pointer_local);
-        let show_magnifier = session.show_magnifier && session.region_tool_active;
-        let show_info = session.request.options.show_info && session.region_tool_active;
+        // A pixel is chosen under the magnifier, whatever the region tool shows.
+        let show_magnifier = session.show_magnifier && session.region_tool_active || picking;
+        let show_info = session.request.options.show_info && session.region_tool_active || picking;
         if (show_magnifier || show_info) && pointer_here {
             let info_text = self.info_text();
             let lines = info_text.lines().count().max(1);
@@ -667,7 +867,8 @@ impl RegionOverlay {
         screen: &ScreenInfo,
         pointer_screen: bool,
     ) -> bool {
-        if !pointer_screen || self.session.toolbar_hidden || self.session.is_light() {
+        let picking = self.workspace.as_ref().is_some_and(|w| w.picking.is_some());
+        if !pointer_screen || self.session.toolbar_hidden || self.session.is_light() || picking {
             return false;
         }
         let full = ui.max_rect();
@@ -682,6 +883,11 @@ impl RegionOverlay {
             .unwrap_or(0.0);
         let total = size.x + strip_width;
         let r = Rect::from_min_size(pos2(full.center().x - total / 2.0, full.top()), size);
+        ui.interact(
+            r,
+            egui::Id::new("capture-region-tool"),
+            modlight_editor::ui::style::BAR,
+        );
         painter.rect_filled(
             r,
             egui::CornerRadius {
@@ -739,6 +945,7 @@ impl RegionOverlay {
         if clicked {
             self.activate_region_tool();
         }
+        let middle = self.to_image(screen, (full.size() / 2.0).to_pos2());
         if let Some(w) = self.workspace.as_mut() {
             let editor_colors = modlight_editor::ui::Colors {
                 dark: colors.dark,
@@ -770,6 +977,13 @@ impl RegionOverlay {
                     strip.bottom() - 1.0,
                 );
             }
+            // A sticker goes to the middle of this display.
+            w.editor
+                .set_visible_center(Some(modlight_editor::geom::Point::new(
+                    middle.x as f32,
+                    middle.y as f32,
+                )));
+            w.dialogs.show(ui, &editor_colors, &mut w.editor, full);
         }
         clicked
     }
@@ -825,16 +1039,16 @@ impl RegionOverlay {
         let session = &self.session;
         let options = &session.request.options;
         let own = options.custom_info_text.trim();
+        let point = session.last_point;
+        if self.workspace.as_ref().is_some_and(|w| w.picking.is_some())
+            && let Some(color) = self.pixel_at(point)
+        {
+            return format!("#{:02X}{:02X}{:02X}", color.r, color.g, color.b);
+        }
         if options.use_custom_info_text
             && !own.is_empty()
-            && let Some(image) = &session.request.image
+            && let Some(color) = self.pixel_at(point)
         {
-            let point = session.last_point;
-            let pixel = image.get_pixel(
-                (point.x.max(0.0) as u32).min(image.width() - 1),
-                (point.y.max(0.0) as u32).min(image.height() - 1),
-            );
-            let color = modlight_tools::color::Color::rgb(pixel.0[0], pixel.0[1], pixel.0[2]);
             let (x, y) = session.to_screen(point);
             return modlight_tools::color_format::pixel_info(own, color, x.into(), y.into())
                 .replace("\r\n", "\n");

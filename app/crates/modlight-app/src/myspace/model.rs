@@ -6,11 +6,13 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use modlight_api::{FolderList, Upload, UploadPage};
 use modlight_core::icons;
-use modlight_core::l10n::{Arg, format, s, t};
+use modlight_core::l10n::{Arg, format, port, s, t};
 use modlight_core::library::{
     CloudFile, CloudFolder, Crumb, FolderKind, LIBRARY_VIEWS, LibraryView, Pager, crumbs, pager,
     roll_up,
 };
+
+use crate::myspace::search::{Search, SortBy, matches};
 
 /// One card of the grid.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,8 +35,11 @@ pub struct MySpace {
     pub generation: u64,
     /// The last reading of the folders asked for; an older one's answer is dropped.
     pub folders_asked: u64,
-    /// The last request for the rows that moved up into this page.
+    /// The last request for the rows that moved up into this page, or for this page as it
+    /// is now.
     pub top_up: u64,
+    /// The one of them somebody asked for with Refresh, while it is under way.
+    pub refreshing: Option<u64>,
     pub identity: String,
 
     pub page: i64,
@@ -46,6 +51,11 @@ pub struct MySpace {
     pub trashed: bool,
     pub current_folder: Option<String>,
     pub root_value: String,
+    /// Not upstream: the search and the order of the files.
+    pub search: Search,
+    pub sort: SortBy,
+    /// When the files on the grid were last asked for.
+    pub listed_at: f64,
 
     pub folders: Vec<CloudFolder>,
     pub unfiled: Option<CloudFolder>,
@@ -74,6 +84,7 @@ impl Default for MySpace {
             generation: 0,
             folders_asked: 0,
             top_up: 0,
+            refreshing: None,
             identity: String::new(),
             page: 1,
             page_size: pager::DEFAULT_PAGE_SIZE,
@@ -83,6 +94,9 @@ impl Default for MySpace {
             trashed: false,
             current_folder: None,
             root_value: modlight_api::ROOT_FOLDER.to_string(),
+            search: Search::default(),
+            sort: SortBy::default(),
+            listed_at: 0.0,
             folders: Vec::new(),
             unfiled: None,
             files: Vec::new(),
@@ -125,9 +139,17 @@ impl MySpace {
             .find(|v| v.kind == self.current_kind && v.is_trash == self.trashed)
     }
 
+    /// A search goes through every folder; the open one is only remembered.
+    fn searches_everywhere(&self) -> bool {
+        self.search.is_on() && self.current_kind.is_none() && !self.trashed
+    }
+
     pub fn current_folder_name(&self) -> String {
         if self.trashed {
             return t(s::MySpace_Trash).to_string();
+        }
+        if self.searches_everywhere() {
+            return t(port::MySpaceSearchResults).to_string();
         }
         if self.current_folder.is_some() {
             return self
@@ -141,6 +163,9 @@ impl MySpace {
     }
 
     pub fn current_folder_icon(&self) -> char {
+        if self.searches_everywhere() {
+            return icons::SEARCH;
+        }
         if self.current_folder.is_some() {
             return if self
                 .current_folder_view()
@@ -157,17 +182,23 @@ impl MySpace {
     }
 
     pub fn is_view_current(&self, view: &LibraryView) -> bool {
-        self.current_folder.is_none()
+        (self.current_folder.is_none() || self.search.is_on())
             && view.kind == self.current_kind
             && view.is_trash == self.trashed
     }
 
+    /// Not during a search either: "here" is no folder then.
     pub fn can_upload(&self) -> bool {
-        self.has_account && !self.trashed
+        self.has_account && !self.trashed && !self.search.is_on()
     }
 
     pub fn can_go_up(&self) -> bool {
-        self.current_folder.is_some()
+        self.current_folder.is_some() && !self.search.is_on()
+    }
+
+    /// The folder whose files are on the grid (none during a search).
+    pub fn is_folder_current(&self, id: &str) -> bool {
+        self.current_folder.as_deref() == Some(id) && !self.search.is_on()
     }
 
     /// The folders the shelf shows: the unfiled shelf at the very top, then the
@@ -176,6 +207,11 @@ impl MySpace {
         let mut out = Vec::new();
         let show_shelf = self.current_kind.is_none() && !self.trashed;
         if !show_shelf {
+            return out;
+        }
+        if self.search.is_on() {
+            let found = |f: &&CloudFolder| matches(&f.name, &self.search.needle);
+            out.extend(self.folders.iter().filter(found));
             return out;
         }
         if self.current_folder.is_none()
@@ -207,6 +243,9 @@ impl MySpace {
     }
 
     pub fn crumbs(&self) -> Vec<Crumb> {
+        if self.search.is_on() {
+            return Vec::new();
+        }
         crumbs(
             &self.folders,
             self.unfiled.as_ref(),
@@ -424,15 +463,8 @@ impl MySpace {
                 selected: false,
             });
         }
-        self.page = if result.page > 0 { result.page } else { target };
-        self.total = result.total.max(self.files.len() as i64);
-        if result.per_page > 0 {
-            self.page_size = pager::clamp_page_size(result.per_page);
-        }
-        self.pager.update(self.page, self.page_size, self.total);
-        self.loaded_once = true;
-        self.set_error(false, "");
-        self.update_count();
+        self.page = target;
+        self.listed(result.page, result.per_page, result.total);
         arrived
     }
 
@@ -473,6 +505,54 @@ impl MySpace {
         self.pager.update(self.page, self.page_size, self.total);
         self.update_count();
         arrived
+    }
+
+    /// Not upstream: the page on the grid once more, as it is now. What is still there
+    /// keeps its card and its place in the selection. Returns the ids that arrived.
+    pub fn replace_rows(&mut self, result: UploadPage) -> Vec<String> {
+        let mut before: HashMap<String, FileEntry> = std::mem::take(&mut self.files)
+            .into_iter()
+            .map(|entry| (entry.file.id.clone(), entry))
+            .collect();
+        let mut arrived = Vec::new();
+        for upload in result.items.unwrap_or_default() {
+            let id = upload.id.clone().unwrap_or_default();
+            match before.remove(&id) {
+                Some(mut entry) => {
+                    entry.file.apply(upload);
+                    self.files.push(entry);
+                }
+                None => {
+                    arrived.push(id);
+                    self.files.push(FileEntry {
+                        file: CloudFile::new(upload),
+                        selected: false,
+                    });
+                }
+            }
+        }
+        if let Some(anchor) = &self.selection_anchor
+            && before.contains_key(anchor)
+        {
+            self.selection_anchor = None;
+        }
+        self.listed(result.page, result.per_page, result.total);
+        arrived
+    }
+
+    /// The numbers of a listing that arrived.
+    fn listed(&mut self, page: i64, per_page: i64, total: i64) {
+        if page > 0 {
+            self.page = page;
+        }
+        self.total = total.max(self.files.len() as i64);
+        if per_page > 0 {
+            self.page_size = pager::clamp_page_size(per_page);
+        }
+        self.pager.update(self.page, self.page_size, self.total);
+        self.loaded_once = true;
+        self.set_error(false, "");
+        self.update_count();
     }
 
     /// Redraw cards from rows a PATCH answered with.
@@ -613,7 +693,8 @@ impl MySpace {
             self.adjust_folder_tally(to.as_deref(), 1, file.size);
         }
         self.apply_rows(rows);
-        if let Some(current) = self.current_folder.clone() {
+        // A search shows files of every folder: a moved one stays among them.
+        if let Some(current) = self.current_folder.clone().filter(|_| !self.search.is_on()) {
             let leaving: Vec<String> = ids
                 .iter()
                 .filter(|id| {

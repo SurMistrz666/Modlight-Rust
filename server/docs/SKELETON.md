@@ -1208,6 +1208,11 @@ Deliberate, each for a reason:
       selection.
     - *Several files leave the trash at once* (`TrashList.tsx`): each has a checkbox, and
       "Select all" takes the page. Upstream restores one at a time.
+    - *A search is a search for words* (`data/uploads.rs`, `search_words`, `spellings`): a file
+      has to have each of them in its name or code, in any order. Upstream looks for the text
+      as it was typed, spaces included. An accented letter is looked for in both ways it can be
+      written: the Finder writes "ż" as two characters, and PostgreSQL finds neither by the
+      other. The panel, the trash, the administration and the API share it.
     - *Speed.* The search for duplicates counts the copies of a checksum first and reads only
       the files that have one (240,000 files: 120 ms, now 21). Whole files are hashed with the
       processor's own instructions on ARM too (`file_hash.rs`): 480 MB a second, now 3,000.

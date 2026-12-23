@@ -40,6 +40,8 @@ pub struct EditorView {
     pub host_watches_paste: bool,
     /// A text field of the editor had the keyboard when the last frame ended.
     typing: bool,
+    /// The Escape that is down closed a text field, a text box or a drop-down.
+    escape_taken: bool,
     context_menu_open: bool,
     /// The rectangles the toolbars took this frame (tests).
     pub toolbar_rects: Vec<Rect>,
@@ -119,27 +121,42 @@ impl EditorView {
         if !edit_is_held(ui) {
             editor.settle_edit();
         }
-        self.typing = ui.ctx().egui_wants_keyboard_input();
+        self.typing = ui.ctx().text_edit_focused();
     }
 
     // ------------------------------------------------------------------ keyboard
 
     fn keyboard(&mut self, ui: &Ui, editor: &mut Editor) {
-        let typing = ui.ctx().egui_wants_keyboard_input();
+        // Only a text field takes the keys: a button that Tab went to does not.
+        let typing = ui.ctx().text_edit_focused();
+        let popup = egui::Popup::is_any_open(ui.ctx());
         let events = ui.input(|i| i.events.clone());
         for event in events {
             match event {
                 egui::Event::Key {
                     key,
                     pressed,
+                    repeat,
                     modifiers,
                     ..
                 } => {
-                    if typing && key != egui::Key::Escape {
+                    // The press of Escape already closed a drop-down, a text box or took a
+                    // field the focus; the editor acts when the key comes up, and must
+                    // leave that Escape alone.
+                    if key == egui::Key::Escape && pressed && !repeat {
+                        let over = editor.modal.is_some() || editor.is_effects_panel_open;
+                        self.escape_taken =
+                            popup || !over && (self.typing || editor.text_editing.is_some());
+                    }
+                    if key == egui::Key::Escape
+                        && !pressed
+                        && std::mem::take(&mut self.escape_taken)
+                    {
                         continue;
                     }
-                    if typing {
-                        // Escape in a text field: only the field's own handling.
+                    // Enter and Space press the button Tab went to.
+                    let presses = matches!(key, egui::Key::Enter | egui::Key::Space);
+                    if typing || presses && ui.ctx().egui_wants_keyboard_input() {
                         continue;
                     }
                     if pressed {
@@ -149,7 +166,11 @@ impl EditorView {
                     }
                 }
                 egui::Event::Copy if !typing => {
-                    input::key_down(editor, egui::Key::C, egui::Modifiers::COMMAND);
+                    // egui makes the same event of Cmd+Shift+C, the annotation's copy.
+                    let shift = ui.input(|i| i.modifiers.shift);
+                    let mut m = egui::Modifiers::COMMAND;
+                    m.shift = shift;
+                    input::key_down(editor, egui::Key::C, m);
                 }
                 egui::Event::Cut if !typing => {
                     input::key_down(editor, egui::Key::X, egui::Modifiers::COMMAND);
@@ -350,7 +371,7 @@ impl EditorView {
             None => (1.0, 0.0),
         };
         let rect = rect.translate(vec2(0.0, offset));
-        let resp = ui.interact(rect, Id::new("editor-toast"), Sense::click());
+        let resp = ui.interact(rect, Id::new("editor-toast"), Sense::click_and_drag());
         if let Some(note) = editor.notification.as_mut() {
             note.hovered = resp.hovered();
         }

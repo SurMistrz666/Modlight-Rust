@@ -776,18 +776,31 @@ fn draw_bitmap_fill(
     quality: FilterQuality,
     mask: Option<&Mask>,
 ) {
+    draw_bitmap_part(target, bitmap, rect, rect, transform, quality, mask);
+}
+
+/// The part inside `rect` of a bitmap stretched over `place`.
+fn draw_bitmap_part(
+    target: &mut Pixmap,
+    bitmap: &RgbaImage,
+    place: Rect,
+    rect: Rect,
+    transform: Transform,
+    quality: FilterQuality,
+    mask: Option<&Mask>,
+) {
     if rect.width() <= 0.0 || rect.height() <= 0.0 || bitmap.width() == 0 {
         return;
     }
     let pixmap = crate::raster::to_pixmap(bitmap);
-    let sx = rect.width() / bitmap.width() as f32;
-    let sy = rect.height() / bitmap.height() as f32;
+    let sx = place.width() / bitmap.width() as f32;
+    let sy = place.height() / bitmap.height() as f32;
     let pattern = Pattern::new(
         pixmap.as_ref(),
         SpreadMode::Pad,
         quality,
         1.0,
-        Transform::from_row(sx, 0.0, 0.0, sy, rect.left, rect.top),
+        Transform::from_row(sx, 0.0, 0.0, sy, place.left, place.top),
     );
     let paint = Paint {
         shader: pattern,
@@ -816,12 +829,22 @@ fn draw_image_uniform(
     let scale = (w / bitmap.width() as f32).min(h / bitmap.height() as f32);
     let dw = bitmap.width() as f32 * scale;
     let dh = bitmap.height() as f32 * scale;
-    let rect = Rect::from_xywh(
+    let mut rect = Rect::from_xywh(
         bounds.left + (w - dw) / 2.0,
         bounds.top + (h - dh) / 2.0,
         dw,
         dh,
     );
+    if rotation == 0.0 {
+        // Avalonia's layout rounding: on whole pixels. Anywhere between them each pixel
+        // of the picture mixes with its neighbours.
+        rect = Rect::from_xywh(
+            rect.left.round(),
+            rect.top.round(),
+            dw.round().max(1.0),
+            dh.round().max(1.0),
+        );
+    }
     let t = rotation_about(
         Point::new(bounds.left + w / 2.0, bounds.top + h / 2.0),
         rotation,
@@ -856,6 +879,26 @@ fn draw_effect(
         None
     };
     match &data.bitmap {
+        // The pixels of the picture, changed, exactly over the ones they are made of.
+        // Stretched over a box that starts or ends inside a pixel (upstream), what is
+        // under a highlighter drawn at any zoom but 100 % lost its sharpness.
+        Some(bitmap) if a.rotation == 0.0 && data.effect != Some(EffectKind::Magnify) => {
+            let place = Rect::from_xywh(
+                bounds.left.floor(),
+                bounds.top.floor(),
+                bitmap.width() as f32,
+                bitmap.height() as f32,
+            );
+            draw_bitmap_part(
+                target,
+                bitmap,
+                place,
+                r,
+                t,
+                FilterQuality::Bilinear,
+                mask.as_ref(),
+            )
+        }
         Some(bitmap) => {
             draw_bitmap_fill(target, bitmap, r, t, FilterQuality::Bilinear, mask.as_ref())
         }

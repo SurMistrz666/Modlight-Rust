@@ -5,6 +5,43 @@ own: what a version says about them is what they do when they are built from its
 The first version listed is the one after `dd8398d9` (2026-12-01), the last build that was
 published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](docs/audit/hunt-2026-12-22/README.md).
 
+## 0.9.0 (2026-12-23)
+
+### App
+
+- **New: a search in My space** (Cmd+F), through the files of every folder or of the trash,
+  by one or more words of the name or by the code of the link. **New: an order** for them:
+  newest, oldest, largest, smallest, by name, by views.
+- **New: "Undo"** in the notice about files that went to the trash (or Cmd+Z).
+- Refresh keeps the page, the place on it and the selection. Coming back to the window brings
+  the files up to date: what was sent from another computer is there without a Refresh.
+- **Region capture:** Cmd+V puts the clipboard's picture on the capture, "Pick color from
+  screen" and the stickers work, a right click removes a drawing as the settings say, and
+  colours and sizes chosen there are remembered. A click on the toolbar no longer draws on the
+  desktop under it, the stickers' button no longer blocks every other tool, and C and U no
+  longer crop the screen.
+- **Image editor:**
+  - A click on a bar reached the picture under it: the selection was lost before its colour
+    could be changed, a step appeared under the button, the tick of the crop tool did nothing.
+  - A text that gets a larger font or more words is no longer cut off, nor in a picture made
+    smaller. Text under a highlighter and pictures put into another picture stay sharp.
+  - Escape closes the open colour or text box only, not the editor. A colour can be typed into
+    its field. The colours of the effects can be picked from the screen.
+  - Cmd+Shift+C copies the drawing, not the whole picture. "Flatten" with a background open
+    no longer frames the picture twice, and a chosen ratio is that of the saved picture.
+  - Faster on a picture as large as the screen: drawing a rectangle 87 ms a frame, now 4;
+    saving 202 ms, now 123.
+
+### Server and panel
+
+- A search looks for every word, in any order ("invoice may" finds `invoice_2026_may.pdf`), and
+  finds Polish letters in names that came from the Finder.
+
+### Tests
+
+- The editor and the tools of a region capture are used as a person does it, with clicks and
+  keys (`modlight-editor/tests/in_use.rs`, `modlight-app/tests/capture_tools.rs`).
+
 ## 0.8.0 (2026-12-23)
 
 ### App

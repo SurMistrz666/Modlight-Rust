@@ -6,7 +6,7 @@
 use egui::epaint::{CornerRadius, PathShape, PathStroke};
 use egui::{Align2, Color32, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use modlight_core::icons;
-use modlight_core::l10n::{s, t};
+use modlight_core::l10n::{Arg, format, port, s, t};
 use modlight_core::library::{CloudFile, CloudFolder, LIBRARY_VIEWS};
 
 use crate::commands::Command;
@@ -30,6 +30,11 @@ pub const GAP: f32 = 12.0;
 pub const GRID_MARGIN_LEFT: f32 = 16.0;
 pub const GRID_MARGIN_TOP: f32 = 16.0;
 pub const GRID_MARGIN_RIGHT: f32 = 4.0;
+/// The search field: as wide as this where there is room, never less than the second.
+const SEARCH_WIDTH: f32 = 230.0;
+const SEARCH_LEAST: f32 = 130.0;
+/// What the path keeps beside it.
+const SHORT_CRUMBS: f32 = 200.0;
 /// The Avalonia default button height, which the section headers keep.
 const SECTION_HEADER_HEIGHT: f32 = 40.0;
 /// How long a single click waits for a second one before the drawer opens.
@@ -74,7 +79,7 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) {
         header_ui(ui, state, header);
         top = header.bottom();
     }
-    if state.space.is_busy {
+    if state.space.is_busy || state.space.refreshing.is_some() {
         let bar = Rect::from_min_size(pos2(full.left(), top), vec2(full.width(), 2.0));
         paint_progress(ui, &colors, bar, None);
         top += 2.0;
@@ -249,6 +254,13 @@ fn header_ui(ui: &mut Ui, state: &mut AppState, rect: Rect) {
     {
         state.push(Command::Reload);
     }
+    right -= 32.0;
+    crate::myspace::search::sort_button(
+        ui,
+        state,
+        &colors,
+        Rect::from_center_size(pos2(right - 16.0, cy), vec2(32.0, 32.0)),
+    );
     right -= 32.0 + spacing;
     let look = strip_look(&colors).icon(15.0, Some(colors.accent_ink()));
     if state.space.trashed {
@@ -331,6 +343,13 @@ fn header_ui(ui: &mut Ui, state: &mut AppState, rect: Rect) {
         right -= w + 12.0;
     }
     right -= spacing;
+
+    // Not upstream: the search field, in front of the count. Long crumbs give way to it.
+    let field = SEARCH_WIDTH.min(right - x - if show_crumbs { SHORT_CRUMBS } else { 0.0 });
+    let field = field.max(SEARCH_LEAST).min((right - x).max(0.0));
+    let at = Rect::from_min_size(pos2(right - field, cy - 16.0), vec2(field, 32.0));
+    crate::myspace::search::field(ui, state, &colors, at);
+    right -= field + spacing;
 
     // The crumbs, in the space between.
     if show_crumbs {
@@ -529,8 +548,7 @@ fn library_panel(ui: &mut Ui, state: &mut AppState, host: Rect, out: f32) {
                     let folders: Vec<CloudFolder> =
                         state.space.panel_folders().into_iter().cloned().collect();
                     for folder in &folders {
-                        let current =
-                            state.space.current_folder.as_deref() == Some(folder.id.as_str());
+                        let current = state.space.is_folder_current(&folder.id);
                         let dropping = state.is_drop_target(&folder.id);
                         let response = folder_row(
                             ui,
@@ -850,7 +868,11 @@ fn grid(ui: &mut Ui, state: &mut AppState, rect: Rect) -> Vec<String> {
             let galley = layout(
                 ui,
                 wrapped(
-                    t(s::MySpace_NoFilesHere),
+                    t(if state.space.search.is_on() {
+                        port::MySpaceSearchNoFiles
+                    } else {
+                        s::MySpace_NoFilesHere
+                    }),
                     11.0,
                     Weight::Normal,
                     colors.text_secondary(),
@@ -1590,7 +1612,26 @@ fn overlays(ui: &mut Ui, state: &mut AppState, rect: Rect) {
         );
         ui.ctx().request_repaint();
     }
-    if state.space.show_empty_panel()
+    // Not upstream: a search nothing answers.
+    if state.space.show_empty_panel() && state.space.search.is_on() {
+        let body = format(
+            t(port::MySpaceSearchNothingBody),
+            &[Arg::from(state.space.search.needle.clone())],
+        );
+        if plan_card(
+            ui,
+            &colors,
+            rect,
+            icons::SEARCH_X,
+            colors.accent_ink(),
+            t(port::MySpaceSearchNothing),
+            &body,
+            Some((icons::X, t(port::MySpaceSearchClear))),
+            None,
+        ) {
+            state.push(Command::ClearSearch);
+        }
+    } else if state.space.show_empty_panel()
         && plan_card(
             ui,
             &colors,

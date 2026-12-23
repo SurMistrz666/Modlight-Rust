@@ -205,7 +205,7 @@ impl AppState {
         ImageEditorOptions::from_value(&value)
     }
 
-    fn store_editor_options(&mut self, options: &ImageEditorOptions) {
+    pub(crate) fn store_editor_options(&mut self, options: &ImageEditorOptions) {
         self.set_task_member(
             crate::task_pages::TaskTarget::Defaults,
             &["ToolsSettings", "ImageEditorOptions"],
@@ -579,30 +579,9 @@ impl AppState {
             }
             Request::LoadFromClipboard | Request::Paste => {
                 let paste = matches!(request, Request::Paste);
-                let content = self.read_clipboard();
+                let found = self.clipboard_picture();
                 let Some(s) = self.session(key) else {
                     return;
-                };
-                // A picture, or the first picture file (`PasteImageFromClipboard`).
-                let found = match content {
-                    Some(modlight_core::tasks::upload_manager::ClipboardContent::Image(image)) => {
-                        Some((image, None))
-                    }
-                    Some(modlight_core::tasks::upload_manager::ClipboardContent::Files(files)) => {
-                        files
-                            .iter()
-                            .filter(|f| {
-                                f.extension()
-                                    .map(|e| e.to_string_lossy().to_ascii_lowercase())
-                                    .is_some_and(|e| {
-                                        IMAGE_EXTENSIONS.contains(&e.as_str()) || e == "ico"
-                                    })
-                            })
-                            .find_map(|f| {
-                                load_image(f).map(|i| (i, Some(f.to_string_lossy().into_owned())))
-                            })
-                    }
-                    _ => None,
                 };
                 match (found, paste) {
                     (Some((image, path)), true) => s.editor.insert_external_image(image, path),
@@ -631,6 +610,24 @@ impl AppState {
                     s.closed = true;
                 }
             }
+        }
+    }
+
+    /// The clipboard's picture, or the first picture file on it with its path
+    /// (`PasteImageFromClipboard`).
+    pub(crate) fn clipboard_picture(&mut self) -> Option<(RgbaImage, Option<String>)> {
+        use modlight_core::tasks::upload_manager::ClipboardContent;
+        match self.read_clipboard()? {
+            ClipboardContent::Image(image) => Some((image, None)),
+            ClipboardContent::Files(files) => files
+                .iter()
+                .filter(|f| {
+                    f.extension()
+                        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                        .is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.as_str()) || e == "ico")
+                })
+                .find_map(|f| load_image(f).map(|i| (i, Some(f.to_string_lossy().into_owned())))),
+            _ => None,
         }
     }
 

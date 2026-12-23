@@ -343,6 +343,8 @@ impl ModlightApp {
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         if focused && !self.focused && self.mode != Mode::Shot {
             state.refresh_account_strip();
+            // Not upstream: the files too, when they are not fresh any more.
+            state.space_look_again(false);
         }
         self.focused = focused;
         // Files from Finder: the overlay while they hover, an upload into the open
@@ -385,12 +387,16 @@ impl ModlightApp {
             ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))))
         };
         let main_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-        // Another window has the key: an image editor takes the paste if it is that one.
-        if pasted && !main_focused {
+        // The annotation tools of a region capture, or another window that has the key: an
+        // image editor takes the paste if it is that one.
+        if pasted && let Some(overlay) = state.captures.overlay.as_mut() {
+            overlay.paste_pressed();
+        } else if pasted && !main_focused {
             state.windows.editors.paste = true;
         }
         if pasted
             && main_focused
+            && state.captures.overlay.is_none()
             && my_space
             && !modal
             && !ctx.egui_wants_keyboard_input()

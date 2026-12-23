@@ -70,7 +70,7 @@ pub fn top_toolbar(ui: &mut Ui, colors: &Colors, editor: &mut Editor, view: Rect
         vec2(width, ITEM + 8.0 + 1.0),
     );
     // The bar is hit-test visible: clicks on it never reach the canvas.
-    ui.interact(bar, Id::new("editor-top-toolbar"), Sense::click());
+    ui.interact(bar, Id::new("editor-top-toolbar"), style::BAR);
     let painter = ui.painter().clone();
     painter.rect_filled(
         bar,
@@ -350,7 +350,7 @@ pub fn options_row(
         pos2(view.center().x - width / 2.0, top),
         vec2(width, ITEM + 4.0 + 1.0),
     );
-    ui.interact(row, Id::new("editor-options-row"), Sense::click());
+    ui.interact(row, Id::new("editor-options-row"), style::BAR);
     let painter = ui.painter().clone();
     let radius = egui::CornerRadius {
         nw: 0,
@@ -873,7 +873,7 @@ pub fn bottom_toolbar(
         ),
         vec2(width, ITEM + 8.0 + 1.0),
     );
-    ui.interact(bar, Id::new("editor-bottom-toolbar"), Sense::click());
+    ui.interact(bar, Id::new("editor-bottom-toolbar"), style::BAR);
     let painter = ui.painter().clone();
     let radius = egui::CornerRadius {
         nw: 4,
@@ -1090,7 +1090,7 @@ pub fn tool_strip(
         + ITEM * items.len() as f32
         + SPACING * (items.len().saturating_sub(1)) as f32;
     let bar = Rect::from_min_size(left_top, vec2(inner + 8.0 + 1.0, ITEM + 8.0 + 2.0));
-    ui.interact(bar, Id::new("capture-tool-strip"), Sense::click());
+    ui.interact(bar, Id::new("capture-tool-strip"), style::BAR);
     let painter = ui.painter().clone();
     let radius = egui::CornerRadius {
         nw: 0,

@@ -382,6 +382,7 @@ impl EditorCore {
     fn scale_annotations(&mut self, sx: f32, sy: f32) {
         let scale = |p: Point| Point::new(p.x * sx, p.y * sy);
         for a in &mut self.annotations {
+            let before = matches!(a.kind, Kind::Text(_)).then(|| a.clone());
             // How much the text's height grows: the box's own upright direction.
             let mut upright = sy;
             if is_turned(a) {
@@ -415,6 +416,18 @@ impl EditorCore {
                     e.amount *= sx.max(sy).max(1.0);
                 }
                 _ => {}
+            }
+            // The space round a text does not scale: in a smaller picture its last word
+            // no longer fitted and was cut off. The words start where they did.
+            if let Some(before) = before {
+                let turned = is_turned(a);
+                model::fit_text(&before, a, turned);
+                if !turned {
+                    let (old, new) = (model::text_padding(&before), model::text_padding(a));
+                    let (dx, dy) = (old * sx - new, old * sy - new);
+                    a.start = Point::new(a.start.x + dx, a.start.y + dy);
+                    a.end = Point::new(a.end.x + dx, a.end.y + dy);
+                }
             }
         }
     }

@@ -392,7 +392,7 @@ impl Dialogs {
             }
             x += 8.0;
             let picker = Rect::from_min_size(pos2(x, row.top()), vec2(72.0, 40.0));
-            if let Some(ColorEvent::Picked(c)) = pickers::color_dropdown(
+            match pickers::color_dropdown(
                 ui,
                 colors,
                 Id::new("new-image-color"),
@@ -403,7 +403,11 @@ impl Dialogs {
                 !state.transparent,
                 "",
             ) {
-                state.background = c;
+                Some(ColorEvent::Picked(c)) => state.background = c,
+                Some(ColorEvent::PickScreen) => editor.request(Request::PickScreenColor(
+                    crate::editor::ColorTarget::NewImage,
+                )),
+                None => {}
             }
             ui.add_space(20.0);
             match footer(
@@ -896,7 +900,9 @@ impl Dialogs {
                     if style::text_button(&mut left, colors, cancel_rect, cancel_label, false, true)
                         .clicked()
                     {
+                        // `HideUrlInput`: what is still loading is not wanted any more.
                         state.url_input_visible = false;
+                        state.url_loading = false;
                         state.url.clear();
                     }
                 }

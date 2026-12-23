@@ -156,12 +156,17 @@ pub fn update_effect(
 
 /// `UpdateEffectFromAlignedCache`.
 fn from_aligned_cache(rect: &Rect, source: &RgbaImage, cached: &RgbaImage) -> Option<RgbaImage> {
-    let full_w = rect.width() as i32;
-    let full_h = rect.height() as i32;
     if cached.dimensions() != source.dimensions() {
         return None;
     }
-    let annotation_rect = rect.truncate();
+    // Every pixel the box touches, for `draw_effect` to lay exactly over the picture's.
+    let annotation_rect = RectI::new(
+        rect.left.floor() as i32,
+        rect.top.floor() as i32,
+        rect.right.ceil() as i32,
+        rect.bottom.ceil() as i32,
+    );
+    let (full_w, full_h) = (annotation_rect.width(), annotation_rect.height());
     let valid = annotation_rect.intersect(&RectI::new(
         0,
         0,

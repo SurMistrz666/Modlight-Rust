@@ -5,6 +5,7 @@
 use modlight_api::ZipOf;
 use modlight_core::library::LinkFormat;
 
+use crate::myspace::search::SortBy;
 use crate::state::{AppState, Tab};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +31,10 @@ pub enum Command {
     GoToPage(i64),
     SetPageSize(i64),
     SelectAll,
+    /// Not upstream: back from the search to the files that were there.
+    ClearSearch,
+    /// Not upstream: another order of the files.
+    SortBy(SortBy),
 
     // Folders.
     NewFolder(Option<String>),
@@ -58,6 +63,8 @@ pub enum Command {
     CustomUrl(String),
     LinkSettings(String),
     Trash(Vec<String>),
+    /// Not upstream: the files of a "Moved to the trash" notice back where they were.
+    UndoTrash(Vec<String>),
     Restore(Vec<String>),
     DeleteForever(Vec<String>),
     EmptyTrash,
@@ -139,11 +146,13 @@ impl AppState {
                 // meanwhile) have to be true.
                 self.refresh_account_strip();
                 self.space_refresh_account();
-                self.refresh_folders();
+                self.space_look_again(true);
             }
             Command::Quit => self.quit_requested = true,
             Command::Nothing => {}
-            Command::Reload => self.space_reload(),
+            Command::Reload => self.space_refresh(),
+            Command::ClearSearch => self.space_clear_search(),
+            Command::SortBy(sort) => self.space_sort_by(sort),
             Command::GoUp => self.space_go_up(),
             Command::NavigateTo(id) => self.space_navigate_to(id),
             Command::SelectView(index) => self.space_select_view(index),
@@ -186,6 +195,7 @@ impl AppState {
             Command::CustomUrl(id) => self.ask_custom_url(&id),
             Command::LinkSettings(id) => self.ask_link_settings(&id),
             Command::Trash(ids) => self.ask_trash(&ids, false),
+            Command::UndoTrash(ids) => self.undo_trash(ids),
             Command::Restore(ids) => self.restore_files(&ids),
             Command::DeleteForever(ids) => self.ask_trash(&ids, true),
             Command::EmptyTrash => self.empty_trash(),

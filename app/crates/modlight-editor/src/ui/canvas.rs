@@ -197,7 +197,8 @@ impl Canvas {
             g = self.geometry(editor, host, ppp);
         }
 
-        let response = ui.interact(host, ui.id().with("editor-canvas"), Sense::click_and_drag());
+        // Not for Tab to go to: the keys are the editor's anyway.
+        let response = ui.interact(host, ui.id().with("editor-canvas"), style::BAR);
         if !input_blocked && editor.has_image() {
             self.handle_events(ui, editor, &g, response.hovered());
             g = self.geometry(editor, host, ppp);
@@ -250,11 +251,7 @@ impl Canvas {
             frame: vec2(w, h),
         };
         self.fixed = Some(g);
-        let response = ui.interact(
-            area,
-            ui.id().with("editor-canvas-fixed"),
-            Sense::click_and_drag(),
-        );
+        let response = ui.interact(area, ui.id().with("editor-canvas-fixed"), style::BAR);
         if input && editor.has_image() {
             self.handle_events(ui, editor, &g, response.hovered());
         } else {
@@ -532,12 +529,7 @@ impl Canvas {
         );
         if self.image.as_ref().map(|t| t.key) != Some(key) {
             let pixels: RgbaImage = if scaled {
-                image::imageops::resize(
-                    image.as_ref(),
-                    tw,
-                    th,
-                    image::imageops::FilterType::Triangle,
-                )
+                crate::raster::shrink(&image, tw, th)
             } else {
                 image.as_ref().clone()
             };
@@ -731,7 +723,7 @@ impl Canvas {
             return;
         };
         let rect = g.rect_to_screen(&r);
-        let response = ui.interact(rect, ui.id().with("crop-confirm"), Sense::click());
+        let response = ui.interact(rect, ui.id().with("crop-confirm"), Sense::click_and_drag());
         let paint = style::paint_button(
             ui,
             colors,

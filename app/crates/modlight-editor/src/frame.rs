@@ -235,8 +235,10 @@ pub fn layout(state: &BackgroundState, image_size: (f32, f32)) -> FrameLayout {
             corner_radius: 0.0,
         };
     }
-    let cp = output_padding(state.margin, (vw as f64, vh as f64), state.output_ratio);
     let padding = state.padding as f32;
+    // The ratio is the whole picture's, the padding round the image included.
+    let content = ((vw + padding * 2.0) as f64, (vh + padding * 2.0) as f64);
+    let cp = output_padding(state.margin, content, state.output_ratio);
     let width = vw + padding * 2.0 + (cp.0 + cp.2) as f32;
     let height = vh + padding * 2.0 + (cp.1 + cp.3) as f32;
     FrameLayout {
@@ -479,6 +481,14 @@ pub fn draw_content(
     layout: &FrameLayout,
     content: &Content,
 ) {
+    let image_transform = transform.pre_concat(layout.image_transform());
+    // Without a frame the target is the picture and nothing else: there is nothing to cut
+    // off, and a layer put through a mask takes longer than all there is to draw (75 ms
+    // of every frame while something is drawn or moved, on a 2880 by 1800 display).
+    if !state.active && layout.image_offset == (0.0, 0.0) {
+        draw_picture(target, image_transform, content);
+        return;
+    }
     let viewport = layout.viewport_rect();
     let mut clip = SkRect::from_ltrb(viewport.left, viewport.top, viewport.right, viewport.bottom)
         .and_then(|r| {
@@ -501,11 +511,22 @@ pub fn draw_content(
     let Some(mut layer) = Pixmap::new(target.width(), target.height()) else {
         return;
     };
-    let image_transform = transform.pre_concat(layout.image_transform());
+    draw_picture(&mut layer, image_transform, content);
+    target.draw_pixmap(
+        0,
+        0,
+        layer.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        clip.as_ref(),
+    );
+}
+
+fn draw_picture(target: &mut Pixmap, image_transform: Transform, content: &Content) {
     if content.draw_image
         && let Some(image) = content.image
     {
-        layer.draw_pixmap(
+        target.draw_pixmap(
             0,
             0,
             image.as_ref(),
@@ -522,28 +543,20 @@ pub fn draw_content(
         );
     }
     render::draw_spotlight_overlay(
-        &mut layer,
+        target,
         image_transform,
         content.canvas_size,
         content.annotations,
         content.spotlight_blur,
     );
     render::draw_annotations(
-        &mut layer,
+        target,
         &render::Scene {
             canvas_size: content.canvas_size,
             annotations: content.annotations,
             hidden: content.hidden,
         },
         image_transform,
-    );
-    target.draw_pixmap(
-        0,
-        0,
-        layer.as_ref(),
-        &PixmapPaint::default(),
-        Transform::identity(),
-        clip.as_ref(),
     );
 }
 

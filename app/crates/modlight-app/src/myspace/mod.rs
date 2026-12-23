@@ -7,6 +7,7 @@ pub mod drawer;
 pub mod menus;
 pub mod model;
 pub mod pager;
+pub mod search;
 pub mod view;
 
 use egui::{Key, Modifiers};
@@ -23,9 +24,13 @@ impl AppState {
     /// * Delete (Fn+Backspace) or Cmd+Backspace: to the trash; with Shift, or in the
     ///   trash, for good (Cmd+Option+Backspace too).
     /// * Left, Right, Escape: the drawer, when it has the keyboard.
-    /// * Escape: clear the selection.
+    /// * Escape: clear the selection, then the search.
+    /// * Cmd+F: the search field. Cmd+Z: back from the trash, while its notice stands.
     pub fn my_space_keys(&mut self, ctx: &egui::Context) {
-        if ctx.memory(|m| m.focused().is_some()) || ctx.egui_wants_keyboard_input() {
+        if ctx.memory(|m| m.focused().is_some())
+            || ctx.egui_wants_keyboard_input()
+            || self.space.search.typing
+        {
             return;
         }
         let events = ctx.input(|i| i.events.clone());
@@ -43,7 +48,7 @@ impl AppState {
         }
     }
 
-    fn my_space_key(&mut self, ctx: &egui::Context, key: Key, modifiers: Modifiers) {
+    pub(crate) fn my_space_key(&mut self, ctx: &egui::Context, key: Key, modifiers: Modifiers) {
         let command = modifiers.mac_cmd || modifiers.command;
         let alt = modifiers.alt;
         if self.details.present && self.drawer_has_keys && !command && !alt {
@@ -68,6 +73,16 @@ impl AppState {
         }
         if key == Key::B && command {
             self.push(Command::ToggleLibraryPanel);
+            return;
+        }
+        if key == Key::F && command && self.space.has_account {
+            ctx.memory_mut(|m| m.request_focus(search::field_id()));
+            return;
+        }
+        if key == Key::Z && command && !modifiers.shift {
+            if let Some(toast) = self.toasts.iter().find(|t| !t.undo.is_empty()) {
+                self.push(Command::UndoTrash(toast.undo.clone()));
+            }
             return;
         }
         if key == Key::A && command {
@@ -95,8 +110,12 @@ impl AppState {
             }
             return;
         }
-        if key == Key::Escape && !self.space.clear_selection() && self.details.present {
-            self.details.close(self.time);
+        if key == Key::Escape && !self.space.clear_selection() {
+            if self.details.present {
+                self.details.close(self.time);
+            } else if self.space.search.is_on() {
+                self.push(Command::ClearSearch);
+            }
         }
     }
 }

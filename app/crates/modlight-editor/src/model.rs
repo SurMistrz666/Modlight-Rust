@@ -1620,6 +1620,65 @@ fn reverse_edge(edge: &mut Option<Arc<Vec<u32>>>) {
     }
 }
 
+/// What is between a text and the edge of its box: 8 points and the outline.
+pub(crate) fn text_padding(a: &Annotation) -> f32 {
+    8.0 + a.stroke_width
+}
+
+fn lay_out_text(t: &TextData, width: Option<f32>) -> crate::text::TextLayout {
+    let request = crate::text::FontRequest {
+        family: t.font_family.clone(),
+        bold: t.bold,
+        italic: t.italic,
+    };
+    crate::text::layout(&t.text, &request, t.font_size, width, t.align)
+}
+
+/// `OutlinedTextControl.MeasureNaturalSize`: the text plus 8 points of padding and the
+/// outline width on each side.
+pub fn natural_text_size(a: &Annotation) -> (f32, f32) {
+    let Some(t) = a.text_data().filter(|t| !t.text.is_empty()) else {
+        return (0.0, 0.0);
+    };
+    let laid = lay_out_text(t, None);
+    let pad = text_padding(a) * 2.0;
+    (laid.width + pad, laid.height + pad)
+}
+
+/// Gives a text `a`, made from `before` by other words, another font, outline or scale, a
+/// box it fits in: its own size while nobody has resized the box, otherwise the lines it
+/// had and at least the height they take. Its middle stays, or its top left corner. Not
+/// upstream, which keeps the box, and the box cuts off what does not fit.
+pub fn fit_text(before: &Annotation, a: &mut Annotation, middle: bool) {
+    let (Kind::Text(old), Kind::Text(new)) = (&before.kind, &a.kind) else {
+        return;
+    };
+    if new.text.is_empty() || (old == new && before.stroke_width == a.stroke_width) {
+        return;
+    }
+    let (was, b) = (before.bounds(), a.bounds());
+    let natural = natural_text_size(before);
+    let as_typed = (was.width() - natural.0).abs() < 1.0 && (was.height() - natural.1).abs() < 1.0;
+    let (w, h) = if as_typed {
+        natural_text_size(a)
+    } else {
+        let line = (was.width() - text_padding(before) * 2.0) * b.width() / was.width();
+        let line = line.max(1.0);
+        let pad = text_padding(a) * 2.0;
+        let laid = lay_out_text(new, Some(line));
+        (line + pad, b.height().max(laid.height + pad))
+    };
+    let mut center = b.center();
+    if !middle {
+        // The box turns about its middle, which moves with its size.
+        let grown = Point::new((w - b.width()) / 2.0, (h - b.height()) / 2.0)
+            .rotate_around(Point::default(), a.rotation);
+        center = Point::new(center.x + grown.x, center.y + grown.y);
+    }
+    a.start = Point::new(center.x - w / 2.0, center.y - h / 2.0);
+    a.end = Point::new(center.x + w / 2.0, center.y + h / 2.0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

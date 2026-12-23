@@ -1116,6 +1116,7 @@ fn toasts(ui: &mut Ui, state: &mut AppState, full: Rect) {
     let mut dismissed = Vec::new();
     let mut copy = Vec::new();
     let mut open = Vec::new();
+    let mut undo = Vec::new();
     let now = state.time;
     for (toast, h) in state.toasts.iter().zip(heights).rev() {
         let rect = Rect::from_min_size(
@@ -1209,6 +1210,20 @@ fn toasts(ui: &mut Ui, state: &mut AppState, full: Rect) {
                 };
                 painter.galley(pos2(text_left, y), title, colors.text());
                 y += line(13.0, Weight::SemiBold) + 2.0;
+                if !toast.undo.is_empty() {
+                    let look = Look::compact(&colors)
+                        .height(26.0)
+                        .radius(6.0)
+                        .font(12.0, Weight::Normal)
+                        .icon(12.0, None);
+                    let content = Content::both(icons::UNDO_2, t(port::MySpaceUndo));
+                    let size = vec2(button_width(ui, &look, content), look.height);
+                    let at = Rect::from_min_size(pos2(text_left, y + 4.0), size);
+                    if button_at(ui, &colors, &look, content, true, at).clicked() {
+                        undo.push(toast.undo.clone());
+                    }
+                    return;
+                }
                 let name = layout(
                     ui,
                     trimmed(&toast.name, 12.0, Weight::Normal, colors.text(), w, 1),
@@ -1241,6 +1256,9 @@ fn toasts(ui: &mut Ui, state: &mut AppState, full: Rect) {
     }
     for link in open {
         state.open_url(&link);
+    }
+    for files in undo {
+        state.push(Command::UndoTrash(files));
     }
 }
 

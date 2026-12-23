@@ -2855,7 +2855,7 @@ dependencies = [
 
 [[package]]
 name = "modlight-api"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2878,7 +2878,7 @@ dependencies = [
 
 [[package]]
 name = "modlight-app"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2913,7 +2913,7 @@ dependencies = [
 
 [[package]]
 name = "modlight-core"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -2951,7 +2951,7 @@ dependencies = [
 
 [[package]]
 name = "modlight-editor"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "dify",
  "egui",
@@ -2973,7 +2973,7 @@ dependencies = [
 
 [[package]]
 name = "modlight-effects"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "chrono",
  "image",
@@ -2989,7 +2989,7 @@ dependencies = [
 
 [[package]]
 name = "modlight-macos"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -3014,7 +3014,7 @@ dependencies = [
 
 [[package]]
 name = "modlight-tools"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3034,7 +3034,7 @@ dependencies = [
 
 [[package]]
 name = "modlight-windows"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "flate2",
  "global-hotkey",

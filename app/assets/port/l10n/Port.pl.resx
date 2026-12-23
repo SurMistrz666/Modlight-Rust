@@ -785,4 +785,52 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="CombineTooLarge" xml:space="preserve">
     <value>Połączony obraz byłby za duży.</value>
   </data>
+  <data name="MySpaceSearch" xml:space="preserve">
+    <value>Szukaj w plikach</value>
+  </data>
+  <data name="MySpaceSearchTip" xml:space="preserve">
+    <value>Znajduje pliki po nazwie albo po kodzie z linku ({0})</value>
+  </data>
+  <data name="MySpaceSearchResults" xml:space="preserve">
+    <value>Wyniki wyszukiwania</value>
+  </data>
+  <data name="MySpaceSearchNothing" xml:space="preserve">
+    <value>Nic nie znaleziono</value>
+  </data>
+  <data name="MySpaceSearchNothingBody" xml:space="preserve">
+    <value>Żaden plik nie pasuje do „{0}”. Wyszukiwanie obejmuje nazwy plików i kody z ich linków.</value>
+  </data>
+  <data name="MySpaceSearchNoFiles" xml:space="preserve">
+    <value>Pasują tylko foldery, żaden plik.</value>
+  </data>
+  <data name="MySpaceSearchClear" xml:space="preserve">
+    <value>Wyczyść wyszukiwanie</value>
+  </data>
+  <data name="MySpaceSort" xml:space="preserve">
+    <value>Kolejność plików: {0}</value>
+  </data>
+  <data name="MySpaceSortNewest" xml:space="preserve">
+    <value>Od najnowszych</value>
+  </data>
+  <data name="MySpaceSortOldest" xml:space="preserve">
+    <value>Od najstarszych</value>
+  </data>
+  <data name="MySpaceSortLargest" xml:space="preserve">
+    <value>Od największych</value>
+  </data>
+  <data name="MySpaceSortSmallest" xml:space="preserve">
+    <value>Od najmniejszych</value>
+  </data>
+  <data name="MySpaceSortName" xml:space="preserve">
+    <value>Według nazwy</value>
+  </data>
+  <data name="MySpaceSortViews" xml:space="preserve">
+    <value>Od najczęściej oglądanych</value>
+  </data>
+  <data name="MySpaceUndo" xml:space="preserve">
+    <value>Cofnij</value>
+  </data>
+  <data name="MySpaceSearchTrash" xml:space="preserve">
+    <value>Szukaj w koszu</value>
+  </data>
 </root>

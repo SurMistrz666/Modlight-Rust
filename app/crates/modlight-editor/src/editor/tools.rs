@@ -359,7 +359,14 @@ impl Editor {
     pub fn set_fill_color(&mut self, hex: &str) {
         self.tools.fill_color = hex.to_string();
         let color = argb(Color::parse_or_transparent(hex));
-        match self.tools.active_tool {
+        // As the text colour: with the Select tool the kind of what is selected decides.
+        let mut target = self.tools.active_tool;
+        if target == EditorTool::Select
+            && let Some(t) = self.selected_tool_type()
+        {
+            target = t;
+        }
+        match target {
             EditorTool::Step => self.options.step_fill_color_hex = color,
             EditorTool::SpeechBalloon => self.options.speech_balloon_fill_color_hex = color,
             EditorTool::Highlight => self.options.highlight_fill_color_hex = color,

@@ -238,6 +238,40 @@ async fn listing_and_operations() {
             .await
             .unwrap();
     assert_eq!(found.total, 1);
+    // Every word counts, in any order. The text used to be looked for as it was typed, with
+    // its spaces: "alp png" found nothing. A name from the Finder has its accents as signs
+    // of their own ("z" and a dot); typed on a keyboard they are one, and the two are
+    // different texts to PostgreSQL.
+    let named = |name: &str| {
+        let name = name.to_string();
+        async move {
+            sqlx::query(r#"update "uploads" set "filename" = $1 where "code" = 'beta'"#)
+                .bind(name)
+                .execute(db)
+                .await
+                .unwrap();
+        }
+    };
+    let search = async |text: &str| {
+        let params = ListParams { user_id: "u1".into(), search: Some(text.into()), ..Default::default() };
+        let page = list_uploads(db, &params).await.unwrap();
+        assert_eq!(page.total, page.items.len() as i64, "{text}");
+        let mut codes: Vec<String> = page.items.into_iter().map(|u| u.code).collect();
+        codes.sort();
+        codes
+    };
+    named("Faktura_maj_2026.pdf").await;
+    for text in ["faktura maj", "2026 faktura", " maj ", "bet 2026"] {
+        assert_eq!(search(text).await, ["beta"], "{text}");
+    }
+    assert!(search("faktura czerwiec").await.is_empty());
+    assert_eq!(search("  ").await, ["alpha", "beta"]);
+    named("z\u{307}o\u{301}\u{142}w.png").await;
+    assert_eq!(search("\u{17c}\u{f3}\u{142}w").await, ["beta"]);
+    assert_eq!(search("z\u{307}o\u{301}\u{142}").await, ["beta"]);
+    named("\u{17c}\u{f3}\u{142}w.png").await;
+    assert_eq!(search("z\u{307}o\u{301}\u{142}w png").await, ["beta"]);
+    named("beta.png").await;
     let images = list_uploads(
         db,
         &ListParams { user_id: "u1".into(), kind: Some("image".into()), min_size: Some(200.0), ..Default::default() },

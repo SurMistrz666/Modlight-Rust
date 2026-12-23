@@ -63,6 +63,9 @@ pub struct Toast {
     pub detail: String,
     pub link: String,
     pub failed: bool,
+    /// Not upstream: the files this notice says went to the trash; a button brings them
+    /// back.
+    pub undo: Vec<String>,
     pub expires: f64,
     pub copied_until: f64,
 }
@@ -70,6 +73,8 @@ pub struct Toast {
 /// Where completed work tells the person what happened.
 pub const MAX_TOASTS: usize = 4;
 pub const DONE_TOAST_SECONDS: f64 = 6.0;
+/// A notice with something to undo stays longer: it has to be read and reached.
+pub const UNDO_TOAST_SECONDS: f64 = 12.0;
 pub const FAILED_TOAST_SECONDS: f64 = 14.0;
 
 pub struct AppState {
@@ -373,6 +378,7 @@ impl AppState {
                 detail: detail.to_string(),
                 link: String::new(),
                 failed,
+                undo: Vec::new(),
                 expires: self.time + life,
                 copied_until: 0.0,
             },
@@ -406,6 +412,7 @@ impl AppState {
                 detail: detail_or_link.to_string(),
                 link,
                 failed,
+                undo: Vec::new(),
                 expires: self.time + life,
                 copied_until: 0.0,
             },

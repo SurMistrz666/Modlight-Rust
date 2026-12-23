@@ -504,13 +504,17 @@ pub fn color_panel(ui: &mut Ui, colors: &Colors, id: Id, value: Color) -> Option
             let mut hex = state.hex.clone();
             let resp = style::text_box(ui, colors, row, &mut hex, "#", true, id.with("hex"));
             state.hex = hex.clone();
-            if (resp.lost_focus() || resp.changed())
-                && let Some(c) = parse_hex(&hex)
-                && c != value
-            {
-                state.hsv = rgb_to_hsv(c);
-                state.alpha = c.a as f32 / 255.0;
-                picked = Some(c);
+            // Taken when the box is done with (Enter or a click elsewhere), as Avalonia's
+            // `ColorView` does: six digits of eight are a colour too.
+            if resp.lost_focus() {
+                match parse_hex(&hex) {
+                    Some(c) if c != value => {
+                        state.hsv = rgb_to_hsv(c);
+                        state.alpha = c.a as f32 / 255.0;
+                        picked = Some(c);
+                    }
+                    _ => state.hex = format_hex(value),
+                }
             }
             ui.add_space(8.0);
             let current = value;

@@ -624,7 +624,7 @@ fn effect_dialog(
         &crate::effects::display_name(effect.as_ref()),
     );
     // The heading's own spacing is 8 below (`Margin 0,0,0,8`) plus the 16 padding.
-    for p in &dialog.params {
+    for (place, p) in dialog.params.iter().enumerate() {
         let id = Id::new(("effect-param", &dialog.effect_id, &p.key));
         let name = setting_label(&p.label);
         let value = dialog.values.get(&p.key).cloned();
@@ -703,10 +703,14 @@ fn effect_dialog(
                     _ => *default,
                 };
                 let (r, _) = ui.allocate_exact_size(vec2(60.0, 40.0), Sense::hover());
-                if let Some(ColorEvent::Picked(nc)) =
-                    pickers::color_dropdown(ui, colors, id, r, c, false, false, true, "")
-                {
-                    editor.set_effect_value(&p.key, ParamValue::Color(nc));
+                match pickers::color_dropdown(ui, colors, id, r, c, false, false, true, "") {
+                    Some(ColorEvent::Picked(nc)) => {
+                        editor.set_effect_value(&p.key, ParamValue::Color(nc))
+                    }
+                    Some(ColorEvent::PickScreen) => {
+                        editor.request(Request::PickScreenColor(ColorTarget::Effect(place)))
+                    }
+                    None => {}
                 }
                 ui.add_space(10.0);
             }

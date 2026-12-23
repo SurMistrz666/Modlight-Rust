@@ -281,10 +281,10 @@ pub fn clear_selection(e: &mut Editor) {
 
 /// `SetSelectedShape`: also opens a balloon's text box.
 pub fn set_selected_shape(e: &mut Editor, id: AnnotationId) {
-    let was_none = e.input.sel.selected.is_none();
-    e.input.sel.selected = Some(id);
+    let before = e.input.sel.selected.replace(id);
     e.input.sel.hovered = Some(id);
-    if was_none {
+    // Upstream tells the view only when nothing was selected before.
+    if before != Some(id) {
         selection_changed(e, true);
     }
     if matches!(
@@ -1106,7 +1106,7 @@ pub fn commit_text_edit(e: &mut Editor) {
             t.text = edit.text.clone();
         }
         // `MeasureNaturalSize`, then the control's desired size (at least the bounds).
-        let (w, h) = natural_text_size(&a);
+        let (w, h) = model::natural_text_size(&a);
         a.end = Point::new(a.start.x + w, a.start.y + h);
         let id = a.id;
         e.core.add_annotation(a);
@@ -1123,30 +1123,6 @@ pub fn commit_text_edit(e: &mut Editor) {
         e.edit_annotation("text", a);
     }
     e.invalidate();
-}
-
-/// `OutlinedTextControl.MeasureNaturalSize`: the text plus 8 points of padding and the
-/// outline width on each side.
-pub fn natural_text_size(a: &Annotation) -> (f32, f32) {
-    let Some(t) = a.text_data() else {
-        return (0.0, 0.0);
-    };
-    if t.text.is_empty() {
-        return (0.0, 0.0);
-    }
-    let laid = crate::text::layout(
-        &t.text,
-        &crate::text::FontRequest {
-            family: t.font_family.clone(),
-            bold: t.bold,
-            italic: t.italic,
-        },
-        t.font_size,
-        None,
-        t.align,
-    );
-    let pad = 16.0 + a.stroke_width * 2.0;
-    (laid.width + pad, laid.height + pad)
 }
 
 // ---------------------------------------------------------------------------- crop

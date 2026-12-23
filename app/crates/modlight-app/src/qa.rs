@@ -11,7 +11,7 @@ use modlight_api::{AccountInfo, DuplicateScan, FolderList, Quota, Upload, Upload
 use modlight_core::account::{AccountStore, StoredAccount};
 use modlight_core::config::AppConfig;
 use modlight_core::culture::{Culture, set_thread_culture, set_thread_utc};
-use modlight_core::l10n::{Language, set_thread_language};
+use modlight_core::l10n::{Arg, Language, format, s, set_thread_language, t};
 use modlight_core::theme::ThemeOptions;
 use serde_json::json;
 
@@ -27,6 +27,8 @@ pub const SCREENS: &[&str] = &[
     "my-space-details",
     "my-space-menu",
     "my-space-empty",
+    "my-space-search",
+    "my-space-search-nothing",
     "my-space-error",
     "my-space-loading",
     "my-space-pager",
@@ -761,7 +763,7 @@ pub fn prepare(screen: &str, state: &mut AppState, ctx: &egui::Context) -> Vec2 
         "my-space" | "toasts" | "my-space-wide" => {
             load_library(state, ctx, files(), 9);
             if screen == "toasts" {
-                use modlight_core::l10n::{Arg, format, s, t, uploaders};
+                use modlight_core::l10n::uploaders;
                 state.time = 0.0;
                 state.toast_upload(
                     &format(t(s::MainWindow_ToastUploadedTo), &[Arg::from("Design")]),
@@ -837,6 +839,33 @@ pub fn prepare(screen: &str, state: &mut AppState, ctx: &egui::Context) -> Vec2 
         "my-space-unlocked" => {
             load_library(state, ctx, files(), 9);
             encrypted(state, true);
+        }
+        // The folder "Screenshots" was open; the search goes through all of them.
+        "my-space-search" | "my-space-search-nothing" => {
+            let needle = if screen == "my-space-search" {
+                "de"
+            } else {
+                "faktura maj"
+            };
+            let found = |f: &Upload| {
+                let name = f.filename.as_deref().unwrap_or_default();
+                crate::myspace::search::matches(name, needle)
+            };
+            let rows: Vec<Upload> = files().into_iter().filter(found).collect();
+            let total = rows.len() as i64;
+            load_library(state, ctx, rows, total);
+            state.space.current_folder = Some("f-design".into());
+            state.space.search.text = needle.into();
+            state.space.search.needle = needle.into();
+            state.space.sort = crate::myspace::search::SortBy::Name;
+            state.time = 0.0;
+            state.notice(
+                modlight_core::icons::TRASH_2,
+                &format(t(s::MySpace_TrashedToast), &[Arg::from(2usize)]),
+                "",
+                false,
+            );
+            state.toasts[0].undo = vec!["1".into(), "2".into()];
         }
         "my-space-empty" => {
             state.space.has_account = true;
