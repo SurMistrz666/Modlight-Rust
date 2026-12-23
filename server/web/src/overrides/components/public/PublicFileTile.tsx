@@ -3,10 +3,11 @@
 // Port of upstream components/public/PublicFileTile.tsx. Everything is upstream's, line for
 // line, except that a file no browser can draw (HEIC, SVG, PSD, MKV) has the mark of its type,
 // as in the library, and nothing is loaded for it. Upstream asked for a thumbnail the server does
-// not make, got the whole original and drew an empty rectangle.
+// not make, got the whole original and drew an empty rectangle. And `onOpen`: a click may open the
+// file over the gallery.
 // @upstream components/public/PublicFileTile.tsx
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { useTranslations } from "next-intl";
 import { Play } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -43,6 +44,7 @@ export function PublicFileTile({
   item,
   userCode,
   base,
+  onOpen,
 }: {
   item: PublicTileItem;
   /** Owner tag, the `{userCode}` segment of every link on this tile. */
@@ -54,6 +56,7 @@ export function PublicFileTile({
    * owner hands out.
    */
   base: string;
+  onOpen?: (event: MouseEvent) => void;
 }) {
   const t = useTranslations("public.gallery");
   const [hovered, setHovered] = useState(false);
@@ -96,6 +99,8 @@ export function PublicFileTile({
     <a
       ref={rootRef}
       href={href}
+      data-peek={item.code}
+      onClick={onOpen}
       aria-label={t("open", { filename: item.filename })}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}

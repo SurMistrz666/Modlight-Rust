@@ -107,6 +107,14 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
 - **New: one file out of a ZIP.** A click on a picture or a text in that list shows it, with arrows to
   the next one, and any other file is downloaded alone. A damaged one ends as a failed download, and
   one with a password has a lock beside it.
+- **New: the pictures and videos of a shared folder, and of a public profile, open over the page**, one
+  after the other with the arrows or a finger. Each used to open as a page of its own, with the folder
+  between it and the next. "Back" leads to the folder, the address in the browser is that of the one
+  that is open, and whoever looks at one counts as a view of it, as before.
+- **New: a link as a QR code**, to scan or to save as a picture: in a file's menu, in the window where a
+  folder is shared and in the list of short links.
+- **The QR code that switches on two-factor sign-in can be scanned.** No camera read it, and the key
+  had to be typed into the phone.
 - **S3 with `S3_PREFIX`**: files sent from the panel or the app open, and go from the bucket when they
   are deleted. They were written outside the prefix, and the hourly sweep could abort the uploads of
   other programs in a shared bucket. Files from before open once they are copied from `<id>` to

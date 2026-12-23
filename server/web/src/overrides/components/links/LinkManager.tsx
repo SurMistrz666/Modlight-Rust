@@ -11,8 +11,9 @@
 // - a destination is shown as it reads: an article about "Święta" was `%C5%9Awi%C4%99ta`;
 // - the prefix of an own address is shown whole.
 // Not upstream: a page of links at a time, with a search, a filter and an order
-// (src/links/LinksToolbar.tsx), links that can be changed (src/links/EditLinkDialog.tsx),
-// and those that have expired deleted together, after a second press.
+// (src/links/LinksToolbar.tsx), links that can be changed (src/links/EditLinkDialog.tsx)
+// or shown as a QR code (src/library/QrDialog.tsx), and those that have expired deleted
+// together, after a second press.
 "use client";
 
 import { useState, useTransition } from "react";
@@ -31,6 +32,7 @@ import {
   Wand2,
   Lock,
   Pencil,
+  QrCode,
   SearchX,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -58,6 +60,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { QrDialog } from "../../../library/QrDialog";
 import { deleteExpiredShortLinks } from "../../../links/actions";
 import { EditLinkDialog } from "../../../links/EditLinkDialog";
 import { LinksToolbar } from "../../../links/LinksToolbar";
@@ -192,6 +195,7 @@ export function LinkManager({
   const t = useTranslations("links");
   const tCommon = useTranslations("common");
   const tOwn = useTranslations("library.links");
+  const tLibrary = useTranslations("library");
   const router = useRouter();
   const pathname = usePathname();
   const filtering = Boolean(search || show);
@@ -213,6 +217,7 @@ export function LinkManager({
   const [removePending, startRemove] = useTransition();
   const [confirmExpired, setConfirmExpired] = useState(false);
   const [editing, setEditing] = useState<{ link: LinkView; open: boolean } | null>(null);
+  const [coded, setCoded] = useState<{ link: LinkView; open: boolean } | null>(null);
 
   const base = shortBase || appUrl;
   const root = base === appUrl ? "/s/" : "/";
@@ -603,6 +608,17 @@ export function LinkManager({
                         variant="outline"
                         size="icon-sm"
                         className={FINGER}
+                        onClick={() => setCoded({ link: l, open: true })}
+                        aria-label={tLibrary("qr.menu")}
+                        title={tLibrary("qr.menu")}
+                      >
+                        <QrCode />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="icon-sm"
+                        className={FINGER}
                         asChild
                         aria-label={t("openShortLink")}
                         title={t("openShortLink")}
@@ -676,6 +692,14 @@ export function LinkManager({
           link={editing.link}
           open={editing.open}
           onOpenChange={(open) => setEditing({ link: editing.link, open })}
+        />
+      ) : null}
+      {coded ? (
+        <QrDialog
+          url={coded.link.url}
+          name={parts(coded.link.url).host + parts(coded.link.url).path}
+          open={coded.open}
+          onOpenChange={(open) => setCoded({ link: coded.link, open })}
         />
       ) : null}
     </div>

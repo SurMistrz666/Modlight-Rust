@@ -1,3 +1,11 @@
+// Port of upstream components/profile/qr.ts, unchanged but for two faults, each of which made a
+// code that no camera reads (2026-12-23), the one that switches on two-factor sign-in included:
+// - the format information, which says how the rest is to be read, stood with its rows and
+//   columns changed for one another (placeFormatInfo);
+// - from version 7 on a code says its version too, and there was other data in that place
+//   (placeVersion). An otpauth:// address is that long.
+// @upstream components/profile/qr.ts
+
 /**
  * Tiny dependency-free QR code generator.
  *
@@ -265,6 +273,19 @@ function reserveFormat(grid: Grid) {
   }
 }
 
+/** From version 7 on: the version, twice, beside the finders at the top right and bottom left. */
+function placeVersion(grid: Grid, version: number) {
+  if (version < 7) return;
+  let rest = version;
+  for (let i = 0; i < 12; i++) rest = (rest << 1) ^ ((rest >>> 11) * 0x1f25);
+  const bits = (version << 12) | rest;
+  for (let i = 0; i < 18; i++) {
+    const far = grid.length - 11 + (i % 3);
+    const near = Math.floor(i / 3);
+    grid[near][far] = grid[far][near] = (bits >>> i) & 1;
+  }
+}
+
 function isReserved(grid: Grid, r: number, c: number): boolean {
   return grid[r][c] !== null;
 }
@@ -403,16 +424,16 @@ function placeFormatInfo(grid: Grid, mask: number) {
   const bits = FORMAT_BITS_M[mask];
   const get = (i: number) => (bits >>> i) & 1;
 
-  // Around top-left finder.
-  for (let i = 0; i <= 5; i++) grid[8][i] = get(i);
-  grid[8][7] = get(6);
+  // Around top-left finder: down its right side, then back along its lower one.
+  for (let i = 0; i <= 5; i++) grid[i][8] = get(i);
+  grid[7][8] = get(6);
   grid[8][8] = get(7);
-  grid[7][8] = get(8);
-  for (let i = 9; i <= 14; i++) grid[14 - i][8] = get(i);
+  grid[8][7] = get(8);
+  for (let i = 9; i <= 14; i++) grid[8][14 - i] = get(i);
 
   // Around the other two finders.
-  for (let i = 0; i <= 7; i++) grid[size - 1 - i][8] = get(i);
-  for (let i = 8; i <= 14; i++) grid[8][size - 15 + i] = get(i);
+  for (let i = 0; i <= 7; i++) grid[8][size - 1 - i] = get(i);
+  for (let i = 8; i <= 14; i++) grid[size - 15 + i][8] = get(i);
   grid[size - 8][8] = 1; // dark module
 }
 
@@ -442,6 +463,7 @@ export function makeQr(text: string): QrMatrix {
   placeAlignment(base, version);
   placeTiming(base);
   reserveFormat(base);
+  placeVersion(base, version);
 
   const reserved: boolean[][] = base.map((row) => row.map((v) => v !== null));
 

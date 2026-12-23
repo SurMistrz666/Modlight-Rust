@@ -4,7 +4,7 @@
 // line, except that a folder's menu can download the folder (src/library/download-zip.ts),
 // that a folder can be moved into another one (src/library/MoveFolder.tsx), that moving files
 // can be undone (src/library/undo-move.ts), and that the share dialog shows the folder as it
-// is, not as it was when it was opened.
+// is, not as it was when it was opened, and its link as a QR code (src/library/QrDialog.tsx).
 // @upstream components/dashboard/FolderTree.tsx
 
 import Link from "next/link";
@@ -31,6 +31,7 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
+  QrCode,
   Trash2,
   X,
 } from "lucide-react";
@@ -76,6 +77,7 @@ import {
   useMoveFolder,
 } from "../../../library/MoveFolder";
 import { moveFiles } from "../../../library/actions";
+import { QrDialog } from "../../../library/QrDialog";
 import { useUndoMove } from "../../../library/undo-move";
 
 /* -------------------------------------------------------------------------- */
@@ -1391,7 +1393,9 @@ export function ShareFolderDialog({
   onToggle: (id: string, isPublic: boolean) => void;
 }) {
   const t = useTranslations("dashboard.folders");
+  const tLibrary = useTranslations("library");
   const [copied, setCopied] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
 
   const url =
     folder && userCode
@@ -1444,6 +1448,17 @@ export function ShareFolderDialog({
               {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
               {t("copyLink")}
             </Button>
+            <Button
+              variant="outline"
+              size="icon"
+              className="size-9 shrink-0"
+              aria-label={tLibrary("qr.menu")}
+              title={tLibrary("qr.menu")}
+              onClick={() => setQrOpen(true)}
+            >
+              <QrCode className="size-4" />
+            </Button>
+            <QrDialog url={url} name={folder.name} open={qrOpen} onOpenChange={setQrOpen} />
           </div>
         ) : null}
 

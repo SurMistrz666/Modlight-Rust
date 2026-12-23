@@ -1544,6 +1544,23 @@ Deliberate, each for a reason:
       when the next build was sent, or never.
     Tests: `config`, `downloads`, `jobs`, `tests/{accounts_and_links_db,library_actions_db}.rs`,
     `web/tests/{runtime,folders,accounts-and-links}.test.tsx`.
+66. **QR codes that can be read, and a gallery to look through** (2026-12-23).
+    - *The generator of QR codes* (`components/profile/qr.ts`, now a port) made codes that no camera
+      reads, upstream too: the format information stood with rows and columns changed for one
+      another, and from version 7 on, which is every `otpauth://` address, the version information
+      was missing. Two-factor sign-in could be switched on only by typing the key. The port agrees
+      square for square with the codes macOS makes, and every length up to its limit (213 bytes) was
+      read back with two readers.
+    - *A link as a QR code* (`web/src/library/QrDialog.tsx`): from a file's menu, in the window that
+      shares a folder and in the list of short links, to scan or to save as a PNG.
+    - *Pictures and videos of a public folder and of a profile open over the page*
+      (`web/src/viewer/GalleryPeek.tsx`), one after the other with the arrows or a finger. Upstream
+      opens the page of each file, and the next one is two steps away. `#<code>` after the address
+      says which is open, so "Back" closes it and one of them can be linked to. A large photo comes
+      as its 1200 px copy first (`/raw?w=1200`). What was looked at for a second counts as a view:
+      the page asks for one byte of the file (`Range: bytes=0-0`), which counts like the opening
+      request of a player. Everything else, and a click with a modifier key, opens as before.
+    Tests: `web/tests/{qr,gallery}.test.tsx`.
 
 ## 10. Verified on 2026-10-18
 

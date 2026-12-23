@@ -269,5 +269,22 @@
     "too-deep": "Foldery mogą mieć najwyżej 8 poziomów.",
     "cycle": "Folder nie może trafić do samego siebie.",
     "too-many": "To za dużo folderów naraz."
+  },
+  "gallery": {
+    "position": "{at} z {count}",
+    "previous": "Poprzedni plik",
+    "next": "Następny plik",
+    "page": "Otwórz stronę pliku",
+    "failed": "Nie udało się pokazać tego pliku. Pobierz go albo otwórz jego stronę."
+  },
+  "qr": {
+    "menu": "Kod QR",
+    "hint": "Skieruj na niego aparat telefonu, a otworzy się link.",
+    "label": "Kod QR adresu {url}",
+    "copy": "Kopiuj link",
+    "save": "Zapisz jako PNG",
+    "copied": "Skopiowano link",
+    "notCopied": "Nie udało się skopiować linku",
+    "tooLong": "Ten adres jest za długi na kod QR."
   }
 }

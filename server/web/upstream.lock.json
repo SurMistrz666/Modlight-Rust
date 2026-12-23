@@ -35,7 +35,6 @@
     "components/profile/SessionList.tsx": "9915eeb18b12818f712ec1e82feb97fcd563f2be82ba6e3293087c7ba6a29531",
     "components/profile/duplicate-selection.ts": "4cc9953707e3497b502962d4656e3958fecd4e4ccb6aedb22ef528d6f123a698",
     "components/profile/naming-preview.ts": "ab3372bd36620db982400d955d98dd7d1d95cb9d28ef298a557bb677131716a9",
-    "components/profile/qr.ts": "ddd25708146eb934b6fb662ff88a726e7054716c643d3a179af99eaf65727a6e",
     "components/public/motion.ts": "3d597085232b116a24d498cacd3ed71bc4e85519c444b8d82f183a5085d214b7",
     "components/public/types.ts": "d3aa315b0baf96387dbf2dd9cae353e3f48ffaaadb1f95546b0c8d3327975941",
     "components/theme-applier.tsx": "8d4d70b229d39e69ece4391c899769d446c262b399e365c79df48c03d6a88a1b",
@@ -686,6 +685,12 @@
       "sha256": "d3bd10e48db468161008a80eb2e9a051ecd0c738009e092e819f34aca95cb8de",
       "ports": [
         "src/overrides/components/profile/TagSection.tsx"
+      ]
+    },
+    "components/profile/qr.ts": {
+      "sha256": "ddd25708146eb934b6fb662ff88a726e7054716c643d3a179af99eaf65727a6e",
+      "ports": [
+        "src/overrides/components/profile/qr.ts"
       ]
     },
     "components/public/PublicFileTile.tsx": {

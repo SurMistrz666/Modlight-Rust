@@ -4977,6 +4977,11 @@ withheld from the visitor.
   is signed in; everybody else's is cut off at 1 MiB, as every other action's.
 - `POST /api/auth/reset-password` deletes the sessions of the account.
 
+**Not upstream: the gallery over a public folder and a profile, and QR codes** (SKELETON.md
+section 9 item 66). Nothing of it is in the payloads: the browser builds both from the list of
+files (6.22, 6.23) and from the links it shows. `/a/{tag}/{slug}#{code}` and `/u/{tag}#{code}`
+open one file; what stands after `#` never reaches the server.
+
 **Not upstream: the Graphite skin and layout** (the default skin).
 
 - `lib/themes.ts` is a port (`src/overrides/lib/themes.ts`, mirrored by

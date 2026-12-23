@@ -9,7 +9,8 @@
 // folder from any view (sharedFolder). A file can be renamed (src/library/RenameFile.tsx),
 // and a folder is found without its accents (src/runtime/fold.ts); "Day 2" stands before
 // "Day 10". The window that moves files moves a folder as well (src/library/MoveFolder.tsx),
-// and moving files can be undone (src/library/undo-move.ts).
+// and moving files can be undone (src/library/undo-move.ts). The link of a file can be shown
+// as a QR code (src/library/QrDialog.tsx).
 // @upstream components/dashboard/FileMenu.tsx
 
 import { useRouter } from "next/navigation";
@@ -37,6 +38,7 @@ import {
   FolderInput,
   Info,
   Pencil,
+  QrCode,
   Search,
   CornerDownRight,
   Inbox,
@@ -76,6 +78,7 @@ import { useZipDownload } from "../../../library/download-zip";
 import { DEEPEST, type FolderToMove, type Place } from "../../../library/MoveFolder";
 import { here } from "../../../library/here";
 import { publishFile, usePublishFiles } from "../../../library/publish";
+import { QrDialog } from "../../../library/QrDialog";
 import { RenameFileDialog } from "../../../library/RenameFile";
 import { fold } from "../../../runtime/fold";
 import { listFolders, createFolder } from "@/app/actions/folders";
@@ -247,6 +250,7 @@ function useFileActions({
   const [linkSettingsOpen, setLinkSettingsOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
   const [convertTo, setConvertTo] = useState<string | null>(null);
 
   const ids = targetIds && targetIds.length > 0 ? targetIds : [item.id];
@@ -370,6 +374,8 @@ function useFileActions({
     setMoveOpen,
     renameOpen,
     setRenameOpen,
+    qrOpen,
+    setQrOpen,
   };
 }
 
@@ -465,6 +471,12 @@ function MenuItems({
           ))}
         </SubContent>
       </Sub>
+      {/* Not upstream. */}
+      {many ? null : (
+        <Item onSelect={() => defer(() => actions.setQrOpen(true))}>
+          <QrCode /> {tLibrary("qr.menu")}
+        </Item>
+      )}
 
       <Separator />
 
@@ -681,6 +693,12 @@ function FileDialogs({
       <RenameFileDialog
         item={actions.renameOpen ? props.item : null}
         onClose={() => actions.setRenameOpen(false)}
+      />
+      <QrDialog
+        url={actions.publicUrl}
+        name={props.item.filename}
+        open={actions.qrOpen}
+        onOpenChange={actions.setQrOpen}
       />
       <LinkSettingsDialog
         open={actions.linkSettingsOpen}

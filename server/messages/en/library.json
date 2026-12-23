@@ -269,5 +269,22 @@
     "too-deep": "Folders can be nested at most 8 levels deep.",
     "cycle": "A folder can't go into itself.",
     "too-many": "These are too many folders at once."
+  },
+  "gallery": {
+    "position": "{at} of {count}",
+    "previous": "Previous file",
+    "next": "Next file",
+    "page": "Open the file's own page",
+    "failed": "This file could not be shown. Download it or open its own page."
+  },
+  "qr": {
+    "menu": "QR code",
+    "hint": "Point a phone's camera at it to open the link.",
+    "label": "QR code of {url}",
+    "copy": "Copy link",
+    "save": "Save as PNG",
+    "copied": "Link copied",
+    "notCopied": "The link could not be copied",
+    "tooLong": "This address is too long for a QR code."
   }
 }
