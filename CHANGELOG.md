@@ -5,7 +5,7 @@ own: what a version says about them is what they do when they are built from its
 The first version listed is the one after `dd8398d9` (2026-12-01), the last build that was
 published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](docs/audit/hunt-2026-12-22/README.md).
 
-## 0.14.0 (unreleased)
+## 0.14.0 (2026-12-23)
 
 ### App
 
@@ -144,6 +144,19 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   and characters in proper Polish.
 - **"You already have this file" was not asked about the first files dropped or pasted** after the
   panel had been opened: they were on their way before anything could ask.
+
+### Tests
+
+- Folders and names: the rules for moving and renaming against a real database (a folder into
+  itself, too deep, somebody else's, two at once), the panel as it is used, with its undo, and the
+  app against a stand-in server, an older one too.
+- The search for everything: every command, setting and page is found by its own name in both
+  languages, and leads where it says.
+- Watched folders on a clock of their own and with the system's real events: names given in the
+  end, documents saved over, slow disks.
+- Tasks: stopped in every state, a program that does not end, an app that closes over a question.
+- Tests that measure time count the processor time of their own thread, so that a busy computer
+  does not fail them.
 
 ## 0.13.0 (2026-12-23)
 

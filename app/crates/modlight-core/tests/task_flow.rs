@@ -688,10 +688,10 @@ fn an_address_is_shortened() {
         )),
         "the refusal reads as a sentence first: {first}"
     );
-    // As upstream: the result still holds the address, so it is not an error, and
-    // "copy the link" copies the address itself.
-    assert_eq!(failed.status, TaskStatus::Completed);
-    assert_eq!(host.copied()[1], target);
+    // Not upstream, which called this done and copied the long address in place of the
+    // short link.
+    assert_eq!(failed.status, TaskStatus::Failed);
+    assert_eq!(host.copied().len(), 1);
 }
 
 #[test]
