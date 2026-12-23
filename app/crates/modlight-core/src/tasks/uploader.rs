@@ -28,7 +28,7 @@ use crate::l10n::{Arg, format, s, t, uploaders};
 use crate::messages;
 use crate::tasks::context::TaskContext;
 use crate::tasks::custom;
-use crate::tasks::info::{DataType, ResponseInfo, TaskInfo, UploadResult, UploaderErrors};
+use crate::tasks::info::{ResponseInfo, TaskInfo, UploadResult, UploaderErrors};
 use crate::tasks::naming;
 use crate::tasks::settings::{TaskSettings, UrlSharingServices};
 use crate::tasks::worker::TaskData;
@@ -45,37 +45,10 @@ pub struct UploadOutcome {
     /// The server's status, or `None` when nothing answered (`LastAnswer`).
     pub answer: Option<u16>,
     pub stopped: bool,
-    /// The folder the server says the file landed in, when this upload reports it:
-    /// `Some(None)` is "no folder".
+    /// The folder the server says the file landed in: `Some(None)` is "no folder".
     pub landed_folder: Option<Option<String>>,
     /// Not to be tried again by itself: a custom uploader's host may have taken it.
     pub no_retry: bool,
-}
-
-/// Which service carries this upload, and what it was built with
-/// (`ModlightImageUploaderService` / `ModlightTextUploaderService` / the file one).
-struct Service {
-    /// The folder the uploader is aimed at; the text service names none.
-    folder: Option<String>,
-    /// Whether the landed folder travels back (only the file service keeps the task).
-    reports_landing: bool,
-}
-
-fn service_for(info: &TaskInfo) -> Service {
-    match info.upload_destination() {
-        DataType::Image => Service {
-            folder: info.modlight_folder_id.clone(),
-            reports_landing: false,
-        },
-        DataType::Text => Service {
-            folder: None,
-            reports_landing: false,
-        },
-        _ => Service {
-            folder: info.modlight_folder_id.clone(),
-            reports_landing: true,
-        },
-    }
 }
 
 /// `GetInvalidConfigResult`: no account, so nothing was sent; the sign-in window opens.
@@ -209,7 +182,10 @@ pub async fn upload(
             ..UploadOutcome::default()
         };
     };
-    let service = service_for(info);
+    // Not upstream, whose `ModlightTextUploaderService` leaves the folder out: a text file
+    // dropped on a folder went to the account's default one, and the notice named the folder
+    // it was dropped on. (Only its file service hears where the file landed.)
+    let folder = info.modlight_folder_id.as_deref();
     let mut errors = UploaderErrors {
         default_title: format(t(s::WorkerTask_ErrorTitle), &[Arg::from("Modlight")]),
         ..UploaderErrors::default()
@@ -226,7 +202,7 @@ pub async fn upload(
         return upload_resumable(
             ctx,
             &credential,
-            &service,
+            folder,
             file,
             errors,
             cancel,
@@ -252,7 +228,7 @@ pub async fn upload(
     };
     let buffer = ctx.app_settings().buffer_size();
     let upload = LiveUpload::new(&file_name, source)
-        .with_folder(service.folder.as_deref())
+        .with_folder(folder)
         .with_buffer_size(buffer);
     let url = credential.url("/upload");
     let mut measured: Option<ProgressManager> = None;
@@ -325,14 +301,12 @@ pub async fn upload(
             if let Some(warning) = response.folder_warning.as_deref().filter(|w| !w.is_empty()) {
                 log::info!("Modlight: {warning}. Stored in the account's default folder instead.");
             }
-            let landed = service
-                .reports_landing
-                .then(|| response.folder.clone().filter(|f| !f.is_empty()));
+            let landed = response.folder.clone().filter(|f| !f.is_empty());
             UploadOutcome {
                 result: Some(result),
                 errors,
                 answer: status,
-                landed_folder: landed,
+                landed_folder: Some(landed),
                 ..UploadOutcome::default()
             }
         }
@@ -344,7 +318,7 @@ pub async fn upload(
 async fn upload_resumable(
     ctx: &TaskContext,
     credential: &Credential,
-    service: &Service,
+    folder: Option<&str>,
     file: TusFile,
     mut errors: UploaderErrors,
     cancel: CancellationToken,
@@ -359,7 +333,7 @@ async fn upload_resumable(
             if let Some(stale) = other.and_then(|kept| kept.session.url) {
                 abandon_session(ctx, credential.clone(), stale);
             }
-            TusSession::new(service.folder.as_deref())
+            TusSession::new(folder)
         }
     };
     let mut measured: Option<ProgressManager> = None;
@@ -415,7 +389,7 @@ async fn upload_resumable(
                 answer: result.status,
                 // The folder the session was made with: the one asked for, or none when
                 // the server refused it and the file went to the default folder.
-                landed_folder: service.reports_landing.then(|| session.folder_id.clone()),
+                landed_folder: Some(session.folder_id.clone()),
                 ..UploadOutcome::default()
             }
         }

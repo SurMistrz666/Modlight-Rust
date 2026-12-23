@@ -92,11 +92,8 @@ impl TaskState {
     /// The Modlight folder the upload is aimed at; `None`: the account's default.
     pub fn aimed_at(&self) -> Option<String> {
         let settings = &self.info.settings;
-        let configured = &settings.upload_settings.modlight_folder_id;
         settings
-            .modlight_folder_id
-            .clone()
-            .or_else(|| configured.clone().filter(|folder| !folder.is_empty()))
+            .names_folder()
             .or_else(|| self.shown_folder.clone())
     }
 }
@@ -1999,6 +1996,41 @@ mod tests {
             assert_eq!(run(watched).2, ["/upload"], "{name}");
             ctx.settings.write().unwrap().ask_about_copies = false;
             assert_eq!(run(TaskSettings::default()).2, ["/upload"], "{name}");
+        }
+    }
+
+    /// A text file dropped on a folder went to the account's default one, and the notice said
+    /// that it was in the folder: the text service named none. A picture and any other file
+    /// were where they should be.
+    #[test]
+    fn whatever_the_file_is_it_goes_to_the_folder_it_is_aimed_at() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let origin = stand_in_by(&runtime, move |_, body| {
+            let body = String::from_utf8_lossy(body).into_owned();
+            log.lock().unwrap().push(body);
+            (200, r#"{"url":"http://127.0.0.1/a","folder":"other"}"#)
+        });
+        let profile = tempfile::tempdir().unwrap();
+        let (ctx, receiver) = context_at(&runtime, profile.path(), Some(&origin));
+        for name in ["notes.txt", "photo.png", "all.zip"] {
+            let file = profile.path().join(name);
+            std::fs::write(&file, "abc").unwrap();
+            let settings = TaskSettings {
+                modlight_folder_id: Some("cv".into()),
+                unattended: true,
+                ..TaskSettings::default()
+            };
+            let task = WorkerTask::file_upload(&file, settings, &ctx).unwrap();
+            task.start(&ctx);
+            effects_until_end(&receiver, task.id);
+            let sent = asked.lock().unwrap().pop().expect("an upload");
+            let folder = "name=\"folderId\"\r\n\r\ncv\r\n";
+            assert!(sent.contains(folder), "{name}: {sent}");
+            // Somewhere else, says the server, and that is what the notice names.
+            let landed = task.info().modlight_landed_folder_id;
+            assert_eq!(landed.as_deref(), Some("other"), "{name}");
         }
     }
 

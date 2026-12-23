@@ -1509,6 +1509,15 @@ fn advanced(ui: &mut Ui, ctx: &mut AppPagesCtx, b: &mut Binder) {
                 true,
                 t(port::AskAboutCopies),
             );
+            // Not upstream: `crate::sent_folder`.
+            row(ui, colors, 240.0, t(port::SentFolder), |ui| {
+                let options = [
+                    ("Ask", t(port::SentFolder_Ask).to_string()),
+                    ("Always", t(port::SentFolder_Keep).to_string()),
+                    ("Never", t(port::SentFolder_Together).to_string()),
+                ];
+                crate::settings_kit::enum_combo(ui, colors, b, &["KeepFolders"], &options, "Ask")
+            });
             int_row(
                 ui,
                 b,

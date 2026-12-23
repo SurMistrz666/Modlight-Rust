@@ -446,6 +446,7 @@ fn the_upload_windows_drive_the_task_flow_on_the_reference_server() {
         assert!(state.uploads.tasks.tasks.is_empty(), "nothing started yet");
         state.multi_upload_finished(UploadConfirmOutcome {
             go_on: true,
+            together: false,
             dont_show_again: false,
         });
     }
@@ -457,6 +458,56 @@ fn the_upload_windows_drive_the_task_flow_on_the_reference_server() {
                 .any(|row| &row.name == name && row.has_link())
         })
     });
+
+    // A folder with folders in it: they are made, and each file is in its own.
+    let trip = format!("{stamp}-trip");
+    for inside in ["", "Rome", "Rome/Night"] {
+        let folder = profile.path().join(&trip).join(inside);
+        std::fs::create_dir_all(&folder).unwrap();
+        let name = format!("{stamp}-in-{}.txt", uploaded.len());
+        std::fs::write(folder.join(&name), format!("file {name}\n")).unwrap();
+        uploaded.push(name);
+    }
+    {
+        let state = &mut harness.state_mut().state;
+        state.upload_dropped(vec![profile.path().join(&trip)], DroppedOn::MySpace);
+    }
+    wait(&mut harness, "the question about its folders", 10, |s| {
+        s.uploads.windows.multi_upload.is_some()
+    });
+    harness
+        .state_mut()
+        .state
+        .multi_upload_finished(UploadConfirmOutcome {
+            go_on: true,
+            together: false,
+            dont_show_again: false,
+        });
+    let in_trip = uploaded[11..].to_vec();
+    wait(&mut harness, "the files of the folder", 60, |s| {
+        let done = |name: &String| {
+            let mut rows = s.upload_tab.history.iter();
+            rows.any(|row| &row.name == name && row.has_link())
+        };
+        s.space.folders.iter().any(|f| f.name == trip) && in_trip.iter().all(done)
+    });
+    let folder = |s: &AppState, name: &str, above: &str| {
+        let mut all = s.space.folders.iter();
+        let found = all.find(|f| f.name == name && f.parent_id.as_deref() == Some(above));
+        found.unwrap_or_else(|| panic!("no {name}")).id.clone()
+    };
+    let trip_id = {
+        let state = &mut harness.state_mut().state;
+        let mut all = state.space.folders.iter();
+        let trip_id = all.find(|f| f.name == trip).unwrap().id.clone();
+        let night = folder(state, "Night", &folder(state, "Rome", &trip_id));
+        state.space_navigate_to(Some(night));
+        trip_id
+    };
+    wait(&mut harness, "the file of the last folder", 20, |s| {
+        s.space.files.iter().any(|f| f.file.name == in_trip[2])
+    });
+    assert_eq!(harness.state().state.space.files.len(), 1);
 
     // The paste window: a title and a language make the file name.
     let paste_title = format!("{stamp}-notes");
@@ -513,5 +564,11 @@ fn the_upload_windows_drive_the_task_flow_on_the_reference_server() {
                 .any(|row| row.name == paste_name)
     });
 
+    let state = &mut harness.state_mut().state;
+    state.ask_delete_folder(&trip_id);
+    state.folder_delete_finished(FolderDeleteChoice::WithContents);
+    wait(&mut harness, "the folder's delete", 20, |s| {
+        !s.space.folders.iter().any(|f| f.id == trip_id)
+    });
     delete_uploads_named(&harness.state().state, &uploaded);
 }

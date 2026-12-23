@@ -763,6 +763,14 @@ impl TaskSettings {
                 && names_one(&self.upload_settings.modlight_folder_id))
     }
 
+    /// The Modlight folder these settings name. `None` is the one My space shows, else the
+    /// account's default.
+    pub fn names_folder(&self) -> Option<String> {
+        let configured = &self.upload_settings.modlight_folder_id;
+        let configured = || configured.clone().filter(|folder| !folder.is_empty());
+        self.modlight_folder_id.clone().or_else(configured)
+    }
+
     /// `GetFileDestinationByDataType`.
     pub fn file_destination_for(&self, data_type: super::info::DataType) -> FileDestination {
         match data_type {
@@ -771,6 +779,16 @@ impl TaskSettings {
             _ => self.file_destination,
         }
     }
+}
+
+/// Not upstream, where the files of a folder go all together: whether the folders in it are
+/// made in Modlight for them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub enum KeepFolders {
+    #[default]
+    Ask,
+    Always,
+    Never,
 }
 
 /// The `ApplicationConfig` members the task flow reads.
@@ -784,6 +802,8 @@ pub struct AppUploadSettings {
     pub show_multi_upload_warning: bool,
     /// Not upstream: ask before a file is uploaded that the account has already.
     pub ask_about_copies: bool,
+    /// Not upstream: the folders in a folder that is uploaded.
+    pub keep_folders: KeepFolders,
     pub binary_units: bool,
     pub history_save_tasks: bool,
     #[serde(rename = "HistoryCheckURL")]
@@ -820,6 +840,7 @@ impl Default for AppUploadSettings {
             show_large_file_size_warning: 100,
             show_multi_upload_warning: true,
             ask_about_copies: true,
+            keep_folders: KeepFolders::Ask,
             binary_units: false,
             history_save_tasks: true,
             history_check_url: false,

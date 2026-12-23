@@ -1031,4 +1031,40 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="SettingsSyncWaiting" xml:space="preserve">
     <value>Na koncie są nowsze ustawienia. Wczytają się po wyjściu z ustawień albo po kliknięciu przycisku.</value>
   </data>
+  <data name="KeepFoldersTitle" xml:space="preserve">
+    <value>Zachować foldery?</value>
+  </data>
+  <data name="KeepFoldersMessage" xml:space="preserve">
+    <value>„{0}”: pliki: {1}, foldery: {2}. Mogą trafić do folderów o tych samych nazwach w Modlight albo wszystkie razem, bez nich.</value>
+  </data>
+  <data name="KeepFoldersKeep" xml:space="preserve">
+    <value>Zachowaj foldery</value>
+  </data>
+  <data name="KeepFoldersTogether" xml:space="preserve">
+    <value>Wszystkie pliki razem</value>
+  </data>
+  <data name="KeepFoldersAlways" xml:space="preserve">
+    <value>Rób tak za każdym razem</value>
+  </data>
+  <data name="KeepFoldersFailed" xml:space="preserve">
+    <value>Nie udało się utworzyć folderów, więc nic nie wysłano.</value>
+  </data>
+  <data name="SentFolder" xml:space="preserve">
+    <value>Foldery w wysyłanym folderze</value>
+  </data>
+  <data name="SentFolder_Ask" xml:space="preserve">
+    <value>Pytaj</value>
+  </data>
+  <data name="SentFolder_Keep" xml:space="preserve">
+    <value>Zachowaj</value>
+  </data>
+  <data name="SentFolder_Together" xml:space="preserve">
+    <value>Wszystkie pliki razem</value>
+  </data>
+  <data name="KeepFoldersTooMany" xml:space="preserve">
+    <value>„{0}” ma foldery w liczbie {1}, a naraz można utworzyć najwyżej {2}. Wszystkie pliki ({3}) trafiłyby razem, bez folderów.</value>
+  </data>
+  <data name="KeepFoldersMaking" xml:space="preserve">
+    <value>Tworzę foldery: {0}</value>
+  </data>
 </root>

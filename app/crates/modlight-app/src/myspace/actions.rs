@@ -205,7 +205,7 @@ impl AppState {
     /// Read the folders and their tallies. Not upstream: the answer is dropped for a later
     /// reading or another account, not because another folder or page was opened meanwhile
     /// (that listing does not read the folders, so a folder just made never showed).
-    fn load_folders(&mut self, credential: Credential) {
+    pub(crate) fn load_folders(&mut self, credential: Credential) {
         if self.credential().as_ref() != Some(&credential) {
             return;
         }
@@ -2734,18 +2734,18 @@ pub(crate) mod tests {
     /// A small library on 127.0.0.1 that answers as the server does: offset paging, an
     /// empty page past the end, `permanent` for live files too.
     #[derive(Default)]
-    struct Shelf {
+    pub(crate) struct Shelf {
         /// Newest first: the id, the folder, whether it is in the trash.
         files: Vec<(String, Option<String>, bool)>,
         folders: Vec<String>,
         /// Every request: method, path and body.
-        asked: Vec<String>,
+        pub(crate) asked: Vec<String>,
         /// Requests that start like this are answered a third of a second late.
         slow: Option<&'static str>,
     }
 
     impl Shelf {
-        fn new(files: &[(&str, Option<&str>, bool)], folders: &[&str]) -> Shelf {
+        pub(crate) fn new(files: &[(&str, Option<&str>, bool)], folders: &[&str]) -> Shelf {
             Shelf {
                 files: files
                     .iter()
@@ -2880,7 +2880,7 @@ pub(crate) mod tests {
         }
 
         /// Serve it; the state is signed in to it.
-        fn serve(self) -> (AppState, Arc<Mutex<Shelf>>) {
+        pub(crate) fn serve(self) -> (AppState, Arc<Mutex<Shelf>>) {
             use std::io::{Read, Write};
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let host = format!("http://{}", listener.local_addr().unwrap());

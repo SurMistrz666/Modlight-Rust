@@ -40,6 +40,7 @@ use crate::dialogs::upload_confirm::{UploadConfirm, UploadConfirmOutcome, Upload
 use crate::dialogs::upload_file::{self, Seen};
 use crate::dialogs::uploader_question::{Asked, Outcome as QuestionOutcome, UploaderQuestion};
 use crate::dialogs::url_upload::UrlUpload;
+use crate::sent_folder::{SentFolder, question_about};
 use crate::state::{AppState, Effect};
 use crate::upload_tab::COPY_ACKNOWLEDGEMENT;
 
@@ -82,6 +83,8 @@ pub struct PendingFiles {
     pub files: Vec<PathBuf>,
     pub rest: Vec<PathBuf>,
     pub settings: TaskSettings,
+    /// Not upstream: the folder the files are in, unless they go without it.
+    pub folder: Option<SentFolder>,
 }
 
 /// The upload windows that are open.
@@ -1311,6 +1314,7 @@ impl AppState {
                     files,
                     rest: Vec::new(),
                     settings,
+                    folder: None,
                 },
                 false,
             );
@@ -1319,7 +1323,7 @@ impl AppState {
         self.upload_each(files, settings);
     }
 
-    fn needs_multi_upload_question(&self, count: usize) -> bool {
+    pub(crate) fn needs_multi_upload_question(&self, count: usize) -> bool {
         upload_manager::needs_confirmation(
             count,
             self.app_upload_settings().show_multi_upload_warning,
@@ -1328,41 +1332,26 @@ impl AppState {
 
     /// `foreach (file in files) UploadFile(file)`: a file becomes a task, a folder
     /// becomes its files, every level down, and asks first when there are many; the
-    /// paths after such a folder wait for the answer.
-    fn upload_each(&mut self, files: Vec<PathBuf>, settings: TaskSettings) {
+    /// paths after a folder wait for it.
+    pub(crate) fn upload_each(&mut self, files: Vec<PathBuf>, settings: TaskSettings) {
         let ctx = self.uploads.ctx.clone();
         let mut paths = files.into_iter();
         while let Some(path) = paths.next() {
             if path.is_file() {
                 upload_manager::upload_file(&mut self.uploads.tasks, &path, &settings, &ctx);
             } else if path.is_dir() {
-                let inner = upload_manager::expand_paths(std::slice::from_ref(&path));
-                if inner.is_empty() {
-                    continue;
-                }
-                if self.needs_multi_upload_question(inner.len()) {
-                    let rest = paths.collect();
-                    self.ask_multi_upload(
-                        PendingFiles {
-                            files: inner,
-                            rest,
-                            settings,
-                        },
-                        true,
-                    );
-                    return;
-                }
-                upload_manager::upload_files(&mut self.uploads.tasks, &inner, &settings, &ctx);
+                self.upload_folder(path, paths.collect(), settings);
+                return;
             }
         }
     }
 
     /// Show the many-files question, or line it up behind the one that is showing. A
     /// question raised while an answer is being carried out goes first.
-    fn ask_multi_upload(&mut self, pending: PendingFiles, nested: bool) {
+    pub(crate) fn ask_multi_upload(&mut self, pending: PendingFiles, nested: bool) {
         let windows = &mut self.uploads.windows;
         if windows.multi_upload.is_none() {
-            let question = UploadConfirm::new(UploadQuestion::ManyFiles(pending.files.len()));
+            let question = UploadConfirm::new(question_about(&pending));
             windows.multi_upload = Some((question, pending));
         } else if nested {
             windows.multi_upload_waiting.push_front(pending);
@@ -1372,26 +1361,35 @@ impl AppState {
     }
 
     pub fn multi_upload_finished(&mut self, outcome: UploadConfirmOutcome) {
-        let Some((_, pending)) = self.uploads.windows.multi_upload.take() else {
+        let Some((window, mut pending)) = self.uploads.windows.multi_upload.take() else {
             return;
         };
-        // `ShowMultiUploadWarning = !result.DontShowAgain`.
-        if outcome.dont_show_again {
-            self.config
-                .set("ShowMultiUploadWarning", serde_json::json!(false));
+        let remembered = match window.question {
+            // `ShowMultiUploadWarning = !result.DontShowAgain`.
+            UploadQuestion::ManyFiles(_) => Some(("ShowMultiUploadWarning", false.into())),
+            // "Do the same every time" is about doing it.
+            UploadQuestion::KeepFolders { .. } if outcome.go_on => {
+                let always = if outcome.together { "Never" } else { "Always" };
+                Some(("KeepFolders", always.into()))
+            }
+            _ => None,
+        };
+        if let Some((member, value)) = remembered.filter(|_| outcome.dont_show_again) {
+            self.config.set(member, value);
             self.save_config();
             self.sync_upload_settings();
         }
-        let mut paths = Vec::new();
-        if outcome.go_on {
-            paths.extend(pending.files);
+        if outcome.together || !outcome.go_on {
+            pending.folder = None;
         }
-        paths.extend(pending.rest);
-        self.upload_each(paths, pending.settings);
+        if !outcome.go_on {
+            pending.files.clear();
+        }
+        self.send_pending(pending);
         if self.uploads.windows.multi_upload.is_none()
             && let Some(next) = self.uploads.windows.multi_upload_waiting.pop_front()
         {
-            let question = UploadConfirm::new(UploadQuestion::ManyFiles(next.files.len()));
+            let question = UploadConfirm::new(question_about(&next));
             self.uploads.windows.multi_upload = Some((question, next));
         }
     }

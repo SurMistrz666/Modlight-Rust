@@ -1031,4 +1031,40 @@ Would you like to save them before another picture takes the place of this one?<
   <data name="SettingsSyncWaiting" xml:space="preserve">
     <value>The account has newer settings. They come in when you leave the settings, or with the button.</value>
   </data>
+  <data name="KeepFoldersTitle" xml:space="preserve">
+    <value>Keep the folders?</value>
+  </data>
+  <data name="KeepFoldersMessage" xml:space="preserve">
+    <value>“{0}”: files: {1}, folders: {2}. They can go into folders of the same names in Modlight, or all together without them.</value>
+  </data>
+  <data name="KeepFoldersKeep" xml:space="preserve">
+    <value>Keep the folders</value>
+  </data>
+  <data name="KeepFoldersTogether" xml:space="preserve">
+    <value>All files together</value>
+  </data>
+  <data name="KeepFoldersAlways" xml:space="preserve">
+    <value>Do the same every time</value>
+  </data>
+  <data name="KeepFoldersFailed" xml:space="preserve">
+    <value>The folders could not be created, so nothing was uploaded.</value>
+  </data>
+  <data name="SentFolder" xml:space="preserve">
+    <value>Folders in an uploaded folder</value>
+  </data>
+  <data name="SentFolder_Ask" xml:space="preserve">
+    <value>Ask</value>
+  </data>
+  <data name="SentFolder_Keep" xml:space="preserve">
+    <value>Keep them</value>
+  </data>
+  <data name="SentFolder_Together" xml:space="preserve">
+    <value>All files together</value>
+  </data>
+  <data name="KeepFoldersTooMany" xml:space="preserve">
+    <value>“{0}” holds {1} folders, and at most {2} can be created at once. All its files ({3}) would go in together, without them.</value>
+  </data>
+  <data name="KeepFoldersMaking" xml:space="preserve">
+    <value>Creating folders: {0}</value>
+  </data>
 </root>

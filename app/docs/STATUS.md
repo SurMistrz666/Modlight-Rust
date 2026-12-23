@@ -155,6 +155,7 @@ The map of the crate and the effect registry contract are in `EDITOR.md`. Snapsh
 | Name patterns (`NameParser`), after-upload formats (`UploadInfoParser`), `FileHelpers` / `URLHelpers` pieces | done |
 | Live upload (`Modlight.Upload`: one streamed multipart `POST /upload`) and its refusal sentences | done; files over 50 MiB go over tus in 50 MiB chunks (Cloudflare's 100 MB request limit, see MACOS.md) |
 | Duplicate check before uploading (`POST /api/uploads/check`) | done, though upstream's desktop app has none (only its web panel asks): `modlight-core/src/tasks/copies.rs`, `dialogs/already_there.rs`, see MACOS.md |
+| Uploading a folder with its folders | done, not upstream: `modlight-core/src/upload/folders.rs`, `modlight-app/src/sent_folder.rs`, see MACOS.md; the panel asks the same (`server/docs/SKELETON.md`, section 9, item 59) |
 | API client: every endpoint the desktop app uses, refusal handling, timeouts | done |
 | Task flow (`TaskManager`, `WorkerTask`, `UploadManager`, `UploadInfoManager`) | done for uploads (file, folder, clipboard, text, paste, URL download, shorten, share); capture jobs phase 3. Tested against the reference server (`modlight-core/tests/task_flow.rs`). |
 | Offline queue (`ModlightUploadQueue`, `ModlightQueueStore`, `Queue.json`) and resumable uploads (tus) | done; resume after a cut and after a restart tested against the reference server; `PATCH`es of at most 50 MiB, each confirmed chunk saved at once |

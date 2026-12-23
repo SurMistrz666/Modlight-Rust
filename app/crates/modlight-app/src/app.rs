@@ -883,10 +883,7 @@ impl ModlightApp {
             if let Some(outcome) = outcome {
                 state.multi_upload_finished(outcome);
             } else if close {
-                state.multi_upload_finished(upload_confirm::UploadConfirmOutcome {
-                    go_on: false,
-                    dont_show_again: false,
-                });
+                state.multi_upload_finished(upload_confirm::UploadConfirmOutcome::CLOSED);
             }
         }
 
@@ -904,10 +901,7 @@ impl ModlightApp {
             if let Some(outcome) = outcome {
                 state.large_file_finished(outcome);
             } else if close {
-                state.large_file_finished(upload_confirm::UploadConfirmOutcome {
-                    go_on: false,
-                    dont_show_again: false,
-                });
+                state.large_file_finished(upload_confirm::UploadConfirmOutcome::CLOSED);
             }
         }
 

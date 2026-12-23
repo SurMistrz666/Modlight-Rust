@@ -49,7 +49,7 @@ Everything not listed behaves as upstream does. The per-screen state is in
 | Import of ShareX settings | Not applicable | There is no ShareX on macOS. |
 | `CaptureHelpers.IsActiveWindowFullscreen` (`DisableNotificationsOnFullscreen`) | The active app's presentation options include full screen (`NSApplication.currentSystemPresentationOptions`) | Read on the main thread when a task finishes. |
 | `FileHelpers.DeleteFile(path, sendToRecycleBin)` (the notice's "Delete file") | `NSFileManager.trashItemAtURL` (to the Trash) | After the same Yes/No question. |
-| `Directory.GetFiles(folder, "*.*", AllDirectories)` for a folder upload | The same walk, without Finder's `.DS_Store` | A Mac writes one into nearly every folder it opens; Windows has nothing comparable, so it is not sent as one of the person's files. |
+| `Directory.GetFiles(folder, "*.*", AllDirectories)` for a folder upload | The same walk, without what the Finder and Explorer keep in a folder and do not show: `.DS_Store`, `._name`, `Thumbs.db`, `desktop.ini` | A Mac writes `.DS_Store` into nearly every folder it opens, and a `._photo.jpg` beside each `photo.jpg` on a disk that Windows reads, too. On both systems: nobody who sends a folder means these. |
 | `Ctrl+V` on the main window (`KeyDown`) | `Cmd+V` through an AppKit local key monitor | egui only reports a paste when the clipboard holds text; the monitor sees the key whatever is on the pasteboard. A local monitor needs no permission. |
 | `SystemSounds` / `SoundPlayer` (task sounds) | `NSSound` with upstream's WAV files | Normal mode only. |
 | Drag-and-drop upload window (`DragDropUploadWindow`) | An undecorated, always-on-top viewport at the configured screen corner | Text dragged onto it is not accepted: winit delivers only files. |
@@ -246,6 +246,20 @@ own output and two Developer ID apps.
   asked about, and nothing here can stop an upload: no answer within five seconds, an older
   server or a file that would take more than 15 seconds to read means "upload". The switch is
   under Advanced, App options (`AskAboutCopies`). `modlight-core/src/tasks/copies.rs`.
+- **A folder can keep its folders** (not upstream, which sends every file of it to one place,
+  side by side). When a folder is dropped, chosen or pasted, a window offers the same folders in
+  Modlight, all the files together, or neither, with "Do the same every time"; the choice is also
+  under Advanced, App options (`KeepFolders`: `Ask`, `Always`, `Never`). They are made before the
+  first file goes, by the same calls as "New folder", so an older server will do; those that are
+  there by their name are used. When they cannot be made, nothing is sent and a message says why.
+  What lies deeper than eight levels goes into the eighth, and more than 500 folders are not
+  offered. Custom uploaders have no folders and are not asked about. The folder is read in the
+  background: the windows used to stand still while a slow disk listed it.
+  `modlight-core/src/upload/folders.rs`, `modlight-app/src/sent_folder.rs`.
+- **A text file goes to the folder it was dropped on.** Upstream's `ModlightTextUploaderService`
+  leaves the folder out (its image service has a comment on why it must not), so a `.txt` went to
+  the account's default folder while the notice named the other one. The same for a text typed or
+  pasted while My space shows a folder. All three services report where the file landed, too.
 - **Every word can be read** (`modlight-app/tests/words.rs` holds it for each screen, skin
   and language). Upstream's fixed widths cut nineteen labels in Polish: a column of labels is
   now as wide as its longest (`tools/kit.rs` `label_width`), an open list as its longest entry

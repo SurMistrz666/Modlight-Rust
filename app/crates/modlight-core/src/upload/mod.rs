@@ -2,6 +2,7 @@
 //! (`ModlightUploadQueue`), its file (`ModlightQueueStore`), its items and their
 //! sentences, transfer progress, and the ambient upload target.
 
+pub mod folders;
 pub mod item;
 pub mod progress;
 pub mod queue;

@@ -66,7 +66,7 @@ fn collect_files(
             if path.canonicalize().is_ok_and(|real| seen.insert(real)) {
                 collect_files(&path, root, seen, files);
             }
-        } else if path.is_file() && !is_finder_metadata(&path) {
+        } else if path.is_file() && !is_system_file(&path) {
             let elsewhere_in_it =
                 path.is_symlink() && path.canonicalize().is_ok_and(|real| real.starts_with(root));
             if !elsewhere_in_it {
@@ -76,12 +76,16 @@ fn collect_files(
     }
 }
 
-/// Finder's per-folder view settings (`.DS_Store`): a Mac writes one into almost every
-/// folder it opens, so a folder upload on a Mac leaves it out rather than sending it as
-/// one of the person's files. On Windows every file goes, as upstream's
-/// `Directory.GetFiles` gives them (`Thumbs.db` and `desktop.ini` included).
-fn is_finder_metadata(path: &Path) -> bool {
-    !cfg!(windows) && path.file_name().is_some_and(|name| name == ".DS_Store")
+/// Not upstream, whose `Directory.GetFiles` gives every file: what the Finder and Explorer
+/// keep in a folder and do not show. Nobody who sends a folder means it. A Mac writes
+/// `.DS_Store` into almost every folder it opens, and a `._photo.jpg` beside each
+/// `photo.jpg` on a disk that Windows reads, too. (The panel's `isSystemFile`.)
+fn is_system_file(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    name == ".DS_Store"
+        || name.starts_with("._")
+        || name.eq_ignore_ascii_case("Thumbs.db")
+        || name.eq_ignore_ascii_case("desktop.ini")
 }
 
 /// Whether uploading `count` files needs the multi-upload question first.
@@ -397,11 +401,14 @@ mod tests {
         std::fs::write(dir.path().join("a/b/three.txt"), "3").unwrap();
         let files = expand_paths(&[dir.path().to_path_buf()]);
         assert_eq!(files.len(), 3);
-        // Finder's folder settings are left out on a Mac only.
-        std::fs::write(dir.path().join("a/.DS_Store"), "x").unwrap();
-        std::fs::write(dir.path().join("desktop.ini"), "x").unwrap();
-        let files = expand_paths(&[dir.path().to_path_buf()]);
-        assert_eq!(files.len(), if cfg!(windows) { 5 } else { 4 });
+        // What the system keeps in a folder is not the person's.
+        for hidden in ["a/.DS_Store", "a/._two.txt", "Thumbs.db", "Desktop.ini"] {
+            std::fs::write(dir.path().join(hidden), "x").unwrap();
+        }
+        assert_eq!(expand_paths(&[dir.path().to_path_buf()]), files);
+        // Sent by itself it is.
+        let own = dir.path().join("Desktop.ini");
+        assert_eq!(expand_paths(std::slice::from_ref(&own)), [own]);
         assert!(needs_confirmation(11, true));
         assert!(!needs_confirmation(11, false));
         assert!(!needs_confirmation(10, true));

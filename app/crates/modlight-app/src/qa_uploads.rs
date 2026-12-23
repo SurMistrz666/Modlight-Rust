@@ -257,9 +257,27 @@ pub fn prepare(screen: &str, state: &mut AppState, picture: Option<RgbaImage>) -
                     files: Vec::new(),
                     rest: Vec::new(),
                     settings,
+                    folder: None,
                 },
             ));
             vec2(upload_confirm::WIDTH, 180.0)
+        }
+        "keep-folders" => {
+            let question = upload_confirm::UploadQuestion::KeepFolders {
+                name: "Holidays 2026".into(),
+                files: 148,
+                folders: 6,
+            };
+            windows.multi_upload = Some((
+                upload_confirm::UploadConfirm::new(question),
+                crate::uploads::PendingFiles {
+                    files: Vec::new(),
+                    rest: Vec::new(),
+                    settings,
+                    folder: None,
+                },
+            ));
+            vec2(upload_confirm::WIDTH, 200.0)
         }
         "file-exists" => {
             windows.file_exists = Some(file_exists::FileExists::new(
@@ -399,7 +417,7 @@ pub fn draw(screen: &str, ui: &mut Ui, state: &mut AppState) -> Option<Option<f3
             let _ = w.ui(ui, &colors);
             w.content_height
         }),
-        "multi-upload" => windows.multi_upload.as_mut().map(|(w, _)| {
+        "multi-upload" | "keep-folders" => windows.multi_upload.as_mut().map(|(w, _)| {
             let _ = w.ui(ui, &colors);
             w.content_height
         }),
@@ -445,6 +463,7 @@ pub fn is_dialog(screen: &str) -> bool {
             | "after-upload"
             | "large-file"
             | "multi-upload"
+            | "keep-folders"
             | "file-exists"
             | "already-there"
             | "message-box"

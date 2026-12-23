@@ -44,6 +44,7 @@ pub mod recording_ui;
 pub mod region_overlay;
 pub mod runtime;
 pub mod scrolling;
+pub mod sent_folder;
 pub mod settings;
 pub mod settings_kit;
 pub mod shell;

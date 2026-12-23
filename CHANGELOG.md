@@ -16,6 +16,15 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   does it at once. It says as well when the server cannot be reached, refuses, or holds the
   settings of a newer version, and that newer settings wait until the settings are closed. All of
   that was in the debug log alone.
+- **New: a folder can be uploaded with its folders.** The app asks: the same folders in Modlight,
+  or all the files together, as it was until now, and can do the same every time (also in
+  Settings, Advanced, App options). Folders that are there already are used. The windows no longer
+  stand still while a folder with many files is read.
+- **A text file goes to the folder it was dropped on.** Text files (`.txt`, `.json`, `.cs` and so
+  on) and typed texts went to the account's default folder, and the notice named the folder they
+  were not in.
+- **What Finder and Explorer hide in a folder** (`._photo.jpg`, `Thumbs.db`, `desktop.ini`) is not
+  uploaded with it; until now only `.DS_Store` stayed out, and only on a Mac.
 - **Every search finds words without their accents**: "zolw" finds "Żółw" and the other way
   round, in My space, the history windows, the settings, the list of effects and the metadata
   window.

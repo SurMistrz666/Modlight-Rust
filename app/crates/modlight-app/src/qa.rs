@@ -67,6 +67,7 @@ pub const SCREENS: &[&str] = &[
     "after-upload",
     "large-file",
     "multi-upload",
+    "keep-folders",
     "file-exists",
     "already-there",
     "message-box",
