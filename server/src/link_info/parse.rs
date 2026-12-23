@@ -216,17 +216,6 @@ fn is_tagless_action(segment: &str) -> bool {
     s == "raw" || s == "download" || s == "convert" || is_raw_with_ext(&s)
 }
 
-/// `SHORT_HOST_PASSTHROUGH`: paths that keep their own meaning on the
-/// shortener host (proxy.ts PASSTHROUGH).
-fn is_short_host_passthrough(path: &str) -> bool {
-    let Some(rest) = path.strip_prefix('/') else {
-        return false;
-    };
-    ["_next", "api", "s/", "favicon", "icon", "apple-icon", "robots", "sitemap", ".well-known"]
-        .iter()
-        .any(|p| rest.starts_with(p))
-}
-
 /// A human label for a path that is a page of the application, not a file.
 pub fn app_route_label(path: &str) -> &'static str {
     let lower = path.to_lowercase();
@@ -326,7 +315,7 @@ pub fn parse_link_url(hosts: &LinkHosts, raw: Option<&str>) -> Parsed {
     if let Some(short) = hosts.short_hostname()
         && url.host_str().map(str::to_lowercase).as_deref() == Some(short.as_str())
         && path != "/"
-        && !is_short_host_passthrough(&path)
+        && !crate::http::proxy::is_passthrough(&path)
     {
         path = format!("/s{path}");
         warnings.push(format!("{host} is the short link domain, where every path is a short link. Read as {path}."));

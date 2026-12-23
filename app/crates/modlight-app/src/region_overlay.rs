@@ -16,7 +16,7 @@ use egui::{
 };
 use image::RgbaImage;
 use modlight_core::capture::geometry::{IRect, Point};
-use modlight_core::capture::region::{Button, Held, Key, RegionKind, RegionSession};
+use modlight_core::capture::region::{Button, Held, Interaction, Key, RegionKind, RegionSession};
 use modlight_core::capture::source::ScreenInfo;
 use modlight_core::icons;
 use modlight_core::recording::ScreenRecordOutput;
@@ -59,6 +59,8 @@ pub struct RegionOverlay {
     frames: std::collections::HashMap<u32, std::collections::VecDeque<f64>>,
     /// The press that opened a double click (UI seconds and image point).
     last_click: Option<(f64, Point)>,
+    /// The button that went down on the toolbar.
+    bar_press: Option<egui::PointerButton>,
     wheel: crate::controls::Wheel,
     /// The image editor under the overlay (`EditorWorkspace`) when annotations are on.
     pub workspace: Option<RegionWorkspace>,
@@ -99,6 +101,7 @@ impl RegionOverlay {
             magnifier: None,
             frames: std::collections::HashMap::new(),
             last_click: None,
+            bar_press: None,
             wheel: Default::default(),
             workspace: None,
             paste: false,
@@ -426,6 +429,15 @@ impl RegionOverlay {
         // With an annotation tool the pointer belongs to the editor (its canvas reads the
         // events while drawing); keys go to the editor first.
         let annotating = self.workspace.is_some() && !self.session.region_tool_active;
+        // The toolbar lies over the desktop, and a click on it is none on what is there: with a
+        // window under it, choosing a tool captured that window, and the tool never came into
+        // use. An area drawn as far as there goes on.
+        let on_the_bar = |pos: Pos2| {
+            ["capture-region-tool", "capture-tool-strip"]
+                .iter()
+                .filter_map(|bar| ui.ctx().read_response(egui::Id::new(*bar)))
+                .any(|bar| bar.rect.contains(pos))
+        };
         // A colour's or a list's drop-down and a text field in it have the keys themselves.
         let in_popup = egui::Popup::is_any_open(ui.ctx()) || ui.ctx().text_edit_focused();
         for event in events {
@@ -519,6 +531,14 @@ impl RegionOverlay {
                     pressed,
                     ..
                 } => {
+                    if pressed {
+                        let idle = self.session.interaction == Interaction::None;
+                        self.bar_press = (idle && on_the_bar(pos)).then_some(button);
+                    }
+                    if self.bar_press == Some(button) {
+                        self.bar_press = self.bar_press.filter(|_| pressed);
+                        continue;
+                    }
                     let point = self.to_image(screen, pos - origin.to_vec2());
                     let button = match button {
                         egui::PointerButton::Primary => Button::Left,

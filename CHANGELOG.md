@@ -13,9 +13,43 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   All 230 of them on a 2880 x 1800 picture: 4.1 s instead of 7.8 s (a Mac with 16 cores), and
   3 of them above a tenth of a second instead of 19. The dots, stitches and letters an effect
   draws by the thousand are worked out on every core together, not one after another.
+- **Region capture: a click on the toolbar is only that.** With a window under the bar, choosing
+  the ellipse captured that window at once, and a right click there cancelled the capture. An area
+  drawn while the middle button went over to the tools no longer sticks to the pointer.
+- **The scrolling capture gets to the end of a page** that took its time once (it had 400 rows of
+  1000 and called that a success), and ends where something on the page moves: it went on for
+  good, or added the last rows again and again.
+- **Recording.** The buttons and the clock of a recording of the whole display are on the display;
+  they were below its edge, and only the recording key could stop it. A set length goes on
+  counting after a pause: 10 seconds paused after 4 were 14. The clock shows hours. While a GIF,
+  a WebP or an APNG is being made the frame and the clock no longer come back, with an Abort that
+  threw the finished recording away. Dragged by its timer the area follows the pointer (it went
+  half as far, trembling).
+- **A capture that macOS refuses says so** and offers the settings, also a transparent region, an
+  area for the task settings or for auto capture, and a scrolling capture: nothing happened.
+- **Sizes.** An area of 400 x 300 is 400 x 300 on a Mac, not 401 x 301, and the label says what
+  the picture has. At the edge of a display "active monitor" takes that display, not the next one.
+- **Auto capture waits for an area being chosen**; it photographed the darkened screen.
+- **Pinned pictures** stay where they are put: after a drag they trembled between two places. And
+  "Topmost" can be switched off.
+- **"Scan region" and the pin's "Select region"** no longer leave their window grey for good when
+  another capture was taking its picture just then.
+- **A list that is switched off shows what is chosen in it**, not an empty box: the corner of the
+  notifications, the sound encoder of a GIF.
 
 ### Server and panel
 
+- **New: short links can be found and changed.** The page has a search (by address and by
+  destination, "święta" too), a filter (working, expired, with a password), five orders and 30
+  links at a time: with 3,000 of them it was 828 KB for every one that was made, now 8. The
+  pencil beside a link changes its destination, its expiry and its password; the address stays,
+  because other people have it. Links that have expired can be deleted together (the panel asks
+  first); nothing ever removed them, and each kept its address taken. On a phone the buttons of a
+  link are under it, as large as a finger needs.
+- **A domain for short links** (`SHORTLINK_URL`): the panel shows and copies the short address,
+  without `/s/`. A link or an account called `iconic` or `apiary` opens there; a code that began
+  like one of the site's own files did not.
+- **A password of spaces only is refused.** It made a short link that anybody could open.
 - **Every word can be read in every skin**, light and dark, on a phone as well. In Windows 98
   the chosen row of the menu was black on navy and its icon could not be seen; "Off", "Active"
   and "25% free" were pale yellow and green on white in every light mode, the names of the
@@ -26,6 +60,11 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
 
 - Panel: the contrast of every skin's words is worked out from the stylesheets, with every
   surface they stand on.
+- Short links: the server's search, order and paging against a real database, and the page as it
+  is used (search, filter, edit, delete those that have expired).
+- Captures and recordings: a toolbar over a window, a page that loads slowly or has something
+  moving on it, the place of the recording's buttons on every kind of display, a set length with
+  pauses, areas of a fixed size on whole pixels, "active monitor" at a display's edge.
 
 ## 0.11.0 (2026-12-23)
 

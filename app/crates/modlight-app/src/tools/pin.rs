@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use egui::{
     Align2, Color32, Id, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2,
-    ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
+    ViewportBuilder, ViewportCommand, ViewportId, WindowLevel, pos2, vec2,
 };
 use image::RgbaImage;
 use modlight_core::icons;
@@ -58,6 +58,8 @@ pub struct Pin {
     texture: Option<(bool, TextureHandle)>,
     /// The window's top left (desktop points) and size.
     pub position: Option<Pos2>,
+    /// Where its window was last seen or sent.
+    window_at: Option<Pos2>,
     pub size: Vec2,
     last_press: Option<f64>,
     wheel: crate::controls::Wheel,
@@ -79,6 +81,7 @@ impl Pin {
             state,
             texture: None,
             position: None,
+            window_at: None,
             size: Vec2::ZERO,
             last_press: None,
             wheel: Default::default(),
@@ -437,6 +440,7 @@ pub fn viewports(ctx: &egui::Context, state: &mut AppState) {
         let Some(position) = pin.position else {
             continue;
         };
+        let id = ViewportId::from_hash_of(("pin", pin.key));
         let mut builder = ViewportBuilder::default()
             .with_title(t(tl::PinToScreenWindow_Pinned_image))
             .with_decorations(false)
@@ -445,32 +449,46 @@ pub fn viewports(ctx: &egui::Context, state: &mut AppState) {
             .with_has_shadow(false)
             .with_resizable(false)
             .with_taskbar(false)
-            .with_position(position)
-            .with_inner_size(pin.size);
-        if pin.options.top_most {
-            builder = builder.with_always_on_top();
+            .with_inner_size(pin.size)
+            // Said in either case: what a builder leaves out stays as it was, and a picture
+            // was still above all others once "Topmost" was switched off.
+            .with_window_level(match pin.options.top_most {
+                true => WindowLevel::AlwaysOnTop,
+                false => WindowLevel::Normal,
+            });
+        // Placed as it opens, as the dialogs are (`app::builder`), and moved below. eframe
+        // carries a builder's new place out after the frame, which has just found the window
+        // where somebody dragged it: with the place in every frame's builder the two swapped
+        // for good, and the picture trembled between them.
+        if !crate::app::is_open(ctx, id) {
+            builder = builder.with_position(position);
+            pin.window_at = Some(position);
         }
-        let id = ViewportId::from_hash_of(("pin", pin.key));
         let key = pin.key;
         let result = ctx.show_viewport_immediate(id, builder, |ui, _| {
-            // Where the system has the window now (after a drag).
-            if let Some(outer) = ui.ctx().input(|i| i.viewport().outer_rect) {
+            // Where the system has the window now (after a drag), unless the app has moved the
+            // picture since (its options were saved) and the window has yet to follow.
+            if let Some(outer) = ui.ctx().input(|i| i.viewport().outer_rect)
+                && pin.position == pin.window_at
+            {
                 let wanted = pin.position.unwrap_or(outer.min);
                 if (outer.min - wanted).length() > 0.5 && !pin_moved_by_us(ui.ctx(), key) {
                     pin.position = Some(outer.min);
+                    pin.window_at = pin.position;
                 }
             }
-            let before = (pin.position, pin.size);
+            let size = pin.size;
             let asks = pin.ui(ui, &colors, now);
-            if pin.size != before.1 {
+            if pin.size != size {
                 ui.ctx()
                     .send_viewport_cmd(ViewportCommand::InnerSize(pin.size));
             }
-            if pin.position != before.0
+            if pin.position != pin.window_at
                 && let Some(p) = pin.position
             {
                 ui.ctx()
                     .send_viewport_cmd(ViewportCommand::OuterPosition(p));
+                pin.window_at = pin.position;
                 mark_moved(ui.ctx(), key);
             }
             let closed = ui.ctx().input(|i| i.viewport().close_requested());
@@ -541,6 +559,13 @@ impl PinStartupWindow {
             pending_region: None,
             done: false,
         }
+    }
+
+    /// "Select region", once the window has had the time to go.
+    pub(super) fn select_region(&mut self, now: f64) {
+        self.busy = true;
+        self.error.clear();
+        self.pending_region = Some(now + 0.2);
     }
 
     /// `SelectAsync`'s ending.
@@ -698,10 +723,8 @@ impl ToolWindow for PinStartupWindow {
         match clicked {
             Some(0) => {
                 // `RegionCaptureStarted = Hide`, then `Task.Delay(200)`.
-                self.busy = true;
-                self.error.clear();
                 ui.ctx().send_viewport_cmd(ViewportCommand::Visible(false));
-                self.pending_region = Some(now + 0.2);
+                self.select_region(now);
             }
             Some(1) => {
                 self.busy = true;
@@ -1456,6 +1479,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     fn pin() -> Pin {
         Pin::new(
@@ -1529,6 +1553,149 @@ mod tests {
         assert_eq!(pin.state.opacity, 50);
         frame(&mut pin, vec![wheel(0.0, 40.0)], egui::Modifiers::COMMAND);
         assert_eq!(pin.state.opacity, 60);
+    }
+
+    /// Windows as eframe keeps them, as far as their places go: a window's frame is told where
+    /// it was before it. What is new in its builder is carried out after that frame, and what was
+    /// asked for in it after the main window's.
+    #[derive(Clone, Default)]
+    struct Desk(std::rc::Rc<std::cell::RefCell<HashMap<ViewportId, Shown>>>);
+
+    struct Shown {
+        builder: ViewportBuilder,
+        rect: Rect,
+        level: egui::WindowLevel,
+    }
+
+    impl Desk {
+        fn info(&self) -> egui::ViewportIdMap<egui::ViewportInfo> {
+            let mut all = egui::ViewportIdMap::default();
+            all.insert(ViewportId::ROOT, egui::ViewportInfo::default());
+            for (id, window) in self.0.borrow().iter() {
+                let info = egui::ViewportInfo {
+                    outer_rect: Some(window.rect),
+                    inner_rect: Some(window.rect),
+                    ..egui::ViewportInfo::default()
+                };
+                all.insert(*id, info);
+            }
+            all
+        }
+
+        fn show(&self, ctx: &egui::Context, mut window: egui::ImmediateViewport<'_>) {
+            let id = window.ids.this;
+            let mut commands = Vec::new();
+            match self.0.borrow_mut().entry(id) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let place = window.builder.position.expect("a place to open at");
+                    let size = window.builder.inner_size.expect("a size to open with");
+                    entry.insert(Shown {
+                        rect: Rect::from_min_size(place, size),
+                        level: window.builder.window_level.unwrap_or_default(),
+                        builder: window.builder,
+                    });
+                }
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    commands = entry.get_mut().builder.patch(window.builder).0;
+                }
+            }
+            let input = egui::RawInput {
+                viewport_id: id,
+                viewports: self.info(),
+                ..egui::RawInput::default()
+            };
+            ctx.run_ui(input, |ui| (window.viewport_ui_cb)(ui))
+                .drop_without_applying_deltas();
+            self.carry_out(id, commands);
+        }
+
+        fn carry_out(&self, id: ViewportId, commands: Vec<ViewportCommand>) {
+            let mut windows = self.0.borrow_mut();
+            let Some(shown) = windows.get_mut(&id) else {
+                return;
+            };
+            for command in commands {
+                match command {
+                    ViewportCommand::OuterPosition(to) => {
+                        shown.rect = Rect::from_min_size(to, shown.rect.size())
+                    }
+                    ViewportCommand::InnerSize(size) => {
+                        shown.rect = Rect::from_min_size(shown.rect.min, size)
+                    }
+                    ViewportCommand::WindowLevel(level) => shown.level = level,
+                    _ => {}
+                }
+            }
+        }
+
+        /// One frame of the app; the picture's window after it.
+        fn frame(&self, ctx: &egui::Context, state: &mut AppState) -> (Rect, egui::WindowLevel) {
+            let input = egui::RawInput {
+                viewports: self.info(),
+                ..egui::RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| viewports(ui.ctx(), state));
+            for (id, window) in std::mem::take(&mut output.viewport_output) {
+                self.carry_out(id, window.commands);
+            }
+            output.drop_without_applying_deltas();
+            let windows = self.0.borrow();
+            let shown = windows.values().next().unwrap();
+            (shown.rect, shown.level)
+        }
+
+        /// The system moves the window, as somebody drags it.
+        fn drag(&self, to: Pos2) {
+            let mut windows = self.0.borrow_mut();
+            let shown = windows.values_mut().next().unwrap();
+            shown.rect = Rect::from_min_size(to, shown.rect.size());
+        }
+    }
+
+    /// A pinned picture stays where it was put. Every frame gave eframe the place the frame
+    /// before had found the window at, and eframe moved it back there after the next one had
+    /// found it further on: when it was let go the two went on swapping, and the picture trembled
+    /// between two places for good. The same after its options were saved with another border.
+    #[test]
+    fn a_pinned_picture_stays_where_it_is_put() {
+        let desk = Desk::default();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts());
+        ctx.set_embed_viewports(false);
+        let shows = desk.clone();
+        egui::Context::set_immediate_viewport_renderer(move |ctx, window| shows.show(ctx, window));
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let source = PinSource {
+            image: Arc::new(RgbaImage::new(300, 200)),
+            location: Some(pos2(100.0, 100.0)),
+            pixels_per_point: 1.0,
+        };
+        state.pin(source, &TaskSettings::default());
+        for _ in 0..3 {
+            desk.frame(&ctx, &mut state);
+        }
+        for step in 1..=5 {
+            desk.drag(pos2(100.0 + 40.0 * step as f32, 100.0 + 25.0 * step as f32));
+            desk.frame(&ctx, &mut state);
+        }
+        for _ in 0..10 {
+            let (rect, _) = desk.frame(&ctx, &mut state);
+            assert_eq!(rect.min, pos2(300.0, 225.0));
+        }
+
+        // The options change it around its middle, and whether it stays above the others.
+        let (before, level) = desk.frame(&ctx, &mut state);
+        assert_eq!(level, egui::WindowLevel::AlwaysOnTop);
+        let pin = &mut state.tools.pins[0];
+        pin.options.border_size += 20;
+        pin.options.top_most = false;
+        pin.resize(pin.options.keep_center_location);
+        for _ in 0..10 {
+            let (rect, level) = desk.frame(&ctx, &mut state);
+            assert!(rect.width() > before.width());
+            assert!((rect.center() - before.center()).length() <= 1.0, "{rect}");
+            assert_eq!(level, egui::WindowLevel::Normal);
+        }
     }
 
     /// Fingers spread on the trackpad enlarge the picture, however little each event says.

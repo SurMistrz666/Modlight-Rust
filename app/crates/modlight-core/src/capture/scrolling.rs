@@ -18,6 +18,8 @@ pub enum ScrollingStatus {
 #[derive(Clone, Debug, Default)]
 pub struct Stitcher {
     pub result: Option<RgbaImage>,
+    /// The picture before this one, as it was taken.
+    previous: Option<RgbaImage>,
     pub status: ScrollingStatus,
     best_match_count: usize,
     best_match_index: usize,
@@ -30,6 +32,29 @@ pub struct Stitcher {
 /// `ImageHelpers.CompareImages`: same size, same bytes.
 pub fn same_image(a: &RgbaImage, b: &RgbaImage) -> bool {
     a.dimensions() == b.dimensions() && a.as_raw() == b.as_raw()
+}
+
+/// Whether the page stands where it stood in the picture before, though something on it moves:
+/// most of what is drawn there is as it was. Drawn is a pixel unlike the one beside it and the
+/// one above it, which leaves out the lines of a table and the edges of columns: they are at the
+/// same place on a page that moved too.
+fn stands_still(before: &RgbaImage, now: &RgbaImage) -> bool {
+    if before.dimensions() != now.dimensions() || now.width() == 0 {
+        return false;
+    }
+    let width = now.width() as usize;
+    let (before, now) = (
+        before.as_raw().as_chunks::<4>().0,
+        now.as_raw().as_chunks::<4>().0,
+    );
+    let (mut drawn, mut same) = (0usize, 0usize);
+    for i in width..now.len() {
+        if i % width != 0 && now[i] != now[i - 1] && now[i] != now[i - width] {
+            drawn += 1;
+            same += usize::from(now[i] == before[i]);
+        }
+    }
+    drawn > 0 && same * 2 >= drawn
 }
 
 fn row(image: &RgbaImage, y: usize, from: usize, len: usize) -> &[u8] {
@@ -135,6 +160,12 @@ impl Stitcher {
         let mut best_guess = false;
         let mut ignore_bottom = ignore_bottom;
         if match_count == 0 && self.best_match_count > 0 {
+            // Not upstream, which added as much as the best match had, picture after picture,
+            // when something moved near the lower edge at the end of the page.
+            let before = self.previous.as_ref();
+            if before.is_some_and(|before| stands_still(before, current)) {
+                return true;
+            }
             match_count = self.best_match_count;
             match_index = self.best_match_index;
             ignore_bottom = self.best_ignore_bottom_offset;
@@ -186,8 +217,13 @@ pub trait Scroller: Send + Sync {
     fn scroll(&self, method: super::options::ScrollMethod, amount: i64);
 }
 
-/// `ScrollingCaptureManager.StartCapture`'s loop: capture, stop when two pictures are
-/// the same, scroll, stitch, wait. `stop` ends it early.
+/// How many pictures in a row bring nothing new at the end of a page. Not upstream, which ends at
+/// the first that is like the one before, also where the page only took its time once, and never
+/// where something on it moves.
+const NOTHING_NEW: u32 = 3;
+
+/// `ScrollingCaptureManager.StartCapture`'s loop: capture, stop when the pictures bring nothing
+/// new, scroll, stitch, wait. `stop` ends it early.
 pub fn run(
     source: &dyn super::source::CaptureSource,
     scroller: &dyn Scroller,
@@ -205,24 +241,28 @@ pub fn run(
         scroller.scroll_to_top();
         std::thread::sleep(Duration::from_millis(options.scroll_delay.max(0) as u64));
     }
-    let mut previous: Option<RgbaImage> = None;
+    let delay = Duration::from_millis(options.scroll_delay.max(0) as u64);
+    let mut nothing_new = 0;
     while !stop.load(Ordering::SeqCst) {
         let Ok(last) = source.capture_rect(rect, false) else {
             break;
         };
-        if previous.as_ref().is_some_and(|p| same_image(p, &last)) {
-            break;
-        }
-        scroller.scroll(options.scroll_method, options.scroll_amount);
         let started = Instant::now();
-        if !stitcher.add(&last) {
+        let previous = stitcher.previous.as_ref();
+        let rows = stitcher.result.as_ref().map_or(0, RgbaImage::height);
+        // A page that has not moved yet is not scrolled again: it would go two steps at once.
+        if !previous.is_some_and(|p| same_image(p, &last)) {
+            scroller.scroll(options.scroll_method, options.scroll_amount);
+            if !stitcher.add(&last) {
+                break;
+            }
+            stitcher.previous = Some(last);
+        }
+        let taller = stitcher.result.as_ref().is_some_and(|r| r.height() > rows);
+        nothing_new = if taller { 0 } else { nothing_new + 1 };
+        if nothing_new == NOTHING_NEW || stop.load(Ordering::SeqCst) {
             break;
         }
-        if stop.load(Ordering::SeqCst) {
-            break;
-        }
-        previous = Some(last);
-        let delay = Duration::from_millis(options.scroll_delay.max(0) as u64);
         if let Some(rest) = delay.checked_sub(started.elapsed()) {
             std::thread::sleep(rest);
         }
@@ -372,6 +412,153 @@ mod tests {
         assert_eq!(status, ScrollingStatus::Successful);
         let result = result.unwrap();
         assert!(result.height() > 900, "{}", result.height());
+    }
+
+    /// A page on which something happens: given how many pictures were taken before, `shown` says
+    /// how far down it is on the screen, and `paint` draws over what is seen there.
+    struct LivePage<S, P> {
+        page: FakePage,
+        taken: std::sync::atomic::AtomicU32,
+        stop: std::sync::atomic::AtomicBool,
+        shown: S,
+        paint: P,
+    }
+
+    impl<S: Send + Sync, P: Send + Sync> Scroller for LivePage<S, P> {
+        fn activate(&self, _window: Option<&crate::capture::source::WindowInfo>) {}
+        fn scroll_to_top(&self) {
+            self.page.scroll_to_top();
+        }
+        fn scroll(&self, method: crate::capture::options::ScrollMethod, amount: i64) {
+            self.page.scroll(method, amount);
+        }
+    }
+
+    impl<S, P> crate::capture::source::CaptureSource for LivePage<S, P>
+    where
+        S: Fn(u32, u32) -> u32 + Send + Sync,
+        P: Fn(u32, u32, &mut RgbaImage) + Send + Sync,
+    {
+        fn screens(&self) -> Vec<crate::capture::source::ScreenInfo> {
+            Vec::new()
+        }
+        fn cursor_position(&self) -> (i32, i32) {
+            (0, 0)
+        }
+        fn windows(&self) -> Vec<crate::capture::source::WindowInfo> {
+            Vec::new()
+        }
+        fn active_window(&self) -> Option<crate::capture::source::WindowInfo> {
+            None
+        }
+        fn capture_rect(
+            &self,
+            _rect: crate::capture::geometry::IRect,
+            _cursor: bool,
+        ) -> Result<RgbaImage, crate::capture::source::CaptureError> {
+            use std::sync::atomic::Ordering;
+            let taken = self.taken.fetch_add(1, Ordering::SeqCst);
+            // Whoever waits for the end of it would wait for ever.
+            self.stop.store(taken >= 60, Ordering::SeqCst);
+            let top = (self.shown)(taken, *self.page.top.lock().unwrap());
+            let mut shot = view(&self.page.page, top, self.page.height);
+            (self.paint)(taken, top, &mut shot);
+            Ok(shot)
+        }
+        fn capture_window(
+            &self,
+            _window: &crate::capture::source::WindowInfo,
+            _how: crate::capture::source::WindowCapture,
+        ) -> Result<RgbaImage, crate::capture::source::CaptureError> {
+            Err(crate::capture::source::CaptureError::Nothing)
+        }
+    }
+
+    /// Runs the loop over a page of `rows` seen through 400, and says how many pictures it took.
+    fn over_a_live_page(
+        rows: u32,
+        shown: impl Fn(u32, u32) -> u32 + Send + Sync,
+        paint: impl Fn(u32, u32, &mut RgbaImage) + Send + Sync,
+    ) -> (RgbaImage, ScrollingStatus, u32) {
+        let live = LivePage {
+            page: FakePage {
+                page: page(rows),
+                top: std::sync::Mutex::new(0),
+                height: 400,
+            },
+            taken: Default::default(),
+            stop: Default::default(),
+            shown,
+            paint,
+        };
+        let options = crate::capture::options::ScrollingCaptureOptions {
+            start_delay: 0,
+            scroll_delay: 0,
+            ..Default::default()
+        };
+        let rect = crate::capture::geometry::IRect::new(0, 0, 300, 400);
+        let (result, status) = run(&live, &live, rect, None, &options, &live.stop);
+        let taken = live.taken.load(std::sync::atomic::Ordering::SeqCst);
+        (result.unwrap(), status, taken)
+    }
+
+    /// A film in the rows `at` of what is seen, right of the first 60 columns.
+    fn film(shot: &mut RgbaImage, at: std::ops::Range<i64>, taken: u32) {
+        for (x, y, pixel) in shot.enumerate_pixels_mut() {
+            if at.contains(&(y as i64)) && x > 60 {
+                *pixel = Rgba([(taken * 37) as u8, (x * 3) as u8, (y * 5) as u8, 255]);
+            }
+        }
+    }
+
+    /// Something on the page moves by itself (an animated picture, a film): no two pictures of it
+    /// are ever the same, and the capture went on for ever at the end of the page.
+    #[test]
+    fn a_moving_part_does_not_keep_the_capture_going() {
+        // It keeps its place in the window, 100 rows down.
+        let (result, status, taken) = over_a_live_page(
+            1000,
+            |_, top| top,
+            |taken, _, shot| film(shot, 100..160, taken),
+        );
+        assert!(taken < 20, "{taken} pictures");
+        assert_eq!(status, ScrollingStatus::Successful);
+        assert_eq!(result.height(), 1000);
+    }
+
+    /// The same near the lower edge, where the pictures are compared: the last rows of the page
+    /// were added again with every picture, until the memory was full.
+    #[test]
+    fn a_moving_part_near_the_lower_edge_adds_nothing_at_the_end() {
+        // A film at the foot of the page, which ends with a whole step and with a part of one.
+        for rows in [1000, 1060] {
+            let (result, _, taken) = over_a_live_page(
+                rows,
+                |_, top| top,
+                |taken, top, shot| {
+                    let from = rows as i64 - 140 - top as i64;
+                    film(shot, from..from + 100, taken);
+                },
+            );
+            assert!(taken < 20, "{taken} pictures");
+            // Where nothing matches, a step is taken to be as long as those before.
+            let height = result.height();
+            assert!((rows..rows + 150).contains(&height), "{height} of {rows}");
+        }
+    }
+
+    /// The page took its time once, and showed the same twice: that was taken for its end, and
+    /// the first screenful for all of it, "successful".
+    #[test]
+    fn a_page_that_is_slow_once_is_captured_to_its_end() {
+        let (result, status, _) = over_a_live_page(
+            1000,
+            |taken, top| if taken == 1 { 0 } else { top },
+            |_, _, _| {},
+        );
+        assert_eq!(status, ScrollingStatus::Successful);
+        assert_eq!(result.height(), 1000);
+        assert!(same_image(&result, &page(1000)));
     }
 
     #[test]

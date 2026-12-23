@@ -136,6 +136,9 @@ after the same request processing upstream applies to a page:
 1. `proxy.ts`:
    - On the shortener host (`SHORTLINK_URL`'s hostname), a path other than `/`
      that is not in `PASSTHROUGH` is rewritten to `/s<path>` before routing.
+     Not upstream: `api` there is the whole first part of the path, and `icon`,
+     `favicon`, `robots` and `sitemap` begin a name with a dot in it, so
+     `/iconic` is a short link.
      The SPA's own paths are in that passthrough list too (`/_page`, `/_rpc`,
      `/assets/`, as upstream has `_next`; done in the skeleton, SKELETON.md 9.4).
      A rewritten page URL is resolved as the rewritten path, but the document is
@@ -1528,6 +1531,14 @@ with `owner_id = uid AND deleted_at IS NULL AND folder_id IS NULL`, both `Number
 
    Never sent: `password_hash`, `owner_id`. `appUrl`/`shortBase` come from the root
    `config` (`config.appUrl`, `config.shortUrl`).
+
+   **Not upstream** (SKELETON.md section 9 item 54): the page takes `?search=`, `?show=`
+   (`active`, `expired`, `protected`), `?sort=` (`newest`, `oldest`, `clicks`, `used`, `name`),
+   `?page=` and `?per=` (30, 60, 120); a value it does not know counts as none, a page after the
+   last one is the last one. `links` is that page of them, each with `url`, its address as
+   `short_link_url` gives it, and the props also have `result: {total, all, expired, page,
+   perPage}` (`total`: what the search and the filter leave; `all`, `expired`: of the account),
+   `search`, `show` and `sort` as they were understood (`""` for none).
 5. Metadata (`:9-14`): `{title: t("links.metaTitle")}` -> `Short links - A`
    (pl `Krótkie linki - A`); tags `Std`.
 6. Document: 200. No side effects.
@@ -2509,7 +2520,8 @@ Next 16 detail: an action that sets or deletes **any** cookie makes Next send `x
 - Value: `<exp unix seconds>.<base64url HMAC-SHA256(AUTH secret, parts...|exp, each part encodeURIComponent'd, joined by "|")>`.
 - Parts:
   - `["media", uploadId]`, TTL 86400
-  - `["shortlink", linkId]`, TTL 3600
+  - `["shortlink", linkId]`, TTL 3600; here also the SHA-256 of the stored password hash, as for
+    `media` (a changed password asks everybody again)
   - `["owner", ownerId, "v<version>"]`, TTL 2592000
 - Cookie names: `ml_unlock_<uploadId>`, `ml_sl_<linkId>`, `ml_dpw_<ownerId>`.
 - Cookie attributes: `HttpOnly; Path=/; SameSite=lax; Secure` (Secure only when `NODE_ENV=production`).
@@ -4812,6 +4824,21 @@ one-click button that upstream meant to show (12.18).
 - Ports: `BulkBar.tsx`, `FileMenu.tsx`, `FolderBrowser.tsx`, `FolderTree.tsx`, `TrashList.tsx`
   (all `components/dashboard/`) and `components/profile/QuotaCard.tsx` ("Download everything").
 - Translations: `server/messages/<locale>/library.json`.
+
+**Not upstream: short links that can be found and changed** (SKELETON.md section 9 item 54).
+
+- `components/links/LinkManager.tsx` is a port with `src/links/LinksToolbar.tsx` (search, filter,
+  order; all in the address of the page), the library's `Pagination` and
+  `src/links/EditLinkDialog.tsx`. The stubs are in `src/links/actions.ts`:
+  - `shortlinks.editShortLink(id, { target?, expiresAt?, password? })`: what is left out stays,
+    `null` takes the expiry or the password off. `{ok: true}` or `{ok: false, reason}` with
+    `invalid-url`, `invalid-expiry`, `invalid-password`, `password-too-long`, `not-found`.
+  - `shortlinks.deleteExpiredShortLinks()`: how many there were.
+  Both need a session, act on the caller's own links and revalidate `/dashboard/links`.
+- `createShortLink` and `POST /api/shortlinks` refuse a password of spaces only
+  (`invalid-password`, 400).
+- Translations: `links` in `server/messages/<locale>/library.json`, `issue.invalid-password` in
+  `links.json`.
 
 **Not upstream: the Graphite skin and layout** (the default skin).
 

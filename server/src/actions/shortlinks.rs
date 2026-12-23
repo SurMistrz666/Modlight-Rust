@@ -2,18 +2,26 @@
 //! links. The rules live in [`crate::shortlinks`] because `POST
 //! /api/shortlinks` enforces the same ones for the desktop client; what stays
 //! here is the session and revalidating the page that lists them.
+//!
+//! Not upstream: `editShortLink` and `deleteExpiredShortLinks` (stubs in the SPA's
+//! `src/links/actions.ts`).
 
 use serde_json::{Value, json};
 
 use crate::js_value::{is_nullish, prop};
 use crate::rpc::{ActionCtx, ActionError, ActionResult, RpcRegistry};
-use crate::shortlinks::{CreateShortLinkInput, CreateShortLinkResult, create_short_link_for, normalize_target};
+use crate::shortlinks::{
+    CreateShortLinkInput, CreateShortLinkResult, ShortLinkChange, create_short_link_for, delete_expired_short_links,
+    edit_short_link_for, normalize_target,
+};
 
 pub fn register(reg: &mut RpcRegistry) {
     reg.register("shortlinks", "createShortLink", create_short_link);
     reg.register("shortlinks", "retargetShortLink", retarget_short_link);
     reg.register("shortlinks", "deleteShortLink", delete_short_link);
     reg.register("shortlinks", "listShortLinks", list_short_links);
+    reg.register("shortlinks", "editShortLink", edit_short_link);
+    reg.register("shortlinks", "deleteExpiredShortLinks", delete_expired);
 }
 
 /// The client's object as the core reads it (`input.target`, ...). Reading a
@@ -89,6 +97,31 @@ async fn retarget_short_link(ctx: ActionCtx) -> ActionResult {
     };
     ctx.revalidate_path("/dashboard/links");
     Ok(json!({ "ok": true, "target": target }))
+}
+
+/// `editShortLink(id, { target?, expiresAt?, password? })`: what is left out stays as it is.
+/// `{ ok: true }`, or `{ ok: false, reason }`; a link of somebody else is `not-found`.
+async fn edit_short_link(ctx: ActionCtx) -> ActionResult {
+    let session = ctx.require_user().await?;
+    let refused = |reason: &str| Ok(json!({ "ok": false, "reason": reason }));
+    let change = match ShortLinkChange::read(ctx.args.raw(1)) {
+        Ok(change) => change,
+        Err(reason) => return refused(reason),
+    };
+    let id = id_arg(ctx.args.raw(0))?;
+    if !edit_short_link_for(&ctx.state.db, &session.user.id, id.as_deref(), change).await? {
+        return refused("not-found");
+    }
+    ctx.revalidate_path("/dashboard/links");
+    Ok(json!({ "ok": true }))
+}
+
+/// `deleteExpiredShortLinks(): Promise<number>`
+async fn delete_expired(ctx: ActionCtx) -> ActionResult {
+    let session = ctx.require_user().await?;
+    let removed = delete_expired_short_links(&ctx.state.db, &session.user.id).await?;
+    ctx.revalidate_path("/dashboard/links");
+    Ok(json!(removed))
 }
 
 async fn delete_short_link(ctx: ActionCtx) -> ActionResult {

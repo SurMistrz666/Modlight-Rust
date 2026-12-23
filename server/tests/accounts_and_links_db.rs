@@ -924,3 +924,159 @@ async fn a_preview_of_a_short_link_is_not_a_click() {
     assert_eq!(bench.scalar(clicks).await, 1);
     bench.done().await;
 }
+
+/// The page of links carried every link of the account, 828 KB of it for 3,000 links, and
+/// there was no way to look for one.
+#[tokio::test]
+async fn the_page_of_links_holds_one_page_and_can_be_searched() {
+    let bench = bench!();
+    bench.user("bob", "user").await;
+    bench.user("eve", "user").await;
+    let mut bob = bench.signed_in("bob", "192.0.2.201").await;
+    sqlx::query(
+        r#"insert into "short_links" ("owner_id", "code", "target", "clicks", "created_at", "last_used_at", "expires_at", "password_hash")
+           select 'bob', 'bob/l' || lpad(n::text, 2, '0'), 'https://example.com/page_' || n, n,
+                  timestamptz '2026-01-01' + n * interval '1 day',
+                  case when n <= 3 then timestamptz '2026-06-01' - n * interval '1 day' end,
+                  case when n % 10 = 0 then timestamptz '2026-02-01' when n % 10 = 1 then now() + interval '1 day' end,
+                  case when n = 7 then 'secret-hash' end
+           from generate_series(1, 70) n"#,
+    )
+    .execute(&bench.db)
+    .await
+    .unwrap();
+    for (owner, code, target) in [
+        ("bob", "bob/wiki", "https://pl.wikipedia.org/wiki/%C5%9Awi%C4%99ta"),
+        ("bob", "bob/sale", "https://shop.example/100%25_off"),
+        ("eve", "eve/l01", "https://example.com/page_1"),
+    ] {
+        sqlx::query(r#"insert into "short_links" ("owner_id", "code", "target", "created_at") values ($1, $2, $3, '2025-01-01')"#)
+            .bind(owner)
+            .bind(code)
+            .bind(target)
+            .execute(&bench.db)
+            .await
+            .unwrap();
+    }
+    let mut page = async |query: &str| {
+        let answer = bob.get(&format!("/_page?path=/dashboard/links&{query}")).await;
+        assert!(!answer.text().contains("secret-hash"), "the hash of a password was sent");
+        answer.json()["props"].clone()
+    };
+    let codes = |props: &Value| -> Vec<String> {
+        props["links"].as_array().unwrap().iter().map(|l| l["code"].as_str().unwrap()[4..].to_string()).collect()
+    };
+
+    let first = page("").await;
+    assert_eq!(first["result"], json!({ "total": 72, "all": 72, "expired": 7, "page": 1, "perPage": 30 }));
+    assert_eq!((codes(&first).len(), codes(&first)[0].as_str()), (30, "l70"), "newest first");
+    assert_eq!(first["links"][0]["url"], format!("http://{HOST}/s/bob/l70"));
+    assert_eq!((first["sort"].clone(), first["show"].clone()), (json!("newest"), json!("")));
+    // The page after the last one is the last one: its only link may have just been deleted.
+    let last = page("page=99").await;
+    assert_eq!((last["result"]["page"].clone(), codes(&last).len()), (json!(3), 12));
+
+    for (query, found) in [
+        ("search=l07", vec!["l07"]),
+        ("search=page_7", vec!["l70", "l07"]),
+        // Each word, anywhere in the link; `%` and `_` are only characters.
+        ("search=EXAMPLE.com%20l07", vec!["l07"]),
+        ("search=100%25", vec!["sale"]),
+        ("search=e_7", vec!["l70", "l07"]),
+        ("search=e_o", vec![]),
+        // As the article is called, not as its address is written.
+        ("search=%C5%9Bwi%C4%99ta", vec!["wiki"]),
+        ("show=protected", vec!["l07"]),
+        ("show=expired&sort=name", vec!["l10", "l20", "l30", "l40", "l50", "l60", "l70"]),
+        ("show=expired&search=l7", vec!["l70"]),
+        ("sort=nonsense&show=nonsense&search=l07", vec!["l07"]),
+    ] {
+        let props = page(query).await;
+        assert_eq!(codes(&props), found, "{query}");
+        assert_eq!(props["result"]["total"], found.len(), "{query}");
+        assert_eq!(props["result"]["all"], 72, "{query}");
+    }
+    let some = async |props: Value, n: usize| codes(&props)[..n].to_vec();
+    assert_eq!(some(page("sort=clicks").await, 2).await, ["l70", "l69"]);
+    assert_eq!(some(page("sort=used").await, 4).await, ["l01", "l02", "l03", "l70"]);
+    assert_eq!(some(page("sort=name").await, 2).await, ["l01", "l02"]);
+    assert_eq!(some(page("sort=oldest&per=60").await, 3).await[2], "l01");
+    assert_eq!(page("show=active&per=120").await["links"].as_array().unwrap().len(), 65);
+    bench.done().await;
+}
+
+/// A short link was made once and for all: a wrong address, a date or a password meant a
+/// new link, and the old one was in other people's hands.
+#[tokio::test]
+async fn a_short_link_can_be_changed() {
+    let bench = bench!();
+    bench.user("bob", "user").await;
+    bench.user("eve", "user").await;
+    let mut bob = bench.signed_in("bob", "192.0.2.211").await;
+    let mut eve = bench.signed_in("eve", "192.0.2.212").await;
+    let link = json!([{ "target": "https://example.com/x", "customCode": "vip", "password": "first" }]);
+    assert_eq!(bob.rpc("shortlinks/createShortLink", link).await["ok"], true);
+    let id: uuid::Uuid = sqlx::query_scalar(r#"select "id" from "short_links""#).fetch_one(&bench.db).await.unwrap();
+    let mut visitor = Browser::new(&bench, "192.0.2.213");
+    let gate = format!("http://{HOST}/s/bob/vip/unlock");
+    async fn opens(who: &mut Browser<'_>) -> String {
+        let answer = who.get("/s/bob/vip").await;
+        answer.header("location").unwrap_or_else(|| answer.status.to_string())
+    }
+    let unlock = async |who: &mut Browser<'_>, password: &str| {
+        who.rpc("shortlink-unlock/verifyShortlinkPassword", json!(["bob/vip", password])).await["ok"].clone()
+    };
+    assert_eq!(unlock(&mut visitor, "first").await, true);
+    assert_eq!(opens(&mut visitor).await, "https://example.com/x");
+
+    // Not somebody else's, and nothing that would not do for a new link.
+    let edit = |change: Value| json!([id, change]);
+    let theirs = eve.rpc("shortlinks/editShortLink", edit(json!({ "target": "https://evil.example/" }))).await;
+    assert_eq!(theirs, json!({ "ok": false, "reason": "not-found" }));
+    for (change, reason) in [
+        (json!({ "target": "javascript:alert(1)" }), "invalid-url"),
+        (json!({ "target": "https://example.org/", "password": "  " }), "invalid-password"),
+        (json!({ "expiresAt": "soon" }), "invalid-expiry"),
+    ] {
+        let refused = bob.rpc("shortlinks/editShortLink", edit(change)).await;
+        assert_eq!(refused, json!({ "ok": false, "reason": reason }));
+    }
+    assert_eq!(opens(&mut visitor).await, "https://example.com/x", "a refused change changes nothing");
+
+    // The address alone: the password stays, and so does who has typed it.
+    let done = bob.rpc("shortlinks/editShortLink", edit(json!({ "target": "example.org/new" }))).await;
+    assert_eq!(done, json!({ "ok": true }));
+    assert_eq!(opens(&mut visitor).await, "https://example.org/new");
+    // Another password is asked of everybody, also of who had typed the one before.
+    bob.rpc("shortlinks/editShortLink", edit(json!({ "password": "second" }))).await;
+    assert_eq!(opens(&mut visitor).await, gate);
+    assert_eq!(unlock(&mut visitor, "first").await, false);
+    assert_eq!(unlock(&mut visitor, "second").await, true);
+    assert_eq!(opens(&mut visitor).await, "https://example.org/new");
+    bob.rpc("shortlinks/editShortLink", edit(json!({ "password": null }))).await;
+    assert_eq!(opens(&mut Browser::new(&bench, "192.0.2.214")).await, "https://example.org/new");
+
+    // Over, and back again.
+    bob.rpc("shortlinks/editShortLink", edit(json!({ "expiresAt": "2026-01-01T00:00:00Z" }))).await;
+    assert_eq!(opens(&mut visitor).await, "410 Gone");
+    bob.rpc("shortlinks/editShortLink", edit(json!({ "expiresAt": null }))).await;
+    assert_eq!(opens(&mut visitor).await, "https://example.org/new");
+
+    // Links that are over go together, each account's own.
+    sqlx::query(
+        r#"insert into "short_links" ("owner_id", "code", "target", "expires_at") values
+           ('bob', 'bob/a', 'https://a.example/', '2026-01-01'), ('bob', 'bob/b', 'https://b.example/', now() - interval '1 hour'),
+           ('bob', 'bob/c', 'https://c.example/', now() + interval '1 day'), ('eve', 'eve/a', 'https://a.example/', '2026-01-01')"#,
+    )
+    .execute(&bench.db)
+    .await
+    .unwrap();
+    assert_eq!(bob.rpc("shortlinks/deleteExpiredShortLinks", json!([])).await, 2);
+    let left: Vec<String> = sqlx::query_scalar(r#"select "code"::text from "short_links" order by "code""#)
+        .fetch_all(&bench.db)
+        .await
+        .unwrap();
+    assert_eq!(left, ["bob/c", "bob/vip", "eve/a"]);
+    assert_eq!(bench.scalar(r#"select "clicks"::int8 from "short_links" where "code" = 'bob/c'"#).await, 0);
+    bench.done().await;
+}

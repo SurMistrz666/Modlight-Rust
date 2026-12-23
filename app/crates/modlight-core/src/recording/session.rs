@@ -441,7 +441,13 @@ impl RecorderControl {
         self.state.lock().unwrap().parts_ended
     }
 
-    /// The timer text, `mm:ss:ff` (`UpdateTimer`).
+    /// What is left of a set length, for the part after a pause.
+    fn set_duration(&self, left: f64) {
+        self.state.lock().unwrap().duration = left;
+    }
+
+    /// The timer text, `mm:ss:ff` (`UpdateTimer`). Not upstream: `h:mm:ss:ff` from an hour on,
+    /// where its clock begins at zero again.
     pub fn timer_text(state: &ControlState) -> String {
         let value = if state.is_countdown {
             state.countdown.saturating_sub(state.timer.elapsed())
@@ -449,10 +455,15 @@ impl RecorderControl {
             state.timer.elapsed()
         };
         let total_ms = value.as_millis() as u64;
+        let hours = (total_ms / 3_600_000).min(99);
         let minutes = (total_ms / 60_000) % 60;
         let seconds = (total_ms / 1000) % 60;
         let hundredths = (total_ms % 1000) / 10;
-        format!("{minutes:02}:{seconds:02}:{hundredths:02}")
+        let text = format!("{minutes:02}:{seconds:02}:{hundredths:02}");
+        match hours {
+            0 => text,
+            _ => format!("{hours}:{text}"),
+        }
     }
 }
 
@@ -527,7 +538,15 @@ impl FFmpegListener for Listener {
     fn encode_started(&self) {
         self.control.change_state(RecordState::AfterRecordingStart);
     }
+}
 
+/// The second pass only says how far it is. ffmpeg says "started" of that run too: heard as the
+/// start of a recording, it brought the frame, the clock and the buttons back onto the screen.
+struct Encoding {
+    control: Arc<RecorderControl>,
+}
+
+impl FFmpegListener for Encoding {
     fn encode_progress(&self, percentage: f32) {
         self.control.set_progress(percentage as i32);
     }
@@ -1028,6 +1047,7 @@ pub fn run_session(mut params: SessionParams, control: Arc<RecorderControl>) -> 
                         if params.duration > 0.0 {
                             let left = params.duration - state.timer.elapsed().as_secs_f64();
                             params.duration = left.max(0.1);
+                            control.set_duration(params.duration);
                         }
                     } else {
                         params.ffmpeg.AudioSource.clear();
@@ -1059,6 +1079,12 @@ pub fn run_session(mut params: SessionParams, control: Arc<RecorderControl>) -> 
             }
             if control.restart_requested() {
                 continue;
+            }
+            // Not upstream, where a set length begins anew after every pause.
+            if params.duration > 0.0 && !go_on && control.status() == RecordingStatus::Paused {
+                let recorded = control.snapshot().timer.elapsed().as_secs_f64();
+                params.duration = (params.duration - recorded).max(0.1);
+                control.set_duration(params.duration);
             }
             if error.is_some() && !broken_off {
                 abort_requested = true;
@@ -1250,7 +1276,7 @@ fn two_pass_encode(
             input = aside;
         }
     }
-    let listener: Arc<dyn FFmpegListener> = Arc::new(Listener {
+    let listener: Arc<dyn FFmpegListener> = Arc::new(Encoding {
         control: control.clone(),
     });
     let (ok, ffmpeg_output) = if params.ffmpeg.VideoCodec == FFmpegVideoCodec::gif {
@@ -1370,11 +1396,25 @@ mod tests {
         control.change_state(RecordState::AfterRecordingStart);
         assert_eq!(control.status(), RecordingStatus::Recording);
         let text = RecorderControl::timer_text(&control.snapshot());
-        assert_eq!(text.len(), 8, "{text}");
+        assert!(text.starts_with("99:"), "{text}");
         control.change_state(RecordState::RecordingEnd);
         assert_eq!(start_delay(1e300), Duration::ZERO);
         assert_eq!(start_delay(-3.0), Duration::ZERO);
         assert_eq!(start_delay(2.5), Duration::from_millis(2500));
+    }
+
+    /// After an hour the clock began at zero again. (Upstream's does.)
+    #[test]
+    fn the_clock_counts_hours() {
+        let control = RecorderControl::new(IRect::new(0, 0, 8, 8), 0.0);
+        let mut state = control.snapshot();
+        let mut at = |seconds: f64| {
+            state.timer.elapsed = Duration::from_secs_f64(seconds);
+            RecorderControl::timer_text(&state)
+        };
+        assert_eq!(at(59.0 * 60.0 + 59.5), "59:59:50");
+        assert_eq!(at(65.0 * 60.0 + 12.34), "1:05:12:34");
+        assert_eq!(at(26.0 * 3600.0), "26:00:00:00");
     }
 
     #[test]

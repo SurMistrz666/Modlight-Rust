@@ -498,14 +498,8 @@ fn field_combo<T: Clone + PartialEq>(
     list: &[(T, String)],
 ) -> Option<T> {
     let width = ui.available_width().max(220.0);
-    if ui.is_enabled() {
-        combo(ui, colors, id, width, current, list)
-    } else {
-        let shown: Vec<(T, String)> = list.iter().filter(|(v, _)| v == current).cloned().collect();
-        let _ = combo(ui, colors, id, width, current, &[]);
-        let _ = shown;
-        None
-    }
+    // It cannot be opened while the `Ui` is off, and still shows its choice.
+    combo(ui, colors, id, width, current, list).filter(|_| ui.is_enabled())
 }
 
 /// The window. Returns asks for the app.
@@ -1571,6 +1565,37 @@ mod tests {
             ..window
         };
         assert_eq!(window.ffmpeg_path(), PathBuf::from("/profile/Tools/ffmpeg"));
+    }
+
+    /// An animated format has no sound, so its audio encoder cannot be chosen; the box was
+    /// empty then, as if there were none to go back to.
+    #[test]
+    fn a_list_that_is_off_shows_what_it_holds() {
+        modlight_core::l10n::set_thread_language(Some(modlight_core::l10n::Language::English));
+        let state = crate::qa::state(&crate::qa::Look::default(), false);
+        let mut window = FFmpegWindow::new(&state, TaskTarget::Defaults);
+        window.tab = 2;
+        window.options.ffmpeg.AudioCodec = FFmpegAudioCodec::libopus;
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts());
+        let mut texts = |codec| {
+            window.options.ffmpeg.VideoCodec = codec;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(WIDTH, HEIGHT))),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                super::ui(ui, &mut window, &state.colors);
+            });
+            let texts = crate::qa_words::texts(&output.shapes);
+            output.drop_without_applying_deltas();
+            texts
+        };
+        let opus = FFmpegAudioCodec::libopus.description().to_string();
+        assert!(texts(FFmpegVideoCodec::libx264).contains(&opus));
+        let off = texts(FFmpegVideoCodec::gif);
+        assert!(off.contains(&opus), "{off:?}");
+        modlight_core::l10n::set_thread_language(None);
     }
 
     #[test]

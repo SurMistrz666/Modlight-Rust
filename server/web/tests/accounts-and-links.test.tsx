@@ -344,8 +344,8 @@ describe("the list of short links", () => {
       return [seen.textContent, code.textContent];
     });
     expect(addresses).toEqual([
-      ["/s/promo", "s.example.com/s/promo"],
-      ["/s/alicja/secret", "s.example.com/s/alicja/secret"],
+      ["/promo", "s.example.com/promo"],
+      ["/alicja/secret", "s.example.com/alicja/secret"],
     ]);
   });
 
@@ -355,6 +355,6 @@ describe("the list of short links", () => {
     const view = await mount("dashboard-links", "pl");
     fireEvent.change(view.container.querySelector('input[placeholder="moj-link"]')!, { target: { value: "Święta Łódź" } });
     await pause();
-    expect(view.container.textContent).toContain("/s/alicja/swieta-lodz");
+    expect(view.container.textContent).toContain("https://s.example.com/alicja/swieta-lodz");
   });
 });

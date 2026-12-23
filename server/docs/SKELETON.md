@@ -1290,6 +1290,23 @@ Deliberate, each for a reason:
     - Uppy's upload area is a card of the skin (it was one grey, in every skin).
     - The test works the contrasts out from the stylesheets and names the skin, the mode and the
       surface that fail. A new skin, or a component with a shade of its own, has to pass it.
+54. **Intended addition: short links by the page, and links that can be changed** (2026-12-23;
+    `src/data/short_links.rs`, `shortlinks::edit_short_link_for`, the SPA's `src/links/`; CONTRACT.md
+    6.15 and section 11). Upstream's page carries every link of the account, 828 KB for 3,000 of
+    them each time one is made or deleted, and can neither find nor change one.
+    - The page is 30 links (60, 120), `?search=&show=&sort=&page=&per=`. Every word of a search has
+      to stand in the address or the destination; "święta" finds `%C5%9Awi%C4%99ta` too. `show` is
+      `active`, `expired` or `protected`; `sort` also `clicks`, `used` and `name`. No migration:
+      the index on the owner is enough.
+    - `editShortLink` changes the destination, the expiry and the password, never the address.
+      `deleteExpiredShortLinks` removes what nothing removed before, while it kept its address.
+    - *The token that remembers a link's password* is bound to that password
+      (`password::mint_shortlink_unlock_token`), as a file's is: it can be changed now.
+    - *A domain of the links' own* (`SHORTLINK_URL`): the panel lists the address a new link is
+      copied with (`https://s.example.com/name`, not `/s/name`). A code, or an account's tag, that
+      only begins with `api`, `icon`, `robots`, `sitemap` or `favicon` was no link there
+      (`http::proxy::is_passthrough`; upstream's expression has no end to the word).
+    - *A password of spaces only* is refused (`invalid-password`); it made a link without one.
 
 ## 10. Verified on 2026-10-18
 

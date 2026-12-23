@@ -584,7 +584,7 @@ impl AppState {
     }
 
     /// A capture that took nothing: a refusal is said out loud, anything else is logged.
-    fn capture_failed(&mut self, error: Option<CaptureError>) {
+    pub(crate) fn capture_failed(&mut self, error: Option<CaptureError>) {
         match error {
             Some(CaptureError::NotPermitted) => self.screen_recording_refused(),
             Some(other) => log::warn!("Capture failed: {other}"),
@@ -672,13 +672,14 @@ impl AppState {
                                 capture::finish_region(&request, &outcome, source.as_ref(), false);
                             move |state: &mut AppState, _ctx: &egui::Context| {
                                 state.captures.busy = false;
-                                if let Some(captured) = captured {
-                                    state.after_capture(captured, settings);
+                                match captured {
+                                    Ok(captured) => state.after_capture(captured, settings),
+                                    Err(error) => state.capture_failed(Some(error)),
                                 }
                             }
                         });
                     }
-                } else if let Some(captured) = capture::finish_region(
+                } else if let Ok(captured) = capture::finish_region(
                     &session.request,
                     &outcome,
                     self.captures.source.as_ref(),
@@ -696,6 +697,7 @@ impl AppState {
                         &outcome,
                         self.captures.source.as_ref(),
                     )
+                    .ok()
                     .map(|image| (Arc::new(image), *screen_rect)),
                     _ => None,
                 };
@@ -1156,16 +1158,18 @@ impl AppState {
             let request = capture::region_request(RegionKind::Default, &settings, source.as_ref());
             move |state: &mut AppState, _ctx: &egui::Context| {
                 state.captures.busy = false;
-                if let Ok(mut request) = request {
-                    request.enable_annotations = false;
-                    let session = RegionSession::new(request);
-                    state.captures.overlay = Some(RegionOverlay::new(
-                        session,
-                        OverlayPurpose::CustomRegion(target),
-                        settings,
-                        state.time,
-                    ));
-                }
+                let mut request = match request {
+                    Ok(request) => request,
+                    Err(error) => return state.capture_failed(Some(error)),
+                };
+                request.enable_annotations = false;
+                let session = RegionSession::new(request);
+                state.captures.overlay = Some(RegionOverlay::new(
+                    session,
+                    OverlayPurpose::CustomRegion(target),
+                    settings,
+                    state.time,
+                ));
             }
         });
     }
@@ -1190,16 +1194,18 @@ impl AppState {
                         capture::region_request(RegionKind::Default, &settings, source.as_ref());
                     move |state: &mut AppState, _ctx: &egui::Context| {
                         state.captures.busy = false;
-                        if let Ok(mut request) = request {
-                            request.enable_annotations = false;
-                            let session = RegionSession::new(request);
-                            state.captures.overlay = Some(RegionOverlay::new(
-                                session,
-                                OverlayPurpose::AutoCaptureRegion,
-                                settings,
-                                state.time,
-                            ));
-                        }
+                        let mut request = match request {
+                            Ok(request) => request,
+                            Err(error) => return state.capture_failed(Some(error)),
+                        };
+                        request.enable_annotations = false;
+                        let session = RegionSession::new(request);
+                        state.captures.overlay = Some(RegionOverlay::new(
+                            session,
+                            OverlayPurpose::AutoCaptureRegion,
+                            settings,
+                            state.time,
+                        ));
                     }
                 });
             }
@@ -1251,6 +1257,13 @@ impl AppState {
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
         let now = self.time;
+        // Not upstream: an overlay on the screen would be in the picture, on a Mac too. Closed,
+        // its windows have the same moment to go as for a transparent region.
+        if self.captures.overlay.is_some() {
+            let gone = now + 0.1;
+            self.captures.auto_capture.next_at = self.captures.auto_capture.next_at.max(gone);
+            return;
+        }
         if now < self.captures.auto_capture.next_at || self.captures.busy {
             return;
         }
@@ -1739,6 +1752,94 @@ mod tests {
         ) -> Result<image::RgbaImage, CaptureError> {
             self.0.capture_window(window, how)
         }
+    }
+
+    /// Everything that is under way for a capture comes to its end.
+    fn settle(state: &mut AppState) {
+        let window = egui::Context::default();
+        let started = std::time::Instant::now();
+        while state.captures.busy {
+            assert!(started.elapsed().as_secs() < 10);
+            for done in state.rt.drain() {
+                done(state, &window);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// Without the permission a capture says so and offers the place where it is given. Where
+    /// an area is chosen for something else, and for the transparent region, which is taken
+    /// only after its overlay has gone, nothing happened and nothing was said.
+    #[test]
+    fn every_way_to_the_screen_says_that_it_is_refused() {
+        use crate::dialogs::auto_capture::AutoCaptureAction;
+        use crate::dialogs::confirm::ConfirmAction;
+        use modlight_core::capture::geometry::Rect;
+        type Way = fn(&mut AppState);
+        let ways: [(&str, Way); 4] = [
+            ("a transparent region", |state| {
+                let settings = state.default_task_settings();
+                let source = state.captures.source.clone();
+                let kind = RegionKind::Transparent;
+                let request = capture::region_request(kind, &settings, source.as_ref()).unwrap();
+                let mut session = RegionSession::new(request);
+                session.complete(Rect::new(10.0, 10.0, 50.0, 50.0), false);
+                let purpose = OverlayPurpose::Capture;
+                let overlay = RegionOverlay::new(session, purpose, settings, 0.0);
+                state.overlay_closed(overlay, &egui::Context::default());
+            }),
+            ("the custom region of the settings", |state| {
+                state.select_custom_region(crate::task_pages::TaskTarget::Defaults)
+            }),
+            ("the auto capture's area", |state| {
+                state.auto_capture_action(AutoCaptureAction::SelectRegion)
+            }),
+            ("a scrolling capture", |state| {
+                let settings = state.default_task_settings();
+                state.open_scrolling_capture(settings);
+            }),
+        ];
+        for (name, way) in ways {
+            let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+            let source = Guarded(crate::qa_capture::qa_desktop(), false.into());
+            state.captures.source = Arc::new(source);
+            way(&mut state);
+            assert!(state.captures.busy, "{name}");
+            settle(&mut state);
+            assert_eq!(
+                state.windows.confirm.map(|asked| asked.action),
+                Some(ConfirmAction::OpenScreenRecordingSettings),
+                "{name}"
+            );
+        }
+    }
+
+    /// An auto capture that comes due while an area is being chosen waits until that is done:
+    /// its picture was one of the overlay, darkened and with its lines, not of the screen.
+    #[test]
+    fn an_auto_capture_waits_for_the_open_overlay() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let region = IRect::new(0, 0, 64, 48).to_text();
+        state
+            .config
+            .set("AutoCaptureRegion", serde_json::json!(region));
+        let mut settings = state.default_task_settings();
+        settings.after_capture_job = AfterCaptureTasks::None;
+        state.start_auto_capture(settings);
+        open_overlay(&mut state);
+        let ctx = egui::Context::default();
+        state.time = state.captures.auto_capture.next_at;
+        state.tick_auto_capture(&ctx);
+        assert!(!state.captures.busy, "it took a picture of the overlay");
+        // Its windows go with this frame.
+        state.captures.overlay = None;
+        state.tick_auto_capture(&ctx);
+        assert!(!state.captures.busy, "the overlay may still be there");
+        state.time += 0.11;
+        state.tick_auto_capture(&ctx);
+        assert!(state.captures.busy);
+        settle(&mut state);
+        assert_eq!(state.captures.auto_capture.count, 1);
     }
 
     /// Auto capture counted every tick as a picture. With the permission off it said

@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use crate::config::js_trim;
 use crate::js_value::{js_string, truthy};
 use crate::password::{
-    UnlockScope, check_rate_limit_default, mint_unlock_token, reset_rate_limit, unlock_cookie, unlock_cookie_name,
-    verify_password,
+    UnlockScope, check_rate_limit_default, mint_shortlink_unlock_token, reset_rate_limit, unlock_cookie,
+    unlock_cookie_name, verify_password,
 };
 use crate::rpc::{ActionCtx, ActionResult, RpcRegistry};
 
@@ -58,7 +58,7 @@ async fn verify_shortlink_password(ctx: ActionCtx) -> ActionResult {
 
     reset_rate_limit(&key);
     let id = id.to_string();
-    let token = mint_unlock_token(&ctx.state.config.auth.secret, UnlockScope::Shortlink, &id, None);
+    let token = mint_shortlink_unlock_token(&ctx.state.config.auth.secret, &id, &hash);
     ctx.set_cookie(unlock_cookie(
         unlock_cookie_name(UnlockScope::Shortlink, &id),
         token,

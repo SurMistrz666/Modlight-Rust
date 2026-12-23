@@ -545,7 +545,9 @@ impl ModlightApp {
                 recording.strip_ui(ui, &strip)
             });
         }
-        let toolbar = recording.toolbar_rect();
+        let desktop = state.captures.source.clone();
+        let screens = recording.displays(desktop.as_ref());
+        let toolbar = recording.toolbar_rect(&screens);
         let builder = ViewportBuilder::default()
             .with_title(t(c::ScreenRecordWindow_Title))
             .with_decorations(false)
@@ -563,7 +565,7 @@ impl ModlightApp {
                     .send_viewport_cmd(ViewportCommand::OuterPosition(toolbar.min));
                 ui.ctx()
                     .send_viewport_cmd(ViewportCommand::InnerSize(toolbar.size()));
-                recording.toolbar_ui(ui, &colors)
+                recording.toolbar_ui(ui, &colors, desktop.as_ref())
             },
         );
         if let Some(action) = action {

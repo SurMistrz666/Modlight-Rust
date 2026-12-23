@@ -852,12 +852,11 @@ async fn short_links_and_the_unlock_cookie() {
     );
     assert!(cookie.ends_with("; SameSite=lax"), "{cookie}");
     let token = cookie.split(';').next().unwrap().split_once('=').unwrap().1;
-    assert!(modlight_server::password::verify_unlock_token(
-        SECRET,
-        Some(token),
-        modlight_server::password::UnlockScope::Shortlink,
-        &id
-    ));
+    // Bound to the password the link has now (upstream: to the link alone).
+    let hash: String =
+        sqlx::query_scalar(r#"select "password_hash" from "short_links""#).fetch_one(&h.pool).await.unwrap();
+    assert!(modlight_server::password::verify_shortlink_unlock_token(SECRET, Some(token), &id, &hash));
+    assert!(!modlight_server::password::verify_shortlink_unlock_token(SECRET, Some(token), &id, "another"));
 
     // Retarget keeps the code; another account cannot reach it.
     let out = h.rpc(Some(&me), "shortlinks", "retargetShortLink", json!([id, "example.org/new"])).await;

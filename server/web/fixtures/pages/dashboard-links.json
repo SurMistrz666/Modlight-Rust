@@ -9,6 +9,7 @@
         {
           "id": "l1",
           "code": "promo",
+          "url": "https://s.example.com/promo",
           "target": "https://example.org/landing",
           "clicks": 14,
           "hasPassword": false,
@@ -19,6 +20,7 @@
         {
           "id": "l2",
           "code": "alicja/secret",
+          "url": "https://s.example.com/alicja/secret",
           "target": "https://example.org/secret",
           "clicks": 0,
           "hasPassword": true,
@@ -28,7 +30,17 @@
         }
       ],
       "userCode": "alicja",
-      "canUseRoot": true
+      "canUseRoot": true,
+      "result": {
+        "total": 2,
+        "all": 2,
+        "expired": 0,
+        "page": 1,
+        "perPage": 30
+      },
+      "search": "",
+      "sort": "newest",
+      "show": ""
     },
     "meta": {
       "title": "Short links - Modlight",

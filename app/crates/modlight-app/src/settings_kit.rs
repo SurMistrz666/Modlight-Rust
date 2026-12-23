@@ -267,12 +267,10 @@ pub fn enum_combo(
         .map(|(n, l)| (n.to_string(), l.clone()))
         .collect();
     let width = combo_width(ui, &list);
-    if ui.is_enabled() {
-        if let Some(picked) = combo(ui, colors, &path.join("."), width, &current, &list) {
-            b.set(path, json!(picked));
-        }
-    } else {
-        let _ = combo(ui, colors, &path.join("."), width, &current, &[]);
+    // It cannot be opened while the `Ui` is off, and still shows its choice.
+    let picked = combo(ui, colors, &path.join("."), width, &current, &list);
+    if let Some(picked) = picked.filter(|_| ui.is_enabled()) {
+        b.set(path, json!(picked));
     }
 }
 
@@ -454,6 +452,28 @@ pub fn list_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The corner and the clicks of a notification, while notifications are off: the boxes
+    /// were empty, as if nothing were set.
+    #[test]
+    fn a_list_that_is_off_shows_what_it_holds() {
+        let mut root = json!({ "ImageFormat": "JPEG" })
+            .as_object()
+            .unwrap()
+            .clone();
+        let mut binder = Binder::new(&mut root);
+        let formats = [("PNG", "Portable".to_string()), ("JPEG", "Photo".into())];
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts());
+        let colors = crate::qa::state(&crate::qa::Look::default(), false).colors;
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.disable();
+            enum_combo(ui, &colors, &mut binder, &["ImageFormat"], &formats, "PNG");
+        });
+        let texts = crate::qa_words::texts(&output.shapes);
+        output.drop_without_applying_deltas();
+        assert!(texts.contains(&"Photo".to_string()), "{texts:?}");
+    }
 
     #[test]
     fn the_binder_writes_into_null_and_missing_groups() {

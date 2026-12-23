@@ -343,7 +343,23 @@ own output and two Developer ID apps.
   than half a minute: what was sent from another computer meanwhile is there.
 - **The scrolling capture** takes blank rows as a page that moved as far as the last time
   (upstream: as the end of the page), and asks for the Accessibility permission before the
-  area is chosen: without it macOS drops the scrolling.
+  area is chosen: without it macOS drops the scrolling. It ends when three pictures in a row
+  bring nothing new, two scroll delays later than upstream's, which ends at the first picture
+  like the one before: a page that took its time once was cut there, and one on which something
+  moves never ended, or had its last rows added again with every picture. A page of which more
+  than half moves can still go on until somebody stops it.
+- **The toolbar of a recording stays on the display**, between the menu bar and the Dock: under
+  the area, else above it, else in it (it is not in the video). Upstream has it under the area
+  always, off the screen for a whole display, and an icon of the recording's own in the tray
+  with the same buttons. Dragged by its timer the area follows the pointer and stays on the
+  desktop.
+- **A set length of a recording** goes on counting after a pause; upstream's begins anew. From an
+  hour on the clock shows the hours (`1:05:12:34`); upstream's starts at zero again.
+- **An auto capture that comes due while an area is being chosen** waits until the overlay is
+  gone. Upstream takes a picture of the darkened overlay.
+- **An area of a fixed size, a square and a snapped one lie on whole pixels**, and the size at the
+  pointer is that of the picture. A Mac's pointer stands between pixels, and 400 x 300 came out
+  as 401 x 301.
 - **The colour picker** remembers the hue of a grey and the inks as typed.
 - **Names** are compared, sorted and drawn whichever way their accents are written
   (`names::helpers::composed`): macOS writes "ż" as two characters into the names of files.

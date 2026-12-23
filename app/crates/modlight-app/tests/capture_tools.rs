@@ -12,7 +12,7 @@ use modlight_app::region_overlay::{OverlayPurpose, RegionOverlay};
 use modlight_app::theme::Colors;
 use modlight_core::capture::geometry::IRect;
 use modlight_core::capture::region::{RegionKind, RegionRequest, RegionSession};
-use modlight_core::capture::source::ScreenInfo;
+use modlight_core::capture::source::{ScreenInfo, WindowInfo};
 use modlight_core::tasks::settings::TaskSettings;
 use modlight_editor::model::EditorTool;
 
@@ -595,4 +595,44 @@ fn a_colour_is_picked_from_the_frozen_desktop() {
     // And the tool goes on.
     click(&mut h, pos2(600.0, 500.0));
     assert_eq!(editor(&h).core.annotations().len(), 1);
+}
+
+/// With the region tool in use, as every capture opens, a click on the toolbar went to the
+/// desktop under it as well: a window lying there was taken on the spot, and the tool that
+/// was clicked never came to be used. The toolbar's clicks are its own, as upstream's
+/// (its toolbar lies over the surface that hears the pointer).
+#[test]
+fn a_click_on_the_toolbar_does_not_take_the_window_under_it() {
+    let mut h = harness();
+    h.state_mut().overlay.session.request.windows = vec![WindowInfo {
+        id: 7,
+        title: "Browser".into(),
+        rect: IRect::new(0, 0, 1000, 700),
+        on_screen: true,
+        ..WindowInfo::default()
+    }];
+    let p = tool_button(&h, EditorTool::Ellipse);
+    click(&mut h, p);
+    assert_eq!(
+        h.state().overlay.session.outcome,
+        None,
+        "the window under the toolbar was taken"
+    );
+    assert!(!h.state().overlay.session.region_tool_active);
+    assert_eq!(editor(&h).tools.active_tool, EditorTool::Ellipse);
+
+    // Nor does the right button cancel the capture there.
+    let mut h = harness();
+    move_to(&mut h, p);
+    button(&mut h, p, PointerButton::Secondary, true);
+    button(&mut h, p, PointerButton::Secondary, false);
+    assert_eq!(h.state().overlay.session.outcome, None, "cancelled");
+
+    // An area drawn from the desktop onto the toolbar is still an area.
+    let mut h = harness();
+    drag(&mut h, pos2(100.0, 300.0), p);
+    assert!(matches!(
+        h.state().overlay.session.outcome,
+        Some(modlight_core::capture::region::RegionOutcome::Completed { .. })
+    ));
 }

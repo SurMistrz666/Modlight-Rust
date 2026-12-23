@@ -20,3 +20,11 @@
     height: calc(var(--spacing) * 11);
   }
 }
+
+/*
+ * Not upstream: a list with an icon before the chosen entry spreads the three of them over
+ * its width, so the entry stood in the middle of a wide one. It belongs to its icon.
+ */
+[data-slot="select-trigger"] > svg:first-child + [data-slot="select-value"] {
+  margin-inline-end: auto;
+}

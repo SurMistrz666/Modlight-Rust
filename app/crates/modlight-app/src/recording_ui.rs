@@ -17,7 +17,7 @@ use std::sync::Arc;
 use egui::{Color32, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use modlight_core::capture::geometry::IRect;
 use modlight_core::capture::region::{RegionKind, RegionSession};
-use modlight_core::capture::source::{CaptureError, even_size};
+use modlight_core::capture::source::{CaptureError, CaptureSource, ScreenInfo, even_size};
 use modlight_core::icons;
 use modlight_core::l10n::{Arg, capture as c, format, port, s, t};
 use modlight_core::recording::ffmpeg::is_recent;
@@ -58,8 +58,11 @@ pub struct Recording {
     pub confirming_abort: bool,
     /// The region tool started it: the toolbar takes the focus (`ActivateWindow`).
     pub activate: bool,
-    /// Dragging the timer moves the area before recording (`OnTimerPointerMoved`).
-    drag_from: Option<(egui::Pos2, IRect)>,
+    /// Dragging the timer moves the area before recording (`OnTimerPointerMoved`): where the
+    /// pointer was on the desktop, the area, and the desktop it stays on.
+    drag_from: Option<((i32, i32), IRect, IRect)>,
+    /// The displays, and when they were asked for.
+    displays: Option<(std::time::Instant, Vec<ScreenInfo>)>,
     /// The session's ended passes the "action completed" sound was played for.
     sounds: u32,
     /// The user was told that the microphone is gone.
@@ -94,6 +97,7 @@ impl Recording {
             confirming_abort: false,
             activate: false,
             drag_from: None,
+            displays: None,
             sounds: 0,
             told_of_the_microphone: false,
         }
@@ -130,14 +134,46 @@ impl Recording {
         strips(self.area(), 1.0)
     }
 
+    /// The displays, asked for once a second: one may go while it records. (Not in every frame,
+    /// a Mac takes five milliseconds to say them.)
+    pub fn displays(&mut self, desktop: &dyn CaptureSource) -> Vec<ScreenInfo> {
+        if let Some((asked, screens)) = &self.displays
+            && asked.elapsed() < std::time::Duration::from_secs(1)
+        {
+            return screens.clone();
+        }
+        let screens = desktop.screens();
+        self.displays = Some((std::time::Instant::now(), screens.clone()));
+        screens
+    }
+
     /// The toolbar window: centred under the frame, three points below it.
-    pub fn toolbar_rect(&self) -> Rect {
+    ///
+    /// Not upstream, where it is off the display with an area down to the display's edge, and a
+    /// tray icon of the recording's own has the buttons too: there is none here. Without room
+    /// between the menu bar and the Dock it goes above the area, else into it (it is not in the
+    /// recording).
+    pub fn toolbar_rect(&self, screens: &[ScreenInfo]) -> Rect {
         let frame = self.frame_rect();
-        let width = self.toolbar_width();
-        Rect::from_min_size(
-            pos2(frame.center().x - width / 2.0, frame.bottom() + GAP),
-            vec2(width, TOOLBAR_HEIGHT),
-        )
+        let size = vec2(self.toolbar_width(), TOOLBAR_HEIGHT);
+        let left = frame.center().x - size.x / 2.0;
+        let region = self.control.snapshot().region;
+        let covered = |screen: &&ScreenInfo| {
+            let part = screen.bounds.intersect(&region);
+            part.width as i64 * part.height as i64
+        };
+        let Some(screen) = screens.iter().max_by_key(covered) else {
+            return Rect::from_min_size(pos2(left, frame.bottom() + GAP), size);
+        };
+        let room = screen.working_area;
+        let (from, to) = (room.x as f32, room.right() as f32 - size.x);
+        let (highest, lowest) = (room.y as f32, room.bottom() as f32 - size.y);
+        let fits = |top: &f32| (highest..=lowest).contains(top);
+        let top = [frame.bottom() + GAP, frame.top() - GAP - size.y]
+            .into_iter()
+            .find(fits)
+            .unwrap_or(lowest - GAP);
+        Rect::from_min_size(pos2(left.min(to).max(from), top), size)
     }
 
     /// `RecordingRegionBorder`, one side of it: dark and accent dashes taking turns, five
@@ -153,8 +189,14 @@ impl Recording {
         }
     }
 
-    /// The toolbar. Returns the button pressed.
-    pub fn toolbar_ui(&mut self, ui: &mut Ui, colors: &Colors) -> Option<RecordingAction> {
+    /// The toolbar. Returns the button pressed. `desktop`: where the pointer is on it, for the
+    /// timer that moves the area.
+    pub fn toolbar_ui(
+        &mut self,
+        ui: &mut Ui,
+        colors: &Colors,
+        desktop: &dyn CaptureSource,
+    ) -> Option<RecordingAction> {
         let full = ui.max_rect();
         let painter = ui.painter().clone();
         let state = self.control.snapshot();
@@ -240,17 +282,21 @@ impl Recording {
                 if movable && response.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
                 }
+                // By the pointer's place on the desktop, as upstream (`PointToScreen`). In the
+                // window, which goes along, the area went half as far, and trembled.
                 if movable && response.drag_started() {
-                    self.drag_from = ui.ctx().pointer_interact_pos().map(|p| (p, state.region));
+                    let all = desktop.screen_bounds();
+                    self.drag_from = Some((desktop.cursor_position(), state.region, all));
                 }
-                if let Some((start, region)) = self.drag_from
+                if let Some((start, region, all)) = self.drag_from
                     && response.dragged()
-                    && let Some(now) = ui.ctx().pointer_interact_pos()
                 {
-                    let delta = now - start;
+                    let now = desktop.cursor_position();
+                    let (right, bottom) =
+                        (all.right() - region.width, all.bottom() - region.height);
                     self.control.move_region(IRect::new(
-                        region.x + delta.x.round() as i32,
-                        region.y + delta.y.round() as i32,
+                        (region.x + now.0 - start.0).min(right).max(all.x),
+                        (region.y + now.1 - start.1).min(bottom).max(all.y),
                         region.width,
                         region.height,
                     ));
@@ -501,10 +547,7 @@ impl AppState {
                                     state.time,
                                 ));
                             }
-                            Err(CaptureError::NotPermitted) => state.screen_recording_refused(),
-                            Err(error) => {
-                                log::warn!("The recording area could not be chosen: {error}")
-                            }
+                            Err(error) => state.capture_failed(Some(error)),
                         }
                     }
                 });
@@ -670,6 +713,7 @@ impl AppState {
             confirming_abort: false,
             activate,
             drag_from: None,
+            displays: None,
             sounds: 0,
             told_of_the_microphone: false,
         });
@@ -1251,6 +1295,91 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    fn recorded(area: IRect) -> Recording {
+        let settings = TaskSettings::default();
+        Recording::for_qa(RecorderControl::new(area, 0.0), settings, false)
+    }
+
+    /// The buttons lie where they can be seen and pressed: a recording of the whole display, or
+    /// of an area down to its lower edge, had them below the display, and nothing on the screen
+    /// said how to stop it; one at the side of the display lost those that stuck out.
+    #[test]
+    fn the_toolbar_is_on_the_display() {
+        use modlight_core::capture::source::FakeSource;
+        let screens = FakeSource::sample().screens();
+        for (display, area) in [
+            (0, IRect::new(0, 0, 1440, 900)),
+            (0, IRect::new(0, 25, 1440, 800)),
+            (0, IRect::new(400, 500, 600, 400)),
+            (0, IRect::new(0, 300, 100, 80)),
+            (0, IRect::new(1340, 300, 100, 80)),
+            (1, IRect::new(1440, 0, 1280, 720)),
+            (1, IRect::new(2600, 25, 120, 695)),
+        ] {
+            let toolbar = recorded(area).toolbar_rect(&screens);
+            let room = screens[display].working_area;
+            let room = Rect::from_min_size(
+                pos2(room.x as f32, room.y as f32),
+                vec2(room.width as f32, room.height as f32),
+            );
+            assert!(room.contains_rect(toolbar), "{area:?}: {toolbar:?}");
+        }
+        // Where there is room it is upstream's place: under the middle of the area.
+        let toolbar = recorded(IRect::new(400, 100, 600, 400)).toolbar_rect(&screens);
+        assert_eq!(toolbar.center_top(), pos2(700.0, 504.0));
+    }
+
+    /// The timer drags the area along while a recording waits. The way was measured inside the
+    /// window that goes along: the area went half as far as the pointer, trembling; and it went
+    /// off the desktop, where there is nothing to record.
+    #[test]
+    fn the_area_follows_the_pointer_that_drags_its_timer() {
+        use modlight_core::capture::source::FakeSource;
+        let source = FakeSource::sample();
+        let screens = source.screens();
+        let mut recording = recorded(IRect::new(400, 200, 640, 360));
+        let colors = crate::qa::state(&crate::qa::Look::default(), false).colors;
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts());
+        let start = recording.toolbar_rect(&screens).min + vec2(50.0, 20.0);
+        let mut drag = |by: egui::Vec2, press: bool| {
+            // Where the pointer is on the desktop, and in the window where that is now.
+            let on_the_desktop = start + by;
+            source.set_cursor(on_the_desktop.x as i32, on_the_desktop.y as i32);
+            let window = recording.toolbar_rect(&screens);
+            let pos = on_the_desktop - window.min.to_vec2();
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if press {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, window.size())),
+                events,
+                ..egui::RawInput::default()
+            };
+            ctx.run_ui(input, |ui| {
+                recording.toolbar_ui(ui, &colors, &source);
+            })
+            .drop_without_applying_deltas();
+            recording.control.snapshot().region
+        };
+        drag(vec2(0.0, 0.0), false);
+        drag(vec2(0.0, 0.0), true);
+        for step in 1..=10 {
+            let region = drag(vec2(10.0, 5.0) * step as f32, false);
+            assert_eq!((region.x, region.y), (400 + 10 * step, 200 + 5 * step));
+        }
+        let desktop = source.screen_bounds();
+        let region = drag(vec2(-3000.0, 3000.0), false);
+        assert!(desktop.contains_rect(&region), "{region:?}");
+        assert_eq!((region.width, region.height), (640, 360));
     }
 
     /// While recording the button says upstream's `Strings.Pause` (`UpdateUI`), which

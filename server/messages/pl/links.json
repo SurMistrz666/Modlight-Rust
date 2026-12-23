@@ -40,6 +40,7 @@
     "code-too-long": "Ten kod jest za długi po dodaniu Twojego tagu - wybierz krótszy.",
     "root-not-allowed": "Linki w katalogu głównym skracacza mogą tworzyć tylko administratorzy.",
     "no-tag": "Twoje konto nie ma jeszcze tagu - ustaw go najpierw w profilu.",
+    "invalid-password": "Hasło nie może składać się z samych spacji",
     "error": "Nie udało się utworzyć krótkiego linku"
   },
   "creating": "Tworzenie…",

@@ -27,6 +27,8 @@ pub enum ShortLinkIssue {
     CodeTooLong,
     RootNotAllowed,
     NoTag,
+    /// Not upstream, where a password of spaces only made a link without one.
+    InvalidPassword,
     Error,
 }
 
@@ -39,6 +41,7 @@ impl ShortLinkIssue {
             ShortLinkIssue::CodeTooLong => "code-too-long",
             ShortLinkIssue::RootNotAllowed => "root-not-allowed",
             ShortLinkIssue::NoTag => "no-tag",
+            ShortLinkIssue::InvalidPassword => "invalid-password",
             ShortLinkIssue::Error => "error",
         }
     }
@@ -143,11 +146,14 @@ pub fn expiry_from_days(days: Option<&Value>) -> Option<JsDate> {
 
 /// Absolute short link: SHORTLINK_URL + "/" + code when a dedicated shortener
 /// domain is configured, else APP_URL + "/s/" + code.
+///
+/// Not upstream: a code that domain keeps for the site itself (`api`) has its `/s/` there too.
 pub fn short_link_url(config: &Config, stored: &str) -> String {
-    if config.short_url != config.app_url {
+    let own_domain = config.short_url != config.app_url;
+    if own_domain && !crate::http::proxy::is_passthrough(&format!("/{stored}")) {
         return format!("{}/{stored}", config.short_url);
     }
-    format!("{}/s/{stored}", config.app_url)
+    format!("{}/s/{stored}", config.short_url)
 }
 
 async fn is_code_taken(db: &PgPool, stored: &str) -> sqlx::Result<bool> {
@@ -247,7 +253,11 @@ pub async fn create_short_link_for(
     if custom.is_some() && (unlock_page || is_code_taken(db, &stored).await?) {
         return Ok(Refused(ShortLinkIssue::CodeTaken));
     }
+    let typed = input.password.as_ref().and_then(Value::as_str).is_some_and(|p| !p.is_empty());
     let password = optional_trim(input.password.as_ref(), "password")?.filter(|p| !p.is_empty());
+    if typed && password.is_none() {
+        return Ok(Refused(ShortLinkIssue::InvalidPassword));
+    }
     let password_hash = match password {
         Some(p) => Some(crate::password::hash_password(&p).await?),
         None => None,
@@ -272,6 +282,98 @@ pub async fn create_short_link_for(
     }
     let url = short_link_url(config, &stored);
     Ok(CreateShortLinkResult::Ok { code: stored, url })
+}
+
+/// Not upstream: what may be changed about a link that exists. All of it but its address, which
+/// is what somebody else holds; upstream has `retargetShortLink`, which no page of it calls.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ShortLinkChange {
+    pub target: Option<String>,
+    /// `Some(None)`: never expires.
+    pub expires_at: Option<Option<JsDate>>,
+    /// `Some(None)`: no password.
+    pub password: Option<Option<String>>,
+}
+
+/// Longest password of a link. scrypt's first step is linear in it: an unbounded one is CPU
+/// the caller gets to spend for us.
+pub const PASSWORD_MAX: usize = 1024;
+
+impl ShortLinkChange {
+    /// The panel's `{ target?, expiresAt?, password? }`, or why it is refused.
+    pub fn read(raw: Option<&Value>) -> Result<ShortLinkChange, &'static str> {
+        let field = |name: &str| crate::js_value::prop(raw, name).filter(|v| !crate::rpc::tagged::is_undefined(v));
+        let target = match field("target") {
+            None => None,
+            Some(v) => Some(v.as_str().and_then(normalize_target).ok_or(ShortLinkIssue::InvalidUrl.as_str())?),
+        };
+        let expires_at = match field("expiresAt") {
+            None => None,
+            Some(v) => {
+                let when = crate::uploads::parse_expiry(Some(v)).map_err(|_| "invalid-expiry")?;
+                let latest = JsDate::from_millis(JsDate::now().millis() + (EXPIRY_MAX_DAYS * MS_PER_DAY) as i64);
+                Some(when.map(|when| latest.filter(|latest| latest.millis() < when.millis()).unwrap_or(when)))
+            }
+        };
+        let password = match field("password") {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(v) => {
+                // Without the spaces around it, as when a link is made and when it is opened.
+                let password = v.as_str().map(js_trim).unwrap_or_default();
+                if password.is_empty() {
+                    return Err(ShortLinkIssue::InvalidPassword.as_str());
+                }
+                if password.encode_utf16().count() > PASSWORD_MAX {
+                    return Err("password-too-long");
+                }
+                Some(Some(password.to_string()))
+            }
+        };
+        Ok(ShortLinkChange { target, expires_at, password })
+    }
+}
+
+/// Change a link of `owner_id`. `false`: there is no such link of theirs.
+pub async fn edit_short_link_for(
+    db: &PgPool,
+    owner_id: &str,
+    id: Option<&str>,
+    change: ShortLinkChange,
+) -> Result<bool, Thrown> {
+    let (sets_password, password_hash) = match change.password {
+        None => (false, None),
+        Some(None) => (true, None),
+        Some(Some(p)) => (true, Some(crate::password::hash_password(&p).await?)),
+    };
+    let done = sqlx::query(
+        r#"update "short_links" set
+             "target" = coalesce($3, "target"),
+             "expires_at" = case when $4 then $5 else "expires_at" end,
+             "password_hash" = case when $6 then $7 else "password_hash" end
+           where "id" = $1::uuid and "owner_id" = $2"#,
+    )
+    .bind(id)
+    .bind(owner_id)
+    .bind(change.target)
+    .bind(change.expires_at.is_some())
+    .bind(change.expires_at.flatten())
+    .bind(sets_password)
+    .bind(password_hash)
+    .execute(db)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// Not upstream: remove the links of `owner_id` that have expired. Nothing else ever removed
+/// them, and each kept its address taken. Answers how many there were.
+pub async fn delete_expired_short_links(db: &PgPool, owner_id: &str) -> sqlx::Result<u64> {
+    let done = sqlx::query(r#"delete from "short_links" where "owner_id" = $1 and "expires_at" <= $2"#)
+        .bind(owner_id)
+        .bind(JsDate::now())
+        .execute(db)
+        .await?;
+    Ok(done.rows_affected())
 }
 
 /// A plain-text response the way `new Response("text", {status})` builds one.
@@ -317,15 +419,10 @@ pub async fn redirect_short_link(
     if link.expires_at.is_some_and(|e| e.millis() <= JsDate::now().millis()) {
         return Ok(text_response(StatusCode::GONE, "This link has expired"));
     }
-    if link.password_hash.as_deref().is_some_and(|h| !h.is_empty()) {
+    if let Some(hash) = link.password_hash.as_deref().filter(|h| !h.is_empty()) {
         let id = link.id.to_string();
         let token = read_cookie(&crate::password::unlock_cookie_name(crate::password::UnlockScope::Shortlink, &id));
-        if !crate::password::verify_unlock_token(
-            &config.auth.secret,
-            token.as_deref(),
-            crate::password::UnlockScope::Shortlink,
-            &id,
-        ) {
+        if !crate::password::verify_shortlink_unlock_token(&config.auth.secret, token.as_deref(), &id, hash) {
             // `stored` may contain a slash; it is already a path.
             return Ok(redirect_302(&format!("{}/s/{stored}/unlock", config.app_url)));
         }
@@ -353,6 +450,9 @@ pub async fn redirect_short_link(
 pub struct LinkView {
     pub id: uuid::Uuid,
     pub code: String,
+    /// Not upstream, whose page puts `/s/` before the code on a domain of the links' own as
+    /// well: the address in the list was longer than the one a new link was copied with.
+    pub url: String,
     pub target: String,
     pub clicks: i32,
     pub has_password: bool,
@@ -418,5 +518,35 @@ mod tests {
         assert!(d.millis() - JsDate::now().millis() <= (3650.0 * MS_PER_DAY) as i64);
         let c = Config::from_env_map(&Default::default()).unwrap();
         assert_eq!(short_link_url(&c, "tag/x"), "http://localhost:8420/s/tag/x");
+        let own = [("SHORTLINK_URL".to_string(), "https://s.example.com".to_string())].into_iter().collect();
+        let own = Config::from_env_map(&own).unwrap();
+        assert_eq!(short_link_url(&own, "tag/x"), "https://s.example.com/tag/x");
+        assert_eq!(short_link_url(&own, "iconic"), "https://s.example.com/iconic");
+        assert_eq!(short_link_url(&own, "api"), "https://s.example.com/s/api");
+    }
+
+    #[test]
+    fn a_change_says_only_what_changes() {
+        let read = |v: Value| ShortLinkChange::read(Some(&v));
+        assert_eq!(read(serde_json::json!({})), Ok(ShortLinkChange::default()));
+        assert_eq!(
+            read(serde_json::json!({ "target": "example.org", "expiresAt": null, "password": null })),
+            Ok(ShortLinkChange {
+                target: Some("https://example.org/".into()),
+                expires_at: Some(None),
+                password: Some(None)
+            })
+        );
+        assert_eq!(read(serde_json::json!({ "target": "javascript:alert(1)" })), Err("invalid-url"));
+        assert_eq!(read(serde_json::json!({ "target": null })), Err("invalid-url"));
+        assert_eq!(read(serde_json::json!({ "expiresAt": "soon" })), Err("invalid-expiry"));
+        assert_eq!(read(serde_json::json!({ "password": "   " })), Err("invalid-password"));
+        assert_eq!(read(serde_json::json!({ "password": 7 })), Err("invalid-password"));
+        assert_eq!(read(serde_json::json!({ "password": "a".repeat(1025) })), Err("password-too-long"));
+        assert_eq!(read(serde_json::json!({ "password": " pw " })).unwrap().password, Some(Some("pw".into())));
+        // Ten years at most, as for a new link.
+        let far = read(serde_json::json!({ "expiresAt": "9000-01-01T00:00:00Z" })).unwrap().expires_at;
+        let days = (far.flatten().unwrap().millis() - JsDate::now().millis()) as f64 / MS_PER_DAY;
+        assert!((3649.0..=3650.0).contains(&days), "{days}");
     }
 }

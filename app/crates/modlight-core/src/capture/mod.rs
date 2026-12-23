@@ -429,28 +429,27 @@ pub fn search_window(source: &dyn CaptureSource, title: &str) -> Option<WindowIn
 
 /// The picture of the area an overlay was closed on, and nothing else: an area chosen
 /// for a tool is not remembered (`RegionCaptureTasks` leaves `LastRegionRectangle`
-/// alone).
+/// alone). [`CaptureError::Nothing`] when no area was chosen.
 pub fn region_picture(
     request: &RegionRequest,
     outcome: &RegionOutcome,
     source: &dyn CaptureSource,
-) -> Option<image::RgbaImage> {
+) -> Result<image::RgbaImage, CaptureError> {
     let RegionOutcome::Completed {
         image_rect,
         screen_rect,
         ..
     } = outcome
     else {
-        return None;
+        return Err(CaptureError::Nothing);
     };
     match &request.image {
         Some(frozen) if request.kind != RegionKind::Transparent => {
-            Some(region::crop(frozen, *image_rect))
+            Ok(region::crop(frozen, *image_rect))
         }
-        // The transparent capture takes the area after the overlay has gone.
-        _ => source
-            .capture_rect_without(*screen_rect, request.show_cursor, request.leave_out)
-            .ok(),
+        // The transparent capture takes the area after the overlay has gone, and only then is
+        // it refused: that was dropped here, and the capture ended without a word.
+        _ => source.capture_rect_without(*screen_rect, request.show_cursor, request.leave_out),
     }
 }
 
@@ -460,14 +459,14 @@ pub fn finish_region(
     outcome: &RegionOutcome,
     source: &dyn CaptureSource,
     modified: bool,
-) -> Option<Captured> {
+) -> Result<Captured, CaptureError> {
     let RegionOutcome::Completed {
         screen_rect,
         window,
         ..
     } = outcome
     else {
-        return None;
+        return Err(CaptureError::Nothing);
     };
     let image = region_picture(request, outcome, source)?;
     let mut last = last_region();
@@ -484,7 +483,7 @@ pub fn finish_region(
         },
         window.as_ref(),
     );
-    Some(Captured {
+    Ok(Captured {
         metadata,
         modified,
         kind: CaptureKind::Region(request.kind),

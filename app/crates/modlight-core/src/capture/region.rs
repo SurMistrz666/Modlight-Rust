@@ -262,6 +262,17 @@ impl RegionSession {
         )
     }
 
+    /// The desktop point of the pixel the pointer is on. Not upstream, which rounds: a Mac's
+    /// pointer stands between pixels, and from the edge of a display that went over onto the
+    /// next one, or off the desktop.
+    fn pixel_under(&self, point: Point) -> (i32, i32) {
+        let on = |v: f64, size: f64| v.floor().min(size - 1.0).max(0.0);
+        self.to_screen(Point::new(
+            on(point.x, self.image_size.0),
+            on(point.y, self.image_size.1),
+        ))
+    }
+
     fn set_selection(&mut self, rect: Rect, candidate: Option<usize>) {
         self.selection = rect.intersect(&self.image_bounds());
         self.selected_candidate = candidate;
@@ -287,7 +298,7 @@ impl RegionSession {
             self.hover_candidate = None;
             return;
         }
-        let (sx, sy) = self.to_screen(Point::new(point.x.round(), point.y.round()));
+        let (sx, sy) = self.pixel_under(point);
         let found = self
             .request
             .windows
@@ -362,10 +373,10 @@ impl RegionSession {
             self.interaction = Interaction::Moving;
         } else if self.request.options.is_fixed_size {
             let size = self.request.options.fixed_size;
-            let first = Point::new(
+            let first = whole(Point::new(
                 point.x - size.width as f64 / 2.0,
                 point.y - size.height as f64 / 2.0,
-            );
+            ));
             let second = Point::new(first.x + size.width as f64, first.y + size.height as f64);
             let rect = Rect::normalize_and_clamp(first, second, self.image_size);
             self.set_selection(rect, None);
@@ -404,13 +415,13 @@ impl RegionSession {
                     self.draw_to(point);
                 }
             }
-            Interaction::Creating if self.held.carry => self.carry(before, point),
+            Interaction::Creating if self.held.carry => self.carry(whole(before), whole(point)),
             Interaction::Creating => self.draw_to(point),
             Interaction::Moving => {
                 let start = self.interaction_start;
                 self.move_selection_from(
-                    point.x - self.press_point.x,
-                    point.y - self.press_point.y,
+                    (point.x - self.press_point.x).round(),
+                    (point.y - self.press_point.y).round(),
                     start,
                 );
             }
@@ -460,7 +471,10 @@ impl RegionSession {
     /// The rectangle between a corner that stays and one that moves, as the held keys
     /// want it.
     fn drawn_rect(&self, anchor: Point, corner: Point) -> Rect {
-        let mut corner = corner;
+        let (mut anchor, mut corner) = (anchor, corner);
+        if self.held.square || self.held.snap {
+            anchor = whole(anchor);
+        }
         if self.held.square {
             corner = squared(anchor, corner, self.image_size);
         }
@@ -773,6 +787,12 @@ impl RegionSession {
                 // the editor keeps the region tool.
                 if self.request.enable_annotations && crate::capture::ANNOTATION_TOOLS_AVAILABLE {
                     self.region_tool_active = !self.region_tool_active;
+                    // What was being drawn ends here, as upstream's: the release of its button
+                    // goes to the editor, and the area followed the pointer afterwards.
+                    self.interaction = Interaction::None;
+                    self.resize_handle = ResizeHandle::None;
+                    self.show_handles = self.has_valid_selection();
+                    self.update_hover(self.last_point);
                 }
             }
             RegionCaptureAction::CaptureFullscreen => {
@@ -798,10 +818,7 @@ impl RegionSession {
     }
 
     fn complete_active_monitor(&mut self) {
-        let (x, y) = self.to_screen(Point::new(
-            self.last_point.x.round(),
-            self.last_point.y.round(),
-        ));
+        let (x, y) = self.pixel_under(self.last_point);
         let Some(screen) = self
             .request
             .screens
@@ -814,24 +831,29 @@ impl RegionSession {
         self.complete(rect, false);
     }
 
+    /// The pixels an area takes in, those it only begins or ends in too.
+    fn pixels(&self, area: Rect) -> IRect {
+        let (iw, ih) = (self.image_size.0 as i32, self.image_size.1 as i32);
+        let left = (area.left().floor() as i32).clamp(0, iw - 1);
+        let top = (area.top().floor() as i32).clamp(0, ih - 1);
+        let right = (area.right().ceil() as i32).clamp(left + 1, iw);
+        let bottom = (area.bottom().ceil() as i32).clamp(top + 1, ih);
+        IRect::new(left, top, right - left, bottom - top)
+    }
+
     /// `Complete`: whole image pixels, the desktop rectangle, the window it shows.
     pub fn complete(&mut self, selection: Rect, include_window_info: bool) {
         if self.is_closed() || !selection.is_valid() {
             return;
         }
-        let (iw, ih) = (self.image_size.0 as i32, self.image_size.1 as i32);
-        let left = (selection.left().floor() as i32).clamp(0, iw - 1);
-        let top = (selection.top().floor() as i32).clamp(0, ih - 1);
-        let right = (selection.right().ceil() as i32).clamp(left + 1, iw);
-        let bottom = (selection.bottom().ceil() as i32).clamp(top + 1, ih);
-        let image_rect = IRect::new(left, top, right - left, bottom - top);
+        let image_rect = self.pixels(selection);
         let s = self.request.scale;
         let bounds = self.request.screen_bounds;
         let screen_rect = IRect::new(
-            bounds.x + (left as f64 / s).floor() as i32,
-            bounds.y + (top as f64 / s).floor() as i32,
-            ((right - left) as f64 / s).round().max(1.0) as i32,
-            ((bottom - top) as f64 / s).round().max(1.0) as i32,
+            bounds.x + (image_rect.x as f64 / s).floor() as i32,
+            bounds.y + (image_rect.y as f64 / s).floor() as i32,
+            (image_rect.width as f64 / s).round().max(1.0) as i32,
+            (image_rect.height as f64 / s).round().max(1.0) as i32,
         );
         let window = if include_window_info && !self.is_light() {
             self.find_window(screen_rect)
@@ -873,14 +895,13 @@ impl RegionSession {
             .and_then(|i| self.request.windows.get(i))
     }
 
-    /// `"{width} × {height}"` of the selection (`UpdateSelectionInfo`).
+    /// `"{width} × {height}"` of the selection (`UpdateSelectionInfo`), as large as its picture.
     pub fn selection_info(&self) -> Option<String> {
         if !self.request.options.show_info || !self.selection.is_valid() || self.is_light() {
             return None;
         }
-        let w = (self.selection.width.round() as i64).max(1);
-        let h = (self.selection.height.round() as i64).max(1);
-        Some(format!("{w} \u{00d7} {h}"))
+        let size = self.pixels(self.selection);
+        Some(format!("{} \u{00d7} {}", size.width, size.height))
     }
 
     /// `"X: {x} Y: {y}"` of the pointer, desktop coordinates (`UpdateHud`).
@@ -888,6 +909,13 @@ impl RegionSession {
         let (x, y) = self.to_screen(self.last_point);
         format!("X: {x} Y: {y}")
     }
+}
+
+/// The corner of a pixel next to `point`, for an area whose size is given. Not upstream, whose
+/// pointer is always on one: a Mac's stands anywhere between them, and an area of 400 x 300
+/// took in the pixels it began and ended in as well, 401 x 301.
+fn whole(point: Point) -> Point {
+    Point::new(point.x.round(), point.y.round())
 }
 
 /// `SnapPositionToDegree` with a rectangle's 45 degrees: the corner of the square from
@@ -977,6 +1005,127 @@ mod tests {
         let (image, _, window) = completed(&s);
         assert_eq!(image, IRect::new(160, 120, 640, 420));
         assert_eq!(window.as_deref(), Some("Notes"));
+    }
+
+    /// The middle button goes over to the annotation tools, also while the left one draws an
+    /// area. That one's release then goes to the editor: back on the region tool the area
+    /// followed the pointer with no button held. (Upstream ends the drawing there.)
+    #[test]
+    fn going_over_to_the_tools_ends_what_was_being_drawn() {
+        let mut req = request(RegionKind::Default);
+        req.options.detect_windows = false;
+        let mut s = RegionSession::new(req);
+        s.pointer_pressed(Button::Left, Point::new(100.0, 100.0), 1);
+        s.pointer_moved(Point::new(300.0, 200.0));
+        s.pointer_pressed(Button::Middle, Point::new(300.0, 200.0), 1);
+        assert!(!s.region_tool_active);
+        s.pointer_released(Button::Left, Point::new(300.0, 200.0));
+        s.region_tool_active = true;
+        s.pointer_moved(Point::new(700.0, 600.0));
+        assert_eq!(s.selection, Rect::new(100.0, 100.0, 200.0, 100.0));
+        assert_eq!(s.interaction, Interaction::None);
+    }
+
+    /// The picture has the size that was chosen, and the one that the label beside the area says.
+    /// A Mac's pointer stands between pixels: an area of a fixed size, or snapped to one, was a
+    /// pixel larger each way, and so was any other than its label said. (Upstream's is with an
+    /// odd fixed size, from the half of it.)
+    #[test]
+    fn an_area_is_as_large_as_it_says() {
+        let session = |change: fn(&mut RegionCaptureOptions)| {
+            let mut req = request(RegionKind::Default);
+            req.options.detect_windows = false;
+            req.options.quick_crop = false;
+            change(&mut req.options);
+            RegionSession::new(req)
+        };
+        let taken = |mut s: RegionSession| {
+            let said = s.selection_info().unwrap();
+            s.complete(s.selection, true);
+            let image = completed(&s).0;
+            let size = format!("{} \u{00d7} {}", image.width, image.height);
+            assert_eq!(said, size);
+            (image.width, image.height)
+        };
+        let at = Point::new(700.37, 450.62);
+
+        let fixed = |width, height| {
+            let mut s = session(|options| options.is_fixed_size = true);
+            s.request.options.fixed_size = crate::tasks::settings::Size { width, height };
+            s.pointer_pressed(Button::Left, at, 1);
+            s.pointer_released(Button::Left, at);
+            taken(s)
+        };
+        assert_eq!(fixed(400, 300), (400, 300));
+        assert_eq!(fixed(401, 301), (401, 301));
+
+        let mut s = session(|options| {
+            options.snap_sizes = vec![SnapSize {
+                width: 426,
+                height: 240,
+            }]
+        });
+        s.hold(Held {
+            snap: true,
+            ..Held::default()
+        });
+        s.pointer_pressed(Button::Left, at, 1);
+        s.pointer_moved(Point::new(1120.81, 700.24));
+        s.pointer_released(Button::Left, Point::new(1120.81, 700.24));
+        assert_eq!(taken(s), (426, 240));
+
+        // Drawn by hand, carried on the way, and moved.
+        let mut s = session(|_| {});
+        s.pointer_pressed(Button::Left, at, 1);
+        s.pointer_moved(Point::new(900.12, 600.49));
+        s.hold(Held {
+            carry: true,
+            ..Held::default()
+        });
+        s.pointer_moved(Point::new(930.77, 610.91));
+        s.hold(Held::default());
+        s.pointer_released(Button::Left, Point::new(930.77, 610.91));
+        let drawn = s.selection;
+        s.pointer_pressed(Button::Left, Point::new(800.4, 500.4), 1);
+        s.pointer_moved(Point::new(700.9, 400.2));
+        s.pointer_released(Button::Left, Point::new(700.9, 400.2));
+        assert_eq!(s.selection.width, drawn.width);
+        assert_eq!(taken(s), (200, 150));
+
+        // Shift: a square.
+        let mut s = session(|_| {});
+        s.hold(Held {
+            square: true,
+            ..Held::default()
+        });
+        s.pointer_pressed(Button::Left, Point::new(700.37, 450.0), 1);
+        s.pointer_moved(Point::new(800.37, 500.0));
+        s.pointer_released(Button::Left, Point::new(800.37, 500.0));
+        let (width, height) = taken(s);
+        assert_eq!(width, height);
+    }
+
+    /// The pointer of a Mac stands between pixels, at the very edge of a display a hair before
+    /// the next one. Rounded, it was on that one: "capture active monitor" took the display
+    /// beside it, or nothing where there is none, and no window was found there.
+    #[test]
+    fn the_edge_of_a_display_is_still_that_display() {
+        let at = |x: f64, y: f64| {
+            let mut req = request(RegionKind::Default);
+            req.windows[0].rect = IRect::new(0, 25, 1440, 875);
+            req.windows[2].rect = IRect::new(1440, 0, 1280, 720);
+            let mut s = RegionSession::new(req);
+            s.keyboard_enabled = true;
+            s.pointer_moved(Point::new(x, y));
+            let window = s.hovered_window().map(|w| w.title.clone());
+            s.key(Key::Tilde, false);
+            (window.unwrap_or_default(), completed(&s).1)
+        };
+        let main = IRect::new(0, 0, 1440, 900);
+        let other = IRect::new(1440, 0, 1280, 720);
+        assert_eq!(at(1439.9, 450.0), ("Notes".into(), main));
+        assert_eq!(at(700.0, 899.9), ("Notes".into(), main));
+        assert_eq!(at(2719.9, 300.0), ("Terminal".into(), other));
     }
 
     #[test]

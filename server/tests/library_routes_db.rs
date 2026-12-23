@@ -833,6 +833,10 @@ async fn shortlinks_refuse_with_ok_false_and_mint_through_the_shared_core() {
         made.json(),
         json!({ "ok": true, "code": "tag1/my-code", "url": "https://host.example.com/s/tag1/my-code" })
     );
+    // It made a link that anybody could open.
+    let blank = post(&me, json!({ "target": "example.com/a", "password": "   " })).await;
+    assert_eq!((blank.status, blank.json()["reason"].clone()), (StatusCode::BAD_REQUEST, json!("invalid-password")));
+    assert_eq!(blank.json()["message"], "A password can't be only spaces");
     let taken = post(&me, json!({ "target": "example.com/b", "customCode": "my code" })).await;
     assert_eq!((taken.status, taken.json()["reason"].clone()), (StatusCode::CONFLICT, json!("code-taken")));
     let root = post(&me, json!({ "target": "example.com/b", "useUserCode": false })).await;

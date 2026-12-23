@@ -176,6 +176,16 @@ fn verify_media_unlock_token(secret: &str, token: Option<&str>, id: &str, passwo
     verify_at(secret, token, &[UnlockScope::Media.as_str(), id, &password_mark(password_hash)], now_ms())
 }
 
+/// Not upstream: the same for a short link, whose password can be changed here.
+pub fn mint_shortlink_unlock_token(secret: &str, id: &str, password_hash: &str) -> String {
+    let parts = [UnlockScope::Shortlink.as_str(), id, &password_mark(password_hash)];
+    mint_at(secret, &parts, UnlockScope::Shortlink.ttl(), now_ms())
+}
+
+pub fn verify_shortlink_unlock_token(secret: &str, token: Option<&str>, id: &str, password_hash: &str) -> bool {
+    verify_at(secret, token, &[UnlockScope::Shortlink.as_str(), id, &password_mark(password_hash)], now_ms())
+}
+
 /// Which password (its salted hash, so every change counts) a token was given for. It is
 /// only ever signed over, never sent.
 fn password_mark(password_hash: &str) -> String {

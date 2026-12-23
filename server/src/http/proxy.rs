@@ -28,26 +28,20 @@ pub struct Proxy {
 /// health checks, framework assets, and the app's own API.
 /// `/^\/(?:_next|api|s\/|favicon|icon|apple-icon|robots|sitemap|\.well-known)/`
 /// plus the SPA's `_page`, `_rpc` and `assets/`.
+///
+/// Not upstream, where these are the first letters of anything: `/iconic`, or `/apiary/x` of the
+/// account `apiary`, was no short link there, and the panel handed that address out. `api` is the
+/// whole first part of a path here, and a file of the site's own has a dot, as no code has.
 pub fn is_passthrough(pathname: &str) -> bool {
     let Some(rest) = pathname.strip_prefix('/') else {
         return false;
     };
-    const PREFIXES: &[&str] = &[
-        "_next",
-        "api",
-        "s/",
-        "favicon",
-        "icon",
-        "apple-icon",
-        "robots",
-        "sitemap",
-        ".well-known",
-        // Rust port: the SPA's own surface.
-        "_page",
-        "_rpc",
-        "assets/",
-    ];
-    PREFIXES.iter().any(|p| rest.starts_with(p))
+    const PREFIXES: &[&str] = &["_next", "s/", ".well-known", "_page", "_rpc", "assets/"];
+    const FILES: &[&str] = &["favicon", "icon", "apple-icon", "robots", "sitemap"];
+    let first = rest.split('/').next().unwrap_or_default();
+    first == "api"
+        || PREFIXES.iter().any(|p| rest.starts_with(p))
+        || (first.contains('.') && FILES.iter().any(|p| first.starts_with(p)))
 }
 
 impl Proxy {
@@ -125,7 +119,13 @@ mod tests {
         assert_eq!(p.rewrite(Some("s.example.com"), "/api/health"), None);
         assert_eq!(p.rewrite(Some("s.example.com"), "/_page"), None);
         assert_eq!(p.rewrite(Some("s.example.com"), "/assets/app.js"), None);
-        assert_eq!(p.rewrite(Some("s.example.com"), "/iconic"), None);
+        for own in ["/icon.svg", "/favicon.ico", "/apple-icon.png", "/robots.txt", "/sitemap.xml", "/.well-known/x"] {
+            assert_eq!(p.rewrite(Some("s.example.com"), own), None, "{own}");
+        }
+        // Upstream passed these through: a link of that name could not be opened.
+        for (link, to) in [("/iconic", "/s/iconic"), ("/apiary/x", "/s/apiary/x"), ("/robots", "/s/robots")] {
+            assert_eq!(p.rewrite(Some("s.example.com"), link).as_deref(), Some(to));
+        }
         assert_eq!(p.rewrite(Some("host.example.com"), "/promo"), None);
         assert_eq!(Proxy::new(None).rewrite(Some("s.example.com"), "/promo"), None);
         assert_eq!(Proxy::new(Some("not a url")).short_host, None);

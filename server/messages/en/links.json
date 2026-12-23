@@ -40,6 +40,7 @@
     "code-too-long": "That code is too long once your tag is added - try a shorter one.",
     "root-not-allowed": "Only admins can create links at the root of the shortener.",
     "no-tag": "Your account has no tag yet - set one in your profile first.",
+    "invalid-password": "A password can't be only spaces",
     "error": "Failed to create short link"
   },
   "creating": "Creating…",

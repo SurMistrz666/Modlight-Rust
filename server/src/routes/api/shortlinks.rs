@@ -30,7 +30,8 @@ use crate::db::types::JsDate;
 use crate::error::{AppError, AppResult};
 use crate::i18n::Arg;
 use crate::shortlinks::{
-    CreateShortLinkInput, CreateShortLinkResult, ShortLinkIssue, TARGET_MAX, create_short_link_for, short_link_url,
+    CreateShortLinkInput, CreateShortLinkResult, PASSWORD_MAX, ShortLinkIssue, TARGET_MAX, create_short_link_for,
+    short_link_url,
 };
 use crate::state::AppState;
 
@@ -51,10 +52,6 @@ pub fn links_scope_daily_key(owner_id: &str) -> String {
     format!("shortlink-create-links:{owner_id}")
 }
 
-/// scrypt's first step is linear in the password: an unbounded one is CPU the
-/// caller gets to spend for us.
-const PASSWORD_MAX: usize = 1024;
-
 /// Every field is bounded (4 KiB target, 256-char code, 1 KiB password).
 const BODY_MAX: usize = JSON_BODY_MAX;
 
@@ -67,9 +64,10 @@ pub fn routes() -> Router<AppState> {
 /// account that has no tag yet.
 fn status_of(reason: ShortLinkIssue) -> StatusCode {
     match reason {
-        ShortLinkIssue::InvalidUrl | ShortLinkIssue::InvalidCode | ShortLinkIssue::CodeTooLong => {
-            StatusCode::BAD_REQUEST
-        }
+        ShortLinkIssue::InvalidUrl
+        | ShortLinkIssue::InvalidCode
+        | ShortLinkIssue::CodeTooLong
+        | ShortLinkIssue::InvalidPassword => StatusCode::BAD_REQUEST,
         ShortLinkIssue::CodeTaken => StatusCode::CONFLICT,
         ShortLinkIssue::RootNotAllowed => StatusCode::FORBIDDEN,
         ShortLinkIssue::NoTag => StatusCode::UNPROCESSABLE_ENTITY,

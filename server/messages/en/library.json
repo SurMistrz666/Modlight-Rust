@@ -24,5 +24,37 @@
   "zipLocked": "Unlock your encrypted files first",
   "zipFailed": "The download could not start. Try again.",
   "quotaMeans": "That is {size}.",
-  "quotaTooLow": "That is {size}, no more than this account uses now: it could not upload anything."
+  "quotaTooLow": "That is {size}, no more than this account uses now: it could not upload anything.",
+  "links": {
+    "search": "Search by address or name",
+    "show": {
+      "label": "Which links to show",
+      "all": "All",
+      "active": "Working",
+      "expired": "Expired",
+      "protected": "With a password"
+    },
+    "sort": {
+      "label": "Order",
+      "clicks": "Most clicked",
+      "used": "Last used"
+    },
+    "nothing": "No link matches",
+    "nothingHint": "Try another word, or go back to all of them.",
+    "showAll": "Show all links",
+    "removeExpired": "{count, plural, one {Delete the expired link} other {Delete # expired links}}",
+    "removeExpiredHint": "{count, plural, one {This cannot be undone. Its address will be free again.} other {This cannot be undone. Their addresses will be free again.}}",
+    "expiredRemoved": "{count, plural, =0 {There were no expired links} one {Expired link deleted} other {# expired links deleted}}",
+    "edit": {
+      "title": "Edit short link",
+      "hint": "Its address stays <address>{url}</address>. Whoever has it goes where you point it now.",
+      "untilThen": "The link works until then.",
+      "over": "This time has passed: the link stops working at once.",
+      "keepPassword": "Leave empty to keep the password",
+      "saving": "Saving…",
+      "saved": "Short link saved",
+      "failed": "Couldn't save the short link",
+      "gone": "This short link is not there any more"
+    }
+  }
 }

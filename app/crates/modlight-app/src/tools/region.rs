@@ -40,8 +40,11 @@ impl AppState {
     pub fn tool_region(&mut self, target: RegionFor, settings: TaskSettings) {
         if self.captures.overlay.is_some() || self.captures.busy {
             // Another capture holds the screen: the tool hears "no picture" (its window
-            // stepped aside for the overlay and comes back), as for a cancelled region.
-            self.tool_picture(target, None);
+            // stepped aside for the overlay and comes back), as for a cancelled region. After
+            // this frame: a window that asks while it draws would not hear it now.
+            self.rt.spawn(async move {
+                move |state: &mut AppState, _ctx: &egui::Context| state.tool_picture(target, None)
+            });
             return;
         }
         self.captures.busy = true;
@@ -134,7 +137,70 @@ mod tests {
         state.tools.window_mut::<QrWindow>(key).unwrap().scanning = true;
         state.captures.busy = true;
         state.tool_region(RegionFor::QrScan(key), TaskSettings::default());
-        assert!(!state.tools.window_mut::<QrWindow>(key).unwrap().scanning);
+        let started = std::time::Instant::now();
+        while state.tools.window_mut::<QrWindow>(key).unwrap().scanning {
+            assert!(started.elapsed().as_secs() < 10);
+            for done in state.rt.drain() {
+                done(&mut state, &egui::Context::default());
+            }
+        }
         assert!(state.tools.restore.contains(&key));
+    }
+
+    /// The window asks from within its own frame, where it is out of the list of windows: the
+    /// answer did not reach it, and its buttons stayed grey for good (an auto capture that took
+    /// its picture just then was enough).
+    #[test]
+    fn a_window_hears_that_its_region_cannot_start() {
+        use crate::tools::pin::PinStartupWindow;
+        use crate::tools::qr::ScanMode;
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let scan = QrOptions {
+            initial_scan_mode: Some(ScanMode::Region),
+            ..QrOptions::default()
+        };
+        let qr = state
+            .tools
+            .open_keyed(|key| Box::new(QrWindow::new(key, scan)));
+        let pin = state.tools.open_keyed(|key| {
+            let mut window = PinStartupWindow::new(key, TaskSettings::default());
+            window.select_region(0.0);
+            Box::new(window)
+        });
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts());
+        let frame = |state: &mut AppState, time: f64| {
+            state.time = time;
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                crate::tools::viewports(ui.ctx(), state)
+            })
+            .drop_without_applying_deltas();
+            for done in state.rt.drain() {
+                done(state, &ctx);
+            }
+        };
+        frame(&mut state, 0.0);
+        assert!(state.tools.window_mut::<QrWindow>(qr).unwrap().scanning);
+        assert!(
+            state
+                .tools
+                .window_mut::<PinStartupWindow>(pin)
+                .unwrap()
+                .busy
+        );
+        // Their time comes, and the screen is another capture's.
+        state.captures.busy = true;
+        for i in 1..20 {
+            frame(&mut state, i as f64);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!state.tools.window_mut::<QrWindow>(qr).unwrap().scanning);
+        assert!(
+            !state
+                .tools
+                .window_mut::<PinStartupWindow>(pin)
+                .unwrap()
+                .busy
+        );
     }
 }

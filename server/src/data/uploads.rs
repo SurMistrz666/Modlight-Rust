@@ -171,7 +171,7 @@ enum Bind {
 /// The words of a search, all of which a file has to have. Upstream looks for the text
 /// as it was typed, spaces included: "invoice may" did not find `invoice_2026_may.pdf`.
 /// What it found is still found.
-fn search_words(search: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn search_words(search: &str) -> impl Iterator<Item = &str> {
     const MAX_WORDS: usize = 12;
     search.split_whitespace().take(MAX_WORDS)
 }

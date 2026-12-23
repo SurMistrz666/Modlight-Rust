@@ -609,8 +609,10 @@ fn select_area(state: &mut AppState) {
                     if let Some(window) = state.scrolling.as_mut() {
                         window.minimized = false;
                         window.status = Some(ScrollingStatus::Failed);
-                        window.status_text = error.to_string();
+                        window.status_text =
+                            t(c::ScrollingCaptureWindow_Capture_failed).to_string();
                     }
+                    state.capture_failed(Some(error));
                 }
             }
         }

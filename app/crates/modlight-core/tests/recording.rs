@@ -1689,3 +1689,83 @@ fn a_recording_a_power_cut_broke_off_is_brought_in() {
     assert!(run_session(p, control).aborted);
     assert_eq!(recovery::left_behind(notes.path()), Vec::<PathBuf>::new());
 }
+
+/// Once a GIF is being made of what was recorded, the recording is over, and its frame, clock
+/// and buttons are gone from the screen. ffmpeg says "started" of its second run as well, and
+/// that was taken for a recording that had started: they came back, with the clock at zero and
+/// running, and with buttons that did nothing (Stop, Pause) or threw the recording away.
+#[cfg(unix)]
+#[test]
+fn a_recording_does_not_start_again_while_it_is_encoded() {
+    use modlight_core::recording::session::RecordState;
+    let Some(real) = ffmpeg() else {
+        eprintln!("no ffmpeg on this computer: skipped");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    // The second run does its work and stays a while, as it does with a longer recording.
+    let real = real.display();
+    let slow = script(
+        tools.path(),
+        "ffmpeg",
+        &format!(
+            "case \"$*\" in\n  *palette*) '{real}' \"$@\"; ended=$?; sleep 0.8; exit $ended ;;\nesac\n\
+             exec '{real}' \"$@\"\n"
+        ),
+    );
+    let params = params_with(dir.path(), slow, FFmpegVideoCodec::gif, true);
+    let control = RecorderControl::new(IRect::new(0, 0, 40, 30), 1.0);
+    let worker = {
+        let control = control.clone();
+        std::thread::spawn(move || run_session(params, control))
+    };
+    let mut seen = Vec::new();
+    while !worker.is_finished() {
+        let now = control.snapshot();
+        if !now.finished && seen.last() != Some(&now.state) {
+            seen.push(now.state);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let outcome = worker.join().unwrap();
+    assert_eq!(outcome.error, None);
+    assert!(outcome.path.is_some());
+    assert_eq!(seen.last(), Some(&RecordState::Encoding), "{seen:?}");
+    let recordings = seen
+        .iter()
+        .filter(|state| **state == RecordState::AfterRecordingStart);
+    assert_eq!(recordings.count(), 1, "{seen:?}");
+}
+
+/// A recording of a set length has that length, paused or not: after a pause it goes on for
+/// what is left. It began to count anew there, on the clock and in ffmpeg: ten seconds with a
+/// pause after four of them became fourteen. (Upstream's do.)
+#[test]
+fn a_set_length_counts_on_after_a_pause() {
+    if ffmpeg().is_none() {
+        eprintln!("no ffmpeg on this computer: skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = params(dir.path(), FFmpegVideoCodec::libx264, false);
+    p.duration = 3.0;
+    let control = RecorderControl::new(IRect::new(0, 0, 32, 32), 3.0);
+    let worker = {
+        let control = control.clone();
+        std::thread::spawn(move || run_session(p, control))
+    };
+    wait_for(&control, RecordingStatus::Recording);
+    std::thread::sleep(Duration::from_millis(2000));
+    control.pause_resume();
+    wait_for(&control, RecordingStatus::Paused);
+    std::thread::sleep(Duration::from_millis(300));
+    control.pause_resume();
+    wait_for(&control, RecordingStatus::Recording);
+    let text = RecorderControl::timer_text(&control.snapshot());
+    assert!(text.as_str() < "00:01:50", "the clock shows {text}");
+    let outcome = worker.join().unwrap();
+    let path = outcome.path.expect("one joined file");
+    let length = length(&path);
+    assert!((2.5..3.6).contains(&length), "{length} seconds");
+}

@@ -1,13 +1,22 @@
-// Port of upstream components/links/LinkManager.tsx, verbatim except for the deviation below.
+// Port of upstream components/links/LinkManager.tsx, verbatim except for the deviations below.
 // @upstream components/links/LinkManager.tsx
-// Fix (2026-12-23): on a phone the address of a link starts at "/s/". The row has room
-// for some twenty characters there, all of them the host name, so every link in the
-// list looked the same. "Święta" as an own address is `swieta` (was: `wi-ta`), as the
-// server has it (src/ids.rs).
+// Fixes (2026-12-23):
+// - on a phone the address of a link is shown without its host. The row has room for some
+//   twenty characters there, all of them the host name, so every link in the list looked the
+//   same. The buttons are below it there, not beside it;
+// - "Święta" as an own address is `swieta` (was: `wi-ta`), as the server has it (src/ids.rs);
+// - on a domain of the links' own the list and the preview show the address a new link is
+//   copied with (https://s.example.com/name); they had `/s/` in it, which works as well;
+// - a password of spaces only is refused. It made a link without one;
+// - a destination is shown as it reads: an article about "Święta" was `%C5%9Awi%C4%99ta`;
+// - the prefix of an own address is shown whole.
+// Not upstream: a page of links at a time, with a search, a filter and an order
+// (src/links/LinksToolbar.tsx), links that can be changed (src/links/EditLinkDialog.tsx),
+// and those that have expired deleted together, after a second press.
 "use client";
 
 import { useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   Link2,
   Plus,
@@ -21,11 +30,15 @@ import {
   Sparkles,
   Wand2,
   Lock,
+  Pencil,
+  SearchX,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useLocale, useTranslations } from "next-intl";
 import { relativeTime } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { createShortLink, deleteShortLink } from "@/app/actions/shortlinks";
+import { Pagination, DEFAULT_PER_PAGE } from "@/components/dashboard/Pagination";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -45,20 +58,18 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-
-interface LinkView {
-  id: string;
-  code: string;
-  target: string;
-  clicks: number;
-  hasPassword: boolean;
-  lastUsedAt: string | null;
-  expiresAt: string | null;
-  createdAt: string;
-}
+import { deleteExpiredShortLinks } from "../../../links/actions";
+import { EditLinkDialog } from "../../../links/EditLinkDialog";
+import { LinksToolbar } from "../../../links/LinksToolbar";
+import type { LinkResult, LinkShow, LinkSort, LinkView } from "../../../links/types";
 
 interface LinkManagerProps {
+  /** One page of them. */
   links: LinkView[];
+  result: LinkResult;
+  search: string;
+  show: LinkShow;
+  sort: LinkSort;
   appUrl: string;
   /**
    * Base the shortener is published under (SHORTLINK_URL, e.g. https://s.example.com).
@@ -81,9 +92,24 @@ const EXPIRY_OPTIONS = [
   { value: "365", labelKey: "expiry1Year" },
 ];
 
+/** The buttons of a link on a phone: as high as what is pressed there is elsewhere. */
+const FINGER = "max-sm:size-11";
+
 /** Strip protocol/trailing slash for a compact target preview. */
 function prettyTarget(url: string): string {
-  return url.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  let readable = url;
+  try {
+    readable = decodeURI(url);
+  } catch {
+    // Not UTF-8 behind the percent signs: shown as it is.
+  }
+  return readable.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+}
+
+/** The address of a short link in two parts: its host, and what follows it. */
+function parts(url: string): { host: string; path: string } {
+  const { host, pathname } = new URL(url);
+  return { host, path: pathname };
 }
 
 /** Letters without an accent to take off (src/naming.rs, `transliterate`). */
@@ -112,11 +138,13 @@ function CopyButton({
   size = "icon-sm",
   variant = "outline",
   label,
+  className,
 }: {
   value: string;
   size?: "sm" | "default" | "xs" | "icon-sm";
   variant?: "outline" | "default" | "ghost" | "secondary";
   label?: string;
+  className?: string;
 }) {
   const t = useTranslations("links");
   const tCommon = useTranslations("common");
@@ -139,6 +167,7 @@ function CopyButton({
       type="button"
       variant={variant}
       size={size}
+      className={className}
       onClick={copy}
       aria-label={t("copyShortLink")}
       title={t("copyShortLink")}
@@ -151,6 +180,10 @@ function CopyButton({
 
 export function LinkManager({
   links,
+  result,
+  search,
+  show,
+  sort,
   appUrl,
   shortBase,
   userCode = null,
@@ -158,7 +191,10 @@ export function LinkManager({
 }: LinkManagerProps) {
   const t = useTranslations("links");
   const tCommon = useTranslations("common");
+  const tOwn = useTranslations("library.links");
   const router = useRouter();
+  const pathname = usePathname();
+  const filtering = Boolean(search || show);
   // relativeTime formats through Intl, so it has to be told whose language
   // this is; without it a Polish reader gets English ages.
   const locale = useLocale();
@@ -174,13 +210,17 @@ export function LinkManager({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
 
+  const [removePending, startRemove] = useTransition();
+  const [confirmExpired, setConfirmExpired] = useState(false);
+  const [editing, setEditing] = useState<{ link: LinkView; open: boolean } | null>(null);
+
   const base = shortBase || appUrl;
-  const shortUrl = (code: string) => `${base}/s/${code}`;
+  const root = base === appUrl ? "/s/" : "/";
 
   // Without a tag there is nothing to prefix with, so the choice disappears.
   const prefixAvailable = Boolean(userCode);
   const prefixed = prefixAvailable && useUserCode;
-  const codePrefix = prefixed ? `/s/${userCode}/` : "/s/";
+  const codePrefix = prefixed ? `${root}${userCode}/` : root;
   const previewCode = customCode.trim() ? slugPreview(customCode) : t("codePlaceholderPreview");
   const previewUrl = `${base}${codePrefix}${previewCode}`;
 
@@ -190,22 +230,26 @@ export function LinkManager({
       toast.error(t("enterUrl"));
       return;
     }
+    if (password && !password.trim()) {
+      toast.error(t("issue.invalid-password"));
+      return;
+    }
     const days = Number(expiry);
     startCreate(async () => {
       try {
-        const result = await createShortLink({
+        const made = await createShortLink({
           target: trimmed,
           customCode: customCode.trim() || undefined,
           expiresInDays: days > 0 ? days : null,
           password: password.trim() || undefined,
           useUserCode: prefixed,
         });
-        if (!result.ok) {
-          toast.error(t(`issue.${result.reason}`));
+        if (!made.ok) {
+          toast.error(t(`issue.${made.reason}`));
           return;
         }
         try {
-          await navigator.clipboard.writeText(result.url);
+          await navigator.clipboard.writeText(made.url);
           toast.success(t("createdAndCopied"));
         } catch {
           toast.success(t("created"));
@@ -214,9 +258,24 @@ export function LinkManager({
         setCustomCode("");
         setPassword("");
         setExpiry("0");
-        router.refresh();
+        // The new link is at the top of the first page, unless something else was asked for.
+        if (filtering || sort !== "newest" || result.page > 1) router.push(pathname, { scroll: false });
+        else router.refresh();
       } catch {
         toast.error(t("createError"));
+      }
+    });
+  }
+
+  function handleRemoveExpired() {
+    startRemove(async () => {
+      try {
+        const removed = await deleteExpiredShortLinks();
+        toast.success(tOwn("expiredRemoved", { count: removed }));
+        setConfirmExpired(false);
+        router.refresh();
+      } catch {
+        toast.error(t("deleteError"));
       }
     });
   }
@@ -277,7 +336,7 @@ export function LinkManager({
                 <span className="text-muted-foreground font-normal">{t("optional")}</span>
               </Label>
               <div className="flex items-stretch">
-                <span className="border-input bg-muted text-muted-foreground inline-flex max-w-[45%] items-center truncate rounded-l-lg border border-r-0 px-2.5 font-mono text-xs">
+                <span className="border-input bg-muted text-muted-foreground inline-flex max-w-[45%] shrink-0 items-center truncate rounded-l-lg border border-r-0 px-2.5 font-mono text-xs">
                   {codePrefix}
                 </span>
                 <Input
@@ -383,14 +442,65 @@ export function LinkManager({
               <Link2 className="text-primary size-4" />
               {t("yourLinks")}
             </CardTitle>
-            {links.length > 0 && (
-              <Badge variant="secondary">{links.length}</Badge>
+            {result.all > 0 && (
+              <Badge variant="secondary">{result.all}</Badge>
             )}
           </div>
         </CardHeader>
 
         <CardContent className="px-0 pb-0">
-          {links.length === 0 ? (
+          {/* A handful of links is seen at a glance. */}
+          {result.all > 5 || filtering ? <LinksToolbar search={search} show={show} sort={sort} /> : null}
+          {result.expired > 0 && (show === "expired" || !filtering) ? (
+            <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2 border-b px-4 py-2.5 sm:px-6">
+              {confirmExpired ? (
+                <p className="text-muted-foreground flex-1 text-xs max-sm:basis-full" role="status">
+                  {tOwn("removeExpiredHint", { count: result.expired })}
+                </p>
+              ) : null}
+              {/* The same button asks and deletes, so it keeps the focus; the second half of a
+                  double click is not the answer. */}
+              <Button
+                type="button"
+                variant={confirmExpired ? "destructive" : "outline"}
+                size="sm"
+                className="max-sm:h-11"
+                onClick={(e) => {
+                  if (!confirmExpired) setConfirmExpired(true);
+                  else if (e.detail < 2) handleRemoveExpired();
+                }}
+                disabled={removePending}
+              >
+                <Trash2 /> {removePending ? t("deleting") : tOwn("removeExpired", { count: result.expired })}
+              </Button>
+              {confirmExpired ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="max-sm:h-11"
+                  onClick={() => setConfirmExpired(false)}
+                  disabled={removePending}
+                >
+                  {tCommon("cancel")}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+          {links.length === 0 && result.all > 0 ? (
+            <div className="flex flex-col items-center justify-center gap-3 px-6 py-14 text-center">
+              <div className="bg-muted text-muted-foreground grid size-12 place-items-center rounded-2xl">
+                <SearchX className="size-6" />
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-medium">{tOwn("nothing")}</p>
+                <p className="text-muted-foreground mx-auto max-w-xs text-sm">{tOwn("nothingHint")}</p>
+              </div>
+              <Button type="button" variant="outline" size="sm" onClick={() => router.push(pathname, { scroll: false })}>
+                {tOwn("showAll")}
+              </Button>
+            </div>
+          ) : links.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-3 px-6 py-14 text-center">
               <div className="bg-primary/10 text-primary grid size-12 place-items-center rounded-2xl">
                 <Link2 className="size-6" />
@@ -409,7 +519,7 @@ export function LinkManager({
           ) : (
             <ul className="divide-border divide-y">
               {links.map((l) => {
-                const url = shortUrl(l.code);
+                const { host, path } = parts(l.url);
                 const expired = isExpired(l.expiresAt);
                 const isDeleting = deletePending && deletingId === l.id;
                 return (
@@ -417,17 +527,17 @@ export function LinkManager({
                     key={l.id}
                     className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3.5 sm:px-6"
                   >
-                    <div className="bg-muted text-muted-foreground grid size-9 shrink-0 place-items-center rounded-lg">
+                    <div className="bg-muted text-muted-foreground grid size-9 shrink-0 place-items-center rounded-lg max-sm:hidden">
                       <Link2 className="size-4" />
                     </div>
 
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 flex-1 max-sm:basis-full">
                       <div className="flex flex-wrap items-center gap-2">
                         {/* The full destination, so it can be read (and trusted)
                             without hovering — short links live on their own host. */}
                         <code className="text-foreground bg-muted truncate rounded px-1.5 py-0.5 font-mono text-xs">
-                          <span className="max-sm:hidden">{prettyTarget(base)}</span>
-                          {`/s/${l.code}`}
+                          <span className="max-sm:hidden">{host}</span>
+                          {path}
                         </code>
                         {l.hasPassword && (
                           <Badge
@@ -486,19 +596,31 @@ export function LinkManager({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
-                      <CopyButton value={url} />
+                    <div className="flex items-center gap-1.5 max-sm:w-full max-sm:justify-end">
+                      <CopyButton value={l.url} className={FINGER} />
                       <Button
                         type="button"
                         variant="outline"
                         size="icon-sm"
+                        className={FINGER}
                         asChild
                         aria-label={t("openShortLink")}
                         title={t("openShortLink")}
                       >
-                        <a href={url} target="_blank" rel="noreferrer noopener">
+                        <a href={l.url} target="_blank" rel="noreferrer noopener">
                           <ExternalLink />
                         </a>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="icon-sm"
+                        className={FINGER}
+                        onClick={() => setEditing({ link: l, open: true })}
+                        aria-label={tOwn("edit.title")}
+                        title={tOwn("edit.title")}
+                      >
+                        <Pencil />
                       </Button>
                       {confirmId === l.id ? (
                         <div className="flex items-center gap-1.5">
@@ -528,7 +650,7 @@ export function LinkManager({
                           variant="ghost"
                           size="icon-sm"
                           onClick={() => setConfirmId(l.id)}
-                          className="text-muted-foreground hover:text-destructive"
+                          className={cn("text-muted-foreground hover:text-destructive", FINGER)}
                           aria-label={t("deleteShortLink")}
                           title={t("deleteShortLink")}
                         >
@@ -541,8 +663,21 @@ export function LinkManager({
               })}
             </ul>
           )}
+          {result.total > result.perPage || result.perPage !== DEFAULT_PER_PAGE ? (
+            <div className="border-t px-4 py-3 sm:px-6">
+              <Pagination total={result.total} page={result.page} perPage={result.perPage} />
+            </div>
+          ) : null}
         </CardContent>
       </Card>
+      {editing ? (
+        <EditLinkDialog
+          key={editing.link.id}
+          link={editing.link}
+          open={editing.open}
+          onOpenChange={(open) => setEditing({ link: editing.link, open })}
+        />
+      ) : null}
     </div>
   );
 }

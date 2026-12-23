@@ -24,5 +24,37 @@
   "zipLocked": "Najpierw odblokuj zaszyfrowane pliki",
   "zipFailed": "Nie udało się zacząć pobierania. Spróbuj ponownie.",
   "quotaMeans": "To jest {size}.",
-  "quotaTooLow": "To jest {size}, nie więcej, niż to konto już zajmuje: nic więcej nie wyśle."
+  "quotaTooLow": "To jest {size}, nie więcej, niż to konto już zajmuje: nic więcej nie wyśle.",
+  "links": {
+    "search": "Szukaj po adresie lub nazwie",
+    "show": {
+      "label": "Które linki pokazać",
+      "all": "Wszystkie",
+      "active": "Działające",
+      "expired": "Wygasłe",
+      "protected": "Z hasłem"
+    },
+    "sort": {
+      "label": "Kolejność",
+      "clicks": "Najczęściej klikane",
+      "used": "Ostatnio używane"
+    },
+    "nothing": "Żaden link nie pasuje",
+    "nothingHint": "Spróbuj innego słowa albo wróć do wszystkich.",
+    "showAll": "Pokaż wszystkie linki",
+    "removeExpired": "{count, plural, one {Usuń wygasły link} few {Usuń # wygasłe linki} many {Usuń # wygasłych linków} other {Usuń # wygasłego linku}}",
+    "removeExpiredHint": "{count, plural, one {Tego nie da się cofnąć. Jego adres będzie znów wolny.} few {Tego nie da się cofnąć. Ich adresy będą znów wolne.} many {Tego nie da się cofnąć. Ich adresy będą znów wolne.} other {Tego nie da się cofnąć. Ich adresy będą znów wolne.}}",
+    "expiredRemoved": "{count, plural, =0 {Nie było wygasłych linków} one {Usunięto wygasły link} few {Usunięto # wygasłe linki} many {Usunięto # wygasłych linków} other {Usunięto # wygasłego linku}}",
+    "edit": {
+      "title": "Edytuj krótki link",
+      "hint": "Jego adres się nie zmieni: <address>{url}</address>. Kto go ma, trafi tam, gdzie teraz wskażesz.",
+      "untilThen": "Do tej chwili link działa.",
+      "over": "Ta chwila już minęła: link od razu przestanie działać.",
+      "keepPassword": "Zostaw puste, aby nie zmieniać hasła",
+      "saving": "Zapisywanie…",
+      "saved": "Zapisano krótki link",
+      "failed": "Nie udało się zapisać krótkiego linku",
+      "gone": "Tego krótkiego linku już nie ma"
+    }
+  }
 }

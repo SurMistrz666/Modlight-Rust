@@ -246,7 +246,7 @@ pub fn prepare(screen: &str, state: &mut AppState) -> Option<Vec2> {
                 control, settings, compact,
             ));
             let recording = state.captures.recording.as_ref().unwrap();
-            recording.toolbar_rect().size()
+            recording.toolbar_rect(&qa_desktop().screens()).size()
         }
         "after-capture" | "after-capture-recording" => {
             let file = (screen == "after-capture-recording").then(|| {
@@ -373,7 +373,7 @@ pub fn draw(screen: &str, ui: &mut Ui, state: &mut AppState) -> Option<Option<f3
             if let Some(recording) = state.captures.recording.as_mut() {
                 ui.painter()
                     .rect_filled(ui.max_rect(), 0.0, colors.background_main());
-                let _ = recording.toolbar_ui(ui, &colors);
+                let _ = recording.toolbar_ui(ui, &colors, &qa_desktop());
             }
         }
         "after-capture" | "after-capture-recording" => {
