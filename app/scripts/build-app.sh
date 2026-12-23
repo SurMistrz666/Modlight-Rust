@@ -19,7 +19,8 @@
 #   MODLIGHT_PUBLISH_TOKEN    a publish token from the server's Downloads (never printed)
 #   or both in ~/.config/modlight/publish.json ({"server": "...", "token": "..."}, mode 600)
 #   MODLIGHT_PUBLISH=0        build without publishing
-#   MODLIGHT_PUBLISH_NOTE     what changed, shown to people with the update
+#   MODLIGHT_PUBLISH_NOTE     what changed, shown to people with the update; kept in the
+#                             zip's description for a --publish later
 # A failed publish does not fail the build; it says how to try again.
 #
 # Needs: the Rust toolchain, and the tools every Mac has (od, dd, sips, iconutil,
@@ -136,7 +137,10 @@ publish() {
     fi
     (umask 077 && printf 'Authorization: Bearer %s\n' "$publish_token" > "$work/auth")
     cp "$description" "$work/body.json"
-    plutil -replace note -string "${MODLIGHT_PUBLISH_NOTE:-}" "$work/body.json"
+    # The note the zip was built with, unless there is another one now.
+    if [ -n "${MODLIGHT_PUBLISH_NOTE:-}" ]; then
+        plutil -replace note -string "$MODLIGHT_PUBLISH_NOTE" "$work/body.json"
+    fi
     echo "build-app: publishing $(basename "$zip") to $publish_server"
     : > "$work/response"
     status=$(http POST "$publish_server/api/downloads/upload" "$work/response" \
@@ -392,7 +396,7 @@ plutil -insert built -string "$built" "$work/description.plist"
 plutil -insert size -integer "$size" "$work/description.plist"
 plutil -insert sha256 -string "$sha256" "$work/description.plist"
 plutil -insert filename -string "$zip_name" "$work/description.plist"
-plutil -insert note -string '' "$work/description.plist"
+plutil -insert note -string "${MODLIGHT_PUBLISH_NOTE:-}" "$work/description.plist"
 plutil -convert json -o "$description" "$work/description.plist"
 echo "build-app: $zip"
 echo "build-app: $size bytes, SHA-256 $sha256"

@@ -172,7 +172,7 @@ pub fn delete_unfinished_copies(folder: &Path) {
         }
         let changed = entry.metadata().and_then(|metadata| metadata.modified());
         let is_old = changed.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > GIVEN_UP));
-        if is_old && !crate::watch::is_written(&path) {
+        if is_old && !crate::watch::is_any_written(&[&path]) {
             let _ = std::fs::remove_file(path);
         }
     }

@@ -248,6 +248,26 @@ pub fn media_kind(mime: Option<&str>, ext: Option<&str>) -> MediaKind {
     }
 }
 
+/// Not upstream: whether deflate makes a file of this type smaller by enough to
+/// spend a processor on it. Films, sound and pictures are compressed already, but
+/// for a few old formats; so is whatever is a ZIP inside.
+pub fn gets_smaller(mime: Option<&str>, ext: Option<&str>) -> bool {
+    let m = effective_type(mime, ext);
+    match m.split('/').next().unwrap_or("") {
+        "video" => false,
+        "audio" => ["wav", "aif", "midi", "audacity"].iter().any(|n| m.contains(n)),
+        "image" => ["bmp", "svg", "tiff", "icon", "photoshop"].iter().any(|n| m.contains(n)),
+        "font" => !m.contains("woff"),
+        _ => {
+            m == "application/x-tar"
+                || !["pdf", "zip", "rar", "7z", "bzip2", "/x-xz", "zstd", "openxml", "opendocument", "java-archive"]
+                    .iter()
+                    .chain(&["android.package", "diskimage", "modlight.encrypted"])
+                    .any(|n| m.contains(n))
+        }
+    }
+}
+
 /// lucide-react icon name for a given MIME. The top-level type is asked as a
 /// PREFIX, not as a substring anywhere in the string (a .dmg is
 /// `application/x-apple-diskimage`, not a photo).
@@ -290,6 +310,38 @@ pub fn mime_to_icon(mime: Option<&str>, ext: Option<&str>) -> &'static str {
 mod tests {
     //! tests/unit/mime.test.ts
     use super::*;
+
+    /// Not upstream.
+    #[test]
+    fn what_is_compressed_already_is_not_compressed_again() {
+        for (mime, ext) in [
+            ("image/png", "png"),
+            ("image/heic", "heic"),
+            ("video/mp4", "mp4"),
+            ("audio/mpeg", "mp3"),
+            ("application/pdf", "pdf"),
+            ("application/zip", "zip"),
+            ("application/x-xz", "xz"),
+            ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx"),
+            ("application/vnd.modlight.encrypted", "mlenc"),
+            // What ShareX sends for a type Windows does not know.
+            ("application/octet-stream", "7z"),
+        ] {
+            assert!(!gets_smaller(Some(mime), Some(ext)), "{mime} {ext}");
+        }
+        for (mime, ext) in [
+            ("text/plain", "log"),
+            ("application/json", "json"),
+            ("application/xml", "xml"),
+            ("image/bmp", "bmp"),
+            ("image/svg+xml", "svg"),
+            ("audio/wav", "wav"),
+            ("application/x-tar", "tar"),
+            ("application/octet-stream", "bin"),
+        ] {
+            assert!(gets_smaller(Some(mime), Some(ext)), "{mime} {ext}");
+        }
+    }
 
     #[test]
     fn mime_helpers() {

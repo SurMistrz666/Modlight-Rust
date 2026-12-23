@@ -582,6 +582,73 @@ async fn upload_actions_reach_own_rows_and_audit_an_admins_touch() {
     h.drop().await;
 }
 
+/// Not upstream: the panel's actions on many files are one request each. Every one says
+/// which files it reached, and leaves the others alone.
+#[tokio::test]
+async fn many_files_in_one_action() {
+    let Some(h) = Harness::new().await else { return };
+    h.user("me", "me", "user").await;
+    h.user("them", "them", "user").await;
+    h.user("adm", "adm", "admin").await;
+    let me = h.session("me").await;
+    let adm = h.session("adm").await;
+    let a = h.upload(Some("me"), "a", 10, "").await;
+    let b = h.upload(Some("me"), "b", 10, r#""published" = false"#).await;
+    let theirs = h.upload(Some("them"), "theirs", 200, "").await;
+    let cached = format!("derived/{a}/webp.webp");
+    h.put(&cached, b"a conversion", 0);
+    let done = |answer: Value| {
+        assert_eq!(answer["revalidate"], true, "{answer}");
+        let mut ids: Vec<String> =
+            answer["ok"].as_array().unwrap().iter().map(|id| id.as_str().unwrap().to_string()).collect();
+        ids.sort();
+        ids
+    };
+    let mut both = vec![a.to_string(), b.to_string()];
+    both.sort();
+    let live = r#"select count(*) from "uploads" where "deleted_at" is null"#;
+    let public = r#"select count(*) from "uploads" where "published" and "owner_id" = 'me'"#;
+
+    // Published is what both are then; the one that was already does not turn private,
+    // as it did when the page's idea of it was out of date.
+    assert_eq!(done(h.rpc(Some(&me), "library", "publishFiles", json!([[a, b, theirs], true])).await), both);
+    assert_eq!(h.scalar_i64(public).await, 2);
+    done(h.rpc(Some(&me), "library", "publishFiles", json!([[a, b], false])).await);
+    assert_eq!(h.scalar_i64(public).await, 0);
+
+    let asked = json!([[a, theirs, "nonsense", b, a, Uuid::new_v4()]]);
+    assert_eq!(done(h.rpc(Some(&me), "library", "trashFiles", asked.clone()).await), both);
+    assert_eq!(h.scalar_i64(live).await, 1, "somebody else's file went to the trash");
+    assert!(!h.exists(&cached), "the cached conversion outlived its file");
+    // Again: they are where they were asked to be, and keep the day they came there.
+    let stamp = r#"select extract(epoch from min("deleted_at"))::bigint * 1000 from "uploads""#;
+    sqlx::query(r#"update "uploads" set "deleted_at" = now() - interval '3 days' where "owner_id" = 'me'"#)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    let before = h.scalar_i64(stamp).await;
+    assert_eq!(done(h.rpc(Some(&me), "library", "trashFiles", asked.clone()).await), both);
+    assert_eq!(h.scalar_i64(stamp).await, before);
+    assert_eq!(done(h.rpc(Some(&me), "library", "restoreFiles", asked).await), both);
+    assert_eq!(h.scalar_i64(live).await, 3);
+    // Deleted for good between the look at the row and the restoring: not "restored".
+    let gone = Uuid::new_v4();
+    assert_eq!(modlight_server::media::actions::restore_many(&h.pool, &[gone, a]).await.unwrap(), [a]);
+
+    // An administrator reaches everybody's, and leaves a trace of those that are not his.
+    done(h.rpc(Some(&adm), "library", "trashFiles", json!([[a, theirs]])).await);
+    assert_eq!(h.scalar_i64(live).await, 1);
+    assert_eq!(h.audits("admin.upload.trashed").await.len(), 2);
+
+    let nobody = h.rpc(None, "library", "trashFiles", json!([[b]])).await;
+    assert_eq!(nobody["error"]["message"], "Unauthorized");
+    for args in [json!([]), json!(["x"]), json!([null]), json!([[]])] {
+        assert_eq!(h.rpc(Some(&me), "library", "trashFiles", args).await["ok"], json!([]));
+    }
+    assert_eq!(h.scalar_i64(live).await, 1);
+    h.drop().await;
+}
+
 // ── folders (including the two exports the reference never registered) ─────
 
 #[tokio::test]

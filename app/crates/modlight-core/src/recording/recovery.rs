@@ -278,7 +278,8 @@ fn is_left_alone(files: &[Option<&Path>], patience: Duration) -> bool {
             })
             .collect()
     };
-    let is_open = || files.iter().flatten().any(|f| crate::watch::is_written(f));
+    let there: Vec<&Path> = files.iter().flatten().copied().collect();
+    let is_open = || crate::watch::is_any_written(&there);
     let from = Instant::now();
     let mut seen = look();
     // Nothing was written for a while already: the computer has been started since.
@@ -442,32 +443,38 @@ mod tests {
         let ends = |end: &[u8]| [&[5; 2000], end].concat();
         let (gif, png) = (ends(&[0, 0x3b]), ends(b"IEND\xae\x42\x60\x82"));
         let unknown = [1, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
-        for (extension, whole, half) in [
+        let cases = [
             ("gif", gif, ends(&[5, 0x3b])),
             ("apng", png, ends(b"IDAT")),
             ("webp", riff(2000), riff(0)),
             ("avi", [riff(2000), riff(2000)].concat(), riff(u32::MAX)),
             ("webm", webm([1, 0, 0, 0, 0, 0, 7, 0xd0]), webm(unknown)),
             ("mp4", mp4(900), half_an_mp4()),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let folder = dir.path().join(FOLDER);
-            let first = dir.path().join("first.mp4");
-            let second = dir.path().join(format!("second.{extension}"));
-            for finished in [false, true] {
-                put(&first, &mp4(3000));
-                put(&second, if finished { &whole } else { &half });
-                note(&folder, &first, Some(&second)).unwrap();
-                let found = recover(None, &left_behind(&folder));
-                let (kept, gone) = match finished {
-                    true => (&second, &first),
-                    false => (&first, &second),
-                };
-                let only = std::slice::from_ref(kept);
-                assert_eq!(found, only, "{extension}, finished: {finished}");
-                assert!(kept.exists() && !gone.exists(), "{extension}");
+        ];
+        // At once: each waits to see whether its file is still being written.
+        std::thread::scope(|scope| {
+            for (extension, whole, half) in &cases {
+                for (finished, written) in [(false, half), (true, whole)] {
+                    scope.spawn(move || {
+                        let dir = tempfile::tempdir().unwrap();
+                        let folder = dir.path().join(FOLDER);
+                        let first = dir.path().join("first.mp4");
+                        let second = dir.path().join(format!("second.{extension}"));
+                        put(&first, &mp4(3000));
+                        put(&second, written);
+                        note(&folder, &first, Some(&second)).unwrap();
+                        let found = recover(None, &left_behind(&folder));
+                        let (kept, gone) = match finished {
+                            true => (&second, &first),
+                            false => (&first, &second),
+                        };
+                        let only = std::slice::from_ref(kept);
+                        assert_eq!(found, only, "{extension}, finished: {finished}");
+                        assert!(kept.exists() && !gone.exists(), "{extension}");
+                    });
+                }
             }
-        }
+        });
     }
 
     /// Under the name of the second pass there is a file from before the recording's end:

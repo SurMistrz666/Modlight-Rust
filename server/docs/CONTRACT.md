@@ -4513,6 +4513,7 @@ components call them directly:
 |---|---|---|
 | tus protocol on `/api/files` and `/api/files/<id>` (`POST`, `HEAD`, `PATCH`, `DELETE`, `OPTIONS`) | components/upload/uppy-client.ts, EncryptedUploader.tsx (`@uppy/tus`, `withCredentials`, chunk size `NEXT_PUBLIC_TUS_CHUNK_SIZE` at build time, else `DEFAULT_CHUNK_SIZE` in uppy-client.ts) | metadata key `folderId` (`components/upload/protocol.ts`: a folder id, `"root"`, or absent for the account default); the finished upload's link comes back in the `X-Media-Url` and `X-Media-Copy-Url` response headers |
 | `POST /api/uploads/check` | components/upload/duplicate-preflight.ts | checksum preflight (`lib/upload/duplicate-check.ts` request/response types) |
+| `HEAD`, then `GET /api/uploads/zip?...` | src/library/download-zip.ts | not upstream: several files, a folder or the library as one ZIP (section 11) |
 | `POST /api/avatar`, `DELETE /api/avatar` | components/profile/AvatarSection.tsx | then `router.refresh()` |
 | `POST /api/background`, `DELETE /api/background` | components/profile/BackgroundSection.tsx | then `router.refresh()` |
 | `GET <convert URL>?check=1` | components/dashboard/use-convert-download.ts | the media action route answering whether a conversion is available |
@@ -4766,6 +4767,49 @@ one-click button that upstream meant to show (12.18).
   `tokens.json`, and `tokens.guide.step3Body`, `tokens.guide.fieldOptionalValue`
   and `landing.shareX.step2Desc` say what ShareX and the server really do
   (ShareX asks before it makes an uploader active; `folderId` is a field too).
+
+**Not upstream: many files at once** (SKELETON.md section 9 item 51).
+
+- `GET /api/uploads/zip` (and `HEAD`): the caller's own files as one ZIP, with a session or
+  a token that grants `read` (`x-api-key` or `Authorization: Bearer`).
+
+  | Query | In the archive |
+  |---|---|
+  | `ids=a,b,c` | those files, 1 to 500, side by side in that order; an id is a uuid or its 16 bytes in base64url (22 characters) |
+  | `folder=<id>` | the files of the folder; those of the folders in it in directories |
+  | `folder=root` | the files in no folder |
+  | nothing | the whole library, its folders as directories |
+
+  `200` with `Content-Type: application/zip`, `Content-Disposition: attachment` and, for up to
+  500 files of which none is compressed, `Content-Length`. Refusals carry a `message`:
+  `400` (`ids`), `401`, `403` (scope), `404` (no files, no such folder, no data for any of the
+  files), `423` (the files of an encrypted account are locked), `429` (60 a minute for each
+  account, `HEAD` included, and 6 in the making at once). A connection that ends early is an
+  archive that is not whole.
+- `HEAD` says whether there is an archive to have, and what it is called. It opens no file, so
+  it knows no `Content-Length`, nor whether the server has the bytes.
+- Names in the archive are what every system takes: each path once, also where a Mac or Windows
+  sees no difference (`A.png` and `a.png`, `ż` in one character or two), 255 bytes at most, no
+  characters or device names that Windows refuses. The second of a name is `name (2).png`. A
+  folder that would lie deeper than 700 bytes of path lies at the top of the archive.
+- `src/library/actions.ts` holds the stubs of the server's `library` actions. Each does the
+  whole selection in one request and answers the ids that went through:
+  `trashFiles(ids: string[])`, `restoreFiles(ids: string[])` and
+  `publishFiles(ids: string[], published: boolean)`. Upstream's components call
+  `trashUpload`, `restoreUpload` and `togglePublish` once for every file. No component calls
+  `togglePublish` any more: the entry says what the file is to be, not to turn it round.
+- `src/library/download-zip.ts`: `useZipDownload()` asks by `HEAD` whether there is an archive
+  and hands the address to the browser; what the server refuses is a toast. The bar of a
+  selection offers the archive or each file by itself.
+- The menu of a selection (`FileMenu.tsx`) is of the selection: "Copy 30 links" (a line for
+  each, in every format of "Copy as"), "Download 30 files as a ZIP", "Make 30 files private",
+  and "public" where some are not. Upstream's entries take the one file under the pointer. What
+  can only be of one file (details, open, download as, custom address, link settings) still is.
+- The trash (`TrashList.tsx`) has a checkbox for every file, "Select all" for the page, and a
+  bar that restores the selected ones with one `restoreFiles`.
+- Ports: `BulkBar.tsx`, `FileMenu.tsx`, `FolderBrowser.tsx`, `FolderTree.tsx`, `TrashList.tsx`
+  (all `components/dashboard/`) and `components/profile/QuotaCard.tsx` ("Download everything").
+- Translations: `server/messages/<locale>/library.json`.
 
 **Not upstream: the Graphite skin and layout** (the default skin).
 

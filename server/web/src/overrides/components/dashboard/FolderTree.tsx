@@ -1,5 +1,9 @@
 "use client";
 
+// Port of upstream components/dashboard/FolderTree.tsx. Everything is upstream's, line for
+// line, except that a folder's menu can download the folder (src/library/download-zip.ts).
+// @upstream components/dashboard/FolderTree.tsx
+
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
@@ -11,6 +15,7 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Copy,
+  Download,
   ExternalLink,
   Folder,
   FolderInput,
@@ -55,8 +60,9 @@ import {
   renameFolder,
   setFolderVisibility,
 } from "@/app/actions/folders";
-import { DeleteFolderDialog, type DeleteFolderTarget } from "./DeleteFolderDialog";
-import { hasUploadDrag, readUploadDragPayload } from "./types";
+import { DeleteFolderDialog, type DeleteFolderTarget } from "@/components/dashboard/DeleteFolderDialog";
+import { hasUploadDrag, readUploadDragPayload } from "@/components/dashboard/types";
+import { useZipDownload } from "../../../library/download-zip";
 
 /* -------------------------------------------------------------------------- */
 /* Right-click menus                                                           */
@@ -387,6 +393,8 @@ function FolderMenuItems({
   onDelete: (node: FolderTreeNode) => void;
 }) {
   const t = useTranslations("dashboard.folders");
+  const tLibrary = useTranslations("library");
+  const downloadZip = useZipDownload();
   const { Item, Separator } = parts;
 
   return (
@@ -416,6 +424,9 @@ function FolderMenuItems({
       </Item>
       <Item onSelect={() => defer(() => onShare(node))}>
         <Globe /> {t("share")}
+      </Item>
+      <Item onSelect={() => void downloadZip({ folder: node.id })}>
+        <Download /> {tLibrary("zipFolder")}
       </Item>
       <Separator />
       <Item variant="destructive" onSelect={() => defer(() => onDelete(node))}>

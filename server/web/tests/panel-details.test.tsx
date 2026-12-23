@@ -61,7 +61,7 @@ describe("emptying the trash from the menu", () => {
     await act(async () => {
       fireEvent.click([...dialog.querySelectorAll("button")].find((b) => /empty trash|delete/i.test(b.textContent ?? ""))!);
     });
-    await waitFor(() => expect(document.querySelector("[data-sonner-toast]")).toBeTruthy(), { timeout: 5_000 });
+    await waitFor(() => expect(document.querySelector("[data-sonner-toast]")).toBeTruthy());
     await pause();
     const said = [...document.querySelectorAll("[data-sonner-toast]")].map((t) => t.textContent).join("|");
     view.unmount();
@@ -86,7 +86,7 @@ describe("signing out", () => {
     await act(async () => {
       fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out" }));
     });
-    await screen.findByText(/Something went wrong/, undefined, { timeout: 5_000 });
+    await screen.findByText(/Something went wrong/);
     expect(router.state.location.pathname).toBe("/dashboard");
     failing.mockRestore();
     view.unmount();

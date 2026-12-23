@@ -2,9 +2,12 @@
 // @upstream components/profile/QuotaCard.tsx
 // Deviations: `async` dropped, getTranslations -> useTranslations, and the two
 // toLocaleString() calls pinned to "en-US": upstream runs them on the server,
-// whose default locale is en-US, so that is what every visitor saw.
-import { HardDrive, Files, Eye, Infinity as InfinityIcon } from "lucide-react";
+// whose default locale is en-US, so that is what every visitor saw. Not upstream:
+// the button that downloads every file (src/library/download-zip.ts).
+import { Download, HardDrive, Files, Eye, Infinity as InfinityIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
+import { useZipDownload } from "../../../library/download-zip";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
@@ -44,6 +47,8 @@ function Stat({
 
 export function QuotaCard({ usedQuota, maxQuota, totalSize, fileCount, totalViews }: QuotaCardProps) {
   const t = useTranslations("profile.storage");
+  const tLibrary = useTranslations("library");
+  const downloadZip = useZipDownload();
   const unlimited = maxQuota < 0;
   // Prefer the tracked quota counter; fall back to live object total.
   const used = Math.max(usedQuota, 0) || totalSize;
@@ -123,6 +128,16 @@ export function QuotaCard({ usedQuota, maxQuota, totalSize, fileCount, totalView
             value={humanFileSize(totalSize)}
           />
         </div>
+
+        {fileCount > 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+            <p className="text-muted-foreground max-w-sm text-sm">{tLibrary("zipLibraryHint")}</p>
+            <Button variant="outline" size="sm" onClick={() => void downloadZip("library")}>
+              <Download className="size-4" />
+              {tLibrary("zipLibrary")}
+            </Button>
+          </div>
+        ) : null}
       </CardContent>
     </Card>
   );

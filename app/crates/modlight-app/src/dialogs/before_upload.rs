@@ -3,7 +3,6 @@
 //! picture (or the file's name) on the right, Cancel and Upload under both. Picking a
 //! destination rewrites the task's destination settings, as upstream's options do.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -17,6 +16,7 @@ use modlight_core::tasks::settings::{
 
 use super::background;
 use super::chrome::header_band;
+use super::upload_file::Seen;
 use super::url_upload::compact_looks;
 use crate::theme::{Colors, Weight};
 use crate::widgets::{
@@ -45,8 +45,8 @@ pub struct BeforeUpload {
     /// Each with the reason it cannot work (a custom uploader nobody chose).
     options: Vec<(Destination, String, Option<&'static str>)>,
     selected: Option<usize>,
-    pub image: Option<Arc<image::RgbaImage>>,
-    texture: Option<egui::TextureHandle>,
+    /// The file and its picture, once another thread has looked.
+    seen: Option<Seen>,
 }
 
 /// What the person decided: upload (with the settings the destination choice left) or not.
@@ -62,26 +62,23 @@ pub enum BeforeUploadOutcome {
 impl BeforeUpload {
     pub fn new(task: u64, info: TaskInfo, signed_in: bool) -> BeforeUpload {
         let (options, selected) = Self::destinations(&info, signed_in);
-        let mut image = info.metadata.image.clone();
-        if image.is_none() {
-            let path = info.file_path();
-            if !path.is_empty()
-                && Path::new(path).is_file()
-                && modlight_core::names::file_helpers::is_image_file(path)
-            {
-                image = modlight_core::image_decode::open(Path::new(path))
-                    .ok()
-                    .map(|i| Arc::new(i.into_rgba8()));
-            }
-        }
         BeforeUpload {
             task,
             info,
             options,
             selected,
-            image,
-            texture: None,
+            seen: None,
         }
+    }
+
+    /// Another thread has looked for the file.
+    pub fn file_seen(&mut self, seen: Seen) {
+        self.seen = Some(seen);
+    }
+
+    pub fn picture(&self) -> Option<Arc<image::RgbaImage>> {
+        let preview = self.seen.as_ref()?.preview.as_ref()?;
+        Some(preview.picture.clone())
     }
 
     /// Whether a custom uploader nobody chose is among the destinations.
@@ -342,22 +339,18 @@ impl BeforeUpload {
             Stroke::new(1.0, colors.border()),
             StrokeKind::Inside,
         );
-        if let Some(image) = &self.image {
-            let texture = self.texture.get_or_insert_with(|| {
-                // Past one texture's side the GPU refuses it and the app ends.
-                let color = crate::media::texture_color_image(ui.ctx(), image);
-                ui.ctx().load_texture(
-                    format!("before-upload-{}", self.task),
-                    color,
-                    egui::TextureOptions::LINEAR,
-                )
-            });
+        let has_looked = self.seen.is_some();
+        if let Some(shown) = self.seen.as_mut().and_then(|seen| seen.preview.as_mut()) {
+            let image = shown.picture.clone();
             let area = preview.shrink(10.0);
             let (w, h) = (image.width() as f32, image.height() as f32);
             let scale = (area.width() / w).min(area.height() / h);
-            let rect = Rect::from_center_size(area.center(), vec2(w * scale, h * scale));
+            let size = vec2(w * scale, h * scale);
+            let rect = Rect::from_center_size(area.center(), size);
+            let name = format!("before-upload-{}", self.task);
+            let texture = shown.texture(ui.ctx(), &name, size);
             painter.image(
-                texture.id(),
+                texture,
                 rect,
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                 Color32::WHITE,
@@ -404,7 +397,7 @@ impl BeforeUpload {
                         outcome = Some(BeforeUploadOutcome::CopyImage);
                     }
                 });
-        } else {
+        } else if has_looked {
             let text = if self.info.file_name.is_empty() {
                 t(s::BeforeUploadWindow_NoPreview).to_string()
             } else {
@@ -523,12 +516,14 @@ mod tests {
         let mut info = TaskInfo::new(Default::default());
         info.data_type = DataType::Image;
         info.metadata.image = Some(Arc::new(crate::media::picture_past_a_texture()));
-        let window = BeforeUpload::new(1, info, true);
+        let seen = Seen::before(&info);
+        let mut window = BeforeUpload::new(1, info, true);
+        window.file_seen(seen);
         let colors = crate::media::test_colors();
         let harness = crate::media::render(window, move |ui, window: &mut BeforeUpload| {
             let _ = window.ui(ui, &colors);
         });
-        assert!(harness.state().texture.is_some());
+        assert!(harness.state().picture().is_some());
         crate::media::assert_textures_fit(&harness.ctx);
     }
 }

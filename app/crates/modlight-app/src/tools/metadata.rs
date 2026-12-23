@@ -20,6 +20,9 @@ use crate::theme::Weight;
 pub struct MetadataWindow {
     pub key: u64,
     pub file: String,
+    /// Whether the file was there when it was opened. Not upstream, which asked again
+    /// whenever the window was drawn: a disk that does not answer stopped all windows.
+    is_there: bool,
     pub entries: Vec<Entry>,
     pub busy: bool,
     pub confirming_strip: bool,
@@ -33,9 +36,11 @@ pub struct MetadataWindow {
 
 impl MetadataWindow {
     pub fn new(key: u64, file: Option<String>, exiftool: Option<ExifTool>) -> MetadataWindow {
+        let file = file.unwrap_or_default();
         MetadataWindow {
             key,
-            file: file.unwrap_or_default(),
+            is_there: Path::new(&file).is_file(),
+            file,
             entries: Vec::new(),
             busy: false,
             confirming_strip: false,
@@ -47,12 +52,8 @@ impl MetadataWindow {
         }
     }
 
-    fn exists(&self) -> bool {
-        Path::new(&self.file).is_file()
-    }
-
     pub fn file_name(&self) -> String {
-        if self.exists() {
+        if self.is_there {
             Path::new(self.qa_display.as_deref().unwrap_or(&self.file))
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -64,7 +65,7 @@ impl MetadataWindow {
 
     /// `WindowTitle`.
     pub fn title(&self) -> String {
-        if self.exists() {
+        if self.is_there {
             format(
                 t(tl::MetadataViewModel_Window_title_file),
                 &[Arg::from(self.file_name())],
@@ -79,7 +80,7 @@ impl MetadataWindow {
     }
 
     pub fn can_strip(&self) -> bool {
-        !self.busy && self.exists()
+        !self.busy && self.is_there
     }
 
     /// `LoadMetadataAsync`.
@@ -129,6 +130,7 @@ impl MetadataWindow {
             return;
         }
         self.file = file.to_string_lossy().into_owned();
+        self.is_there = true;
         self.search.clear();
         self.load(state);
     }
@@ -188,7 +190,7 @@ impl ToolWindow for MetadataWindow {
         if !self.started {
             // `StartAsync`: the file, or the open panel.
             self.started = true;
-            if self.exists() {
+            if self.is_there {
                 self.load(state);
             } else {
                 self.browse(state);
@@ -245,7 +247,7 @@ impl ToolWindow for MetadataWindow {
             vec2(cols[1].width(), 20.0),
         );
         kit::heading(ui, &colors, name_rect, &self.file_name());
-        let description = if self.exists() {
+        let description = if self.is_there {
             self.qa_display.clone().unwrap_or_else(|| self.file.clone())
         } else {
             t(tl::MetadataViewModel_Open_or_drop_supported).to_string()
@@ -647,5 +649,26 @@ impl AppState {
                 ),
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The disk was asked for the file five times with every frame.
+    #[test]
+    fn a_file_is_looked_for_when_it_is_opened_and_not_with_every_frame() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("a.jpg");
+        let path = Some(file.to_string_lossy().into_owned());
+        let missing = MetadataWindow::new(1, path.clone(), None);
+        assert!(!missing.can_strip());
+        std::fs::write(&file, "x").unwrap();
+        assert!(!missing.can_strip());
+        let window = MetadataWindow::new(1, path, None);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(window.file_name(), "a.jpg");
+        assert!(window.can_strip());
     }
 }

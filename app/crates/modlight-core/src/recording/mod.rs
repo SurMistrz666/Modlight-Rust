@@ -2,6 +2,7 @@
 //! `ScreenRecorder`, `ScreenRecordingOptions`, `FFmpegOptions`, `FFmpegCLIManager`).
 
 pub mod args;
+pub mod encoders;
 pub mod ffmpeg;
 pub mod mp4;
 pub mod options;

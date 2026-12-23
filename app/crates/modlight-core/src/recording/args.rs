@@ -120,7 +120,7 @@ const LONGEST_GAP: &str = "60";
 
 /// The longest side of a picture a Mac's hardware H.264 encoder takes. (Its HEVC takes a
 /// 6K display.)
-const HARDWARE_H264_SIDE: u32 = 4096;
+pub const HARDWARE_H264_SIDE: u32 = 4096;
 
 /// Whether arguments name an input by its number (`-map 1:a`, `[0:v]`): whoever wrote them
 /// counted the screen as the first.
@@ -263,12 +263,25 @@ impl ScreenRecordingOptions {
         );
         if cfg!(not(windows))
             && hardware_h264
-            && self.input() == RecordingInput::Pipe
+            && self.input() != RecordingInput::Devices
             && width.max(height) > HARDWARE_H264_SIDE
         {
             FFmpegVideoCodec::libx264
         } else {
             self.ffmpeg.VideoCodec
+        }
+    }
+
+    /// The codec of the sound: the chosen one, where the file takes it. A WebM holds Opus and
+    /// Vorbis only, and AAC, which is chosen until somebody chooses another, made ffmpeg give
+    /// up at once: VP8 or VP9 with a microphone was never recorded. An AVI takes no Opus.
+    /// (Not upstream.)
+    fn audio_codec(&self) -> FFmpegAudioCodec {
+        use FFmpegAudioCodec::{libmp3lame, libopus, libvoaacenc};
+        match (self.written_extension(), self.ffmpeg.AudioCodec) {
+            ("webm", libvoaacenc | libmp3lame) => libopus,
+            ("avi", libopus) => libmp3lame,
+            (_, chosen) => chosen,
         }
     }
 
@@ -691,13 +704,16 @@ impl ScreenRecordingOptions {
         }
 
         if ffmpeg.is_audio_source_selected() {
-            match ffmpeg.AudioCodec {
+            match self.audio_codec() {
                 FFmpegAudioCodec::libvoaacenc => {
                     push(&mut args, &["-c:a", "aac", "-ac", "2", "-b:a"]);
                     args.push(format!("{}k", ffmpeg.AAC_Bitrate));
                 }
                 FFmpegAudioCodec::libopus => {
-                    push(&mut args, &["-c:a", "libopus", "-b:a"]);
+                    // Not upstream: two channels, as of AAC. Of a device with 3, 4 or 16 (an
+                    // audio interface, a virtual one) ffmpeg wrote nothing ("Invalid channel
+                    // layout").
+                    push(&mut args, &["-c:a", "libopus", "-ac", "2", "-b:a"]);
                     args.push(format!("{}k", ffmpeg.Opus_Bitrate));
                 }
                 FFmpegAudioCodec::libvorbis => {
@@ -778,26 +794,38 @@ pub fn join_command_line(args: &[String]) -> String {
 }
 
 /// `ScreenRecorder.FFmpegEncodeAsGIF`: the two-filter palette pass.
+///
+/// Not upstream: the recording is read twice, as two inputs. The one palette of all its
+/// frames is there when the last has been seen, and with one input ffmpeg kept every frame
+/// until then, unpacked: 1.9 GB for ten seconds of 1512 x 982 at 30 frames a second, 16 GB
+/// for half a minute of a whole MacBook screen. Now 0.2 GB however long it is, in half the
+/// time, and the GIF is the same to the byte. (A palette for each frame waits for nothing.)
 pub fn gif_encode_args(input: &Path, output: &Path, options: &FFmpegOptions) -> Vec<String> {
+    let of_each = options.GIFStatsMode == FFmpegPaletteGenStatsMode::single;
     let mut lavfi = format!(
-        "palettegen=stats_mode={}[palette],[0:v][palette]paletteuse=dither={}",
+        "{}palettegen=stats_mode={}[palette],[0:v][palette]paletteuse=dither={}",
+        if of_each { "" } else { "[1:v]" },
         options.GIFStatsMode.name(),
         options.GIFDither.name()
     );
     if options.GIFDither == FFmpegPaletteUseDither::bayer {
         lavfi.push_str(&format!(":bayer_scale={}", options.GIFBayerScale));
     }
-    if options.GIFStatsMode == FFmpegPaletteGenStatsMode::single {
+    if of_each {
         lavfi.push_str(":new=1");
     }
-    vec![
-        "-i".into(),
-        input.to_string_lossy().into_owned(),
+    let input = input.to_string_lossy().into_owned();
+    let mut args = vec!["-i".into(), input.clone()];
+    if !of_each {
+        args.extend(["-i".into(), input]);
+    }
+    args.extend([
         "-lavfi".into(),
         lavfi,
         "-y".into(),
         output.to_string_lossy().into_owned(),
-    ]
+    ]);
+    args
 }
 
 /// `FFmpegCLIManager.ConcatenateVideos`: the list file's text and the arguments.
@@ -1018,6 +1046,36 @@ mod tests {
         assert_eq!(recording().input(), RecordingInput::Pipe);
     }
 
+    /// With the sound's codec left at AAC no VP8 or VP9 recording had a microphone.
+    #[test]
+    fn the_sound_is_one_the_file_can_hold() {
+        use FFmpegAudioCodec::{libmp3lame, libopus, libvoaacenc, libvorbis};
+        let sound = |video, audio, first_pass| {
+            let mut options = recording();
+            options.ffmpeg.VideoCodec = video;
+            options.ffmpeg.AudioSource = "Mic".into();
+            options.ffmpeg.AudioCodec = audio;
+            options.is_lossless = first_pass;
+            let args = options.ffmpeg_commands().unwrap();
+            let from = args.iter().position(|arg| arg == "-c:a").unwrap();
+            let to = args.iter().position(|arg| arg == "-shortest").unwrap();
+            args[from + 1..to].join(" ")
+        };
+        use FFmpegVideoCodec::{libvpx_vp9, libx264, libxvid};
+        for chosen in [libvoaacenc, libmp3lame, libopus] {
+            assert_eq!(sound(libvpx_vp9, chosen, false), "libopus -ac 2 -b:a 128k");
+        }
+        assert_eq!(sound(libvpx_vp9, libvorbis, false), "libvorbis -qscale:a 3");
+        for chosen in [libopus, libmp3lame] {
+            assert_eq!(sound(libxvid, chosen, false), "libmp3lame -qscale:a 4");
+        }
+        // An ffmpeg that has Vorbis writes it into an AVI as well (`encoders`).
+        assert_eq!(sound(libxvid, libvorbis, false), "libvorbis -qscale:a 3");
+        // An MP4 holds them all; so does the first of two passes, which is one.
+        assert_eq!(sound(libx264, libopus, false), "libopus -ac 2 -b:a 128k");
+        assert_eq!(sound(libvpx_vp9, libvoaacenc, true), "aac -ac 2 -b:a 128k");
+    }
+
     /// A Mac's hardware H.264 refuses a side of more than 4096 pixels, and the recording of
     /// a whole 5K display failed as it began.
     #[cfg(not(windows))]
@@ -1042,6 +1100,15 @@ mod tests {
         }
         let hevc = encoder(hevc_nvenc, (6016, 3384));
         assert!(hevc.starts_with("hevc_videotoolbox "), "{hevc}");
+
+        // The second pass of a recording in two failed as well.
+        let mut second = recording();
+        second.is_recording = false;
+        second.input_path = Some(PathBuf::from("/in/first.mp4"));
+        second.ffmpeg.VideoCodec = h264_nvenc;
+        second.frame_size = (5120, 2880);
+        let second = second.ffmpeg_commands().unwrap().join(" ");
+        assert!(second.contains("-c:v libx264 "), "{second}");
     }
 
     /// Frames that are YUV already say which one, and nothing converts them again.
@@ -1282,8 +1349,10 @@ mod tests {
             [
                 "-i",
                 "/tmp/x/clip.mp4",
+                "-i",
+                "/tmp/x/clip.mp4",
                 "-lavfi",
-                "palettegen=stats_mode=full[palette],[0:v][palette]paletteuse=dither=sierra2_4a",
+                "[1:v]palettegen=stats_mode=full[palette],[0:v][palette]paletteuse=dither=sierra2_4a",
                 "-y",
                 "/tmp/x/clip.gif"
             ]
@@ -1291,6 +1360,8 @@ mod tests {
         options.ffmpeg.GIFDither = FFmpegPaletteUseDither::bayer;
         options.ffmpeg.GIFStatsMode = FFmpegPaletteGenStatsMode::single;
         let gif = gif_encode_args(Path::new("/a.mp4"), Path::new("/a.gif"), &options.ffmpeg);
+        assert_eq!(gif.iter().filter(|a| *a == "-i").count(), 1);
+        assert!(gif[3].starts_with("palettegen=stats_mode=single"));
         assert!(gif[3].ends_with("dither=bayer:bayer_scale=2:new=1"));
     }
 

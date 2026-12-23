@@ -6,7 +6,7 @@ import { useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { toast, type ExternalToast } from "sonner";
-import { restoreUpload } from "@/app/actions/uploads";
+import { restoreFiles } from "./actions";
 
 /** The options of that message, for the files that really went there. */
 export function useUndoTrash(): (ids: readonly string[]) => ExternalToast {
@@ -19,8 +19,8 @@ export function useUndoTrash(): (ids: readonly string[]) => ExternalToast {
       action: {
         label: t("undo"),
         onClick: () => {
-          void Promise.allSettled(ids.map((id) => restoreUpload(id))).then((results) => {
-            const back = results.filter((r) => r.status === "fulfilled").length;
+          void restoreFiles(ids).catch(() => []).then((restored) => {
+            const back = restored.length;
             if (back > 0) toast.success(t("restored", { count: back }));
             if (back < ids.length) toast.error(t("couldntRestore", { count: ids.length - back }));
             router.refresh();

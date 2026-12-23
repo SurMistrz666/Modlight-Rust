@@ -330,7 +330,7 @@ fn updates(
         colors,
         width,
         t(helpers::UpdateMessageBox_UpdateMessageBox_CurrentVersion),
-        env!("CARGO_PKG_VERSION"),
+        modlight_core::build_info::shown_version(),
     );
     if let AboutUpdate::Available(manifest) = update {
         rule(ui, colors, width);

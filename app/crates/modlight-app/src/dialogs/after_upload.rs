@@ -4,7 +4,7 @@
 //! format, open the link, open the file, open its folder, close. Closes itself after a
 //! minute when `AutoCloseAfterUploadForm` is set.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -15,6 +15,8 @@ use modlight_core::tasks::info::{DataType, TaskInfo};
 
 use super::background;
 use super::chrome::header_band;
+use super::upload_file::Seen;
+use crate::media::Preview;
 use crate::theme::{Colors, Weight};
 use crate::widgets::{
     Content, Look, button_at, button_width, layout, paint_icon, paint_text, trimmed,
@@ -49,8 +51,8 @@ pub struct AfterUpload {
     pub info: TaskInfo,
     pub formats: Vec<FormatItem>,
     pub selected: usize,
-    pub image: Option<Arc<image::RgbaImage>>,
-    texture: Option<egui::TextureHandle>,
+    /// The file and its picture, once another thread has looked.
+    seen: Option<Seen>,
     pub opened_at: Option<f64>,
     pub auto_close: bool,
     /// The remote picture was asked for (only once).
@@ -164,11 +166,9 @@ pub fn create_formats(
     out
 }
 
-/// `GetLocalFilePathAsUri`: `file:///...` for a file that exists.
+/// `GetLocalFilePathAsUri`: `file:///...`. Only for a file that exists: the window takes it
+/// off the list when there is none ([`AfterUpload::file_seen`]).
 fn file_uri(path: &str) -> String {
-    if path.is_empty() || !Path::new(path).is_file() {
-        return String::new();
-    }
     url::Url::from_file_path(path)
         .map(|u| u.to_string())
         .unwrap_or_default()
@@ -181,28 +181,12 @@ impl AfterUpload {
         formats: Vec<FormatItem>,
         auto_close: bool,
     ) -> AfterUpload {
-        // The picture: the file when it is an image on disk, else the capture in memory.
-        let mut image = None;
-        if info.data_type == DataType::Image {
-            let path = info.file_path();
-            if !path.is_empty()
-                && Path::new(path).is_file()
-                && modlight_core::names::file_helpers::is_image_file(path)
-            {
-                image = modlight_core::image_decode::open(Path::new(path))
-                    .ok()
-                    .map(|i| Arc::new(i.into_rgba8()));
-            } else if let Some(picture) = info.metadata.image.clone() {
-                image = Some(picture);
-            }
-        }
         AfterUpload {
             key,
             info,
             formats,
             selected: 0,
-            image,
-            texture: None,
+            seen: None,
             opened_at: None,
             auto_close,
             remote_requested: false,
@@ -212,7 +196,8 @@ impl AfterUpload {
     /// The window title: "Modlight - After upload - `<file>`".
     pub fn title(&self) -> String {
         let path = self.info.file_path();
-        let name = if !path.is_empty() && Path::new(path).is_file() {
+        let is_there = self.seen.as_ref().is_none_or(|seen| seen.file_is_there);
+        let name = if !path.is_empty() && is_there {
             path.to_string()
         } else {
             self.info.file_name.clone()
@@ -224,7 +209,7 @@ impl AfterUpload {
     /// nothing local to show).
     pub fn wants_remote_preview(&mut self) -> Option<String> {
         if self.remote_requested
-            || self.image.is_some()
+            || self.seen.as_ref().is_none_or(|seen| seen.preview.is_some())
             || self.info.data_type != DataType::Image
             || self.info.result.url.is_empty()
         {
@@ -234,9 +219,32 @@ impl AfterUpload {
         Some(self.info.result.url.clone())
     }
 
-    pub fn set_image(&mut self, image: Arc<image::RgbaImage>) {
-        self.image = Some(image);
-        self.texture = None;
+    /// Another thread has looked for the file.
+    pub fn file_seen(&mut self, seen: Seen) {
+        if !seen.file_is_there {
+            let selected = self.formats.get(self.selected).cloned();
+            let local = t(s::AfterUploadWindow_GroupLocal);
+            self.formats
+                .retain(|f| f.group != local || !f.text.starts_with("file://"));
+            let place = self
+                .formats
+                .iter()
+                .position(|f| Some(f) == selected.as_ref());
+            self.selected = place.unwrap_or(0);
+        }
+        self.seen = Some(seen);
+    }
+
+    /// The picture behind the link has come.
+    pub fn set_preview(&mut self, preview: Preview) {
+        if let Some(seen) = &mut self.seen {
+            seen.preview = Some(preview);
+        }
+    }
+
+    pub fn picture(&self) -> Option<Arc<image::RgbaImage>> {
+        let preview = self.seen.as_ref()?.preview.as_ref()?;
+        Some(preview.picture.clone())
     }
 
     fn selected_text(&self) -> Option<String> {
@@ -410,23 +418,18 @@ impl AfterUpload {
             Stroke::new(1.0, colors.border()),
             StrokeKind::Inside,
         );
-        if let Some(image) = &self.image {
-            let texture = self.texture.get_or_insert_with(|| {
-                // Past one texture's side the GPU refuses it and the app ends.
-                let color = crate::media::texture_color_image(ui.ctx(), image);
-                ui.ctx().load_texture(
-                    format!("after-upload-{}", self.key),
-                    color,
-                    egui::TextureOptions::LINEAR,
-                )
-            });
+        let has_looked = self.seen.is_some();
+        if let Some(shown) = self.seen.as_mut().and_then(|seen| seen.preview.as_mut()) {
+            let image = shown.picture.clone();
             let area = preview.shrink(10.0);
             let (w, h) = (image.width() as f32, image.height() as f32);
             let scale = (area.width() / w).min(area.height() / h);
             let size = vec2(w * scale, h * scale);
+            let name = format!("after-upload-{}", self.key);
+            let texture = shown.texture(ui.ctx(), &name, size);
             let rect = Rect::from_center_size(area.center(), size);
             painter.image(
-                texture.id(),
+                texture,
                 rect,
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                 Color32::WHITE,
@@ -473,7 +476,7 @@ impl AfterUpload {
                         action = Some(AfterUploadAction::CopyImage);
                     }
                 });
-        } else {
+        } else if has_looked {
             let note = layout(
                 ui,
                 trimmed(
@@ -507,7 +510,7 @@ impl AfterUpload {
 
         // The buttons.
         let file = self.info.file_path().to_string();
-        let file_exists = !file.is_empty() && Path::new(&file).is_file();
+        let file_exists = self.seen.as_ref().is_some_and(|seen| seen.file_is_there);
         let mut icon_look = Look::button(colors);
         icon_look.width = Some(40.0);
         icon_look.padding_x = 0.0;
@@ -515,7 +518,7 @@ impl AfterUpload {
             (
                 icons::IMAGE,
                 t(s::AfterUploadWindow_CopyImage),
-                self.image.is_some(),
+                self.picture().is_some(),
                 0,
             ),
             (
@@ -589,6 +592,7 @@ impl AfterUpload {
 
 #[cfg(test)]
 mod tests {
+    use super::super::upload_file;
     use super::*;
 
     /// A picture past one texture's side (a 61 MP photo, three monitors, a long scrolling
@@ -598,12 +602,67 @@ mod tests {
     fn a_picture_larger_than_a_texture_still_shows() {
         let info = TaskInfo::new(Default::default());
         let mut window = AfterUpload::new(1, info, Vec::new(), false);
-        window.set_image(Arc::new(crate::media::picture_past_a_texture()));
+        window.file_seen(Seen {
+            file_is_there: false,
+            preview: Some(upload_file::preview(Arc::new(
+                crate::media::picture_past_a_texture(),
+            ))),
+        });
         let colors = crate::media::test_colors();
         let harness = crate::media::render(window, move |ui, window: &mut AfterUpload| {
             let _ = window.ui(ui, &colors, 0.0);
         });
-        assert!(harness.state().texture.is_some());
+        assert!(harness.state().picture().is_some());
         crate::media::assert_textures_fit(&harness.ctx);
+    }
+
+    /// The window opens before anybody knows whether the file is there: nothing is asked of
+    /// the link until then, and a file that is gone has no `file:///` to copy.
+    #[test]
+    fn what_was_seen_of_the_file_decides_what_the_window_offers() {
+        let mut info = TaskInfo::new(Default::default());
+        info.data_type = DataType::Image;
+        info.file_name = "a.png".into();
+        info.set_file_path("/x/a.png");
+        info.result.url = "https://example.com/a.png".into();
+        let custom = [("Mine".to_string(), "$url".to_string())];
+        let formats = create_formats(&info, &custom, &|_| "<x>".into());
+        let uri = |window: &AfterUpload| {
+            let files = window
+                .formats
+                .iter()
+                .filter(|f| f.text == "file:///x/a.png");
+            files.count()
+        };
+        let open = || AfterUpload::new(1, info.clone(), formats.clone(), false);
+        let seen = |file_is_there| Seen {
+            file_is_there,
+            preview: None,
+        };
+
+        let mut there = open();
+        assert_eq!(
+            there.wants_remote_preview(),
+            None,
+            "before anybody has looked"
+        );
+        assert!(there.title().ends_with("/x/a.png"));
+        there.file_seen(seen(true));
+        assert!(there.title().ends_with("/x/a.png"));
+        assert_eq!(uri(&there), 1);
+        assert_eq!(
+            there.wants_remote_preview().as_deref(),
+            Some("https://example.com/a.png")
+        );
+        assert_eq!(there.wants_remote_preview(), None, "once");
+
+        let mut gone = open();
+        gone.selected = gone.formats.len() - 1;
+        let chosen = gone.formats[gone.selected].clone();
+        assert_eq!(chosen.description, "Mine");
+        gone.file_seen(seen(false));
+        assert!(gone.title().ends_with("- a.png"));
+        assert_eq!(uri(&gone), 0);
+        assert_eq!(gone.formats[gone.selected], chosen);
     }
 }

@@ -16,6 +16,7 @@ pub mod duplicates;
 pub mod encryption;
 pub mod folders;
 pub mod invite;
+pub mod library;
 pub mod login_identifier;
 pub mod mail;
 pub mod pastes;
@@ -55,4 +56,5 @@ pub fn register_all(reg: &mut RpcRegistry) {
     turnstile::register(reg); // not upstream: the optional Cloudflare Turnstile card
     encryption::register(reg); // not upstream: per-account file encryption (docs/ENCRYPTION.md)
     strip_metadata::register(reg); // not upstream: removing metadata on upload (SKELETON.md 9.47)
+    library::register(reg); // not upstream: many files in one action
 }

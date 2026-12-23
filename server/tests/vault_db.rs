@@ -1169,6 +1169,15 @@ async fn a_locked_album_zip_spends_no_views() {
     }
     assert_eq!(views().await, 0, "a locked archive spent views it never delivered");
 
+    // The owner's own archive (`/api/uploads/zip`) asks for the file password too, and
+    // spends nothing once it has it.
+    let own = w.get("/api/uploads/zip", &[("cookie", &session)]).await;
+    assert_eq!(own.status.as_u16(), 423, "{}", own.text());
+    let own = w.get("/api/uploads/zip", &[("cookie", &with(&[&session, &grant]))]).await;
+    assert_eq!(zip_entries(&own.body), vec![("Trip/once.txt".to_string(), b"a one-time file".to_vec())]);
+    assert_eq!(own.header("content-length"), Some(own.body.len().to_string()));
+    assert_eq!(views().await, 0);
+
     // A visitor holding a grant (no session) gets the archive and pays for
     // the capped file once, as a download.
     let zip = w.get(&format!("/a/{owner}/trip/zip"), &[("cookie", &grant)]).await;

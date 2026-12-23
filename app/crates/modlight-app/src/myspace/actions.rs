@@ -6,11 +6,11 @@
 use std::path::PathBuf;
 
 use modlight_api::{
-    ApiError, Credential, MAX_DELETE_IDS, UploadEdit, UploadQuery, escape_data_string,
+    ApiError, Credential, MAX_DELETE_IDS, UploadEdit, UploadQuery, ZipOf, escape_data_string,
 };
 use modlight_core::format::cloud_size;
 use modlight_core::icons;
-use modlight_core::l10n::{Arg, format, s, t};
+use modlight_core::l10n::{Arg, format, port, s, t};
 use modlight_core::library::{CloudFile, LIBRARY_VIEWS, LinkFormat, convert, pager};
 use modlight_core::messages;
 
@@ -1293,6 +1293,50 @@ impl AppState {
         });
     }
 
+    /// Not upstream: several files, or a folder, as one ZIP. The server is asked first, so
+    /// that nobody chooses a place for an archive that does not come.
+    pub fn download_zip(&mut self, what: ZipOf) {
+        let Some(credential) = self.credential_or_sign_in() else {
+            return;
+        };
+        let name = match &what {
+            ZipOf::Files(_) => format!("modlight-{}", chrono::Local::now().format("%Y-%m-%d")),
+            ZipOf::Folder(id) => match self.space.find(id) {
+                Some(folder) => sanitize_file_name(&folder.name),
+                None => return,
+            },
+        };
+        // Encrypted and locked: as for one file, the password comes before the place.
+        if self.vault.is_locked() && self.vault.credential.as_ref() == Some(&credential) {
+            self.vault_wait(&credential, Waiting::Zip(what));
+            return;
+        }
+        let name = format!("{name}.zip");
+        let link = what.link(&credential);
+        let api = self.api.clone();
+        self.rt.spawn(async move {
+            let answer = api.check_zip(&credential, &link).await;
+            Box::new(
+                move |state: &mut AppState, _ctx: &egui::Context| match answer {
+                    Ok(()) => state.save_download(credential, name.clone(), link, name),
+                    Err(ApiError::Locked(locked)) => {
+                        state.vault_refused(&credential, &locked);
+                        state.vault_wait(&credential, Waiting::Zip(what));
+                    }
+                    Err(ApiError::Refused {
+                        status: 404 | 405, ..
+                    }) => state.notice(
+                        icons::TRIANGLE_ALERT,
+                        t(port::MySpaceZipNone),
+                        t(port::MySpaceZipNoneDetail),
+                        true,
+                    ),
+                    Err(error) => state.report_failure(&error, &credential.host),
+                },
+            )
+        });
+    }
+
     /// Ask where, then pull `link` down there. The destination is replaced only by a
     /// whole download (`Api::download_to_file`): a failure leaves it as it was.
     fn save_download(
@@ -1594,8 +1638,10 @@ fn sanitize_file_name(name: &str) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use modlight_api::{Upload, UploadPage};
+    use crate::commands::Command;
+    use modlight_api::{Folder, FolderList, Upload, UploadPage};
     use modlight_core::account::{AccountStore, StoredAccount};
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn saved_names_cannot_climb_out_of_the_folder() {
@@ -1626,9 +1672,16 @@ pub(crate) mod tests {
 
     /// A server on 127.0.0.1 answering every request with `reply` as is.
     fn server(reply: &'static [u8]) -> String {
+        asked_server(reply).0
+    }
+
+    /// [`server`], and the first line of every request it got.
+    fn asked_server(reply: &'static [u8]) -> (String, Arc<Mutex<Vec<String>>>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let host = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let lines = asked.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
@@ -1640,10 +1693,13 @@ pub(crate) mod tests {
                         Ok(n) => head.extend_from_slice(&buffer[..n]),
                     }
                 }
+                let head = String::from_utf8_lossy(&head);
+                let line = head.lines().next().unwrap_or_default().to_string();
+                lines.lock().unwrap().push(line);
                 let _ = stream.write_all(reply);
             }
         });
-        host
+        (host, asked)
     }
 
     /// Run completions until `done` or ten seconds.
@@ -2101,6 +2157,109 @@ pub(crate) mod tests {
         assert!(!state.media.thumbs.contains_key("go"));
         assert!(state.media.thumbs.contains_key("stay"));
         assert_eq!(state.media.budget.count(), 1);
+    }
+
+    /// A selection, and a folder, come down as one ZIP each. The server is asked first.
+    #[test]
+    fn files_come_down_as_one_zip() {
+        let (host, asked) =
+            asked_server(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nzip");
+        let mut state = state_on(&host);
+        let profile = tempfile::tempdir().unwrap();
+        state.env.profile = profile.path().to_path_buf();
+        listing(&mut state, 1, 30, 3, &["a", "b", "c"]);
+
+        // One file has its own download; two selected ones have the archive, a third one
+        // outside the selection its own again.
+        let zip_in = |state: &AppState, id: &str| {
+            crate::myspace::menus::file(state, id)
+                .into_iter()
+                .find_map(|entry| match entry {
+                    crate::menus::Entry::Item {
+                        command: Some(Command::DownloadZip(what)),
+                        ..
+                    } => Some(what),
+                    _ => None,
+                })
+        };
+        assert_eq!(zip_in(&state, "a"), None);
+        for entry in state.space.files.iter_mut().take(2) {
+            entry.selected = true;
+        }
+        assert_eq!(zip_in(&state, "c"), None);
+        let what = zip_in(&state, "a").expect("the archive of the selection");
+        assert_eq!(what, ZipOf::Files(vec!["a".into(), "b".into()]));
+
+        let ctx = egui::Context::default();
+        state.run(Command::DownloadZip(what), &ctx);
+        settle(&mut state, |s| {
+            s.toasts.iter().any(|t| t.icon == icons::CIRCLE_CHECK)
+        });
+        assert!(state.toasts.iter().all(|t| !t.failed));
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [
+                "HEAD /api/uploads/zip?ids=a,b HTTP/1.1",
+                "GET /api/uploads/zip?ids=a,b HTTP/1.1"
+            ]
+        );
+        let saved: Vec<_> = std::fs::read_dir(profile.path().join("Downloads"))
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .collect();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(std::fs::read(&saved[0]).unwrap(), b"zip");
+        let name = saved[0].file_name().unwrap().to_string_lossy().to_string();
+        assert!(
+            name.starts_with("modlight-20") && name.ends_with(".zip"),
+            "{name}"
+        );
+
+        // A folder, under its name.
+        state.space.apply_folders(FolderList {
+            folders: Some(vec![Folder {
+                id: Some("f1".into()),
+                name: Some("Zrzuty / lato".into()),
+                file_count: 2,
+                ..Folder::default()
+            }]),
+            ..FolderList::default()
+        });
+        let folder = state.space.find("f1").unwrap().clone();
+        let entries = crate::myspace::menus::folder(&state, &folder);
+        let what = ZipOf::Folder(folder.id.clone());
+        assert!(entries.iter().any(|entry| matches!(entry,
+            crate::menus::Entry::Item { command: Some(Command::DownloadZip(zip)), .. } if *zip == what)));
+        state.toasts.clear();
+        state.run(Command::DownloadZip(what), &ctx);
+        settle(&mut state, |s| {
+            s.toasts.iter().any(|t| t.icon == icons::CIRCLE_CHECK)
+        });
+        let name = "Zrzuty _ lato.zip";
+        assert!(profile.path().join("Downloads").join(name).exists());
+        assert_eq!(
+            asked.lock().unwrap().last().unwrap(),
+            "GET /api/uploads/zip?folder=f1 HTTP/1.1"
+        );
+    }
+
+    /// A server from before the archives says 404: that is told before anybody is asked
+    /// where to save.
+    #[test]
+    fn a_server_without_archives_never_asks_where_to_save() {
+        let (host, asked) = asked_server(
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        let mut state = state_on(&host);
+        let profile = tempfile::tempdir().unwrap();
+        state.env.profile = profile.path().to_path_buf();
+        state.download_zip(ZipOf::Files(vec!["a".into(), "b".into()]));
+        settle(&mut state, |s| s.toasts.iter().any(|t| t.failed));
+        let said = state.toasts.iter().find(|t| t.failed).expect("the refusal");
+        assert_eq!(said.title, t(port::MySpaceZipNone));
+        assert_eq!(said.detail, t(port::MySpaceZipNoneDetail));
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        assert!(!profile.path().join("Downloads").exists());
     }
 
     /// The conversion the server would make is then saved under the stem and the new

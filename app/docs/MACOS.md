@@ -152,7 +152,7 @@ system, newest first, and `GET {server}{url}` with the same token returns a buil
 - **Publish.** `build-app.sh` zips the signed bundle as
   `Modlight-<version>-<build>-macos-<arch>.zip` (`ditto -c -k --keepParent`), writes its
   description beside it (`<zip name>.json`: platform, arch, version, build, built, size,
-  sha256, filename) and, when a server and a publish token are configured, publishes it:
+  sha256, filename, note) and, when a server and a publish token are configured, publishes it:
   `POST {server}/api/downloads/upload` with the description and the note, `PUT
   .../upload/{upload}/{n}` for each chunk of the server's `chunkSize` (at most 50 MiB),
   `POST .../upload/{upload}/finish`, each with `Authorization: Bearer <publish token>`,
@@ -171,8 +171,12 @@ token>"}`. `MODLIGHT_PUBLISH=0` builds without publishing; without a server and 
 the build is not published either. A failed publish leaves the build as it is and prints
 the command that publishes it again:
 `app/scripts/build-app.sh --publish app/dist/Modlight-<version>-<build>-macos-arm64.zip`
-(the zip's description must be beside it). Tested against a stand-in server
-(`modlight-core/tests/publish_script.rs`).
+(the zip's description must be beside it; the note it was built with goes along). Tested
+against a stand-in server (`modlight-core/tests/publish_script.rs`).
+
+A release: a new `version` in `app/Cargo.toml` (then `cargo update --workspace` for the lock
+file), what it brings in [`CHANGELOG.md`](../../CHANGELOG.md), a commit, `build-app.sh`. The
+reference pictures of the tests show 0.7.7 whatever the version (`build_info::show_version`).
 
 Not yet tried with a real signed build in `/Applications`: the swap was run on throwaway
 bundles signed ad hoc (`update::install` tests), the signature rule against `codesign`'s
@@ -292,6 +296,10 @@ own output and two Developer ID apps.
   upstream's 100-second limit ran over the whole download, so a large file on a slow line
   never arrived. Upload from URL writes the same way (upstream read the whole answer
   before opening the file).
+- **A selection or a folder of My space comes down as one ZIP** ("Download as ZIP" in their
+  menus). Upstream's app downloads one file at a time. The archive is this port's server's
+  (`GET /api/uploads/zip`, `server/docs/CONTRACT.md` section 11); the server is asked first, so
+  one that is older says so before anybody chooses where to save.
 - **The loose-files shelf's count** follows files in no folder that are moved, trashed,
   deleted or restored, as every folder's count does. Upstream skipped files whose folder
   is null, so the shelf kept its old count until the next reload.
@@ -510,8 +518,20 @@ own output and two Developer ID apps.
   drive it is a copy, which stopped the windows). Such a copy has a name of its own
   (`.….modlight-copy`) until it is whole; quitting waits for the one that is being made, and
   what a crash leaves of one is deleted later. No folder is asked for on the thread of the
-  windows: one on a server that does not answer stopped them. `modlight-core/src/watch.rs`,
-  `tasks/naming.rs move_to_free_path`.
+  windows: one on a server that does not answer stopped them. Which files are open for
+  writing is asked of the kernel, of every file of every program, and while somebody writes
+  to an exFAT disk it can take minutes to answer for a file there (191 s once). What is not
+  answered within a second is left (`open_files.rs`), and only a file on such a disk waits.
+  `modlight-core/src/watch.rs`, `tasks/naming.rs move_to_free_path`.
+- **No window waits for a file.** The notice after a capture and the windows before and after
+  an upload open at once and have their picture when another thread has read and shrunk it
+  (`dialogs/upload_file.rs`, `media.rs Preview`). Upstream read it first, and every window
+  stood still: 30 ms after a capture of a 5K screen, 0.2 s for a photo of 48 megapixels, and
+  as long as it took on a busy disk or on a server that had gone away. The picture has the
+  display's own pixels: drawn from the large one, lines of a capture went missing. The image
+  history looks for missing files when it reads the history, where upstream asked for every
+  one with every letter of a search, and the metadata window when it opens a file, where
+  upstream asked whenever it was drawn.
 - **Two captures of one second are two files.** With a name pattern that has no more than
   the time in it (`%y-%mo-%d %h-%mi-%s`), captures taken within a second (auto capture, two
   hotkeys) all found the name free and wrote over one another: of eight, two were left. A new
@@ -564,6 +584,32 @@ own output and two Developer ID apps.
   or not a GIF came of it.
   Joining the parts of a paused recording counts as done only when ffmpeg could read them
   all: it calls it a success to leave one out, and both were deleted.
+- **An encoder this ffmpeg lacks is stood in for** (`recording/encoders.rs`). The one from
+  Components has no `libxvid`, Homebrew's neither that nor `libvorbis` and `libwebp`: MPEG-4 /
+  Xvid never recorded or converted, and a WebM with sound not with Homebrew's. ffmpeg's own
+  MPEG-4 is written now, marked as Xvid's in an AVI, and Opus for Vorbis (MP3 in an AVI). WebP
+  needs `libwebp`; without it the message says so. The AV1 encoder of the one from Components
+  never comes back from a picture whose side is 16 pixels or less: Stop ends it then.
+- **A recording has sound its file can hold**: Opus in a WebM where AAC or MP3 is chosen, MP3
+  in an AVI where Opus is. AAC is chosen until somebody chooses another, and ffmpeg refuses it
+  in a WebM: VP8 or VP9 with a microphone never recorded (upstream too). Opus gets two channels,
+  as AAC does upstream: of a device with 3, 4 or 16 it wrote nothing.
+- **A GIF is made in a tenth of the memory and half the time** (`gif_encode_args`; the
+  converter's too): the video is read twice, once for the palette. ffmpeg kept every frame of
+  it unpacked until the palette was known: 1.9 GB for ten seconds of 1512 x 982. The GIF is the
+  same to the byte.
+- **The video converter converts what its arguments failed on** (`modlight-tools/src/video.rs`;
+  upstream has these). H.264, H.265 and Xvid lose the last column or row of an odd side, as a
+  recording does ("width not divisible by 2"). Transparency is left out for VP8, VP9 and H.265,
+  which could not write a GIF for it. A file whose name has a dot in it, as a Mac's own screen
+  recordings have ("... at 23.09.27.mov"), gets its extension. A video of more than 4096 pixels
+  a side, which hardware H.264 refuses, goes to x264. The 5.1 sound of a film, which Opus
+  refuses in its usual arrangement, is rearranged. The message is the reason ffmpeg gives,
+  not its last line ("Conversion failed!"). An ffmpeg that has written nothing ten seconds
+  after Stop is ended, and an empty file does not stay behind.
+- **A picture too long for a JPEG or a GIF is saved as a PNG** (`tasks/image.rs`): both end at
+  65,535 pixels a side. A long page captured by scrolling was saved and uploaded as a file
+  with nothing in it, with the settings as they come: a PNG over 2 MB becomes a JPEG.
 - **Custom uploaders can send pictures without their metadata** (off by default, "Remove
   metadata from pictures before sending" on their page): where a photo was taken, with what and when, for JPEG,
   PNG, WebP, GIF, HEIC and AVIF, by the rewriters the server uses for its own uploads

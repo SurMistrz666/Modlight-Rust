@@ -2,6 +2,7 @@
 //! returns a [`Command`]; [`AppState::run`] carries it out after the frame, where the
 //! whole state is free to change.
 
+use modlight_api::ZipOf;
 use modlight_core::library::LinkFormat;
 
 use crate::state::{AppState, Tab};
@@ -49,6 +50,8 @@ pub enum Command {
     OpenInBrowser(String),
     Download(String),
     DownloadAs(String, String),
+    /// Not upstream: several files, or a folder, as one ZIP.
+    DownloadZip(ZipOf),
     MoveTo(Vec<String>, Option<String>),
     MoveToNewFolder(Vec<String>),
     SetPublished(Vec<String>, bool),
@@ -180,6 +183,7 @@ impl AppState {
             }
             Command::Download(id) => self.download(&id, None),
             Command::DownloadAs(id, to) => self.download(&id, Some(to)),
+            Command::DownloadZip(what) => self.download_zip(what),
             Command::MoveTo(ids, folder) => self.move_files(&ids, folder),
             Command::MoveToNewFolder(ids) => self.ask_move_to_new_folder(ids),
             Command::SetPublished(ids, published) => self.set_published(&ids, published),

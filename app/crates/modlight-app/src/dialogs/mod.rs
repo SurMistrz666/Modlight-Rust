@@ -22,6 +22,7 @@ pub mod quick_task_menu;
 pub mod shorten_url;
 pub mod text_upload;
 pub mod upload_confirm;
+pub mod upload_file;
 pub mod uploader_question;
 pub mod url_upload;
 
@@ -48,6 +49,9 @@ pub struct Windows {
     /// (`AppState::ask_confirm`).
     pub confirm_waiting: std::collections::VecDeque<confirm::Confirm>,
     pub notification: Option<Notification>,
+    /// How many notices were called for: one whose picture took longer to read than the
+    /// next one's comes too late.
+    pub notices: u64,
     pub about: Option<crate::about_window::AboutWindow>,
     pub debug_log: Option<crate::about_window::DebugLogWindow>,
     pub first_run: Option<crate::first_run::FirstRunWindow>,
@@ -57,6 +61,13 @@ pub struct Windows {
 }
 
 impl Windows {
+    /// Shows a notice, or none: instead of the one on the screen and of one that is still
+    /// being made.
+    pub fn set_notice(&mut self, notice: Option<Notification>) {
+        self.notices += 1;
+        self.notification = notice;
+    }
+
     /// A dialog that blocks the main window (`ShowDialog(owner)`).
     pub fn modal_open(&self) -> bool {
         self.prompt.is_some()

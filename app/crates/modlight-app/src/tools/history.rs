@@ -136,6 +136,10 @@ pub struct HistoryData {
     pub loaded: bool,
     pub load_error: Option<String>,
     pub modal: Option<Modal>,
+    /// Whether to look which files are missing whenever the history is read.
+    pub looks_for_files: bool,
+    /// The items whose files were.
+    pub missing: HashSet<i64>,
     load_version: u64,
 }
 
@@ -148,6 +152,8 @@ impl HistoryData {
             loaded: false,
             load_error: None,
             modal: None,
+            looks_for_files: false,
+            missing: HashSet::new(),
             load_version: 0,
         }
     }
@@ -218,6 +224,7 @@ pub fn refresh<W: HistoryHost>(window: &mut W, state: &mut AppState) {
     let data = window.data();
     data.load_version += 1;
     let version = data.load_version;
+    let looks_for_files = data.looks_for_files;
     let Some(store) = data.store.clone() else {
         data.loaded = true;
         window.refilter(state);
@@ -225,6 +232,10 @@ pub fn refresh<W: HistoryHost>(window: &mut W, state: &mut AppState) {
     };
     state.rt.spawn_blocking(move || {
         let result = store.load();
+        let missing = match &result {
+            Ok(items) if looks_for_files => logic::missing_files(items),
+            _ => HashSet::new(),
+        };
         move |state: &mut AppState, _ctx: &egui::Context| {
             super::with_window::<W, _>(state, key, |window, state| {
                 let data = window.data();
@@ -235,6 +246,7 @@ pub fn refresh<W: HistoryHost>(window: &mut W, state: &mut AppState) {
                     Ok(mut items) => {
                         items.reverse();
                         data.items = items;
+                        data.missing = missing;
                         data.load_error = None;
                     }
                     Err(error) => {
@@ -295,11 +307,14 @@ pub fn run<W: HistoryHost>(window: &mut W, state: &mut AppState, act: Act) {
             }
         }
         Act::CopyImage => {
-            if exists(&path)
-                && file_helpers::is_image_file(&path)
-                && let Some(image) = super::files::load_image(Path::new(&path))
-            {
-                state.effects.push(Effect::CopyImage(Arc::new(image)));
+            if file_helpers::is_image_file(&path) {
+                state.rt.spawn_blocking(move || {
+                    let image = super::files::load_image(Path::new(&path));
+                    move |state: &mut AppState, _ctx: &egui::Context| {
+                        let copy = image.map(|image| Effect::CopyImage(Arc::new(image)));
+                        state.effects.extend(copy);
+                    }
+                });
             }
         }
         Act::CopyText => {

@@ -1,8 +1,9 @@
 //! The menus of My space (`BuildCloudBackgroundMenu`, `BuildFolderMenu`,
 //! `BuildCloudFileMenu` and their submenus), in upstream's order and wording.
 
+use modlight_api::ZipOf;
 use modlight_core::icons;
-use modlight_core::l10n::{Arg, format, s, t};
+use modlight_core::l10n::{Arg, format, port, s, t};
 use modlight_core::library::{CloudFolder, LinkFormat, convert};
 
 use crate::commands::Command;
@@ -98,6 +99,13 @@ pub fn folder(state: &AppState, folder: &CloudFolder) -> Vec<Entry> {
         icons::EXTERNAL_LINK,
         Command::ShowInPanel(id.clone()),
     ));
+    // Not upstream.
+    entries.push(Entry::item_if(
+        t(port::MySpaceDownloadZip),
+        icons::DOWNLOAD,
+        Command::DownloadZip(ZipOf::Folder(id.clone())),
+        folder.file_count > 0,
+    ));
     entries.push(Entry::Separator);
     entries.push(Entry::item(
         t(s::MySpace_DeleteFolder),
@@ -186,6 +194,14 @@ fn library_menu(state: &AppState, id: &str, targets: &[String], many: bool) -> V
             icons::FILE_DOWN,
             enabled,
             download_as(id, &formats),
+        ));
+        entries.push(Entry::Separator);
+    } else {
+        // Not upstream: a selection could not be downloaded at all.
+        entries.push(Entry::item(
+            format(t(port::MySpaceDownloadZipMany), &[Arg::from(targets.len())]),
+            icons::DOWNLOAD,
+            Command::DownloadZip(ZipOf::Files(targets.to_vec())),
         ));
         entries.push(Entry::Separator);
     }

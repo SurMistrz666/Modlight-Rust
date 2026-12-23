@@ -77,6 +77,7 @@ pub fn router(state: &AppState) -> Router {
         .merge(crate::routes::api::client_settings::routes()) // app/api/client-settings/route.ts
         .merge(crate::routes::api::me::routes()) // app/api/me/route.ts
         .merge(crate::routes::api::uploads::routes()) // app/api/uploads/route.ts
+        .merge(crate::routes::api::uploads_zip::routes()) // not upstream: the caller's files as one ZIP
         .merge(crate::routes::api::avatar::routes()) // app/api/avatar/route.ts
         .merge(crate::routes::api::background::routes()) // app/api/background/route.ts
         .merge(crate::routes::api::link_info::routes()) // app/api/link-info/route.ts

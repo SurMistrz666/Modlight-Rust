@@ -1,7 +1,8 @@
 "use client";
 
 // Port of upstream components/dashboard/DetailsDrawer.tsx. Everything is upstream's,
-// line for line, except that "Moved to trash" can be undone (src/library/undo-trash.ts).
+// line for line, except that "Moved to trash" can be undone (src/library/undo-trash.ts) and
+// that "Make private" does that, whatever the file has become since (src/library/publish.ts).
 // @upstream components/dashboard/DetailsDrawer.tsx
 
 import { useRouter } from "next/navigation";
@@ -42,7 +43,7 @@ import { humanFileSize, relativeTime } from "@/lib/format";
 import { buildLinkFormats, type LinkFormats } from "@/lib/media/link-formats";
 import { diagnosePlayback } from "@/lib/media/playback-health";
 import { PlaybackNote } from "@/components/viewer/PlaybackNote";
-import { togglePublish, trashUpload } from "@/app/actions/uploads";
+import { trashUpload } from "@/app/actions/uploads";
 import { MoveToFolderDialog } from "@/components/dashboard/FileMenu";
 import { LinkSettingsDialog } from "@/components/dashboard/LinkSettingsDialog";
 import {
@@ -58,6 +59,7 @@ import {
   kindTint,
 } from "@/components/dashboard/media";
 import type { FileItem, FileViewMode } from "@/components/dashboard/types";
+import { publishFile } from "../../../library/publish";
 import { useUndoTrash } from "../../../library/undo-trash";
 
 const LINK_KEYS: (keyof LinkFormats)[] = ["direct", "raw", "markdown", "bbcode", "html"];
@@ -162,8 +164,9 @@ export function DetailsDrawer({
   function onTogglePublish() {
     startTransition(async () => {
       try {
-        const res = await togglePublish(item!.id);
-        toast.success(res.published ? t("toast.nowPublic") : t("toast.nowPrivate"));
+        const published = !item!.published;
+        await publishFile(item!.id, published);
+        toast.success(published ? t("toast.nowPublic") : t("toast.nowPrivate"));
         router.refresh();
       } catch {
         toast.error(t("toast.couldntChangeVisibility"));

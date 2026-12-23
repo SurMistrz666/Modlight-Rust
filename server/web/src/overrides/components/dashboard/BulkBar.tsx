@@ -1,7 +1,9 @@
 "use client";
 
 // Port of upstream components/dashboard/BulkBar.tsx. Everything is upstream's,
-// line for line, except that "Moved to trash" can be undone (src/library/undo-trash.ts).
+// line for line, except that "Moved to trash" can be undone (src/library/undo-trash.ts),
+// that several files can be downloaded as one ZIP (src/library/download-zip.ts), and that
+// an action is one request, not one for every file (src/library/actions.ts).
 // @upstream components/dashboard/BulkBar.tsx
 
 import { useRouter } from "next/navigation";
@@ -27,13 +29,15 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { togglePublish, trashUpload } from "@/app/actions/uploads";
+import { trashFiles } from "../../../library/actions";
 import { bulkTargetSummary } from "@/lib/media/convert-plan";
 import { downloadLabelKey } from "@/lib/media/download-menu";
 import { MoveToFolderDialog } from "@/components/dashboard/FileMenu";
 import { ConvertDialog, fileToCandidate } from "@/components/dashboard/ConvertDialog";
 import { buildDownloadUrl } from "@/components/dashboard/media";
 import type { FileItem, FileViewMode } from "@/components/dashboard/types";
+import { useZipDownload } from "../../../library/download-zip";
+import { usePublishFiles } from "../../../library/publish";
 import { useUndoTrash } from "../../../library/undo-trash";
 
 /**
@@ -41,9 +45,8 @@ import { useUndoTrash } from "../../../library/undo-trash";
  * bottom-center, rounded, blurred. Runs bulk mutations across the selected
  * items inside a transition, then refreshes.
  *
- * `togglePublish` only flips state, so for Publish/Unpublish we call it
- * conditionally — only on items whose current `published` state differs from
- * the target — to avoid accidentally toggling already-correct files.
+ * Publish/Unpublish asks for the items whose current `published` state differs
+ * from the target only, and says so when there are none.
  */
 export function BulkBar({
   selected,
@@ -84,6 +87,9 @@ export function BulkBar({
   };
   const router = useRouter();
   const undoTrash = useUndoTrash();
+  const downloadZip = useZipDownload();
+  const publish = usePublishFiles();
+  const tLibrary = useTranslations("library");
   const [pending, startTransition] = useTransition();
   const [moveOpen, setMoveOpen] = useState(false);
   const [convertTo, setConvertTo] = useState<string | null>(null);
@@ -125,17 +131,7 @@ export function BulkBar({
       return;
     }
     startTransition(async () => {
-      const results = await Promise.allSettled(toFlip.map((i) => togglePublish(i.id)));
-      const ok = results.filter((r) => r.status === "fulfilled").length;
-      const failed = results.length - ok;
-      if (ok > 0) {
-        toast.success(
-          target ? t("bulk.published", { count: ok }) : t("bulk.unpublished", { count: ok }),
-        );
-      }
-      if (failed > 0) {
-        toast.error(t("bulk.couldntUpdate", { count: failed }));
-      }
+      await publish(toFlip.map((i) => i.id), target);
       router.refresh();
     });
   }
@@ -165,12 +161,10 @@ export function BulkBar({
     onTrashed(selectedIds);
     onClear();
     startTransition(async () => {
-      const results = await Promise.allSettled(selectedIds.map((id) => trashUpload(id)));
-      const ok = results.filter((r) => r.status === "fulfilled").length;
-      const failed = results.length - ok;
-      if (ok > 0) {
-        const gone = selectedIds.filter((_, i) => results[i].status === "fulfilled");
-        toast.success(t("toast.movedToTrash", { count: ok }), undoTrash(gone));
+      const gone = await trashFiles(selectedIds).catch(() => []);
+      const failed = selectedIds.length - gone.length;
+      if (gone.length > 0) {
+        toast.success(t("toast.movedToTrash", { count: gone.length }), undoTrash(gone));
       }
       if (failed > 0) {
         toast.error(t("toast.couldntMoveToTrash", { count: failed }));
@@ -253,10 +247,28 @@ export function BulkBar({
               </DropdownMenu>
             ) : null}
 
-            <Button size="sm" variant="ghost" onClick={runDownload} disabled={pending}>
-              <Download className="size-4" />
-              <span className="hidden md:inline">{t("bulk.download")}</span>
-            </Button>
+            {/* The archive is of one's own files. */}
+            {mode === "owner" && selectedItems.length > 1 ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button size="sm" variant="ghost" disabled={pending}>
+                    <Download className="size-4" />
+                    <span className="hidden md:inline">{t("bulk.download")}</span>
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="center" side="top" className="w-56">
+                  <DropdownMenuItem onSelect={() => void downloadZip({ ids: selectedIds })}>
+                    {tLibrary("zipSelection")}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={runDownload}>{tLibrary("zipSeparately")}</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
+              <Button size="sm" variant="ghost" onClick={runDownload} disabled={pending}>
+                <Download className="size-4" />
+                <span className="hidden md:inline">{t("bulk.download")}</span>
+              </Button>
+            )}
 
             <Button size="sm" variant="destructive" onClick={runTrash} disabled={pending}>
               {pending ? (

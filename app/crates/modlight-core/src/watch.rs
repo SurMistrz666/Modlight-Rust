@@ -571,15 +571,11 @@ trait Probe {
     fn is_written(&self, path: &Path) -> bool;
 }
 
-/// Files as the kernel tells them apart: the disk's number and the file's on it.
-#[cfg(target_os = "macos")]
-type FileIds = std::collections::HashSet<(u32, u64)>;
-
 #[derive(Default)]
 struct Disk {
     /// The files programs have open for writing, and when that was looked up.
     #[cfg(target_os = "macos")]
-    writers: std::cell::RefCell<Option<(Instant, FileIds)>>,
+    writers: std::cell::RefCell<Option<(Instant, crate::open_files::Writers)>>,
 }
 
 impl Probe for Disk {
@@ -626,11 +622,14 @@ impl Probe for Disk {
             .as_ref()
             .is_none_or(|(at, _)| at.elapsed() >= WRITERS_FOR)
         {
-            *writers = Some((Instant::now(), files_open_for_writing()));
+            let found = crate::open_files::writers();
+            // Counted from its end: a look can take longer than it serves for.
+            *writers = Some((Instant::now(), found));
         }
+        let file = (metadata.dev() as u32, metadata.ino());
         writers
             .as_ref()
-            .is_some_and(|(_, files)| files.contains(&(metadata.dev() as u32, metadata.ino())))
+            .is_some_and(|(_, writers)| writers.may_have(file))
     }
 
     #[cfg(windows)]
@@ -654,84 +653,10 @@ impl Probe for Disk {
     }
 }
 
-/// Whether a program has a file open to write to it ([`Probe::is_written`]).
-pub(crate) fn is_written(path: &Path) -> bool {
-    Disk::default().is_written(path)
-}
-
-/// The files (device, inode) this person's programs have open for writing, from the
-/// system's own list of processes (`libproc`): 7 ms with a thousand of them. What other
-/// accounts have open cannot be asked.
-#[cfg(target_os = "macos")]
-fn files_open_for_writing() -> FileIds {
-    use libc::{c_int, c_void, proc_fdinfo, proc_listallpids, proc_pidfdinfo, proc_pidinfo};
-    /// `struct proc_fileinfo` and `struct vnode_fdinfo` of `<sys/proc_info.h>`.
-    #[repr(C)]
-    struct FileInfo {
-        openflags: u32,
-        status: u32,
-        offset: i64,
-        kind: i32,
-        guardflags: u32,
-    }
-    #[repr(C)]
-    struct VnodeFdInfo {
-        file: FileInfo,
-        vnode: libc::vnode_info,
-    }
-    const PROC_PIDFDVNODEINFO: c_int = 1;
-    /// `FWRITE` of `<sys/fcntl.h>`.
-    const FWRITE: u32 = 2;
-
-    let mut found = std::collections::HashSet::new();
-    let bytes = |len: usize, one: usize| c_int::try_from(len * one).unwrap_or(c_int::MAX);
-    // SAFETY: every call is given the length of the buffer it may fill, in bytes, and only
-    // what it says it wrote is read. `VnodeFdInfo` is plain numbers, so zeroes are a value.
-    unsafe {
-        let count = proc_listallpids(std::ptr::null_mut(), 0).max(0) as usize;
-        // Some may start in between.
-        let mut pids = vec![0 as c_int; count + 64];
-        let room = bytes(pids.len(), size_of::<c_int>());
-        let count = proc_listallpids(pids.as_mut_ptr().cast::<c_void>(), room).max(0) as usize;
-        pids.truncate(count);
-        let mut open: Vec<proc_fdinfo> = Vec::new();
-        for pid in pids {
-            let size = proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0);
-            let Ok(size) = usize::try_from(size) else {
-                continue;
-            };
-            open.clear();
-            open.reserve(size / size_of::<proc_fdinfo>() + 16);
-            let filled = proc_pidinfo(
-                pid,
-                libc::PROC_PIDLISTFDS,
-                0,
-                open.as_mut_ptr().cast::<c_void>(),
-                bytes(open.capacity(), size_of::<proc_fdinfo>()),
-            );
-            let filled = filled.max(0) as usize / size_of::<proc_fdinfo>();
-            open.set_len(filled.min(open.capacity()));
-            for descriptor in &open {
-                if descriptor.proc_fdtype != libc::PROX_FDTYPE_VNODE as u32 {
-                    continue;
-                }
-                let mut info: VnodeFdInfo = std::mem::zeroed();
-                let size = bytes(1, size_of::<VnodeFdInfo>());
-                let filled = proc_pidfdinfo(
-                    pid,
-                    descriptor.proc_fd,
-                    PROC_PIDFDVNODEINFO,
-                    (&raw mut info).cast::<c_void>(),
-                    size,
-                );
-                if filled == size && info.file.openflags & FWRITE != 0 {
-                    let stat = &info.vnode.vi_stat;
-                    found.insert((stat.vst_dev, stat.vst_ino));
-                }
-            }
-        }
-    }
-    found
+/// Whether a program has one of these files open to write to it ([`Probe::is_written`]).
+pub(crate) fn is_any_written(files: &[&Path]) -> bool {
+    let disk = Disk::default();
+    files.iter().any(|file| disk.is_written(file))
 }
 
 /// `WatchFolderDuplicateEventTimer`: an event for the same path within a second of the

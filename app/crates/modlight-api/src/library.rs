@@ -16,6 +16,30 @@ use crate::models::{
 };
 use crate::vault;
 
+/// Not upstream, whose app downloads one file at a time: files of the account as one ZIP
+/// (`GET /api/uploads/zip` of this port's server).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ZipOf {
+    /// These files, side by side. (A page of 120 ids is an address of 4.5 KB; proxies take
+    /// 8 KB.)
+    Files(Vec<String>),
+    /// A folder, the folders in it as directories.
+    Folder(String),
+}
+
+impl ZipOf {
+    pub fn link(&self, credential: &Credential) -> String {
+        let query = match self {
+            ZipOf::Files(ids) => {
+                let ids: Vec<String> = ids.iter().map(|id| escape_data_string(id)).collect();
+                format!("ids={}", ids.join(","))
+            }
+            ZipOf::Folder(id) => format!("folder={}", escape_data_string(id)),
+        };
+        credential.url(&format!("/api/uploads/zip?{query}"))
+    }
+}
+
 /// What the server means by "not in any folder" when it has not said otherwise.
 pub const ROOT_FOLDER: &str = "root";
 
@@ -345,6 +369,33 @@ impl Api {
         } else {
             ConvertVerdict::no(refusal_of(&response).as_deref().unwrap_or(""))
         }
+    }
+
+    /// Whether the server has the archive `link` ([`ZipOf::link`]) to give, without making
+    /// it (`HEAD`). A server that is older than the archives answers 404, as it does when
+    /// there are no files.
+    pub async fn check_zip(&self, credential: &Credential, link: &str) -> ApiResult<()> {
+        let (request, grant) = self.content_request(Method::HEAD, link, credential);
+        let response = request
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await
+            .map_err(ApiError::from_reqwest)?;
+        let status = response.status();
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            return Err(ApiError::Unauthorized);
+        }
+        if vault::is_locked(&response) {
+            return Err(ApiError::Locked(vault::locked(response, grant).await));
+        }
+        if !status.is_success() {
+            return Err(ApiError::Refused {
+                status: status.as_u16(),
+                detail: String::new(),
+                reason: None,
+            });
+        }
+        Ok(())
     }
 
     /// Pull one file down to disk, streaming rather than buffering it.

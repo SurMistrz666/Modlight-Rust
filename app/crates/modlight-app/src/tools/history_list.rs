@@ -6,6 +6,7 @@
 //! date (Avalonia's date pickers have no egui counterpart).
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use chrono::NaiveDate;
@@ -222,22 +223,20 @@ impl HistoryWindow {
             self.preview = Preview::NoSelection;
             return;
         };
-        let local = !item.file_path.trim().is_empty()
-            && std::path::Path::new(&item.file_path).is_file()
-            && file_helpers::is_image_file(&item.file_path);
-        let remote =
-            !local && !item.url.trim().is_empty() && file_helpers::is_image_file(&item.url);
+        let is_picture = |of: &str| !of.trim().is_empty() && file_helpers::is_image_file(of);
+        let local = is_picture(&item.file_path);
+        let remote = is_picture(&item.url);
         if !local && !remote {
             self.preview = Preview::Unavailable;
             return;
         }
-        let headless = state.env.qa || state.mode != crate::app::Mode::Normal;
-        if local && headless {
-            self.preview = Preview::Pending(item.file_path.clone());
-            return;
-        }
-        if remote && headless {
-            self.preview = Preview::Unavailable;
+        if state.env.qa || state.mode != crate::app::Mode::Normal {
+            let is_there = local && PathBuf::from(&item.file_path).is_file();
+            self.preview = if is_there {
+                Preview::Pending(item.file_path.clone())
+            } else {
+                Preview::Unavailable
+            };
             return;
         }
         self.preview = Preview::Loading;
@@ -260,19 +259,20 @@ impl HistoryWindow {
                 });
             }
         };
-        if local {
-            let path = item.file_path.clone();
-            state.rt.spawn_blocking(move || {
-                let image = super::files::load_image(std::path::Path::new(&path)).map(fit_texture);
-                done(image)
-            });
-        } else {
-            let url = item.url.clone();
-            state.rt.spawn(async move {
-                let image = logic::fetch_preview(&url).await.map(fit_texture);
-                done(image)
-            });
-        }
+        state.rt.spawn(async move {
+            // The file's picture, or the one behind the link of a file that is not there.
+            let path = PathBuf::from(&item.file_path);
+            let read = move || {
+                let is_there = local && path.is_file();
+                is_there.then(|| super::files::load_image(&path).map(fit_texture))
+            };
+            let image = match tokio::task::spawn_blocking(read).await {
+                Ok(Some(image)) => image,
+                _ if remote => logic::fetch_preview(&item.url).await.map(fit_texture),
+                _ => None,
+            };
+            done(image)
+        });
     }
 
     /// Shift and Cmd clicks (`SelectionMode="Multiple"`).

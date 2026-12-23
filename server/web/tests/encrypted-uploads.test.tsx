@@ -64,7 +64,7 @@ describe("the links of encrypted uploads", () => {
     await pause();
     expect(document.body.textContent).not.toContain("only copy of the keys");
     act(() => setEncryptedBusy(false));
-    await screen.findByText(/only copy of the keys/, undefined, { timeout: 5_000 });
+    await screen.findByText(/only copy of the keys/);
     view.unmount();
   });
 
@@ -75,7 +75,7 @@ describe("the links of encrypted uploads", () => {
     act(() => setEncryptedBusy(true));
     act(() => addEncryptedUpload(secret));
     act(() => setEncryptedBusy(false));
-    await screen.findByText(/only copy of the keys/, undefined, { timeout: 5_000 });
+    await screen.findByText(/only copy of the keys/);
     expect(view.container.textContent).not.toContain("passport.pdf");
     const notice = document.querySelector("[data-sonner-toast] [data-action]")!;
     await act(async () => {

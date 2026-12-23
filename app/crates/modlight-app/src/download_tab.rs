@@ -372,8 +372,7 @@ impl AppState {
                 .unwrap_or_default(),
             url: String::new(),
         };
-        self.windows.notification =
-            Some(crate::notification::Notification::task(config, self.time));
+        self.show_task_notification(config);
     }
 
     /// `SignInAsync`: open the sign-in window; when a session is captured, every row

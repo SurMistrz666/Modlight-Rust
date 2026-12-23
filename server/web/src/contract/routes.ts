@@ -153,6 +153,7 @@ export const SERVER_PATHS = [
   "/api/downloads", // not upstream: Downloads (server/src/routes/api/downloads.rs)
   "/api/downloads/*", // not upstream: Downloads' publishing and deleting
   "/api/strip-metadata", // not upstream: the switch that removes metadata on upload
+  "/api/uploads/zip", // not upstream: files, a folder or the library as one ZIP
   "/icon.svg", // app/icon.svg
   "/apple-icon.png", // app/apple-icon.png
   "/brand/*", // public/brand

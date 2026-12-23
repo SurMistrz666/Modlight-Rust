@@ -1,9 +1,26 @@
 {
   "undo": "Undo",
   "restored": "{count, plural, one {File restored} other {# files restored}}",
+  "restoreFiles": "Restore {count, plural, one {# file} other {# files}}",
   "couldntRestore": "{count, plural, one {Couldn't restore the file. It is still in the trash.} other {Couldn't restore # files. They are still in the trash.}}",
   "uploaderMissing": "Uploading could not start: a part of the panel did not load. Reload the page and add the files again.",
   "reload": "Reload",
   "keyOnly": "The file's address did not arrive. Open the file from your library and add this to the end of its address.",
-  "pasted": "Pasted"
+  "pasted": "Pasted",
+  "zipMissingFile": "missing files.txt",
+  "zipMissing": "The server has no data for these files, so they are not in this archive:",
+  "zipSelection": "As one ZIP file",
+  "zipSeparately": "Each file separately",
+  "copyLinks": "Copy {count, plural, one {# link} other {# links}}",
+  "linksCopied": "{count, plural, one {# link} other {# links}} copied",
+  "makePrivate": "Make {count, plural, one {# file} other {# files}} private",
+  "makePublic": "Make {count, plural, one {# file} other {# files}} public",
+  "zipFiles": "Download {count, plural, one {# file} other {# files}} as a ZIP",
+  "zipFolder": "Download as ZIP",
+  "zipLibrary": "Download everything",
+  "zipLibraryHint": "All your files as one ZIP, with your folders as they are. A copy to keep.",
+  "zipStarted": "The download of the ZIP has started",
+  "zipNothing": "There is nothing to download",
+  "zipLocked": "Unlock your encrypted files first",
+  "zipFailed": "The download could not start. Try again."
 }

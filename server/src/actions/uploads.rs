@@ -57,7 +57,7 @@ fn to_actor(ctx: &ActionCtx, session: &AuthSession) -> UploadActor {
     }
 }
 
-async fn actor(ctx: &ActionCtx) -> Result<UploadActor, ActionError> {
+pub(super) async fn actor(ctx: &ActionCtx) -> Result<UploadActor, ActionError> {
     let session = current_session(ctx).await?;
     Ok(to_actor(ctx, &session))
 }

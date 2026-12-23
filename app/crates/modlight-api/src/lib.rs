@@ -40,7 +40,7 @@ pub use host::{
 };
 pub use library::{
     MAX_DELETE_IDS, MAX_MOTION_BYTES, MAX_THUMBNAIL_BYTES, ROOT_FOLDER, THUMBNAIL_TIMEOUT,
-    UploadQuery,
+    UploadQuery, ZipOf,
 };
 pub use metadata::STRIP_METADATA_PATH;
 pub use mime::{

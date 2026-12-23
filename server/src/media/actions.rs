@@ -1,6 +1,7 @@
 //! Port of `lib/media/actions.ts`: permanent and soft deletes of media rows,
 //! with their bytes, derived files and the owners' quota.
 
+use futures_util::StreamExt;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -263,6 +264,40 @@ pub async fn soft_delete_media_lazy(db: &PgPool, storage: &crate::storage::Stora
     stamp_deleted(db, id).await?;
     crate::media::derived_cache::purge_derived_lazy(storage, &id.to_string()).await;
     Ok(())
+}
+
+/// Not upstream: [`soft_delete_media_lazy`] for many files, in one statement. The rows are
+/// locked in one order: two of these about the same files wait for one another instead of
+/// deadlocking.
+pub async fn soft_delete_many(db: &PgPool, storage: &crate::storage::Storage, ids: &[Uuid]) -> anyhow::Result<()> {
+    sqlx::query(
+        r#"update "uploads" set "deleted_at" = $1 where "id" in (
+             select "id" from "uploads" where "id" = any($2) and "deleted_at" is null order by "id" for update)"#,
+    )
+    .bind(JsDate::now())
+    .bind(ids)
+    .execute(db)
+    .await?;
+    if let Ok(driver) = storage.get() {
+        let purge = |id: &Uuid| {
+            let (driver, id) = (driver.clone(), id.to_string());
+            async move { purge_derived(driver.as_ref(), &id).await }
+        };
+        futures_util::stream::iter(ids.iter().map(purge)).buffer_unordered(16).collect::<Vec<()>>().await;
+    }
+    Ok(())
+}
+
+/// Not upstream: [`restore_media`] for many files, in one statement. The ones that came
+/// back: a file may have been deleted for good meanwhile.
+pub async fn restore_many(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        r#"update "uploads" set "deleted_at" = null where "id" in (
+             select "id" from "uploads" where "id" = any($1) order by "id" for update) returning "id""#,
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await
 }
 
 async fn stamp_deleted(db: &PgPool, id: Uuid) -> sqlx::Result<()> {

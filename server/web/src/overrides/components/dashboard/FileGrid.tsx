@@ -1,8 +1,9 @@
 "use client";
 
 // Port of upstream components/dashboard/FileGrid.tsx. Everything is upstream's,
-// line for line, except two fixes marked "Not upstream": a refresh of the list
-// keeps the selection, and the details drawer holds on to its file.
+// line for line, except three fixes marked "Not upstream": a refresh of the list
+// keeps the selection, a menu that is closed with Escape keeps it as well, and the
+// details drawer holds on to its file.
 // @upstream components/dashboard/FileGrid.tsx
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -235,6 +236,16 @@ export function fromInteractive(e: React.MouseEvent) {
   return !!el?.closest("a,button,input,label,[role='menuitem'],[role='button']");
 }
 
+/**
+ * Not upstream: a key pressed in a menu or a window above the files is not for them.
+ * Escape closed the menu of thirty selected files and took the selection with it (Radix
+ * marks the key it closes a layer with), and ⌘/Ctrl+A changed what "Move 3 files" moves.
+ */
+export function forAnotherLayer(e: KeyboardEvent) {
+  const el = e.target instanceof Element ? e.target : null;
+  return e.defaultPrevented || !!el?.closest('[role="menu"], [role="dialog"], [role="alertdialog"]');
+}
+
 /** Renders a "12 files" pill as the drag image for multi-file drags. */
 function setMultiDragImage(e: React.DragEvent, label: string) {
   const ghost = document.createElement("div");
@@ -458,7 +469,7 @@ export function FileGrid({
       const el = e.target as HTMLElement | null;
       const typing =
         !!el && (el.isContentEditable || /^(input|textarea|select)$/i.test(el.tagName));
-      if (typing) return;
+      if (typing || forAnotherLayer(e)) return;
 
       if (e.key === "Escape" && !drawerOpen && selected.size > 0) {
         clearSelection();

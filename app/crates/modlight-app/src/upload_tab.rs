@@ -99,9 +99,10 @@ fn first_non_empty(candidates: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-/// The path when the file is still there; retry needs it.
-fn file_for(path: &str) -> Option<PathBuf> {
-    (!path.is_empty() && Path::new(path).is_file()).then(|| PathBuf::from(path))
+/// The path when the file is still there; retry needs it. Not asked for what went up: a
+/// hundred of them, on a drive that does not answer, held up the start of the app.
+fn file_to_retry(is_done: bool, path: &str) -> Option<PathBuf> {
+    (!is_done && !path.is_empty() && Path::new(path).is_file()).then(|| PathBuf::from(path))
 }
 
 /// One sentence about why an upload failed (`UploadRow.ReasonFor`): the first error's
@@ -203,6 +204,7 @@ impl UploadTab {
     pub fn row_from_task(&mut self, id: u64, state: &TaskState) -> HistoryRow {
         let info = &state.info;
         let failed = state.status == TaskStatus::Failed;
+        let canceled = state.status == TaskStatus::Stopped;
         HistoryRow {
             key: self.key(),
             task: Some(id),
@@ -210,13 +212,13 @@ impl UploadTab {
             link: first_non_empty(&[&info.result.shortened_url, &info.result.url]),
             when: info.task_end_time.unwrap_or_else(Utc::now),
             failed,
-            canceled: state.status == TaskStatus::Stopped,
+            canceled,
             reason: if failed {
                 reason_for(info)
             } else {
                 String::new()
             },
-            retry_path: file_for(info.file_path()),
+            retry_path: file_to_retry(!failed && !canceled, info.file_path()),
             // One that never started was not decided yet: its retry follows the settings.
             to_modlight: info.settings.targets_modlight_only()
                 || (info.task_start_time.is_some() && info.custom_uploader().is_none()),
@@ -249,7 +251,7 @@ impl UploadTab {
             retry_path: if outcome.item.owns_source {
                 None
             } else {
-                file_for(&outcome.item.source_path)
+                file_to_retry(outcome.succeeded, &outcome.item.source_path)
             },
             to_modlight: true,
             destination: "Modlight".into(),
@@ -279,7 +281,7 @@ impl UploadTab {
             failed: false,
             canceled: false,
             reason: String::new(),
-            retry_path: file_for(&item.file_path),
+            retry_path: None,
             to_modlight: item.host == "Modlight",
             destination: item.host.clone(),
             copied_until: 0.0,

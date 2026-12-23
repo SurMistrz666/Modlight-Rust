@@ -677,4 +677,16 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="QuitFinishesTask" xml:space="preserve">
     <value>Trwa kończenie zadania. Modlight zamknie się za chwilę.</value>
   </data>
+  <data name="MySpaceDownloadZip" xml:space="preserve">
+    <value>Pobierz jako ZIP</value>
+  </data>
+  <data name="MySpaceDownloadZipMany" xml:space="preserve">
+    <value>Pobierz jako ZIP ({0})</value>
+  </data>
+  <data name="MySpaceZipNone" xml:space="preserve">
+    <value>Nie ma pliku ZIP do pobrania</value>
+  </data>
+  <data name="MySpaceZipNoneDetail" xml:space="preserve">
+    <value>Nie ma tu plików albo serwer jest za stary, żeby je spakować.</value>
+  </data>
 </root>

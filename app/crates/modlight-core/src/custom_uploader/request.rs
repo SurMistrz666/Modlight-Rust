@@ -656,7 +656,17 @@ mod tests {
         let text = "\u{1}".repeat(30 * 1024 * 1024);
         let started = std::time::Instant::now();
         assert!(make(&uploader, UploaderKind::Text, &data("a", text.as_bytes())).is_err());
-        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+        let refused_after = started.elapsed();
+        // (Compared, not timed: a busy computer is slow at both. With half of it: encoding
+        // all of it first took about as long as encoding all of it.)
+        let started = std::time::Instant::now();
+        let tenth = text::json_encode(&text[..text.len() / 10]);
+        let encoded_in = started.elapsed() * 10;
+        assert_eq!(tenth.len(), text.len() / 10 * 6);
+        assert!(
+            refused_after < encoded_in / 2,
+            "{refused_after:?} {encoded_in:?}"
+        );
         for body in [Body::JSON, Body::XML] {
             uploader.body = body;
             let text = "a\"\\\n\u{1}\u{85}\u{2028}<>&'żó😀";

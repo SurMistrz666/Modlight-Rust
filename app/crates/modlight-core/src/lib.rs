@@ -23,6 +23,8 @@ pub mod l10n;
 pub mod library;
 pub mod messages;
 pub mod names;
+#[cfg(target_os = "macos")]
+mod open_files;
 pub mod png;
 pub mod recording;
 // Not upstream: pictures without their metadata, for custom uploaders.
@@ -46,7 +48,7 @@ pub const APP_NAME: &str = "Modlight";
 
 /// The version, as upstream's `VersionText`: "0.7.7 Dev" (upstream hard-codes Dev).
 pub fn version_text() -> String {
-    let version = env!("CARGO_PKG_VERSION");
+    let version = build_info::shown_version();
     let mut parts = version.split('.');
     let major = parts.next().unwrap_or("0");
     let minor = parts.next().unwrap_or("0");
@@ -69,6 +71,9 @@ pub fn title() -> String {
 mod tests {
     #[test]
     fn the_title_reads_like_upstream() {
+        super::build_info::show_version("0.7.7");
         assert_eq!(super::title(), "Modlight 0.7.7 Dev");
+        super::build_info::show_version("1.2.0");
+        assert_eq!(super::title(), "Modlight 1.2 Dev");
     }
 }

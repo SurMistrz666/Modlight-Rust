@@ -191,7 +191,7 @@ pub fn auto_check(state: &AppState) -> bool {
 pub fn this_build(state: &AppState) -> BuildIdentity {
     if state.mode == crate::app::Mode::Shot {
         BuildIdentity {
-            version: modlight_core::build_info::VERSION.to_string(),
+            version: modlight_core::build_info::shown_version().to_string(),
             build: "1a2b3c4d".into(),
             built: Utc.with_ymd_and_hms(2026, 10, 20, 9, 41, 0).single(),
         }
@@ -392,6 +392,9 @@ pub fn message_text(manifest: &ReleaseManifest, current: &BuildIdentity, install
     text
 }
 
+/// The notes scroll within this height (`ScrollViewer.MaxHeight`).
+const NOTES_MAX_HEIGHT: f32 = 160.0;
+
 /// The question's content. `Some(true)` for Yes, `Some(false)` for No.
 pub fn message_ui(ui: &mut Ui, state: &mut AppState) -> Option<bool> {
     let colors = state.colors.clone();
@@ -470,7 +473,7 @@ pub fn message_ui(ui: &mut Ui, state: &mut AppState) -> Option<bool> {
     );
     let notes_h = notes
         .as_ref()
-        .map(|g| g.size().y.min(160.0) + 12.0)
+        .map(|g| g.size().y.min(NOTES_MAX_HEIGHT) + 12.0)
         .unwrap_or(0.0);
     let card_h = 15.0 + message.size().y + notes_h + 12.0 + link.size().y + 15.0;
     let card = Rect::from_min_size(pos2(left, y), vec2(width, card_h));
@@ -487,14 +490,22 @@ pub fn message_ui(ui: &mut Ui, state: &mut AppState) -> Option<bool> {
     cy += mh;
     if let Some(notes) = notes {
         cy += 12.0;
-        let clip = Rect::from_min_size(
+        let place = Rect::from_min_size(
             pos2(card.left() + 15.0, cy),
-            vec2(inner_w, notes.size().y.min(160.0)),
+            vec2(inner_w, notes.size().y.min(NOTES_MAX_HEIGHT)),
         );
-        painter
-            .with_clip_rect(clip)
-            .galley(clip.min, notes, colors.text_secondary());
-        cy += clip.height();
+        egui::ScrollArea::vertical()
+            .id_salt("update-notes")
+            .auto_shrink([false, false])
+            .show(
+                &mut ui.new_child(egui::UiBuilder::new().max_rect(place)),
+                |ui| {
+                    let (text, _) = ui.allocate_exact_size(notes.size(), Sense::hover());
+                    ui.painter()
+                        .galley(text.min, notes, colors.text_secondary());
+                },
+            );
+        cy += place.height();
     }
     cy += 12.0;
     let link_rect = Rect::from_min_size(pos2(card.left() + 15.0, cy), link.size());
@@ -1106,6 +1117,59 @@ pub(crate) mod tests {
         let text = message_text(&manifest, &current, false);
         assert!(text.starts_with("Would you like to download it?"));
         modlight_core::l10n::set_thread_language(None);
+    }
+
+    /// Notes longer than their place were cut there, with no way to read the rest.
+    #[test]
+    fn long_notes_scroll() {
+        let mut app = state(&Look::default(), false);
+        let mut manifest = release("https://files.example.com");
+        manifest.notes = (1..=40).map(|n| format!("Change {n}\n")).collect();
+        app.updates.message = Some(manifest);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts());
+        // How far the end of the notes is below the place they are drawn in.
+        let mut hidden = |events: Vec<egui::Event>, time: f64| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    pos2(0.0, 0.0),
+                    vec2(MESSAGE_WIDTH, 420.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                message_ui(ui, &mut app);
+            });
+            output.textures_delta.clear();
+            let notes = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text().contains("Change 40") => {
+                        Some((text.pos.y + text.galley.size().y, clipped.clip_rect))
+                    }
+                    _ => None,
+                });
+            let (end, place) = notes.expect("the notes are drawn");
+            assert!(place.height() <= NOTES_MAX_HEIGHT + 0.5, "{place:?}");
+            (end - place.bottom(), place.center())
+        };
+        let (below, over) = hidden(Vec::new(), 0.0);
+        assert!(below > 300.0, "{below}");
+        hidden(vec![egui::Event::PointerMoved(over)], 0.1);
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -4000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        };
+        hidden(vec![wheel], 0.2);
+        let below = (3..60)
+            .map(|n| hidden(Vec::new(), f64::from(n) / 10.0).0)
+            .last();
+        assert!(below.unwrap() < 1.0, "{below:?}");
     }
 
     /// A finished download in a QA window is never installed, and nothing quits.

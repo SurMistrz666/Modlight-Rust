@@ -1,7 +1,10 @@
 "use client";
 
 // Port of upstream components/dashboard/FileMenu.tsx. Everything is upstream's,
-// line for line, except that "Moved to trash" can be undone (src/library/undo-trash.ts).
+// line for line, except that "Moved to trash" can be undone (src/library/undo-trash.ts) and
+// is one request, not one for every file (src/library/actions.ts), and that in the menu of
+// a selection "Copy link", "Download" and "Make private" are of the selection. Upstream's
+// took the one file under the pointer, under a heading that says "30 files".
 // @upstream components/dashboard/FileMenu.tsx
 
 import { useRouter } from "next/navigation";
@@ -61,7 +64,10 @@ import {
   ContextMenuSeparator,
 } from "@/components/ui/context-menu";
 import { buildLinkFormats, type LinkFormats } from "@/lib/media/link-formats";
-import { togglePublish, setVanity, trashUpload } from "@/app/actions/uploads";
+import { setVanity } from "@/app/actions/uploads";
+import { trashFiles } from "../../../library/actions";
+import { useZipDownload } from "../../../library/download-zip";
+import { publishFile, usePublishFiles } from "../../../library/publish";
 import { listFolders, moveUploadsToFolder, createFolder } from "@/app/actions/folders";
 import {
   downloadHintKey,
@@ -223,6 +229,7 @@ function useFileActions({
   onTrashedMany,
 }: FileActionProps) {
   const t = useTranslations("files");
+  const tLibrary = useTranslations("library");
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [vanityOpen, setVanityOpen] = useState(false);
@@ -262,24 +269,51 @@ function useFileActions({
 
   const copyFormat = useCallback(
     (key: keyof LinkFormats) => {
+      // Not upstream: of a selection, a line for each file.
+      if (convertItems.length > 1) {
+        const lines = convertItems.map(
+          (i) =>
+            buildLinkFormats({
+              url: buildPublicUrl(appUrl, userCode, i.code, i.ext),
+              rawUrl: buildRawUrl(appUrl, userCode, i.code, i.ext),
+              filename: i.filename,
+              isImage: isImage(i.mimeType, i.ext),
+            })[key],
+        );
+        writeClipboard(
+          lines.join("\n"),
+          tLibrary("linksCopied", { count: lines.length }),
+          t("toast.couldntCopy"),
+        );
+        return;
+      }
       writeClipboard(
         formats[key],
         t("toast.labelCopied", { label: t(`linkFormats.${key}`) }),
         t("toast.couldntCopy"),
       );
     },
-    [formats, t],
+    [formats, convertItems, appUrl, userCode, t, tLibrary],
   );
 
   function onTogglePublish() {
     startTransition(async () => {
       try {
-        const res = await togglePublish(item.id);
-        toast.success(res.published ? t("toast.nowPublic") : t("toast.nowPrivate"));
+        const published = !item.published;
+        await publishFile(item.id, published);
+        toast.success(published ? t("toast.nowPublic") : t("toast.nowPrivate"));
         router.refresh();
       } catch {
         toast.error(t("toast.couldntChangeVisibility"));
       }
+    });
+  }
+
+  const publish = usePublishFiles();
+  function setPublished(rows: FileItem[], published: boolean) {
+    startTransition(async () => {
+      await publish(rows.map((i) => i.id), published);
+      router.refresh();
     });
   }
 
@@ -290,11 +324,9 @@ function useFileActions({
     else onTrashed?.(item.id);
 
     startTransition(async () => {
-      const results = await Promise.allSettled(ids.map((id) => trashUpload(id)));
-      const ok = results.filter((r) => r.status === "fulfilled").length;
-      const failed = results.length - ok;
-      const gone = ids.filter((_, i) => results[i].status === "fulfilled");
-      if (ok > 0) toast.success(t("toast.movedToTrash", { count: ok }), undoTrash(gone));
+      const gone = await trashFiles(ids).catch(() => []);
+      const failed = ids.length - gone.length;
+      if (gone.length > 0) toast.success(t("toast.movedToTrash", { count: gone.length }), undoTrash(gone));
       if (failed > 0) toast.error(t("toast.couldntMoveToTrash", { count: failed }));
       router.refresh();
     });
@@ -316,6 +348,7 @@ function useFileActions({
     quickCopyKey: (copyRaw ? "raw" : "direct") as keyof LinkFormats,
     copyFormat,
     onTogglePublish,
+    setPublished,
     onTrash,
     vanityOpen,
     setVanityOpen,
@@ -355,6 +388,8 @@ function MenuItems({
   const { Item, Separator, Sub, SubTrigger, SubContent } = parts;
   const { t, pending, many, ids, convertTargets, convertItems } = actions;
   const { start: startDownload } = useConvertDownload();
+  const tLibrary = useTranslations("library");
+  const downloadZip = useZipDownload();
 
   /**
    * For a mixed selection the menu has to say how far each target reaches BEFORE
@@ -401,7 +436,8 @@ function MenuItems({
       ) : null}
 
       <Item onSelect={() => actions.copyFormat(actions.quickCopyKey)}>
-        <Copy /> {t("menu.copyLink")}
+        <Copy />{" "}
+        {many ? tLibrary("copyLinks", { count: convertItems.length }) : t("menu.copyLink")}
       </Item>
       <Sub>
         <SubTrigger>
@@ -425,11 +461,18 @@ function MenuItems({
           <ExternalLink /> {t("menu.open")}
         </a>
       </Item>
-      <Item asChild>
-        <a href={actions.downloadHref}>
-          <Download /> {t("menu.download")}
-        </a>
-      </Item>
+      {/* Not upstream. The archive is of one's own files. */}
+      {many && mode === "owner" ? (
+        <Item onSelect={() => void downloadZip({ ids })}>
+          <Download /> {tLibrary("zipFiles", { count: ids.length })}
+        </Item>
+      ) : (
+        <Item asChild>
+          <a href={actions.downloadHref}>
+            <Download /> {t("menu.download")}
+          </a>
+        </Item>
+      )}
       {convertTargets.length > 0 ? (
         <Sub>
           <SubTrigger>
@@ -560,10 +603,27 @@ function MenuItems({
           {many ? t("menu.moveManyToFolder", { count: ids.length }) : t("menu.moveToFolder")}
         </Item>
       ) : null}
-      <Item onSelect={actions.onTogglePublish} disabled={pending}>
-        {item.published ? <Lock /> : <Globe />}
-        {item.published ? t("menu.makePrivate") : t("menu.makePublic")}
-      </Item>
+      {many ? (
+        // Not upstream. Of a mixed selection either way, and how far it reaches.
+        [false, true].map((published) => {
+          const rows = convertItems.filter((i) => i.published !== published);
+          return rows.length > 0 ? (
+            <Item
+              key={String(published)}
+              onSelect={() => actions.setPublished(rows, published)}
+              disabled={pending}
+            >
+              {published ? <Globe /> : <Lock />}
+              {tLibrary(published ? "makePublic" : "makePrivate", { count: rows.length })}
+            </Item>
+          ) : null;
+        })
+      ) : (
+        <Item onSelect={actions.onTogglePublish} disabled={pending}>
+          {item.published ? <Lock /> : <Globe />}
+          {item.published ? t("menu.makePrivate") : t("menu.makePublic")}
+        </Item>
+      )}
       <Item onSelect={() => defer(() => actions.setVanityOpen(true))}>
         <Link2 /> {t("menu.customUrl")}
       </Item>

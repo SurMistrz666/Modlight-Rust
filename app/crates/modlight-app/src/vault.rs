@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use egui::{Id, Key, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use modlight_api::{
     ApiError, ApiResult, Credential, EncryptionStatus, FilesLocked, UnlockFailure, UnlockGrant,
-    VaultAnswer, VaultState,
+    VaultAnswer, VaultState, ZipOf,
 };
 use modlight_core::icons;
 use modlight_core::l10n::{Arg, format, port, s, t};
@@ -69,6 +69,8 @@ pub enum Waiting {
         file: Box<CloudFile>,
         convert_to: Option<String>,
     },
+    /// The same, of several files as one ZIP.
+    Zip(ZipOf),
 }
 
 /// The vault of the signed-in account, as far as the app knows it.
@@ -377,6 +379,7 @@ impl AppState {
             Waiting::File { file, convert_to } => {
                 self.download_file(credential, *file, convert_to);
             }
+            Waiting::Zip(what) => self.download_zip(what),
         }
     }
 
@@ -915,7 +918,11 @@ mod tests {
                             *gone.lock().unwrap() = true;
                             ("204 No Content", "text/plain", Vec::new())
                         }
-                        ("GET", p) if p.starts_with("/t/") || p.starts_with("/alex/") => {
+                        ("GET" | "HEAD", p)
+                            if p.starts_with("/t/")
+                                || p.starts_with("/alex/")
+                                || p == "/api/uploads/zip" =>
+                        {
                             if open {
                                 ("200 OK", "image/png", picture.clone())
                             } else {
@@ -937,7 +944,9 @@ mod tests {
                 }
                 reply.push_str("\r\n");
                 let _ = stream.write_all(reply.as_bytes());
-                let _ = stream.write_all(&payload);
+                if method != "HEAD" {
+                    let _ = stream.write_all(&payload);
+                }
             }
         });
         Server {
@@ -1026,6 +1035,9 @@ mod tests {
         state.download("b", Some("jpg".into()));
         assert_eq!(state.vault.waiting.len(), 2);
         assert!(matches!(state.vault.waiting[1], Waiting::File { .. }));
+        let both = ZipOf::Files(vec!["a".into(), "b".into()]);
+        state.download_zip(both.clone());
+        assert_eq!(state.vault.waiting[2], Waiting::Zip(both));
         assert_eq!(
             server.log.lock().unwrap().len(),
             asked,
@@ -1059,8 +1071,15 @@ mod tests {
         assert_eq!(state.api.held_grant(&credential), state.vault.grant);
         assert_eq!(state.media.thumbs.len(), 2, "the pictures came");
         let downloads = profile.path().join("Downloads");
+        let archive = || {
+            std::fs::read_dir(&downloads)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|f| f.file_name().to_string_lossy().ends_with(".zip"))
+        };
         settle(&mut state, |_| {
-            downloads.join("a.png").exists() && downloads.join("b.jpg").exists()
+            downloads.join("a.png").exists() && downloads.join("b.jpg").exists() && archive()
         });
         assert_eq!(
             std::fs::read(downloads.join("a.png")).unwrap(),
@@ -1071,6 +1090,7 @@ mod tests {
             downloads.join("b.jpg").exists(),
             "the conversion was asked about and saved"
         );
+        assert!(archive(), "so was the ZIP");
         let log = server.log.lock().unwrap().clone();
         assert!(
             log.iter()

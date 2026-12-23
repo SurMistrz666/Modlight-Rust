@@ -20,13 +20,10 @@
     "components/auth/submit-button.tsx": "98ca0ed7bfb05376bccfc25138d898b27053e78aaf964cb418ebc379669b6614",
     "components/dashboard/ConvertDialog.tsx": "3570644dee20bed28aed6f146ed4b0ef01632b14b36c5afcf3e6348171021d01",
     "components/dashboard/DeleteFolderDialog.tsx": "34bf276c5d5f2eb85e5ff44b2d3dd7cfc9bfdd45fd4ea8be4093bca88be9d345",
-    "components/dashboard/FolderBrowser.tsx": "c841fb681895c10a19016cf330a61efbb3b31ec281271031ed0f8226156cb9db",
     "components/dashboard/FolderCard.tsx": "997e1156a65583714e4bdfba1b9f59958b9aff479054b0400f97809526bae3cd",
-    "components/dashboard/FolderTree.tsx": "9e4a9bac1b5ecf1ac04289b3228e760050e4a1f6e683dda0c4cc73bfc6304c0a",
     "components/dashboard/LinkSettingsDialog.tsx": "f827b021ec368fd631167cd178690161d069193eae23176cc451e1d55ef9a1be",
     "components/dashboard/Pagination.tsx": "adca35c99b1f91a921965c19048eb1865276659477d8b5d53b2e8bf45da16493",
     "components/dashboard/Thumbnail.tsx": "960f2abe1a9a98707accf46ffa11dd21070e65b0108e06147d1be198c10c14f4",
-    "components/dashboard/TrashList.tsx": "e52dbba46a76082ee8efdb2a7202928cc0c457ae9056ddfa4efcc27f868cf548",
     "components/dashboard/media.ts": "e6a25d4f61aba21bd3d605bab09cad66ccd38ac02d2b0d3525df13d9d20d3288",
     "components/dashboard/types.ts": "3b25155d41da3c1527ae13a621603687fa67d10aed473625a867eddced86b169",
     "components/dashboard/use-convert-download.ts": "ed2ced2a1e2676f87004f7fade97d44a33af04904bd044d243ea04e3bf5a5d02",
@@ -564,10 +561,28 @@
         "src/overrides/components/dashboard/FileMenu.tsx"
       ]
     },
+    "components/dashboard/FolderBrowser.tsx": {
+      "sha256": "c841fb681895c10a19016cf330a61efbb3b31ec281271031ed0f8226156cb9db",
+      "ports": [
+        "src/overrides/components/dashboard/FolderBrowser.tsx"
+      ]
+    },
+    "components/dashboard/FolderTree.tsx": {
+      "sha256": "9e4a9bac1b5ecf1ac04289b3228e760050e4a1f6e683dda0c4cc73bfc6304c0a",
+      "ports": [
+        "src/overrides/components/dashboard/FolderTree.tsx"
+      ]
+    },
     "components/dashboard/Toolbar.tsx": {
       "sha256": "e44a1648844eb21bb63867ec2d04d9e329b67f0e18e6d0aaf9c65a1b963ae606",
       "ports": [
         "src/overrides/components/dashboard/Toolbar.tsx"
+      ]
+    },
+    "components/dashboard/TrashList.tsx": {
+      "sha256": "e52dbba46a76082ee8efdb2a7202928cc0c457ae9056ddfa4efcc27f868cf548",
+      "ports": [
+        "src/overrides/components/dashboard/TrashList.tsx"
       ]
     },
     "components/duplicates/DuplicateReminderSlot.tsx": {

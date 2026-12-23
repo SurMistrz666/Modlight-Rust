@@ -111,15 +111,89 @@ fn within(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
 /// GPU's validation, and wgpu's default handler then ends the program.
 pub fn fitted_color_image(image: &image::RgbaImage, max_w: u32, max_h: u32) -> ColorImage {
     let (w, h) = image.dimensions();
-    let (max_w, max_h) = (max_w.max(1), max_h.max(1));
-    if w <= max_w && h <= max_h {
-        return ColorImage::from_rgba_unmultiplied([w as usize, h as usize], image.as_raw());
+    let (width, height) = within(w, h, max_w.max(1), max_h.max(1));
+    let size = [width as usize, height as usize];
+    if (width, height) == (w, h) {
+        return ColorImage::from_rgba_unmultiplied(size, image.as_raw());
     }
-    let scale = (max_w as f64 / w as f64).min(max_h as f64 / h as f64);
-    let fitted_w = ((w as f64 * scale).round() as u32).clamp(1, max_w);
-    let fitted_h = ((h as f64 * scale).round() as u32).clamp(1, max_h);
-    let small = image::imageops::resize(image, fitted_w, fitted_h, FilterType::Triangle);
-    ColorImage::from_rgba_unmultiplied([fitted_w as usize, fitted_h as usize], small.as_raw())
+    ColorImage::from_rgba_unmultiplied(size, shrunk(image, width, height).as_raw())
+}
+
+/// A smaller picture. For a much smaller one the mean of the pixels that come together is
+/// enough, and takes less than half the time.
+fn shrunk(image: &image::RgbaImage, width: u32, height: u32) -> image::RgbaImage {
+    if width * 2 <= image.width() && height * 2 <= image.height() {
+        image::imageops::thumbnail(image, width, height)
+    } else {
+        image::imageops::resize(image, width, height, FilterType::Triangle)
+    }
+}
+
+/// As many pixels as displays have in a point, but for a few.
+pub const MOST_PIXELS_PER_POINT: f32 = if cfg!(windows) { 3.0 } else { 2.0 };
+
+/// A picture, and a smaller one for the window that shows it. Made on another thread:
+/// reading and shrinking a photo of 48 megapixels takes a quarter of a second.
+#[derive(Clone)]
+pub struct Preview {
+    /// The whole: "Copy image" copies it.
+    pub picture: Arc<image::RgbaImage>,
+    small: Arc<image::RgbaImage>,
+    /// With the size in pixels that it was made for.
+    texture: Option<([u32; 2], TextureHandle)>,
+}
+
+impl Preview {
+    /// Of a picture that is drawn at most `size` large, in points.
+    pub fn within(picture: Arc<image::RgbaImage>, size: egui::Vec2) -> Preview {
+        let most = (size * MOST_PIXELS_PER_POINT).max(egui::Vec2::splat(1.0));
+        let (w, h) = picture.dimensions();
+        let (width, height) = within(w, h, most.x as u32, most.y as u32);
+        let small = if (width, height) == (w, h) {
+            picture.clone()
+        } else {
+            Arc::new(shrunk(&picture, width, height))
+        };
+        Preview {
+            picture,
+            small,
+            texture: None,
+        }
+    }
+
+    /// The texture to draw it with, `size` points large: of about as many pixels as it
+    /// covers. Of a larger one the display would show a pixel here and there.
+    pub fn texture(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+        size: egui::Vec2,
+    ) -> egui::TextureId {
+        let pixels = size * ctx.pixels_per_point();
+        let wanted = [pixels.x.ceil() as u32, pixels.y.ceil() as u32];
+        if let Some((made_for, texture)) = &self.texture
+            && *made_for == wanted
+        {
+            return texture.id();
+        }
+        let is_close = self.small.width() as f32 <= pixels.x * 1.25;
+        let (width, height) = (wanted[0].max(1), wanted[1].max(1));
+        let color = if is_close || height > self.small.height() {
+            texture_color_image(ctx, &self.small)
+        } else {
+            texture_color_image(ctx, &shrunk(&self.small, width, height))
+        };
+        let texture = ctx.load_texture(name, color, TextureOptions::LINEAR);
+        let id = texture.id();
+        self.texture = Some((wanted, texture));
+        id
+    }
+
+    /// How many pixels are drawn of it.
+    #[cfg(test)]
+    pub(crate) fn drawn_size(&self) -> Option<[usize; 2]> {
+        self.texture.as_ref().map(|(_, texture)| texture.size())
+    }
 }
 
 /// A picture for one texture shown scaled to fit a window that can be resized: the whole
@@ -844,6 +918,38 @@ pub(crate) fn assert_textures_fit(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picture was handed to the display as large as it is, and shown at 380 points most of
+    /// its pixels were left out: lines of a capture went missing, or grew thick.
+    #[test]
+    fn a_preview_has_the_pixels_of_the_display() {
+        let ctx = egui::Context::default();
+        let picture = Arc::new(image::RgbaImage::from_fn(5120, 2880, |x, y| {
+            image::Rgba([if (x + y) % 2 == 0 { 255 } else { 0 }, 0, 0, 255])
+        }));
+        let most = egui::vec2(380.0, 1200.0);
+        let mut shown = Preview::within(picture, most);
+        assert_eq!(shown.picture.width(), 5120);
+        let widths = |shown: &mut Preview, width: f32| {
+            shown.texture(&ctx, "a", egui::vec2(width, width * 0.5625));
+            shown.drawn_size().unwrap()[0] as f32
+        };
+        assert_eq!(widths(&mut shown, 100.0), 100.0 * ctx.pixels_per_point());
+        assert_eq!(widths(&mut shown, 200.0), 200.0 * ctx.pixels_per_point());
+        // As it was made, when that is about as large.
+        let small = 380.0 * MOST_PIXELS_PER_POINT;
+        let close = small / ctx.pixels_per_point() / 1.1;
+        assert_eq!(widths(&mut shown, close), small);
+        // Every other pixel was red: half red is what is left of them.
+        let red = shown.small.pixels().map(|pixel| pixel.0[0]);
+        assert!(red.clone().all(|red| (110..=145).contains(&red)));
+
+        // A small one stays as it is, however large it is drawn.
+        let picture = Arc::new(image::RgbaImage::new(30, 20));
+        let mut shown = Preview::within(picture.clone(), most);
+        assert!(Arc::ptr_eq(&shown.small, &picture));
+        assert_eq!(widths(&mut shown, 380.0), 30.0);
+    }
 
     fn animated_gif(frames: usize, w: u32, h: u32) -> Vec<u8> {
         let mut out = Vec::new();

@@ -20,7 +20,8 @@
 #   or both in %USERPROFILE%\.config\modlight\publish.json ({"server": "...", "token":
 #   "..."}), readable only by you (the usual for files in your profile)
 #   MODLIGHT_PUBLISH=0        build without publishing
-#   MODLIGHT_PUBLISH_NOTE     what changed, shown to people with the update
+#   MODLIGHT_PUBLISH_NOTE     what changed, shown to people with the update; kept in the
+#                             zip's description for a -Publish later
 # A failed publish does not fail the build; it says how to try again.
 #
 # Needs: the Rust toolchain (cargo on PATH or in %USERPROFILE%\.cargo\bin) and the
@@ -184,7 +185,8 @@ function Publish-Build([string]$Zip) {
         Write-PublishFailure "$Zip is not the file its description describes" $Zip
         return $false
     }
-    $note = if ($env:MODLIGHT_PUBLISH_NOTE) { $env:MODLIGHT_PUBLISH_NOTE } else { '' }
+    # The note the zip was built with, unless there is another one now.
+    $note = if ($env:MODLIGHT_PUBLISH_NOTE) { $env:MODLIGHT_PUBLISH_NOTE } else { [string]$description.note }
     $body = [ordered]@{
         platform = [string]$description.platform
         arch = [string]$description.arch
@@ -406,7 +408,7 @@ $description = [ordered]@{
     size = [long]$size
     sha256 = $hash
     filename = $zipName
-    note = ''
+    note = [string]$env:MODLIGHT_PUBLISH_NOTE
 } | ConvertTo-Json -Compress
 Write-Utf8 $descriptionPath $description
 

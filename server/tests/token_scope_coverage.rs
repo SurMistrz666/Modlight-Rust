@@ -33,6 +33,8 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("src/routes/media_delete.rs", &["write"]),
     ("src/routes/api/uploads.rs", &["read", "write", "write"]),
     ("src/routes/api/uploads_check.rs", &["read"]),
+    // Not upstream: the caller's own files as one ZIP.
+    ("src/routes/api/uploads_zip.rs", &["read"]),
     ("src/routes/api/duplicates.rs", &["read", "write"]),
     ("src/routes/api/folders.rs", &["read", "write", "write", "write"]),
     // Not upstream: creating asks for `shorten` (upstream: `write`), which the

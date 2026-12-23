@@ -1167,6 +1167,44 @@ Deliberate, each for a reason:
     - Tests: `web/tests/library-refresh.test.tsx`, `duplicates-screen.test.tsx`,
       `transfers.test.tsx`, `encrypted-uploads.test.tsx`, `panel-details.test.tsx`,
       `uppy-words.test.tsx`, `runtime.test.tsx`; `tests/library_db.rs`.
+51. **Intended addition: many files at once** (2026-12-23; CONTRACT.md section 11). No
+    migration, no new setting.
+    - *A selection, a folder or the library as one ZIP*: `GET /api/uploads/zip`
+      (`routes/api/uploads_zip.rs`). Upstream downloads a selection file by file, which
+      browsers ask about, or stop after the first. Only the caller's own files, an
+      administrator's included; no view is counted; the files of an encrypted account have
+      to be unlocked. A file whose object is gone is named in a text file in the archive
+      instead of ending it. Only "not found" counts as gone (`StorageDriver::stat` says "none"
+      of a bucket that does not answer as well): anything else ends the archive, cut, so that
+      nobody takes it for a whole one. A file that got another key while the archive was made
+      (the pass that encrypts an account, or takes the encryption off) is read from there.
+    - *A file over 4 GiB says so in its head* (`archiver.rs`, ZIP64), here and in the ZIP of an
+      album. Upstream says it at the end only: `ditto` on a Mac stopped after such a file and
+      left the rest of the archive.
+    - *What is compressed already is stored* (`media::mime::gets_smaller`,
+      `ZipWriter::begin_entry`), here and in the ZIP of an album. Upstream deflates
+      everything at level 6: 28 MB for each second of a processor, and pictures and videos
+      come out as large as they went in. Stored it is about 8,000 MB, and the length of the
+      archive is known before it begins, so the browser shows how much is left.
+    - *An entry has its time twice* (`0x5455` and `0x5855`): Finder reads the second only,
+      and took the time of the entry's head for that of its own zone.
+    - *Actions on a selection are one request* (`actions/library.rs`, module `library`):
+      `trashFiles`, `restoreFiles`, `publishFiles`. Upstream sends one for each file, each
+      with its own session, query and update; and its "Publish" is a toggle for each: a file
+      that another tab had published meanwhile was made private. The rights and the audit
+      entries are those of the single ones. "Make private" of one file, in its menu and its
+      details, is `publishFiles` too: upstream's toggle made a file public that had been
+      hidden since the page was read.
+    - *The menu of a selection is of the selection.* Under its heading "30 files" upstream's
+      "Make private", "Copy link" and "Download" take the one under the pointer: 29 stayed
+      public. They reach all of them, and say how many. Escape closes the menu and leaves the
+      selection.
+    - *Several files leave the trash at once* (`TrashList.tsx`): each has a checkbox, and
+      "Select all" takes the page. Upstream restores one at a time.
+    - Tests: `tests/uploads_zip_db.rs`, `tests/library_actions_db.rs`, `tests/vault_db.rs`,
+      the unit tests of `archiver`, `media::mime` and `routes::api::uploads_zip`;
+      `web/tests/download-zip.test.tsx`, `web/tests/selection-menu.test.tsx`,
+      `web/tests/trash.test.tsx`, `web/tests/library-refresh.test.tsx`.
 
 ## 10. Verified on 2026-10-18
 

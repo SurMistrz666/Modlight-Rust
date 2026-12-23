@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use egui::{Align2, Id, Rect, Sense, Ui, pos2, vec2};
 use modlight_core::icons;
@@ -24,12 +25,24 @@ use crate::state::{AppState, Effect};
 use crate::theme::Weight;
 
 /// What a running conversion shares with the window.
-#[derive(Default)]
 pub struct Control {
     pub stop: AtomicBool,
     pub progress: Mutex<f64>,
+    /// How long an ffmpeg that has written nothing yet has to end after a stop.
+    pub patience: Duration,
     /// ffmpeg counts what is done against the whole input, also when it takes a part.
     part: Option<Trim>,
+}
+
+impl Default for Control {
+    fn default() -> Control {
+        Control {
+            stop: AtomicBool::new(false),
+            progress: Mutex::new(0.0),
+            patience: Duration::from_secs(10),
+            part: None,
+        }
+    }
 }
 
 impl Control {
@@ -59,39 +72,70 @@ pub struct ConversionResult {
 /// `RunVideoConversionAsync`: ffmpeg to the end, or until stopped: the cancellation
 /// calls `ffmpeg.Close` once, which is one `q`, and ffmpeg then finishes the file however
 /// long that takes (a kill half way through the index would leave it unreadable).
+///
+/// Not upstream: one that has not written a single picture is not waited for so long. The
+/// AV1 encoder of the ffmpeg from Components never comes back from a picture of 16 x 16
+/// pixels, whatever ffmpeg is asked: the window said "Stopping" for ever. And the empty file
+/// that a failed conversion leaves is removed: the next one had to call itself "name (2)".
 pub fn run_conversion(
+    ffmpeg: &std::path::Path,
+    conversion: &Conversion,
+    output: &str,
+    control: Arc<Control>,
+) -> ConversionResult {
+    let args = conversion.arguments_to(output.to_string());
+    let (result, said) = run_ffmpeg(ffmpeg, &args, control.clone());
+    if !result.succeeded
+        && !result.cancelled
+        && let Some(other) = conversion.without_hardware(&said)
+    {
+        return run_conversion(ffmpeg, &other, output, control);
+    }
+    if !result.succeeded && std::fs::metadata(output).is_ok_and(|f| f.is_file() && f.len() == 0) {
+        let _ = std::fs::remove_file(output);
+    }
+    result
+}
+
+fn run_ffmpeg(
     ffmpeg: &std::path::Path,
     args: &[String],
     control: Arc<Control>,
-) -> ConversionResult {
+) -> (ConversionResult, String) {
     let mut run = match FFmpegRun::start(ffmpeg, args, false, true, control.clone()) {
         Ok(run) => run,
         Err(error) => {
-            return ConversionResult {
+            let result = ConversionResult {
                 succeeded: false,
                 cancelled: false,
                 error: Some(error.to_string()),
             };
+            return (result, String::new());
         }
     };
-    let mut asked = false;
+    let mut asked: Option<Instant> = None;
     while run.is_running() {
-        if !asked && control.stop.load(Ordering::SeqCst) {
-            // `cancellationToken.Register(ffmpeg.Close)`: one `q`.
-            run.close();
-            asked = true;
+        match asked {
+            None if control.stop.load(Ordering::SeqCst) => {
+                // `cancellationToken.Register(ffmpeg.Close)`: one `q`.
+                run.close();
+                asked = Some(Instant::now());
+            }
+            Some(asked) if asked.elapsed() > control.patience && !run.has_written() => {
+                run.give_up();
+            }
+            _ => {}
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(100));
     }
     let cancelled = control.stop.load(Ordering::SeqCst);
-    let (ok, output) = run.wait();
-    ConversionResult {
+    let (ok, said) = run.wait();
+    let result = ConversionResult {
         succeeded: ok,
         cancelled,
-        error: (!ok && !cancelled)
-            .then(|| video::last_line(&output))
-            .flatten(),
-    }
+        error: (!ok && !cancelled).then(|| video::reason(&said)).flatten(),
+    };
+    (result, said)
 }
 
 pub struct VideoWindow {
@@ -186,11 +230,11 @@ impl VideoWindow {
         ))
         .to_string_lossy()
         .into_owned();
-        let args = self.conversion.arguments_to(output.clone());
+        let conversion = self.conversion.clone();
         let auto_open = self.conversion.auto_open_folder;
         let key = self.key;
         state.rt.spawn_blocking(move || {
-            let result = run_conversion(&ffmpeg, &args, control);
+            let result = run_conversion(&ffmpeg, &conversion, &output, control);
             move |state: &mut AppState, _ctx: &egui::Context| {
                 if result.succeeded && !result.cancelled && auto_open {
                     // `FileHelpers.OpenFolderWithFile`.
@@ -279,8 +323,7 @@ impl ToolWindow for VideoWindow {
         kit::fill(ui, &colors);
         if let Some(control) = &self.control {
             self.progress = *control.progress.lock().unwrap();
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(200));
+            ui.ctx().request_repaint_after(Duration::from_millis(200));
         }
         let idle = !self.encoding;
         // A file dropped on the window becomes the input.
@@ -778,23 +821,90 @@ mod tests {
     /// long that takes. A stand-in reads the `q` and takes 3 s to finish.
     #[test]
     fn a_stop_lets_ffmpeg_finish_the_file() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let finished = dir.path().join("finished");
-        let script = dir.path().join("ffmpeg");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\nhead -c 1 >/dev/null\nsleep 3\necho done > '{}'\nexit 0\n",
+        let (ready, finished) = (dir.path().join("ready"), dir.path().join("finished"));
+        // It has written a picture, and takes longer than one that has not may.
+        let script = stand_in(
+            dir.path(),
+            &format!(
+                "echo 'frame=    1 fps=0.0 q=2.0 size=       1KiB time=00:00:01.00' >&2\n\
+                 : > '{}'\nhead -c 1 >/dev/null\nsleep 3\necho done > '{}'\nexit 0",
+                ready.display(),
                 finished.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let control = Arc::new(Control::default());
-        control.stop.store(true, Ordering::SeqCst);
-        let result = run_conversion(&script, &["-i".into(), "in.mov".into()], control);
+        );
+        let control = Arc::new(Control {
+            patience: Duration::from_secs(1),
+            ..Control::default()
+        });
+        let stopper = control.clone();
+        std::thread::spawn(move || {
+            while !ready.exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            stopper.stop.store(true, Ordering::SeqCst);
+        });
+        let conversion = Conversion::from_options(&Default::default(), Some("in.mov"));
+        let result = run_conversion(&script, &conversion, "out.mp4", control);
         assert!(result.cancelled, "{result:?}");
         assert!(finished.is_file(), "ffmpeg was killed before it finished");
+    }
+
+    fn stand_in(folder: &std::path::Path, what_it_does: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = folder.join("ffmpeg");
+        std::fs::write(&script, format!("#!/bin/sh\n{what_it_does}\n")).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    /// SVT-AV1 waits for itself: neither `q` nor a signal ends ffmpeg then.
+    #[test]
+    fn a_stop_ends_an_ffmpeg_that_hangs() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.mkv");
+        let script = stand_in(
+            dir.path(),
+            &format!(
+                "trap '' INT TERM\n: > '{}'\n\
+                 echo 'frame=    0 fps=0.0 q=0.0 size=       0KiB time=N/A bitrate=N/A' >&2\n\
+                 while :; do sleep 0.1; done",
+                output.display()
+            ),
+        );
+        let control = Control {
+            patience: Duration::from_millis(500),
+            ..Control::default()
+        };
+        control.stop.store(true, Ordering::SeqCst);
+        let conversion = Conversion::from_options(&Default::default(), Some("in.gif"));
+        let output = output.to_string_lossy();
+        let result = run_conversion(&script, &conversion, &output, Arc::new(control));
+        assert!(result.cancelled && !result.succeeded, "{result:?}");
+        assert!(
+            !std::path::Path::new(&*output).exists(),
+            "an empty file stays"
+        );
+    }
+
+    /// What a failed conversion had written of the film stays, as upstream; nothing does not.
+    #[test]
+    fn only_an_empty_file_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.mkv");
+        let conversion = Conversion::from_options(&Default::default(), Some("in.mov"));
+        for (written, stays) in [("", false), ("half a film", true)] {
+            let script = stand_in(
+                dir.path(),
+                &format!(
+                    "printf '{written}' > '{}'\necho 'No space left on device' >&2\nexit 1",
+                    output.display()
+                ),
+            );
+            let control = Arc::new(Control::default());
+            let result = run_conversion(&script, &conversion, &output.to_string_lossy(), control);
+            assert_eq!(result.error.as_deref(), Some("No space left on device"));
+            assert_eq!(output.exists(), stays, "{written:?}");
+        }
     }
 }

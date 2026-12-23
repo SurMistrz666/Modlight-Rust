@@ -5,7 +5,7 @@ use std::io::Cursor;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::webp::WebPEncoder;
-use image::{DynamicImage, ExtendedColorType, ImageFormat as Codec, Rgba, RgbaImage};
+use image::{DynamicImage, ExtendedColorType, ImageFormat as Codec, RgbImage, Rgba, RgbaImage};
 
 use crate::tasks::settings::{GifQuality, ImageFormat, PngBitDepth, TaskSettings};
 
@@ -16,32 +16,49 @@ pub struct PreparedImage {
     pub format: ImageFormat,
 }
 
+/// The longest side a JPEG or a GIF can have.
+const LONGEST_SIDE: u32 = 65_535;
+
+/// Whether a picture is small enough for a format.
+fn fits_in(image: &RgbaImage, format: ImageFormat) -> bool {
+    !matches!(format, ImageFormat::JPEG | ImageFormat::GIF)
+        || image.width().max(image.height()) <= LONGEST_SIDE
+}
+
 /// `PrepareImage`: the configured format, switching to JPEG when a lossless encoding is
 /// over `ImageAutoUseJPEGSize` KB (decimal kilobytes, as upstream multiplies by 1000).
+///
+/// Not upstream: a picture too long for a JPEG or a GIF is a PNG. A long page captured by
+/// scrolling became a file with nothing in it, which was saved and uploaded.
 pub fn prepare_image(
     image: &RgbaImage,
     settings: &TaskSettings,
     strip_png_color_space: bool,
 ) -> PreparedImage {
     let images = &settings.image_settings;
+    let format = match images.image_format {
+        chosen if fits_in(image, chosen) => chosen,
+        _ => ImageFormat::PNG,
+    };
     let mut prepared = PreparedImage {
         bytes: save_image(
             image,
-            images.image_format,
+            format,
             images.image_png_bit_depth,
             images.image_jpeg_quality,
             images.image_gif_quality,
         ),
-        format: images.image_format,
+        format,
     };
     // `SaveImageAsStream` with `PNGStripColorSpaceInformation`: before the size is weighed.
-    if strip_png_color_space && images.image_format == ImageFormat::PNG {
+    if strip_png_color_space && format == ImageFormat::PNG {
         prepared.bytes = strip_png_color_space_chunks(&prepared.bytes);
     }
     let limit = images.image_auto_use_jpeg_size.max(0) as usize * 1000;
     if images.image_auto_use_jpeg
-        && images.image_format != ImageFormat::JPEG
+        && format != ImageFormat::JPEG
         && prepared.bytes.len() > limit
+        && fits_in(image, ImageFormat::JPEG)
     {
         let filled = fill_background(image, Rgba([255, 255, 255, 255]));
         prepared.bytes = if images.image_auto_jpeg_quality {
@@ -158,16 +175,25 @@ fn is_transparent(image: &RgbaImage) -> bool {
 
 /// `SaveJPEG`.
 pub fn jpeg(image: &RgbaImage, quality: i64) -> Vec<u8> {
-    let rgb = DynamicImage::ImageRgba8(image.clone()).to_rgb8();
+    jpeg_of(&without_alpha(image), quality)
+}
+
+fn without_alpha(image: &RgbaImage) -> RgbImage {
+    DynamicImage::ImageRgba8(image.clone()).into_rgb8()
+}
+
+fn jpeg_of(rgb: &RgbImage, quality: i64) -> Vec<u8> {
     let mut out = Vec::new();
     let quality = quality.clamp(1, 100) as u8;
-    if let Err(error) = JpegEncoder::new_with_quality(&mut out, quality).encode_image(&rgb) {
+    if let Err(error) = JpegEncoder::new_with_quality(&mut out, quality).encode_image(rgb) {
         log::warn!("Modlight: the image could not be encoded as JPEG: {error}");
     }
     out
 }
 
-/// `SaveJPEGAutoQuality`: from the top quality down until the bytes fit.
+/// `SaveJPEGAutoQuality`: the best quality whose bytes fit, or else the lowest. Upstream
+/// tries one after the other from the top, 16 times for a screen that fits in none; what is
+/// better is larger, so 4 more after the best halve their way to the same one.
 pub fn jpeg_auto_quality(
     image: &RgbaImage,
     size_limit: usize,
@@ -181,16 +207,28 @@ pub fn jpeg_auto_quality(
     if min >= max {
         return jpeg(image, min);
     }
-    let mut quality = max;
-    let mut bytes = Vec::new();
-    while quality >= min {
-        bytes = jpeg(image, quality);
-        if bytes.len() <= size_limit {
-            break;
-        }
-        quality -= decrement;
+    let rgb = without_alpha(image);
+    // Most pictures fit as they are.
+    let mut best = jpeg_of(&rgb, max);
+    if best.len() <= size_limit {
+        return best;
     }
-    bytes
+    // Steps down from the top.
+    let (mut from, mut to) = (1, (max - min) / decrement);
+    while from <= to {
+        let step = (from + to) / 2;
+        let bytes = jpeg_of(&rgb, max - step * decrement);
+        let fits = bytes.len() <= size_limit;
+        if fits {
+            to = step - 1;
+        } else {
+            from = step + 1;
+        }
+        if fits || best.len() > size_limit {
+            best = bytes;
+        }
+    }
+    best
 }
 
 /// `SaveGIF`. The GIF encoder quantises to 256 colours (NeuQuant); Grayscale converts
@@ -208,25 +246,24 @@ fn gif(image: &RgbaImage, quality: GifQuality) -> Vec<u8> {
 
 /// `ImageHelpers.FillBackground`: the picture over a solid colour.
 pub fn fill_background(image: &RgbaImage, color: Rgba<u8>) -> RgbaImage {
-    let mut out = RgbaImage::from_pixel(image.width(), image.height(), color);
-    for (x, y, p) in image.enumerate_pixels() {
-        let a = p.0[3] as u32;
+    let mut out = image.clone();
+    let back = color.0;
+    let bytes: &mut [u8] = &mut out;
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        let a = pixel[3] as u32;
         if a == 255 {
-            out.put_pixel(x, y, *p);
-        } else if a > 0 {
-            let back = out.get_pixel(x, y).0;
-            let mix = |f: u8, b: u8| ((f as u32 * a + b as u32 * (255 - a)) / 255) as u8;
-            out.put_pixel(
-                x,
-                y,
-                Rgba([
-                    mix(p.0[0], back[0]),
-                    mix(p.0[1], back[1]),
-                    mix(p.0[2], back[2]),
-                    255,
-                ]),
-            );
+            continue;
         }
+        let mix = |f: u8, b: u8| ((f as u32 * a + b as u32 * (255 - a)) / 255) as u8;
+        *pixel = match a {
+            0 => back,
+            _ => [
+                mix(pixel[0], back[0]),
+                mix(pixel[1], back[1]),
+                mix(pixel[2], back[2]),
+                255,
+            ],
+        };
     }
     out
 }
@@ -244,6 +281,9 @@ pub fn thumbnail_jpeg(image: &RgbaImage, width: i64, height: i64) -> Option<Vec<
         (0.0, th) => ((w * th / h).round(), th),
         (tw, th) => (tw, th),
     };
+    if tw.max(th) > f64::from(LONGEST_SIDE) {
+        return None;
+    }
     let resized = image::imageops::resize(
         image,
         tw.max(1.0) as u32,
@@ -371,6 +411,32 @@ mod tests {
         assert!((126..=128).contains(&p[0]), "{p:?}");
     }
 
+    /// A long page captured by scrolling. No side of a JPEG or a GIF is longer than 65,535
+    /// pixels, and what the encoder's refusal left was saved and uploaded: a file with nothing
+    /// in it. For a JPEG nothing had to be chosen, a PNG over 2 MB becomes one.
+    #[test]
+    fn a_picture_too_long_for_its_format_is_a_png() {
+        let long = picture(4, 70_000, 255);
+        let mut settings = TaskSettings::default();
+        assert!(settings.image_settings.image_auto_use_jpeg);
+        settings.image_settings.image_auto_use_jpeg_size = 1;
+        for (chosen, auto_quality) in [
+            (ImageFormat::PNG, false),
+            (ImageFormat::PNG, true),
+            (ImageFormat::JPEG, false),
+            (ImageFormat::GIF, false),
+        ] {
+            settings.image_settings.image_format = chosen;
+            settings.image_settings.image_auto_jpeg_quality = auto_quality;
+            let prepared = prepare_image(&long, &settings, false);
+            assert_eq!(prepared.format, ImageFormat::PNG, "{chosen:?}");
+            let back = image::load_from_memory(&prepared.bytes).unwrap();
+            assert_eq!((back.width(), back.height()), (4, 70_000), "{chosen:?}");
+        }
+        // One pixel wide and long: its thumbnail would be longer than a JPEG can be.
+        assert!(thumbnail_jpeg(&picture(1, 700, 255), 100, 0).is_none());
+    }
+
     #[test]
     fn thumbnails_keep_the_aspect_ratio() {
         let bytes = thumbnail_jpeg(&picture(400, 200, 255), 200, 0).unwrap();
@@ -385,5 +451,17 @@ mod tests {
         let best = jpeg(&image, 100).len();
         let fitted = jpeg_auto_quality(&image, best - 1, 2, 70, 100);
         assert!(fitted.len() < best);
+        // The one upstream's walk down from the top ends at, whatever has to fit.
+        let steps: Vec<Vec<u8>> = (0..=15).map(|i| jpeg(&image, 100 - 2 * i)).collect();
+        assert!(steps.is_sorted_by(|a, b| a.len() >= b.len()));
+        let limits = steps
+            .iter()
+            .flat_map(|s| [s.len() - 1, s.len(), s.len() + 1]);
+        for limit in limits.chain([0, usize::MAX]) {
+            let walked = steps.iter().find(|s| s.len() <= limit);
+            let walked = walked.unwrap_or(&steps[15]);
+            let found = jpeg_auto_quality(&image, limit, 2, 70, 100);
+            assert_eq!(found.len(), walked.len(), "{limit}");
+        }
     }
 }

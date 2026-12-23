@@ -1,8 +1,9 @@
 "use client";
 
 // Port of upstream components/dashboard/FileList.tsx. Everything is upstream's,
-// line for line, except that the details drawer holds on to its file (see
-// useOpenDetails in the grid's port, whose selection it shares).
+// line for line, except that the details drawer holds on to its file and a menu closed
+// with Escape keeps the selection (see useOpenDetails and forAnotherLayer in the grid's
+// port, whose selection it shares).
 // @upstream components/dashboard/FileList.tsx
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -25,6 +26,7 @@ import { FileMenu, FileContextMenu } from "@/components/dashboard/FileMenu";
 import { BulkBar } from "@/components/dashboard/BulkBar";
 import { DetailsDrawer } from "@/components/dashboard/DetailsDrawer";
 import {
+  forAnotherLayer,
   fromInteractive,
   openFileInNewTab,
   SelectionHints,
@@ -98,7 +100,7 @@ export function FileList({
       const el = e.target as HTMLElement | null;
       const typing =
         !!el && (el.isContentEditable || /^(input|textarea|select)$/i.test(el.tagName));
-      if (typing) return;
+      if (typing || forAnotherLayer(e)) return;
 
       if (e.key === "Escape" && !drawerOpen && selected.size > 0) {
         clearSelection();

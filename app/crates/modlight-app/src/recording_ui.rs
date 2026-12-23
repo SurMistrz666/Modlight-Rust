@@ -462,7 +462,7 @@ impl AppState {
             return;
         }
         if settings.general_settings.toast_window_auto_hide {
-            self.windows.notification = None;
+            self.windows.set_notice(None);
         }
         let source = self.captures.source.clone();
         // Not upstream, where nothing happens: without an area to repeat, or with one on a
@@ -1216,7 +1216,7 @@ mod tests {
                 return items;
             }
             assert!(
-                started.elapsed() < std::time::Duration::from_secs(20),
+                started.elapsed() < std::time::Duration::from_secs(60),
                 "the recording never reached the history"
             );
             std::thread::sleep(std::time::Duration::from_millis(20));

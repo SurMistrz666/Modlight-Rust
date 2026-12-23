@@ -22,6 +22,17 @@
 //! The deflate bytes are the Rust `flate2` encoder's, not Node's zlib, so the
 //! archive is equivalent rather than byte-identical (it carries a timestamp
 //! anyway); every field that describes the entries is the same.
+//!
+//! Not upstream: entries that are stored ([`ZipWriter::begin_stored`]). A picture
+//! or a video is compressed already: zlib spent a second of a processor on every
+//! 28 MB (an Apple M chip) to make it no smaller. It goes into deflate's own
+//! uncompressed blocks, not under method 0, which some readers refuse when the sizes
+//! follow the data. And the length of an archive of such entries is known before its
+//! first byte ([`stored_length`]), so a browser can say how long it will take.
+//!
+//! Nor is the ZIP64 field in the head of an entry near 4 GiB or over. Its sizes are 8
+//! bytes long, behind the data, and archiver tells that only the directory at the end:
+//! `ditto` on a Mac stopped at the end of such a film, and left all that came after it.
 
 use std::io::Write;
 
@@ -48,6 +59,17 @@ const DATA_DESCRIPTOR_FLAG: u16 = 1 << 3;
 const UTF8_NAMES_FLAG: u16 = 1 << 11;
 /// `setUnixMode(0644)`: `(0644 | S_IFREG) << 16 | S_DOS_A`.
 const FILE_EXTERNAL_ATTRIBUTES: u32 = ((0o644 | 0o100000) << 16) | 0x20;
+/// The extended timestamp field: a DOS time has no time zone.
+const UNIX_TIME_EXTRA_ID: u16 = 0x5455;
+/// The field before that one, which the Finder and `ditto` write and are alone in
+/// reading: they pass over the newer one and take the DOS time for local.
+const OLD_UNIX_TIME_EXTRA_ID: u16 = 0x5855;
+/// From here on an entry says in its head that its sizes are 8 bytes long. Under 4 GiB,
+/// because what does not get smaller gets a little larger.
+const LARGE: u64 = 0xf000_0000;
+/// The most an uncompressed deflate block holds, and what it costs.
+const STORED_BLOCK: usize = 0xffff;
+const STORED_BLOCK_HEADER: usize = 5;
 
 /// `dateToDos(d, false)`: UTC fields; years before 1980 and from 2044 on are
 /// clamped to the format's ends.
@@ -129,7 +151,11 @@ pub fn entry_name(name: &str) -> String {
 struct Entry {
     name: Vec<u8>,
     utf8: bool,
+    /// Its head said ZIP64.
+    large: bool,
     dos_time: u32,
+    /// The extra field of both its headers, without the ZIP64 one.
+    extra: Vec<u8>,
     crc: u32,
     size: u64,
     csize: u64,
@@ -138,8 +164,23 @@ struct Entry {
 
 impl Entry {
     fn is_zip64(&self) -> bool {
-        self.csize > ZIP64_MAGIC || self.size > ZIP64_MAGIC
+        self.large || self.csize > ZIP64_MAGIC || self.size > ZIP64_MAGIC
     }
+}
+
+enum Coder {
+    Deflate(DeflateEncoder<Vec<u8>>),
+    /// What waits for a whole block.
+    Stored(Vec<u8>),
+}
+
+/// One uncompressed deflate block.
+fn stored_block(out: &mut Vec<u8>, data: &[u8], last: bool) {
+    let length = data.len() as u16;
+    out.push(u8::from(last));
+    out.extend_from_slice(&length.to_le_bytes());
+    out.extend_from_slice(&(!length).to_le_bytes());
+    out.extend_from_slice(data);
 }
 
 /// A ZIP written as it streams: [`ZipWriter::begin_entry`], any number of
@@ -148,8 +189,26 @@ impl Entry {
 pub struct ZipWriter {
     entries: Vec<Entry>,
     offset: u64,
-    current: Option<(Entry, DeflateEncoder<Vec<u8>>, crc32fast::Hasher)>,
+    current: Option<(Entry, Coder, crc32fast::Hasher)>,
     level: u32,
+}
+
+/// The length of an archive of stored files, given as their names and sizes: what
+/// [`ZipWriter::begin_file`] and the rest will write for them.
+pub fn stored_length<'a>(files: impl IntoIterator<Item = (&'a str, u64)>) -> u64 {
+    let mut zip = ZipWriter::new(0);
+    for (name, size) in files {
+        zip.begin_file(name, DateTime::UNIX_EPOCH, true, size);
+        if let Some((entry, ..)) = zip.current.as_mut() {
+            entry.size = size;
+            entry.csize = size + size.div_ceil(STORED_BLOCK as u64) * STORED_BLOCK_HEADER as u64;
+            zip.offset += entry.csize;
+        }
+        // Into a vector, which does not fail.
+        let _ = zip.end_entry();
+    }
+    zip.finish();
+    zip.offset
 }
 
 impl ZipWriter {
@@ -163,45 +222,111 @@ impl ZipWriter {
         Bytes::from(buf)
     }
 
+    fn coder(&self, stored: bool) -> Coder {
+        if stored {
+            Coder::Stored(Vec::new())
+        } else {
+            Coder::Deflate(DeflateEncoder::new(Vec::new(), Compression::new(self.level)))
+        }
+    }
+
     /// The local file header of a stream entry named `name` (already through
-    /// [`entry_name`]; must not be empty), dated `date`.
-    pub fn begin_entry(&mut self, name: &str, date: DateTime<Utc>) -> Bytes {
+    /// [`entry_name`]; must not be empty), dated `date`, for about `size` bytes. Not
+    /// upstream: `stored`, for what does not get smaller, and the size (see the module docs).
+    pub fn begin_entry(&mut self, name: &str, date: DateTime<Utc>, stored: bool, size: u64) -> Bytes {
+        self.begin(name, date, Vec::new(), stored, size)
+    }
+
+    /// Not upstream: a file that is to keep its own time, to the second and whatever the
+    /// time zone of whoever unpacks it.
+    pub fn begin_file(&mut self, name: &str, date: DateTime<Utc>, stored: bool, size: u64) -> Bytes {
+        // 32 bits, signed.
+        let seconds = (date.timestamp().clamp(0, i64::from(i32::MAX)) as i32).to_le_bytes();
+        let mut extra = Vec::with_capacity(21);
+        extra.extend_from_slice(&UNIX_TIME_EXTRA_ID.to_le_bytes());
+        extra.extend_from_slice(&5u16.to_le_bytes());
+        extra.push(1); // the time of the last change, and no other
+        extra.extend_from_slice(&seconds);
+        extra.extend_from_slice(&OLD_UNIX_TIME_EXTRA_ID.to_le_bytes());
+        extra.extend_from_slice(&8u16.to_le_bytes());
+        extra.extend_from_slice(&seconds); // last opened
+        extra.extend_from_slice(&seconds); // last changed
+        self.begin(name, date, extra, stored, size)
+    }
+
+    fn begin(&mut self, name: &str, date: DateTime<Utc>, extra: Vec<u8>, stored: bool, size: u64) -> Bytes {
+        let coder = self.coder(stored);
         let utf8 = !name.is_ascii();
+        let large = size >= LARGE;
         let entry = Entry {
             name: name.as_bytes().to_vec(),
             utf8,
+            large,
             dos_time: date_to_dos(date),
+            extra,
             crc: 0,
             size: 0,
             csize: 0,
             offset: self.offset,
         };
         let flags = DATA_DESCRIPTOR_FLAG | if utf8 { UTF8_NAMES_FLAG } else { 0 };
-        let mut h = Vec::with_capacity(30 + entry.name.len());
+        // Both sizes of it are zero: they follow the data, as everybody's do.
+        let mut zip64 = Vec::new();
+        if large {
+            zip64.extend_from_slice(&ZIP64_EXTRA_ID.to_le_bytes());
+            zip64.extend_from_slice(&16u16.to_le_bytes());
+            zip64.extend_from_slice(&[0u8; 16]);
+        }
+        let mut h = Vec::with_capacity(30 + entry.name.len() + entry.extra.len() + zip64.len());
         h.extend_from_slice(&SIG_LFH.to_le_bytes());
-        h.extend_from_slice(&MIN_VERSION_DATA_DESCRIPTOR.to_le_bytes());
+        h.extend_from_slice(&if large { MIN_VERSION_ZIP64 } else { MIN_VERSION_DATA_DESCRIPTOR }.to_le_bytes());
         h.extend_from_slice(&flags.to_le_bytes());
         h.extend_from_slice(&METHOD_DEFLATED.to_le_bytes());
         h.extend_from_slice(&entry.dos_time.to_le_bytes());
-        h.extend_from_slice(&[0u8; 12]);
+        h.extend_from_slice(&[0u8; 4]);
+        h.extend_from_slice(&[if large { 0xff } else { 0u8 }; 8]);
         h.extend_from_slice(&(entry.name.len() as u16).to_le_bytes());
-        h.extend_from_slice(&0u16.to_le_bytes());
+        h.extend_from_slice(&((entry.extra.len() + zip64.len()) as u16).to_le_bytes());
         h.extend_from_slice(&entry.name);
-        let encoder = DeflateEncoder::new(Vec::new(), Compression::new(self.level));
-        self.current = Some((entry, encoder, crc32fast::Hasher::new()));
+        h.extend_from_slice(&entry.extra);
+        h.extend_from_slice(&zip64);
+        self.current = Some((entry, coder, crc32fast::Hasher::new()));
         self.emit(h)
     }
 
     /// Feed bytes of the current entry; returns whatever compressed output is
     /// ready (possibly nothing).
     pub fn write(&mut self, data: &[u8]) -> std::io::Result<Bytes> {
-        let Some((entry, encoder, hasher)) = self.current.as_mut() else {
+        let Some((entry, coder, hasher)) = self.current.as_mut() else {
             return Ok(Bytes::new());
         };
         hasher.update(data);
         entry.size += data.len() as u64;
-        encoder.write_all(data)?;
-        let out = std::mem::take(encoder.get_mut());
+        let out = match coder {
+            Coder::Deflate(encoder) => {
+                encoder.write_all(data)?;
+                std::mem::take(encoder.get_mut())
+            }
+            Coder::Stored(waiting) => {
+                // Whole blocks only: the length was counted with them.
+                let blocks = (waiting.len() + data.len()) / STORED_BLOCK;
+                let mut out = Vec::with_capacity(blocks * (STORED_BLOCK + STORED_BLOCK_HEADER));
+                let mut rest = data;
+                while waiting.len() + rest.len() >= STORED_BLOCK {
+                    let (now, later) = rest.split_at(STORED_BLOCK - waiting.len());
+                    if waiting.is_empty() {
+                        stored_block(&mut out, now, false);
+                    } else {
+                        waiting.extend_from_slice(now);
+                        stored_block(&mut out, waiting, false);
+                        waiting.clear();
+                    }
+                    rest = later;
+                }
+                waiting.extend_from_slice(rest);
+                out
+            }
+        };
         entry.csize += out.len() as u64;
         Ok(self.emit(out))
     }
@@ -209,10 +334,20 @@ impl ZipWriter {
     /// Finish the current entry: the rest of the deflate stream and the data
     /// descriptor.
     pub fn end_entry(&mut self) -> std::io::Result<Bytes> {
-        let Some((mut entry, encoder, hasher)) = self.current.take() else {
+        let Some((mut entry, coder, hasher)) = self.current.take() else {
             return Ok(Bytes::new());
         };
-        let mut out = encoder.finish()?;
+        let mut out = match coder {
+            Coder::Deflate(encoder) => encoder.finish()?,
+            Coder::Stored(waiting) => {
+                let mut out = Vec::with_capacity(waiting.len() + 2 * STORED_BLOCK_HEADER + 24);
+                if !waiting.is_empty() {
+                    stored_block(&mut out, &waiting, false);
+                }
+                stored_block(&mut out, &[], true);
+                out
+            }
+        };
         entry.csize += out.len() as u64;
         entry.crc = hasher.finalize();
         out.extend_from_slice(&SIG_DD.to_le_bytes());
@@ -236,7 +371,7 @@ impl ZipWriter {
             let flags = DATA_DESCRIPTOR_FLAG | if e.utf8 { UTF8_NAMES_FLAG } else { 0 };
             let (mut version, mut csize, mut size, mut offset) =
                 (MIN_VERSION_DATA_DESCRIPTOR, e.csize, e.size, e.offset);
-            let mut extra = Vec::new();
+            let mut extra = e.extra.clone();
             if e.is_zip64() || e.offset > ZIP64_MAGIC {
                 version = MIN_VERSION_ZIP64;
                 (csize, size, offset) = (ZIP64_MAGIC, ZIP64_MAGIC, ZIP64_MAGIC);
@@ -328,7 +463,7 @@ mod tests {
         let mut w = ZipWriter::new(6);
         let mut zip = Vec::new();
         for (name, body) in [("a.txt", b"hello hello hello".to_vec()), ("zażółć.bin", vec![7u8; 100_000])] {
-            zip.extend_from_slice(&w.begin_entry(name, date));
+            zip.extend_from_slice(&w.begin_entry(name, date, false, body.len() as u64));
             for chunk in body.chunks(4096) {
                 zip.extend_from_slice(&w.write(chunk).unwrap());
             }
@@ -375,6 +510,65 @@ mod tests {
             p += 46 + name_len;
         }
         assert_eq!(seen, vec![("a.txt".to_string(), 17), ("zażółć.bin".to_string(), 100_000)]);
+    }
+
+    /// Pictures and films go in as they are: nothing is spent on them, and the length is
+    /// known before the first byte, whatever pieces the content arrives in.
+    #[test]
+    fn stored_files_have_the_length_that_was_announced() {
+        let date = Utc.with_ymd_and_hms(2026, 12, 22, 23, 9, 27).unwrap();
+        let sizes = [0usize, 1, 65_534, 65_535, 65_536, 131_070, 300_001];
+        let names: Vec<String> = sizes.iter().map(|n| format!("Zażółć/{n}.bin")).collect();
+        for piece in [1000, 65_535, 262_144] {
+            let mut w = ZipWriter::new(6);
+            let mut zip = Vec::new();
+            for (name, size) in names.iter().zip(sizes) {
+                let body: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+                zip.extend_from_slice(&w.begin_file(name, date, true, size as u64));
+                for chunk in body.chunks(piece) {
+                    zip.extend_from_slice(&w.write(chunk).unwrap());
+                }
+                zip.extend_from_slice(&w.end_entry().unwrap());
+            }
+            zip.extend_from_slice(&w.finish());
+            let announced = stored_length(names.iter().map(String::as_str).zip(sizes.map(|n| n as u64)));
+            assert_eq!(zip.len() as u64, announced);
+            // Every file's own time, in both its headers and in both ways: with the first
+            // field alone the Finder showed these files an hour too early (two in summer).
+            let seconds = (date.timestamp() as u32).to_le_bytes();
+            let fields = [&[0x55, 0x54, 5, 0, 1][..], &seconds, &[0x55, 0x58, 8, 0], &seconds, &seconds].concat();
+            assert_eq!(zip.windows(fields.len()).filter(|w| *w == fields).count(), 2 * sizes.len());
+        }
+        // Over 4 GiB: the longer sizes in the head, behind the data and in the directory
+        // count too.
+        let film = 5 * 1024 * 1024 * 1024u64;
+        let blocks = film.div_ceil(65_535) + 1;
+        assert_eq!(
+            stored_length([("a.mp4", film)]),
+            (30 + 5 + 21 + 20) + film + blocks * 5 + 24 + (46 + 5 + 21 + 28) + 56 + 20 + 22
+        );
+    }
+
+    /// `ditto` reads an archive from its beginning. Not told of the longer sizes behind a
+    /// film, it took their second half for the next file ("Couldn't read pkzip signature").
+    #[test]
+    fn a_film_over_4_gib_says_so_before_its_data() {
+        let date = Utc.with_ymd_and_hms(2026, 12, 22, 23, 9, 27).unwrap();
+        let small = ZipWriter::new(6).begin_file("a.mp4", date, true, 1 << 30);
+        assert_eq!((&small[4..6], &small[18..26]), (&[20u8, 0][..], &[0u8; 8][..]));
+        let mut w = ZipWriter::new(6);
+        let head = w.begin_file("a.mp4", date, true, 5 << 30);
+        assert_eq!((&head[4..6], &head[18..26]), (&[45u8, 0][..], &[0xffu8; 8][..]));
+        assert_eq!(head[..4], small[..4]);
+        assert_eq!(head[28..30], 41u16.to_le_bytes());
+        assert_eq!(head[35..56], small[35..]);
+        assert_eq!(head[56..], [&[1u8, 0, 16, 0][..], &[0; 16]].concat());
+        // Said is said, however little comes.
+        w.write(b"film").unwrap();
+        let tail = w.end_entry().unwrap();
+        assert_eq!(tail[tail.len() - 16..], [14u64.to_le_bytes(), 4u64.to_le_bytes()].concat());
+        let directory = w.finish();
+        assert_eq!((&directory[6..8], &directory[20..28]), (&[45u8, 0][..], &[0xffu8; 8][..]));
     }
 
     #[test]

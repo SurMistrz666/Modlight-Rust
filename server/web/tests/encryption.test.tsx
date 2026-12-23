@@ -17,9 +17,14 @@ import { settled } from "./settled";
 
 type Call = { module: string; name: string; args: unknown[] };
 
+/** The state the page came with. The Settings card asks for it every two seconds while the
+ *  files are being encrypted, so a test that took longer got to see the answer. */
+let status: unknown = null;
+
 async function mount(name: string, edit?: (payload: PagePayload) => void) {
   const payload = expandFixture(FIXTURES[name]);
   edit?.(payload);
+  status = (payload as { props?: { encryption?: unknown } }).props?.encryption ?? null;
   setLoaderRoutes(routes);
   setPageSource(async () => structuredClone(payload));
   const router = createMemoryRouter(routes, { initialEntries: [FIXTURES[name].url] });
@@ -30,12 +35,15 @@ async function mount(name: string, edit?: (payload: PagePayload) => void) {
   return view;
 }
 
-/** Answer the `encryption` actions; record only those (the pages call others). */
+/** Answer the `encryption` actions; record only those (the pages call others), without the
+ *  card's question about its state where a test has no answer of its own for it. */
 function answer(answers: Record<string, unknown>): Call[] {
   const calls: Call[] = [];
   setActionTransport(async (module, name, args) => {
+    const own = answers[`${module}.${name}`];
+    if (name === "loadEncryptionStatus" && own === undefined) return { ok: status };
     if (module === "encryption") calls.push({ module, name, args });
-    return { ok: answers[`${module}.${name}`] ?? null };
+    return { ok: own ?? null };
   });
   return calls;
 }

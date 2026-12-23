@@ -169,9 +169,10 @@ impl FFmpegRun {
         track_progress: bool,
         listener: Arc<dyn FFmpegListener>,
     ) -> std::io::Result<FFmpegRun> {
+        let args = super::encoders::for_this_one(ffmpeg, args);
         let mut command = Command::new(ffmpeg);
         command
-            .args(args)
+            .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -290,6 +291,13 @@ impl FFmpegRun {
         running
     }
 
+    /// Whether a picture has come out of its encoder, by what it says itself.
+    pub fn has_written(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        let done = state.progress.as_ref().map(|(done, _)| done.as_str());
+        done.is_some_and(|done| !done.starts_with("0 "))
+    }
+
     /// How long nothing has moved in it, by what it says itself. Of one that has not said
     /// anything yet nothing is known.
     pub fn idle(&self) -> Option<Duration> {
@@ -372,17 +380,19 @@ pub fn is_recent(ffmpeg: &Path) -> bool {
     if let Some((_, recent)) = known.iter().find(|(of, _)| *of == mark) {
         return *recent;
     }
-    let recent = help_of_the_mp4_muxer(ffmpeg).is_some_and(|t| t.contains("hybrid_fragmented"));
+    let help = answer(ffmpeg, &["-hide_banner", "-h", "muxer=mp4"]);
+    let recent = help.is_some_and(|t| t.contains("hybrid_fragmented"));
     known.retain(|(of, _)| of.0 != mark.0);
     known.push((mark, recent));
     recent
 }
 
-/// `ffmpeg -h muxer=mp4`; nothing from a program that has not ended in five seconds.
-fn help_of_the_mp4_muxer(ffmpeg: &Path) -> Option<String> {
+/// What ffmpeg prints when asked about itself; nothing from a program that has not ended in
+/// five seconds.
+pub(super) fn answer(ffmpeg: &Path, question: &[&str]) -> Option<String> {
     let mut command = Command::new(ffmpeg);
     command
-        .args(["-hide_banner", "-h", "muxer=mp4"])
+        .args(question)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

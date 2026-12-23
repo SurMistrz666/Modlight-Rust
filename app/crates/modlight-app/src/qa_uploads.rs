@@ -21,7 +21,7 @@ use modlight_core::upload::{QueueItem, QueueReason, QueueState};
 use crate::dialogs::uploader_question::{Asked, UploaderQuestion};
 use crate::dialogs::{
     after_upload, before_upload, clipboard_upload, drop_window, file_exists, message, paste,
-    shorten_url, text_upload, upload_confirm, uploader_question, url_upload,
+    shorten_url, text_upload, upload_confirm, upload_file, uploader_question, url_upload,
 };
 use crate::state::AppState;
 use crate::upload_tab::HistoryRow;
@@ -218,11 +218,11 @@ pub fn prepare(screen: &str, state: &mut AppState, picture: Option<RgbaImage>) -
             size
         }
         "before-upload" => {
-            windows.before_upload = Some(before_upload::BeforeUpload::new(
-                1,
-                image_info(&settings, picture),
-                true,
-            ));
+            let info = image_info(&settings, picture);
+            let seen = upload_file::Seen::before(&info);
+            let mut window = before_upload::BeforeUpload::new(1, info, true);
+            window.file_seen(seen);
+            windows.before_upload = Some(window);
             vec2(before_upload::WIDTH, before_upload::HEIGHT)
         }
         "after-upload" => {
@@ -234,9 +234,10 @@ pub fn prepare(screen: &str, state: &mut AppState, picture: Option<RgbaImage>) -
             let formats = after_upload::create_formats(&info, &[], &|pattern| {
                 modlight_core::tasks::naming::parse_upload_info(&info, pattern, &ctx)
             });
-            windows
-                .after_uploads
-                .push(after_upload::AfterUpload::new(1, info, formats, false));
+            let seen = upload_file::Seen::after(&info);
+            let mut window = after_upload::AfterUpload::new(1, info, formats, false);
+            window.file_seen(seen);
+            windows.after_uploads.push(window);
             vec2(after_upload::WIDTH, after_upload::HEIGHT)
         }
         "large-file" => {

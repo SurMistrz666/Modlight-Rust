@@ -1,12 +1,18 @@
 "use client";
 
+// Port of upstream components/dashboard/TrashList.tsx. Everything is upstream's, line for
+// line, except that several files can be selected and restored with one request
+// (src/library/actions.ts). Upstream restores them one at a time.
+// @upstream components/dashboard/TrashList.tsx
+
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { Trash2, RotateCcw, AlertTriangle, Clock, Loader2, Sparkles } from "lucide-react";
+import { Trash2, RotateCcw, AlertTriangle, Clock, Loader2, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogClose,
@@ -23,9 +29,10 @@ import {
   emptyTrash,
   trashSummary,
 } from "@/app/actions/uploads";
-import { Thumbnail } from "./Thumbnail";
-import { buildRawUrl, isImage, kindIcon, kindTint } from "./media";
-import type { FileItem } from "./types";
+import { Thumbnail } from "@/components/dashboard/Thumbnail";
+import { buildRawUrl, isImage, kindIcon, kindTint } from "@/components/dashboard/media";
+import type { FileItem } from "@/components/dashboard/types";
+import { restoreFiles } from "../../../library/actions";
 
 /**
  * A trashed file carries one extra fact the library view doesn't need: how long
@@ -54,6 +61,8 @@ export function TrashList({
   // this is; without it a Polish reader gets English ages.
   const locale = useLocale();
   const tc = useTranslations("common");
+  const tf = useTranslations("files");
+  const tl = useTranslations("library");
   const router = useRouter();
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [confirm, setConfirm] = useState<TrashItem | null>(null);
@@ -75,6 +84,31 @@ export function TrashList({
 
   useEffect(() => setHidden(new Set()), [items]);
   const visible = items.filter((i) => !hidden.has(i.id));
+
+  const [chosen, setChosen] = useState<Set<string>>(new Set());
+  // Of what is listed: a file that has left the trash meanwhile is not selected either.
+  const selected = visible.filter((i) => chosen.has(i.id));
+  const allSelected = selected.length === visible.length;
+
+  function choose(id: string) {
+    setChosen((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  }
+
+  function restoreSelected() {
+    const ids = selected.map((i) => i.id);
+    setHidden((prev) => new Set([...prev, ...ids]));
+    setChosen(new Set());
+    startTransition(async () => {
+      const back = (await restoreFiles(ids).catch(() => [])).length;
+      if (back > 0) toast.success(tl("restored", { count: back }));
+      if (back < ids.length) toast.error(tl("couldntRestore", { count: ids.length - back }));
+      router.refresh();
+    });
+  }
 
   function restore(item: TrashItem) {
     setHidden((prev) => new Set(prev).add(item.id));
@@ -192,13 +226,32 @@ export function TrashList({
       </p>
 
       <div className="bg-card ring-foreground/10 divide-border flex flex-col divide-y overflow-hidden rounded-xl ring-1">
+        <div className="px-3 py-2">
+          <label className="text-muted-foreground flex w-fit items-center gap-3 text-xs">
+            <Checkbox
+              checked={allSelected ? true : selected.length > 0 ? "indeterminate" : false}
+              onCheckedChange={() =>
+                setChosen(allSelected ? new Set() : new Set(visible.map((i) => i.id)))
+              }
+            />
+            {tf("selection.selectAll")}
+          </label>
+        </div>
         {visible.map((item) => {
           const image = isImage(item.mimeType, item.ext);
           const rawUrl = buildRawUrl(appUrl, userCode, item.code, item.ext);
           const Icon = kindIcon(item.mimeType);
           const urgent = item.daysLeft != null && item.daysLeft <= 3;
           return (
-            <div key={item.id} className="flex items-center gap-3 p-3">
+            <div
+              key={item.id}
+              className={cn("flex items-center gap-3 p-3", chosen.has(item.id) && "bg-primary/5")}
+            >
+              <Checkbox
+                checked={chosen.has(item.id)}
+                onCheckedChange={() => choose(item.id)}
+                aria-label={tf("selection.selectFile", { filename: item.filename })}
+              />
               <div className="size-10 shrink-0 overflow-hidden rounded-md">
                 {image ? (
                   <Thumbnail
@@ -287,6 +340,32 @@ export function TrashList({
           >
             <Trash2 className="size-3.5" /> {t("trash.emptyTrash")}
           </Button>
+        </div>
+      ) : null}
+
+      {/* The library's bar (BulkBar.tsx). Restoring is all it does: what destroys files
+          stays below the list, with its own frame. */}
+      {selected.length > 0 ? (
+        <div
+          role="region"
+          aria-label={tf("bulk.region")}
+          className="animate-in fade-in slide-in-from-bottom-3 pointer-events-none fixed inset-x-0 bottom-5 z-50 flex justify-center px-4 duration-200"
+        >
+          <div className="bg-card/90 ring-foreground/10 shadow-foreground/10 pointer-events-auto flex items-center gap-2 rounded-full p-1.5 shadow-xl ring-1 backdrop-blur-md">
+            <Button size="sm" onClick={restoreSelected} disabled={pending} className="rounded-full">
+              <RotateCcw className="size-4" />
+              {tl("restoreFiles", { count: selected.length })}
+            </Button>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              onClick={() => setChosen(new Set())}
+              aria-label={tf("bulk.clearSelection")}
+              className="rounded-full"
+            >
+              <X className="size-4" />
+            </Button>
+          </div>
         </div>
       ) : null}
 

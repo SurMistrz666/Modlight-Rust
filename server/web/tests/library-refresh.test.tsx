@@ -78,10 +78,10 @@ describe("a refresh of the library", () => {
   }
 
   it("does not bring back a file that is being thrown away", async () => {
-    const answers = new Map<string, (answer: unknown) => void>();
-    setActionTransport((_m, name, args) =>
-      name === "trashUpload"
-        ? new Promise((resolve) => answers.set(String(args[0]), resolve as (answer: unknown) => void))
+    let answer: ((answer: unknown) => void) | undefined;
+    setActionTransport((_m, name) =>
+      name === "trashFiles"
+        ? new Promise((resolve) => (answer = resolve as (answer: unknown) => void))
         : Promise.resolve({ ok: null }),
     );
     const { view, refresh } = await openPanel("/dashboard?all=1", () => library((items) => items));
@@ -90,17 +90,45 @@ describe("a refresh of the library", () => {
     fireEvent.click(tile("clip.mp4"), { metaKey: true });
     fireEvent.click(within(bar()!).getByRole("button", { name: "Trash" }));
     await pause();
-    expect(answers.size).toBe(2);
+    expect(answer).toBeDefined();
     expect(screen.getAllByRole("option")).toHaveLength(before - 2);
 
     // Another action's refresh, read before these two were done.
     await refresh();
     expect(screen.getAllByRole("option")).toHaveLength(before - 2);
     // Both refused: the files are still there, and shown again.
-    for (const answer of answers.values()) answer({ error: { message: "no", digest: "1" } });
-    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(before), { timeout: 5_000 });
+    answer!({ error: { message: "no", digest: "1" } });
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(before));
     view.unmount();
   });
+});
+
+describe("a menu over the files", () => {
+  for (const view of ["grid", "list"] as const) {
+    it(`is closed with Escape, and the selection stays (${view})`, async () => {
+      const panel = await openPanel(`/dashboard?all=1&view=${view}`, () => {
+        const payload = library((items) => items);
+        (payload as unknown as { props: { view: string } }).props.view = view;
+        return payload;
+      });
+      const file = (name: string) =>
+        view === "grid" ? tile(name) : screen.getByText(name).closest("tr")!;
+      fireEvent.click(file("screenshot-1.png"), { metaKey: true });
+      fireEvent.click(file("clip.mp4"), { metaKey: true });
+      fireEvent.contextMenu(file("clip.mp4"));
+      const menu = await screen.findByRole("menu");
+      // Nor does the shortcut for "all" reach the files under it (all but the menu is hidden).
+      fireEvent.keyDown(menu, { key: "a", metaKey: true });
+      expect(screen.getByRole("region", { name: "Bulk actions", hidden: true }).textContent).toContain("2");
+      fireEvent.keyDown(menu, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      expect(bar()?.textContent).toContain("2");
+      // With no menu open it is the selection's key.
+      fireEvent.keyDown(file("clip.mp4"), { key: "Escape" });
+      await waitFor(() => expect(bar()).toBeNull());
+      panel.view.unmount();
+    });
+  }
 });
 
 describe("a tile's checkbox", () => {
@@ -129,24 +157,26 @@ describe("a tile's checkbox", () => {
 
 describe("files moved to the trash", () => {
   it("come back with Undo, the ones that went there", async () => {
-    const restored: unknown[] = [];
+    const calls: [string, unknown][] = [];
     setActionTransport(async (_m, name, args) => {
-      if (name === "restoreUpload") restored.push(args[0]);
-      if (name === "trashUpload" && args[0] === "aaaaaaaa-0000-4000-8000-000000000002") {
-        return { error: { message: "no", digest: "1" } };
-      }
-      return { ok: null };
+      calls.push([name, args[0]]);
+      // The other one is not there any more.
+      if (name === "trashFiles") return { ok: ["aaaaaaaa-0000-4000-8000-000000000001"] };
+      return { ok: name === "restoreFiles" ? args[0] : null };
     });
     const { view } = await openPanel("/dashboard?all=1", () => library((items) => items));
     fireEvent.click(tile("screenshot-1.png"), { metaKey: true });
     fireEvent.click(tile("clip.mp4"), { metaKey: true });
     fireEvent.click(within(bar()!).getByRole("button", { name: "Trash" }));
-    const undo = await screen.findByRole("button", { name: "Undo" }, { timeout: 5_000 });
+    const undo = await screen.findByRole("button", { name: "Undo" });
     await act(async () => {
       fireEvent.click(undo);
     });
-    await screen.findByText("File restored", undefined, { timeout: 5_000 });
-    expect(restored).toEqual(["aaaaaaaa-0000-4000-8000-000000000001"]);
+    await screen.findByText("File restored");
+    // One request each, however many files.
+    expect(calls.map(([name]) => name)).toEqual(["trashFiles", "restoreFiles"]);
+    expect(calls[0][1]).toHaveLength(2);
+    expect(calls[1][1]).toEqual(["aaaaaaaa-0000-4000-8000-000000000001"]);
     view.unmount();
   });
 });
@@ -157,7 +187,7 @@ describe("the panel during an action", () => {
     setActionTransport(
       (_m, name) =>
         new Promise((resolve) => {
-          if (name === "togglePublish") finish = resolve as (answer: unknown) => void;
+          if (name === "publishFiles") finish = resolve as (answer: unknown) => void;
           else resolve({ ok: null });
         }),
     );
@@ -171,7 +201,7 @@ describe("the panel during an action", () => {
     await go("/dashboard/trash");
     expect(router.state.location.pathname).toBe("/dashboard/trash");
     expect(screen.getByRole("heading", { level: 1, name: "Trash" })).toBeTruthy();
-    await act(async () => finish({ ok: { published: false } }));
+    await act(async () => finish({ ok: ["aaaaaaaa-0000-4000-8000-000000000001"] }));
     await pause();
     view.unmount();
   });

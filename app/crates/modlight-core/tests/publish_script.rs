@@ -169,7 +169,7 @@ fn build_output(folder: &Path, length: usize) -> (PathBuf, Vec<u8>) {
         "size": bytes.len(),
         "sha256": hex::encode(sha2::Sha256::digest(&bytes)),
         "filename": format!("{name}.zip"),
-        "note": "",
+        "note": "Written with the build",
     });
     std::fs::write(folder.join(format!("{name}.json")), description.to_string()).unwrap();
     (zip, bytes)
@@ -259,6 +259,30 @@ async fn a_build_is_published_in_chunks_with_the_token_in_its_header_only() {
     assert_eq!(received[3].body.len(), 70_000 - 2 * CHUNK);
     let sent: Vec<u8> = received[1..4].iter().flat_map(|r| r.body.clone()).collect();
     assert_eq!(sent, bytes);
+}
+
+/// The server did not answer when it was built: published a day later, it was sent without
+/// the note of what changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_published_later_keeps_its_note() {
+    let downloads = Downloads::default();
+    let server = downloads.start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let (zip, _) = build_output(folder.path(), 1000);
+    let home = folder.path().to_path_buf();
+    let (output, text) = tokio::task::spawn_blocking(move || {
+        let env = [
+            ("MODLIGHT_PUBLISH_SERVER", server.as_str()),
+            ("MODLIGHT_PUBLISH_TOKEN", TOKEN),
+        ];
+        publish(&zip, &home, &env)
+    })
+    .await
+    .unwrap();
+    assert!(output.status.success(), "{text}");
+    let description: serde_json::Value =
+        serde_json::from_slice(&downloads.received()[0].body).unwrap();
+    assert_eq!(description["note"], "Written with the build");
 }
 
 #[tokio::test(flavor = "multi_thread")]

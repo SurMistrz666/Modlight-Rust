@@ -1284,13 +1284,10 @@ impl AppState {
     /// `TaskHelpers.ShowNotificationTip`.
     pub fn show_notification_tip(&mut self, text: &str, title: &str, duration_ms: Option<f64>) {
         let settings = self.config.toast();
-        self.windows.notification = Some(crate::notification::Notification::tip(
-            text,
-            title,
-            duration_ms,
-            &settings,
-            self.time,
-        ));
+        let now = self.time;
+        let notice =
+            crate::notification::Notification::tip(text, title, duration_ms, &settings, now);
+        self.windows.set_notice(Some(notice));
     }
 }
 

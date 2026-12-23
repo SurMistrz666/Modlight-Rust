@@ -1165,7 +1165,8 @@ pub fn run_session(mut params: SessionParams, control: Arc<RecorderControl>) -> 
     let mut final_path = path.clone();
     if params.two_pass && !abort_requested && recorded && path.exists() {
         control.change_state(RecordState::Encoding);
-        let (output, failure) = two_pass_encode(&params, &path, &control);
+        let size = frame_size.unwrap_or_default();
+        let (output, failure) = two_pass_encode(&params, &path, size, &control);
         final_path = output;
         if let Some((reason, first_pass)) = failure {
             // Upstream deleted the first pass as well, and with it the recording.
@@ -1233,6 +1234,7 @@ const FIRST_PASS: &str = "-original";
 fn two_pass_encode(
     params: &SessionParams,
     input: &Path,
+    frame_size: (u32, u32),
     control: &Arc<RecorderControl>,
 ) -> (PathBuf, Option<(String, PathBuf)>) {
     let output = params.two_pass_output.clone();
@@ -1264,6 +1266,7 @@ fn two_pass_encode(
             is_lossless: false,
             input_path: Some(input.clone()),
             output_path: output.clone(),
+            frame_size,
             fps: params.fps,
             duration: 0.0,
             ffmpeg: params.ffmpeg.clone(),

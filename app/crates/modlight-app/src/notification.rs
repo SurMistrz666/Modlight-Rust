@@ -8,6 +8,8 @@ use modlight_core::config::ToastSettings;
 use modlight_core::icons;
 use modlight_core::l10n::{helpers, s, t};
 
+use crate::dialogs::upload_file;
+use crate::media::Preview;
 use crate::theme::{Colors, Weight};
 use crate::widgets::{icon_galley, layout, paint_icon, trimmed};
 
@@ -121,8 +123,7 @@ pub struct Notification {
     /// that corner, wherever the key window goes meanwhile.
     pub area: Option<Rect>,
     /// The picture of a finished capture (`NotificationWindowConfig.Image`).
-    pub image: Option<std::sync::Arc<image::RgbaImage>>,
-    pub texture: Option<egui::TextureHandle>,
+    pub preview: Option<Preview>,
     /// What a click on the card does, per button.
     pub left_click: ToastAction,
     pub right_click: ToastAction,
@@ -174,8 +175,7 @@ impl Notification {
             pointer_inside: false,
             card_size: vec2(400.0, 100.0),
             area: None,
-            image: None,
-            texture: None,
+            preview: None,
             left_click: ToastAction::CloseNotification,
             right_click: ToastAction::CloseNotification,
             middle_click: ToastAction::CloseNotification,
@@ -183,27 +183,24 @@ impl Notification {
     }
 
     /// `NotificationWindow.Show` after a task: the task's settings, its picture, its link.
+    /// The picture is read and shrunk here: not for the thread of the windows, which stood
+    /// still for 30 ms after a capture of a 5K screen and for 224 ms after the upload of a
+    /// photo of 48 megapixels.
     pub fn task(config: modlight_core::tasks::host::NotificationConfig, now: f64) -> Notification {
         let action = |a: modlight_core::tasks::settings::ToastClickAction| {
             ToastAction::parse(a.name()).unwrap_or(ToastAction::CloseNotification)
         };
         // A picture comes from the task or, failing that, from the file it saved.
-        let image = config.image.clone().or_else(|| {
-            let path = config.file_path.trim();
-            (!path.is_empty() && modlight_core::names::file_helpers::is_image_file(path))
-                .then(|| {
-                    modlight_core::image_decode::open(std::path::Path::new(path))
-                        .ok()
-                        .map(|i| std::sync::Arc::new(i.into_rgba8()))
-                })
-                .flatten()
-        });
+        let picture = config.image.clone();
+        let picture = picture.or_else(|| upload_file::read(config.file_path.trim()));
+        let size = (config.size.width as f32, config.size.height as f32);
+        let preview = picture.map(|picture| Preview::within(picture, size.into()));
         Notification {
             title: config.title,
             text: config.text,
             url: config.url,
             file_path: config.file_path,
-            has_image: image.is_some(),
+            has_image: preview.is_some(),
             actions: config.buttons.iter().map(|b| action(b.action)).collect(),
             dismiss: config
                 .buttons
@@ -211,7 +208,7 @@ impl Notification {
                 .map(|b| b.dismiss_notification)
                 .collect(),
             button_size: config.button_size as f32,
-            size: (config.size.width as f32, config.size.height as f32),
+            size,
             placement: config.placement.name().to_string(),
             offset: 5.0,
             duration: config.duration_ms / 1000.0,
@@ -222,8 +219,7 @@ impl Notification {
             pointer_inside: false,
             card_size: vec2(400.0, 100.0),
             area: None,
-            image,
-            texture: None,
+            preview,
             left_click: action(config.left_click),
             right_click: action(config.right_click),
             middle_click: action(config.middle_click),
@@ -361,7 +357,7 @@ impl Notification {
         opacity: f32,
     ) -> Option<NotificationOutcome> {
         ui.multiply_opacity(opacity);
-        if self.image.is_some() {
+        if self.preview.is_some() {
             return self.image_ui(ui, colors);
         }
         let full = ui.max_rect();
@@ -601,8 +597,8 @@ impl Notification {
     /// lie over it and appear while the pointer is on it.
     fn image_ui(&mut self, ui: &mut Ui, colors: &Colors) -> Option<NotificationOutcome> {
         let full = ui.max_rect();
-        let image = self.image.clone()?;
-        let (w, h) = (image.width() as f32, image.height() as f32);
+        let shown = self.preview.as_mut()?;
+        let (w, h) = (shown.picture.width() as f32, shown.picture.height() as f32);
         let max_w = self.size.0.max(1.0);
         let max_h = self.size.1.max(1.0);
         let scale = (max_w / w).min(max_h / h).min(1.0);
@@ -620,22 +616,12 @@ impl Notification {
             .as_shape(card, SURFACE_RADIUS),
         );
         painter.rect_filled(card, SURFACE_RADIUS, colors.background_popup());
-        let texture = self.texture.get_or_insert_with(|| {
-            // The card's size in pixels, never past what one texture may hold.
-            let pixels = ui.ctx().pixels_per_point();
-            let max_side = ui.ctx().input(|i| i.max_texture_side).max(1) as u32;
-            let side = |points: f32| ((points * pixels).ceil() as u32).clamp(1, max_side);
-            let color = crate::media::fitted_color_image(&image, side(preview.x), side(preview.y));
-            ui.ctx()
-                .load_texture("notification-preview", color, egui::TextureOptions::LINEAR)
-        });
+        let texture = shown.texture(ui.ctx(), "notification-preview", preview);
         let inner = card.shrink(1.0);
         let corner = (SURFACE_RADIUS - 1.0) as u8;
         painter.add(
-            egui::epaint::RectShape::filled(inner, corner, Color32::WHITE).with_texture(
-                texture.id(),
-                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-            ),
+            egui::epaint::RectShape::filled(inner, corner, Color32::WHITE)
+                .with_texture(texture, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),
         );
 
         let surface = ui.interact(card, Id::new("notification-card"), Sense::click());
@@ -918,11 +904,12 @@ mod tests {
     #[test]
     fn a_picture_larger_than_a_texture_still_shows() {
         let mut notice = Notification::tip("Done", "Modlight", None, &settings(), 0.0);
-        notice.image = Some(std::sync::Arc::new(image::RgbaImage::from_pixel(
-            3000,
-            40,
-            image::Rgba([10, 120, 200, 255]),
-        )));
+        let color = image::Rgba([10, 120, 200, 255]);
+        let picture = image::RgbaImage::from_pixel(3000, 40, color);
+        notice.preview = Some(Preview::within(
+            std::sync::Arc::new(picture),
+            notice.size.into(),
+        ));
         notice.has_image = true;
         let theme = modlight_core::theme::resolve(
             &modlight_core::theme::ThemeOptions::default(),
@@ -945,17 +932,13 @@ mod tests {
             notice,
         );
         harness.run_steps(2);
-        let texture = harness.state().texture.clone().expect("a texture");
-        let [w, h] = texture.size();
-        let max = harness.ctx.input(|i| i.max_texture_side);
-        assert!(w <= max && h <= max, "{w}x{h} over {max}");
-        // The card's own size at most (400 wide, at this context's scale), the shape kept.
-        let ppp = harness.ctx.pixels_per_point();
-        assert!(w as f32 <= (400.0 * ppp).ceil(), "{w}");
-        assert!(
-            h >= 1 && (w as f32 / h as f32 - 3000.0 / 40.0).abs() < 8.0,
-            "{w}x{h}"
-        );
+        crate::media::assert_textures_fit(&harness.ctx);
+        // As wide as the card, and the shape is kept.
+        let notice = harness.state();
+        let size = notice.preview.as_ref().unwrap().drawn_size();
+        let [w, h] = size.expect("a texture");
+        assert_eq!(w as f32, notice.size.0 * harness.ctx.pixels_per_point());
+        assert!((w as f32 / h as f32 - 3000.0 / 40.0).abs() < 8.0, "{w}x{h}");
     }
 
     #[test]

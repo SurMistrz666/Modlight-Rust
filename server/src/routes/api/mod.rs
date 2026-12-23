@@ -18,3 +18,4 @@ pub mod strip_metadata;
 pub mod theme;
 pub mod uploads;
 pub mod uploads_check;
+pub mod uploads_zip;

@@ -13,6 +13,11 @@
 //! it into the archive spends one view (counted as a download, like
 //! `/download`); an item whose budget is refused at that moment is left out.
 //! The folder's owner and administrators spend nothing, as everywhere else.
+//!
+//! Not upstream: what is compressed already (a JPEG, an MP4) is stored as it is.
+//! Level 6 made such an album no smaller, and held its download to what one core of
+//! the server deflates: 28 MB a second on an Apple M chip. Nor is what the head of a file
+//! over 4 GiB says ([`crate::archiver`]): a Mac could not unpack an album beyond it.
 
 use axum::Router;
 use axum::body::Body;
@@ -29,6 +34,7 @@ use crate::auth_helpers::Sessions;
 use crate::data::folders::{PublicFolderItem, get_public_folder};
 use crate::db::models::{Columns, Upload};
 use crate::error::AppResult;
+use crate::media::mime::gets_smaller;
 use crate::media::serve::{consume_view, plain_text, put_headers, viewer_relation};
 use crate::state::AppState;
 
@@ -154,7 +160,8 @@ async fn build_archive(
             anyhow::bail!("entry name must be a non-empty string value");
         }
         let mut stream = driver.read_stream(&item.storage_key, None).await?;
-        send(zip.begin_entry(&name, appended)).await?;
+        let stored = !gets_smaller(Some(&item.mime_type), Some(&item.ext));
+        send(zip.begin_entry(&name, appended, stored, item.size.max(0) as u64)).await?;
         while let Some(chunk) = stream.next().await {
             send(zip.write(&chunk?)?).await?;
         }

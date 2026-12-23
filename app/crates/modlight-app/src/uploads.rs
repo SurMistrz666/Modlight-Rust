@@ -35,6 +35,7 @@ use crate::dialogs::paste::{PasteOutcome, PasteWindow};
 use crate::dialogs::shorten_url::ShortenUrl;
 use crate::dialogs::text_upload::TextUpload;
 use crate::dialogs::upload_confirm::{UploadConfirm, UploadConfirmOutcome, UploadQuestion};
+use crate::dialogs::upload_file::{self, Seen};
 use crate::dialogs::uploader_question::{Asked, Outcome as QuestionOutcome, UploaderQuestion};
 use crate::dialogs::url_upload::UrlUpload;
 use crate::state::{AppState, Effect};
@@ -709,8 +710,18 @@ impl AppState {
                 self.uploads.windows.file_exists = Some(FileExists::new(path.clone(), unique));
             }
             TaskQuestion::BeforeUpload(info) => {
+                let (task, info) = (ask.task, (**info).clone());
                 self.uploads.windows.before_upload =
-                    Some(BeforeUpload::new(ask.task, (**info).clone(), signed_in));
+                    Some(BeforeUpload::new(task, info.clone(), signed_in));
+                self.rt.spawn_blocking(move || {
+                    let seen = Seen::before(&info);
+                    move |state: &mut AppState, _ctx: &egui::Context| {
+                        let window = state.uploads.windows.before_upload.as_mut();
+                        if let Some(window) = window.filter(|w| w.task == task) {
+                            window.file_seen(seen);
+                        }
+                    }
+                });
             }
             TaskQuestion::SignIn
             | TaskQuestion::SaveAs { .. }
@@ -889,7 +900,7 @@ impl AppState {
         let task = window.task;
         let answer = match outcome {
             BeforeUploadOutcome::CopyImage => {
-                if let Some(image) = window.image.clone() {
+                if let Some(image) = window.picture() {
                     self.effects.push(Effect::CopyImage(image));
                 }
                 return;
@@ -1004,7 +1015,7 @@ impl AppState {
         };
         let path = notice.file_path.clone();
         let url = notice.url.clone();
-        let image = notice.image.clone();
+        let image = notice.preview.as_ref().map(|p| p.picture.clone());
         if action == ToastAction::CopyImageToClipboard {
             self.copy_notice_image(&path, image);
         }
@@ -1081,23 +1092,36 @@ impl AppState {
     /// `CopyImageToClipboard`: the file on disk first, the picture in memory as the
     /// fallback, never a path or a link; when there is neither, the person is told.
     fn copy_notice_image(&mut self, path: &str, image: Option<Arc<image::RgbaImage>>) {
-        let from_file = (!path.is_empty()
-            && modlight_core::names::file_helpers::is_image_file(path))
-        .then(|| modlight_core::image_decode::open(Path::new(path)).ok())
-        .flatten()
-        .map(|picture| Arc::new(picture.into_rgba8()));
-        match from_file.or(image) {
-            Some(picture) => self.effects.push(Effect::CopyImage(picture)),
-            None => {
-                self.show_notification_tip(t(s::Notification_CopyImageFailed), "Modlight", None)
+        let path = path.to_string();
+        self.rt.spawn_blocking(move || {
+            let picture = upload_file::read(&path).or(image);
+            move |state: &mut AppState, _ctx: &egui::Context| match picture {
+                Some(picture) => state.effects.push(Effect::CopyImage(picture)),
+                None => state.show_notification_tip(
+                    t(s::Notification_CopyImageFailed),
+                    "Modlight",
+                    None,
+                ),
             }
-        }
+        });
     }
 
-    /// `NotificationWindow.Show` for a finished task.
-    fn show_task_notification(&mut self, config: modlight_core::tasks::host::NotificationConfig) {
-        self.windows.notification =
-            Some(crate::notification::Notification::task(config, self.time));
+    /// `NotificationWindow.Show` for a finished task, once another thread has its picture.
+    pub(crate) fn show_task_notification(
+        &mut self,
+        config: modlight_core::tasks::host::NotificationConfig,
+    ) {
+        self.windows.notices += 1;
+        let number = self.windows.notices;
+        self.rt.spawn_blocking(move || {
+            let mut notice = crate::notification::Notification::task(config, 0.0);
+            move |state: &mut AppState, _ctx: &egui::Context| {
+                if state.windows.notices == number {
+                    notice.shown_at = state.time;
+                    state.windows.notification = Some(notice);
+                }
+            }
+        });
     }
 
     fn show_after_upload(&mut self, info: modlight_core::tasks::info::TaskInfo) {
@@ -1122,10 +1146,25 @@ impl AppState {
         });
         let auto_close = info.settings.advanced_settings.auto_close_after_upload_form;
         let key = self.uploads.window_key();
-        self.uploads
-            .windows
-            .after_uploads
-            .push(AfterUpload::new(key, info, formats, auto_close));
+        self.uploads.windows.after_uploads.push(AfterUpload::new(
+            key,
+            info.clone(),
+            formats,
+            auto_close,
+        ));
+        self.rt.spawn_blocking(move || {
+            let seen = Seen::after(&info);
+            move |state: &mut AppState, _ctx: &egui::Context| {
+                if let Some(window) = state.after_upload_window(key) {
+                    window.file_seen(seen);
+                }
+            }
+        });
+    }
+
+    fn after_upload_window(&mut self, key: u64) -> Option<&mut AfterUpload> {
+        let mut windows = self.uploads.windows.after_uploads.iter_mut();
+        windows.find(|w| w.key == key)
     }
 
     pub fn after_upload_action(&mut self, key: u64, action: AfterUploadAction) {
@@ -1140,7 +1179,7 @@ impl AppState {
         };
         match action {
             AfterUploadAction::CopyImage => {
-                if let Some(image) = self.uploads.windows.after_uploads[index].image.clone() {
+                if let Some(image) = self.uploads.windows.after_uploads[index].picture() {
                     self.effects.push(Effect::CopyImage(image));
                 }
             }
@@ -1162,17 +1201,10 @@ impl AppState {
                 .download_image(&url)
                 .await
                 .and_then(|picture| modlight_core::image_decode::from_bytes(&picture.bytes).ok())
-                .map(|picture| picture.into_rgba8());
+                .map(|picture| upload_file::preview(Arc::new(picture.into_rgba8())));
             Box::new(move |state: &mut AppState, _ctx: &egui::Context| {
-                if let Some(image) = image
-                    && let Some(window) = state
-                        .uploads
-                        .windows
-                        .after_uploads
-                        .iter_mut()
-                        .find(|w| w.key == key)
-                {
-                    window.set_image(Arc::new(image));
+                if let (Some(image), Some(window)) = (image, state.after_upload_window(key)) {
+                    window.set_preview(image);
                 }
             })
         });
@@ -2409,31 +2441,31 @@ mod tests {
         assert!(state.uploads.tasks.tasks.is_empty());
     }
 
+    fn notice_config(path: &Path, text: &str) -> modlight_core::tasks::host::NotificationConfig {
+        let general = TaskSettings::default().general_settings;
+        modlight_core::tasks::host::NotificationConfig {
+            duration_ms: 3000.0,
+            fade_ms: 1000.0,
+            placement: general.toast_window_placement,
+            size: general.toast_window_size,
+            left_click: general.toast_window_left_click_action,
+            right_click: general.toast_window_right_click_action,
+            middle_click: modlight_core::tasks::settings::ToastClickAction::AnnotateImage,
+            button_size: general.toast_window_button_size,
+            buttons: Vec::new(),
+            auto_hide: true,
+            file_path: path.display().to_string(),
+            image: None,
+            title: "Modlight".into(),
+            text: text.into(),
+            url: "https://files.example.com/a/report".into(),
+        }
+    }
+
     /// The notice of a finished upload of `path`.
     fn notice_for(path: &Path) -> crate::notification::Notification {
-        use modlight_core::tasks::host::NotificationConfig;
-        use modlight_core::tasks::settings::ToastClickAction;
-        let general = TaskSettings::default().general_settings;
-        crate::notification::Notification::task(
-            NotificationConfig {
-                duration_ms: 3000.0,
-                fade_ms: 1000.0,
-                placement: general.toast_window_placement,
-                size: general.toast_window_size,
-                left_click: general.toast_window_left_click_action,
-                right_click: general.toast_window_right_click_action,
-                middle_click: ToastClickAction::AnnotateImage,
-                button_size: general.toast_window_button_size,
-                buttons: Vec::new(),
-                auto_hide: true,
-                file_path: path.display().to_string(),
-                image: None,
-                title: "Modlight".into(),
-                text: "https://files.example.com/a/report".into(),
-                url: "https://files.example.com/a/report".into(),
-            },
-            0.0,
-        )
+        let config = notice_config(path, "https://files.example.com/a/report");
+        crate::notification::Notification::task(config, 0.0)
     }
 
     /// "Annotate image" from a finished upload's notice (the middle click's default) is
@@ -2751,6 +2783,121 @@ mod tests {
         state.drop_stopped_questions();
         assert!(state.uploads.windows.custom_question.is_none());
         assert!(state.uploads.asks.is_empty());
+    }
+
+    /// Runs what other threads hand back until `is_done`.
+    fn wait_until(state: &mut AppState, is_done: impl Fn(&AppState) -> bool) {
+        let ctx = egui::Context::default();
+        let started = std::time::Instant::now();
+        while !is_done(state) {
+            assert!(started.elapsed().as_secs() < 60, "nothing came back");
+            for done in state.rt.drain() {
+                done(state, &ctx);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// The picture was read before the window opened, on the thread of all windows: they
+    /// stood still for a large photo, or for as long as a busy disk took.
+    #[test]
+    fn a_window_does_not_wait_for_the_picture_it_shows() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("a.png");
+        image::RgbaImage::new(30, 20).save(&file).unwrap();
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        let mut info = modlight_core::tasks::info::TaskInfo::new(state.default_task_settings());
+        info.data_type = DataType::Image;
+        info.set_file_path(&file.to_string_lossy());
+
+        state.show_after_upload(info.clone());
+        let after = |state: &AppState| state.uploads.windows.after_uploads[0].picture();
+        assert!(after(&state).is_none(), "it opens at once");
+        wait_until(&mut state, |state| after(state).is_some());
+        assert_eq!(after(&state).unwrap().dimensions(), (30, 20));
+
+        let (reply, _answer) = tokio::sync::oneshot::channel();
+        state.task_ask(7, TaskQuestion::BeforeUpload(Box::new(info)), reply);
+        state.open_next_ask();
+        let before = |state: &AppState| state.uploads.windows.before_upload.as_ref()?.picture();
+        assert!(state.uploads.windows.before_upload.is_some());
+        assert!(before(&state).is_none(), "it opens at once");
+        wait_until(&mut state, |state| before(state).is_some());
+
+        state.effects.clear();
+        state.copy_notice_image(&file.to_string_lossy(), None);
+        wait_until(&mut state, |state| !state.effects.is_empty());
+        assert!(matches!(&state.effects[..], [Effect::CopyImage(p)] if p.width() == 30));
+    }
+
+    /// A notice's picture was read and shrunk on the thread of the windows, which stood still
+    /// meanwhile. Of several notices the last one called for stays, whichever picture is read
+    /// first.
+    #[test]
+    fn a_notice_comes_when_its_picture_is_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("a.png");
+        image::RgbaImage::new(900, 600).save(&file).unwrap();
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        let shows = |state: &AppState, text: &str| {
+            let notice = state.windows.notification.as_ref();
+            notice.is_some_and(|notice| notice.text == text)
+        };
+        state.time = 5.0;
+        state.show_task_notification(notice_config(&file, "first"));
+        assert!(state.windows.notification.is_none(), "nobody waits for it");
+        state.time = 6.0;
+        wait_until(&mut state, |state| shows(state, "first"));
+        let notice = state.windows.notification.as_ref().unwrap();
+        assert_eq!(notice.shown_at, 6.0, "its time starts when it is shown");
+        assert_eq!(notice.preview.as_ref().unwrap().picture.width(), 900);
+
+        // One that is late: another was shown meanwhile, or a capture began.
+        let none = Path::new("");
+        state.show_task_notification(notice_config(&file, "late"));
+        state.show_notification_tip("tip", "", None);
+        state.show_task_notification(notice_config(&file, "late"));
+        state.windows.set_notice(None);
+        state.show_task_notification(notice_config(&file, "late"));
+        state.show_task_notification(notice_config(none, "last"));
+        let (ctx, started) = (egui::Context::default(), std::time::Instant::now());
+        let mut made = 0;
+        while made < 4 {
+            assert!(started.elapsed().as_secs() < 60, "{made} of 4 were made");
+            for done in state.rt.drain() {
+                done(&mut state, &ctx);
+                assert!(!shows(&state, "late"));
+                made += 1;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(shows(&state, "last"));
+    }
+
+    /// Only what did not go up can be tried again; for the rest nobody asks the disk.
+    #[test]
+    fn a_finished_upload_keeps_no_file_to_retry() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("a.bin");
+        std::fs::write(&file, "x").unwrap();
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        let task = modlight_core::tasks::worker::WorkerTask::data_upload(
+            DataType::File,
+            b"x".to_vec(),
+            "a.bin",
+            state.default_task_settings(),
+        );
+        task.with(|s| s.info.set_file_path(&file.to_string_lossy()));
+        for (status, can_retry) in [
+            (TaskStatus::Completed, false),
+            (TaskStatus::Failed, true),
+            (TaskStatus::Stopped, true),
+        ] {
+            task.with(|s| s.status = status);
+            let row = state.upload_tab.row_from_task(1, &task.snapshot());
+            assert_eq!(row.can_retry(), can_retry, "{status:?}");
+            assert_eq!(row.retry_path.is_some(), can_retry, "{status:?}");
+        }
     }
 
     /// A custom upload lands in no folder: no "uploaded to" notice, and My space is left

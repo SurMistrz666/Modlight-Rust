@@ -2,9 +2,14 @@
  * What jsdom lacks and the upstream components touch on mount.
  */
 import { afterEach } from "vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 
 afterEach(() => cleanup());
+
+// `findBy…` and `waitFor` give up after a second by themselves. What a test waits for comes
+// within milliseconds, but on a computer with fifty programs at work it took more than five
+// seconds, and a test that found nothing wrong failed.
+configure({ asyncUtilTimeout: 20_000 });
 
 if (!window.matchMedia) {
   window.matchMedia = (query: string) =>

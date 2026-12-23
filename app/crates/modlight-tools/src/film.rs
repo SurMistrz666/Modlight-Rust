@@ -54,7 +54,7 @@ pub fn length(ffmpeg: &Path, input: &Path) -> anyhow::Result<f64> {
     let (ok, _, said) = run(ffmpeg, &through)?;
     match last_time(&said).filter(|l| ok && *l > 0.0) {
         Some(length) => Ok(length),
-        None => bail!(crate::video::last_line(&said).unwrap_or_default()),
+        None => bail!(crate::video::reason(&said).unwrap_or_default()),
     }
 }
 
@@ -93,7 +93,7 @@ pub fn picture(
             break;
         }
     }
-    bail!(crate::video::last_line(&said).unwrap_or_default())
+    bail!(crate::video::reason(&said).unwrap_or_default())
 }
 
 #[cfg(test)]

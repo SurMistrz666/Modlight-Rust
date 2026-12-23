@@ -1188,6 +1188,7 @@ fn shot_harness(
     set_thread_language(Some(look.language));
     set_thread_culture(Some(culture_for(look.language)));
     set_thread_utc(true);
+    modlight_core::build_info::show_version("0.7.7");
     // Random name codes (`%ra{10}`) draw the same characters in every render.
     modlight_core::names::helpers::set_thread_seed(Some(20261020));
     let signed_in = !matches!(screen, "signed-out" | "sign-in" | "sign-in-waiting");

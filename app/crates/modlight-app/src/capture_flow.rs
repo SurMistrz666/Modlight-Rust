@@ -433,7 +433,7 @@ impl AppState {
             return;
         }
         if settings.general_settings.toast_window_auto_hide {
-            self.windows.notification = None;
+            self.windows.set_notice(None);
         }
         let delay = settings.capture_settings.screenshot_delay.max(0.0);
         self.captures.scheduled.push(Scheduled {

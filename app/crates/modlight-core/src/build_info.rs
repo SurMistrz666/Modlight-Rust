@@ -8,6 +8,8 @@
 //! them with the server's builds (`update::is_newer`); About and the update question show
 //! them.
 
+use std::cell::Cell;
+
 use chrono::{DateTime, Utc};
 
 /// The version of the workspace, e.g. `0.7.7`.
@@ -16,6 +18,21 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const BUILD: &str = env!("MODLIGHT_BUILD_ID");
 /// When it was built, `2026-10-27T14:03:05Z`.
 pub const BUILT: &str = env!("MODLIGHT_BUILT_AT");
+
+thread_local! {
+    static SHOWN: Cell<&'static str> = const { Cell::new(VERSION) };
+}
+
+/// The version as the windows show it.
+pub fn shown_version() -> &'static str {
+    SHOWN.get()
+}
+
+/// What this thread's windows show for a version: the reference pictures of the tests keep
+/// theirs, whatever is released.
+pub fn show_version(version: &'static str) {
+    SHOWN.set(version);
+}
 
 /// The system a build is for, as the server's Downloads name it.
 pub const PLATFORM: &str = if cfg!(windows) {

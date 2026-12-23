@@ -84,9 +84,11 @@ impl ImageHistoryWindow {
         } else {
             String::new()
         };
+        let mut data = HistoryData::new(store, true);
+        data.looks_for_files = settings.filter_missing_files;
         ImageHistoryWindow {
             key,
-            data: HistoryData::new(store, true),
+            data,
             search,
             pending_filter: None,
             filtered: Vec::new(),
@@ -419,7 +421,8 @@ impl ImageHistoryWindow {
             };
             self.save_settings(state);
             self.data.modal = None;
-            self.refilter(state);
+            self.data.looks_for_files = self.settings.filter_missing_files;
+            shared::refresh(self, state);
         }
     }
 
@@ -483,7 +486,7 @@ impl HistoryHost for ImageHistoryWindow {
             &self.search,
             self.settings.favorites,
             self.settings.image_only,
-            self.settings.filter_missing_files,
+            &self.data.missing,
         );
         self.loaded = 0;
         self.anchor = None;
@@ -1062,6 +1065,70 @@ mod tests {
         window.refilter(&mut state);
         assert_ne!(window.thumb_version, version);
         assert_eq!(window.in_flight, WORKERS);
+    }
+
+    /// With "Filter missing files" on, every letter of a search asked the disk for every
+    /// file of the history, on the thread of all windows.
+    #[test]
+    fn missing_files_are_looked_for_with_the_history_and_not_with_a_search() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Arc::new(HistoryStore::open(folder.path().join("History.db")).unwrap());
+        for name in ["a.png", "b.png", "c.png"] {
+            let path = folder.path().join(name);
+            if name != "b.png" {
+                std::fs::write(&path, "x").unwrap();
+            }
+            let mut item = HistoryItem {
+                file_name: name.into(),
+                file_path: path.to_string_lossy().into_owned(),
+                kind: "Image".into(),
+                date_time: Some(chrono::Utc::now()),
+                ..HistoryItem::default()
+            };
+            assert!(store.append_item(&mut item).unwrap());
+        }
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let settings = ImageHistorySettings {
+            filter_missing_files: true,
+            ..ImageHistorySettings::default()
+        };
+        let key = state.tools.open_keyed(|key| {
+            Box::new(ImageHistoryWindow::new(key, Some(store.clone()), settings))
+        });
+        let read = |state: &mut AppState| {
+            super::super::with_window::<ImageHistoryWindow, _>(state, key, |window, state| {
+                window.data.loaded = false;
+                shared::refresh(window, state);
+            });
+            let ctx = egui::Context::default();
+            let started = std::time::Instant::now();
+            loop {
+                for done in state.rt.drain() {
+                    done(state, &ctx);
+                }
+                let window = state.tools.window_mut::<ImageHistoryWindow>(key).unwrap();
+                if window.data.loaded {
+                    break;
+                }
+                assert!(started.elapsed().as_secs() < 60, "the history was not read");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let shown = |state: &mut AppState, search: &str| -> Vec<String> {
+            super::super::with_window::<ImageHistoryWindow, _>(state, key, |window, state| {
+                window.search = search.into();
+                window.refilter(state);
+                let items = window.filtered.iter().map(|i| &window.data.items[*i]);
+                items.map(|item| item.file_name.clone()).collect()
+            })
+            .unwrap()
+        };
+        read(&mut state);
+        assert_eq!(shown(&mut state, ""), ["c.png", "a.png"]);
+        std::fs::remove_file(folder.path().join("c.png")).unwrap();
+        assert_eq!(shown(&mut state, "png"), ["c.png", "a.png"], "nobody asked");
+        read(&mut state);
+        assert_eq!(shown(&mut state, "png"), ["a.png"]);
     }
 
     #[test]

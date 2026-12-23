@@ -100,14 +100,26 @@ fn matches_name_or_tags(regex: &Regex, item: &HistoryItem) -> bool {
         })
 }
 
+/// The items whose file is not there any more. Asks the disk for each one: not for the
+/// thread of the windows.
+pub fn missing_files(items: &[HistoryItem]) -> HashSet<i64> {
+    items
+        .iter()
+        .filter(|item| !Path::new(&item.file_path).is_file())
+        .map(|item| item.id)
+        .collect()
+}
+
 /// `ImageHistoryWindow.ApplyFilterAsync`: items with a file, favourites, pictures only,
-/// files that exist, a search over names and tags.
+/// files that exist, a search over names and tags. Not upstream: which files are missing
+/// is known beforehand ([`missing_files`]); upstream asked the disk for every file of the
+/// history with every letter of a search.
 pub fn image_filter(
     items: &[HistoryItem],
     search: &str,
     favorites: bool,
     image_only: bool,
-    filter_missing: bool,
+    missing: &HashSet<i64>,
 ) -> Vec<usize> {
     let search = search.trim();
     let regex = if search.is_empty() {
@@ -122,7 +134,7 @@ pub fn image_filter(
             !item.file_path.trim().is_empty()
                 && (!favorites || item.favorite())
                 && (!image_only || file_helpers::is_image_file(&item.file_path))
-                && (!filter_missing || Path::new(&item.file_path).is_file())
+                && !missing.contains(&item.id)
                 && regex.as_ref().is_none_or(|r| matches_name_or_tags(r, item))
         })
         .map(|(i, _)| i)
@@ -788,10 +800,19 @@ mod tests {
             }),
             [0, 1]
         );
-        assert_eq!(image_filter(&items, "", false, true, false), [0]);
-        assert_eq!(image_filter(&items, "", true, false, false), [2]);
-        assert_eq!(image_filter(&items, "WORK", false, false, false), [1]);
-        assert!(image_filter(&items, "", false, false, true).is_empty());
+        let none = HashSet::new();
+        assert_eq!(image_filter(&items, "", false, true, &none), [0]);
+        assert_eq!(image_filter(&items, "", true, false, &none), [2]);
+        assert_eq!(image_filter(&items, "WORK", false, false, &none), [1]);
+        let mut items = items;
+        for (id, item) in (1..).zip(&mut items) {
+            item.id = id;
+        }
+        let here = std::env::current_exe().unwrap();
+        items[1].file_path = here.to_string_lossy().into_owned();
+        let missing = missing_files(&items);
+        assert_eq!(missing, HashSet::from([1, 3]));
+        assert_eq!(image_filter(&items, "", false, false, &missing), [1]);
         let (types, hosts) = types_and_hosts(&items);
         assert_eq!(types, ["File", "Image", "Text"]);
         assert_eq!(hosts, ["Modlight", "Other"]);
