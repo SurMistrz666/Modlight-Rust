@@ -868,7 +868,8 @@ own output and two Developer ID apps.
   metadata from pictures before sending" on their page): where a photo was taken, with what and when, for JPEG,
   PNG, WebP, GIF, HEIC and AVIF, by the rewriters the server uses for its own uploads
   (`modlight-core/src/strip`, compared with the server's by a test). The picture is not
-  encoded again and the file on the disk stays as it is; one that cannot be cleaned is not
+  encoded again and the file on the disk stays as it is; one that cannot be cleaned, or that
+  holds the diagram it was drawn from (draw.io, Excalidraw), is not
   sent, and the message says so. Videos and documents go as they are. ShareX has nothing
   of the kind.
 - **Aborting a screen recording** is final whenever it is pressed: while the paused

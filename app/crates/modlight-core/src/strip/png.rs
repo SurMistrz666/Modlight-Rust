@@ -19,6 +19,10 @@ const KEPT: [&[u8; 4]; 20] = [
     b"fcTL", b"fdAT", b"bKGD", b"cICP", b"mDCV", b"mDCv", b"cLLI", b"cLLi",
 ];
 
+/// Keywords of the text that is the work itself: a diagram saved as `.drawio.png` or an
+/// Excalidraw scene is opened and edited again from there, and the picture is its preview.
+const SOURCES: [&[u8]; 3] = [b"mxfile", b"mxGraphModel", b"application/vnd.excalidraw+json"];
+
 /// Length of one chunk's data, by the specification's own limit.
 const MAX_CHUNK: u32 = 0x7FFF_FFFF;
 
@@ -54,7 +58,15 @@ pub fn strip<R: Read, W: Write>(input: &mut R, output: &mut W) -> Result<bool, R
         } else if name[0].is_ascii_uppercase() {
             return Err(RewriteError::Malformed("PNG: an unknown critical chunk"));
         } else {
-            pass(input, None::<&mut W>, span, "PNG: a chunk is cut off")?;
+            let mut keyword = Vec::new();
+            if matches!(&name, b"tEXt" | b"zTXt" | b"iTXt") {
+                // At most 79 bytes, and a NUL.
+                (&mut *input).take(u64::from(length.min(80))).read_to_end(&mut keyword)?;
+                if keyword.split(|b| *b == 0).next().is_some_and(|k| SOURCES.contains(&k)) {
+                    return Err(RewriteError::Content("PNG: a diagram that can be edited"));
+                }
+            }
+            pass(input, None::<&mut W>, span - keyword.len() as u64, "PNG: a chunk is cut off")?;
             changed = true;
         }
         if &name == b"IEND" {

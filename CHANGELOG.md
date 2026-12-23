@@ -5,7 +5,7 @@ own: what a version says about them is what they do when they are built from its
 The first version listed is the one after `dd8398d9` (2026-12-01), the last build that was
 published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](docs/audit/hunt-2026-12-22/README.md).
 
-## 0.13.0 (unreleased)
+## 0.13.0 (2026-12-23)
 
 ### App
 
@@ -45,6 +45,8 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   not know was overwritten at the next start.
 - **An export that fails keeps the old backup**, and settings that cannot be read are an error, not
   a backup without them.
+- **A diagram kept inside a PNG** (draw.io, Excalidraw) is not sent to a custom uploader that wants
+  pictures without their metadata: it went out as a plain picture, without the diagram.
 
 ### Server and panel
 

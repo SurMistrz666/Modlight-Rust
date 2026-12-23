@@ -31,6 +31,8 @@ const MAX_BYTES: u64 = 1 << 30;
 #[derive(Debug)]
 pub enum RewriteError {
     Malformed(&'static str),
+    /// What would go is not about the picture: it is the work itself (a diagram).
+    Content(&'static str),
     Io(std::io::Error),
 }
 
@@ -43,7 +45,7 @@ impl From<std::io::Error> for RewriteError {
 impl fmt::Display for RewriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RewriteError::Malformed(what) => f.write_str(what),
+            RewriteError::Malformed(what) | RewriteError::Content(what) => f.write_str(what),
             RewriteError::Io(error) => error.fmt(f),
         }
     }
@@ -218,6 +220,33 @@ mod tests {
                 code.trim_end().replace("\r\n", "\n")
             };
             assert_eq!(text(&own), text(&server), "{name}: copy the server's again");
+        }
+    }
+
+    /// A `.drawio.png` is opened and edited again from a text in it. It was sent as a
+    /// picture of the diagram, without a word; it is not sent now, as whatever cannot be
+    /// cleaned is not.
+    #[test]
+    fn a_diagram_in_a_picture_is_not_taken_out_of_it() {
+        let mut plain = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut plain)
+            .write_image(&picture(), 40, 24, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let with = |text: &[u8]| {
+            let mut file = plain[..33].to_vec();
+            file.extend((text.len() as u32).to_be_bytes());
+            file.extend(b"tEXt");
+            file.extend(text);
+            file.extend([0; 4]);
+            file.extend(&plain[33..]);
+            strip(&TaskData::Bytes(Arc::new(file)))
+        };
+        assert_eq!(with(b"Author\0Jan").unwrap().unwrap(), plain);
+        for diagram in [
+            &b"mxfile\0%3Cmxfile%3E"[..],
+            b"application/vnd.excalidraw+json\0{}",
+        ] {
+            assert!(matches!(with(diagram), Err(RewriteError::Content(_))));
         }
     }
 
