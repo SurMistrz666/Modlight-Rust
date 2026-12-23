@@ -151,8 +151,11 @@ C#/.NET 10 with an Avalonia UI, GPL-3.0). The upstream checkout is the
   upstream never had: `assets/mac/l10n/Mac.resx` (macOS only),
   `assets/windows/l10n/Windows.resx` (Windows only), `assets/port/l10n/Port.resx` (both
   systems: the build line, the app's updates), each with its `.pl.resx`. Polish for texts
-  upstream has in English only: `assets/port/l10n/Upstream.pl.resx`, and
-  `EffectSettings.pl.tsv` beside it for the settings of the image editor's effects.
+  upstream has in English only, or misspelt (`was="..."` holds its text):
+  `assets/port/l10n/Upstream.pl.resx`, and `EffectSettings.pl.tsv` beside it for the settings
+  of the image editor's effects.
+- A setting added to a page of the settings goes into `settings_index.rs` too, or the search
+  does not find it (a test says so).
 - `modlight-app/tests/words.rs` reads every screen in every skin, light and dark, in both
   languages: a word cut short, one too faint against what is behind it, or an English text on
   a Polish screen fails the test. A new screen in `qa::SCREENS` is covered by itself.

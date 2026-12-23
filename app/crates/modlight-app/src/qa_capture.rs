@@ -241,6 +241,7 @@ pub fn prepare(screen: &str, state: &mut AppState) -> Option<Vec2> {
             if !compact {
                 control.change_state(RecordState::AfterStart);
                 control.change_state(RecordState::AfterRecordingStart);
+                control.hold_timer(std::time::Duration::ZERO);
             }
             state.captures.recording = Some(crate::recording_ui::Recording::for_qa(
                 control, settings, compact,

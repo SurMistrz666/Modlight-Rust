@@ -1577,6 +1577,7 @@ impl AppState {
     /// `ClipboardUploadWithContentViewer`.
     pub fn open_clipboard_viewer(&mut self, settings: TaskSettings, show_dont_show_again: bool) {
         if self.uploads.windows.clipboard_upload.is_some() {
+            self.bring_forward("clipboard-upload");
             return;
         }
         let content = self.read_clipboard();
@@ -1634,7 +1635,9 @@ impl AppState {
     }
 
     pub fn open_paste_window(&mut self) {
-        if self.uploads.windows.paste.is_none() {
+        if self.uploads.windows.paste.is_some() {
+            self.bring_forward("paste");
+        } else {
             let text = self.clipboard_text();
             self.uploads.windows.paste = Some(PasteWindow::new(text));
         }
@@ -1658,7 +1661,9 @@ impl AppState {
     }
 
     pub fn open_text_upload(&mut self) {
-        if self.uploads.windows.text_upload.is_none() {
+        if self.uploads.windows.text_upload.is_some() {
+            self.bring_forward("text-upload");
+        } else {
             let text = self.clipboard_text();
             self.uploads.windows.text_upload = Some(TextUpload::new(text));
         }
@@ -1675,7 +1680,9 @@ impl AppState {
     }
 
     pub fn open_url_upload(&mut self) {
-        if self.uploads.windows.url_upload.is_none() {
+        if self.uploads.windows.url_upload.is_some() {
+            self.bring_forward("url-upload");
+        } else {
             let text = self
                 .clipboard_text()
                 .map(|t| t.trim().to_string())
@@ -1695,7 +1702,9 @@ impl AppState {
     }
 
     pub fn open_shorten_url(&mut self) {
-        if self.uploads.windows.shorten_url.is_none() {
+        if self.uploads.windows.shorten_url.is_some() {
+            self.bring_forward("shorten-url");
+        } else {
             let text = self
                 .clipboard_text()
                 .map(|t| t.trim().to_string())

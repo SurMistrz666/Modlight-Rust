@@ -211,6 +211,18 @@ fn read_resx(path: &Path) -> BTreeMap<String, String> {
     table
 }
 
+/// The texts' attribute `attribute`, of those that have it.
+fn read_attributes(path: &Path, attribute: &str) -> BTreeMap<String, String> {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let document = roxmltree::Document::parse(&text).unwrap();
+    document
+        .root_element()
+        .children()
+        .filter(|n| n.has_tag_name("data"))
+        .filter_map(|n| Some((n.attribute("name")?.into(), n.attribute(attribute)?.into())))
+        .collect()
+}
+
 fn strings(dir: &Path) -> String {
     let mut names = Vec::new();
     let mut english = Vec::new();
@@ -222,8 +234,11 @@ fn strings(dir: &Path) -> String {
     let mac_dir = dir.join("../../mac/l10n");
     let windows_dir = dir.join("../../windows/l10n");
     let port_dir = dir.join("../../port/l10n");
-    // Polish of our own for what upstream's Polish leaves in English.
-    let mut ours = read_resx(&port_dir.join("Upstream.pl.resx"));
+    // Polish of our own for what upstream's Polish leaves in English, or misspells: then
+    // `was` holds the misspelt text.
+    let ours_file = port_dir.join("Upstream.pl.resx");
+    let mut ours = read_resx(&ours_file);
+    let misspelt = read_attributes(&ours_file, "was");
     for (project, module) in PROJECTS {
         let dir = match *project {
             "Mac" => mac_dir.as_path(),
@@ -234,8 +249,11 @@ fn strings(dir: &Path) -> String {
         let en = read_resx(&dir.join(format!("{project}.resx")));
         let mut pl = read_resx(&dir.join(format!("{project}.pl.resx")));
         for (name, value) in &en {
-            if let Some(own) = ours.remove(&format!("{project}:{name}"))
-                && pl.get(name).is_none_or(|text| text == value)
+            let full = format!("{project}:{name}");
+            if let Some(own) = ours.remove(&full)
+                && pl
+                    .get(name)
+                    .is_none_or(|text| text == value || misspelt.get(&full) == Some(text))
             {
                 pl.insert(name.clone(), own);
             }

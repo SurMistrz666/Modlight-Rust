@@ -224,6 +224,8 @@ impl AppState {
     pub fn show_sign_in(&mut self) {
         if self.windows.sign_in.is_none() {
             self.windows.sign_in = Some(SignInWindow::new(self.account.host()));
+        } else {
+            self.bring_forward("sign-in");
         }
     }
 

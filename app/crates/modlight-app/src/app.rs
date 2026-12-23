@@ -357,9 +357,13 @@ impl ModlightApp {
         if self.mode != Mode::Shot {
             state.files_from_finder(ctx);
         }
-        let modal = state.windows.modal_open() || state.uploads.modal_open();
+        let dialog = state.windows.modal_open() || state.uploads.modal_open();
         // My space on screen, not under a settings or Information page of the side panel.
         let my_space = state.shows_tab(crate::state::Tab::MySpace);
+        if !dialog {
+            state.window_keys(ctx, my_space && state.space.has_account);
+        }
+        let modal = dialog || state.finder.is_some();
         if my_space && !modal {
             state.my_space_keys(ctx);
         }
@@ -656,6 +660,15 @@ impl ModlightApp {
         let main = ctx.input(|i| i.viewport().outer_rect);
         let state = &mut self.state;
         let colors = state.colors.clone();
+
+        for id in std::mem::take(&mut state.forward) {
+            let viewport = ViewportId::from_hash_of(("dialog", id));
+            // One that opens with this frame comes up in front by itself.
+            if is_open(ctx, viewport) {
+                ctx.send_viewport_cmd_to(viewport, ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd_to(viewport, ViewportCommand::Focus);
+            }
+        }
 
         // The image editor's windows.
         crate::editor_window::editor_viewports(state, ctx);
@@ -1263,6 +1276,8 @@ impl ModlightApp {
         self.state.paint_drag_ghost(&ctx);
         if self.state.windows.modal_open() || self.state.uploads.modal_open() {
             crate::shell::block_input(&ctx, ui.max_rect());
+        } else {
+            crate::finder::ui(&ctx, &mut self.state, ui.max_rect());
         }
         if matches!(self.mode, Mode::Normal | Mode::Qa) {
             keep_running_unseen(&ctx);

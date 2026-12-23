@@ -993,6 +993,7 @@ impl AppState {
     /// leaves it as it is (upstream activates it).
     pub fn open_hotkey_task_settings(&mut self, index: usize) {
         if self.windows.hotkey_task.is_some() {
+            self.bring_forward("hotkey-task-settings");
             return;
         }
         let defaults = self

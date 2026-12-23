@@ -6,6 +6,7 @@
 use egui::{Rect, Sense, Stroke, Ui, pos2, vec2};
 use serde_json::{Map, Value, json};
 
+use crate::landmarks::here;
 use crate::theme::{Colors, Weight};
 use crate::widgets::{Content, Field, Look, button, checkbox_weighted, combo, layout, wrapped};
 
@@ -105,7 +106,8 @@ pub fn card(ui: &mut Ui, colors: &Colors, title: &str, enabled: bool, add: impl 
             if !title.is_empty() {
                 // `section-title`: 15 SemiBold Text, 4 above, 3 below.
                 ui.add_space(4.0);
-                crate::widgets::text(ui, title, 15.0, Weight::SemiBold, colors.text());
+                let at = crate::widgets::text(ui, title, 15.0, Weight::SemiBold, colors.text());
+                crate::landmarks::title(ui, colors, title, at.rect);
                 ui.add_space(3.0);
             }
             add(ui);
@@ -147,7 +149,7 @@ pub fn row<R>(
     add: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     let mut out = None;
-    ui.horizontal(|ui| {
+    let line = ui.horizontal(|ui| {
         let g = layout(
             ui,
             wrapped(
@@ -170,6 +172,7 @@ pub fn row<R>(
         ui.add_space(10.0);
         out = Some(add(ui));
     });
+    here(ui, colors, label, line.response.rect);
     out.unwrap()
 }
 

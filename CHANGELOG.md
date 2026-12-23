@@ -9,6 +9,18 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
 
 ### App
 
+- **New: one search for everything in the app**: Cmd+K (Ctrl+K on Windows), or "Search" above the
+  tabs of the Graphite skin. A few letters find a command, a setting by its own name, a page of the
+  settings, a folder of My space or a tab; Enter does it or goes there, and the setting is framed on
+  its page for a moment. What can be switched on and off is switched in the list. The last row looks
+  for files with that name.
+- **The search in the settings window finds single settings**, not only the pages: "JPEG quality"
+  found nothing. They stand under their page, and a click opens the page at the setting.
+- **New keys in the main window**: Cmd+1 to Cmd+6 for the tabs and Cmd+comma for the settings (Ctrl
+  on Windows).
+- **A window that is open already comes to the front when it is asked for again**: the settings,
+  About, the debug log, signing in, the windows for text, addresses and the clipboard, auto capture.
+  It stayed behind the others, as if nothing had happened.
 - **New: a file in My space can be renamed**: in its menu, with the pencil in its details or with
   F2, which renames a folder too. The link stays the same, and the extension stays what the file
   is. It needs a server of this version; an older one is told apart, and the app says so.

@@ -9,7 +9,7 @@
 use egui::{Align, Id, Layout, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 use modlight_core::hotkeys::HotkeyType;
 use modlight_core::icons;
-use modlight_core::l10n::{mac, s, t};
+use modlight_core::l10n::{mac, port, s, t};
 
 use crate::commands::Command;
 use crate::settings::GROUPS;
@@ -119,6 +119,13 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, rect: Rect, logo: Option<&egui::Tex
     );
     let inner = rect.shrink2(vec2(10.0, 10.0));
     let card = account_card(ui, state, &colors, inner);
+    let search = Rect::from_min_size(
+        pos2(inner.left(), card.bottom() + 8.0),
+        vec2(inner.width(), 32.0),
+    );
+    if search_row(ui, &colors, search).clicked() {
+        state.push(Command::Find);
+    }
 
     // The app's name at the bottom, under a rule.
     let footer = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 30.0), inner.max);
@@ -133,7 +140,7 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, rect: Rect, logo: Option<&egui::Tex
     // at rest only its handle shows: a track the panel's height would read as a second
     // border.
     let list = Rect::from_min_max(
-        pos2(inner.left(), card.bottom() + 6.0),
+        pos2(inner.left(), search.bottom() + 4.0),
         pos2(rect.right() - 4.0, footer.top() - 9.0),
     );
     let mut list_ui = ui.new_child(
@@ -284,6 +291,41 @@ fn account_card(ui: &mut Ui, state: &mut AppState, colors: &Colors, inner: Rect)
             .on_hover_text(state.strip.storage_tooltip.clone());
     }
     card
+}
+
+/// Not upstream: what looks like a search field opens the search through the app, and says which
+/// keys do.
+fn search_row(ui: &mut Ui, colors: &Colors, rect: Rect) -> egui::Response {
+    let response = ui.interact(rect, Id::new("side-search"), Sense::click());
+    let painter = ui.painter();
+    let hovered = response.hovered() || response.is_pointer_button_down_on();
+    if hovered {
+        painter.rect_filled(rect, 8.0, colors.control_background());
+    }
+    painter.rect_stroke(
+        rect,
+        8.0,
+        Stroke::new(1.0, colors.border()),
+        StrokeKind::Inside,
+    );
+    let color = colors.text_secondary();
+    let cy = rect.center().y;
+    let glass = pos2(rect.left() + 20.0, cy);
+    paint_icon(ui, painter, glass, icons::SEARCH, 15.0, color);
+    let words = layout(ui, job(t(port::FinderRow), 13.0, Weight::Normal, color));
+    let at = pos2(rect.left() + 40.0, cy - words.size().y / 2.0);
+    painter.galley(at, words, color);
+    let keys = crate::finder::command_key("K");
+    let keys = layout(ui, job(&keys, 11.0, Weight::SemiBold, color));
+    let at = pos2(
+        rect.right() - 12.0 - keys.size().x,
+        cy - keys.size().y / 2.0,
+    );
+    painter.galley(at, keys, color);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t(port::FinderTitle))
+    });
+    response.on_hover_text(t(port::FinderTitle))
 }
 
 /// The logo and the app's name, in `footer`.

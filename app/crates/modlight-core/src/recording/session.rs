@@ -167,6 +167,15 @@ impl RecorderControl {
         self.state.lock().unwrap().clone()
     }
 
+    /// The clock stands still at `at`: for a picture of the toolbar that is to look the same
+    /// however long a busy computer takes to draw it.
+    pub fn hold_timer(&self, at: Duration) {
+        self.state.lock().unwrap().timer = Stopwatch {
+            started: None,
+            elapsed: at,
+        };
+    }
+
     pub fn status(&self) -> RecordingStatus {
         self.state.lock().unwrap().status
     }

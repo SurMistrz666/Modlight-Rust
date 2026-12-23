@@ -726,7 +726,7 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
     <value>Ten plik już jest na serwerze</value>
   </data>
   <data name="CopyFoundInstruction" xml:space="preserve">
-    <value>W Mojej przestrzeni jest plik z dokładnie taką samą zawartością.</value>
+    <value>W Twoich plikach jest już plik z dokładnie taką samą zawartością.</value>
   </data>
   <data name="CopyFoundUse" xml:space="preserve">
     <value>Użyj tego, który już tam jest</value>
@@ -1066,5 +1066,29 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   </data>
   <data name="KeepFoldersMaking" xml:space="preserve">
     <value>Tworzę foldery: {0}</value>
+  </data>
+  <data name="FinderTitle" xml:space="preserve">
+    <value>Szukaj w aplikacji</value>
+  </data>
+  <data name="FinderHint" xml:space="preserve">
+    <value>Znajdź polecenie, ustawienie albo folder</value>
+  </data>
+  <data name="FinderRow" xml:space="preserve">
+    <value>Szukaj...</value>
+  </data>
+  <data name="FinderFiles" xml:space="preserve">
+    <value>Szukaj plików o nazwie „{0}”</value>
+  </data>
+  <data name="FinderNothing" xml:space="preserve">
+    <value>Nic tu się nie nazywa „{0}”</value>
+  </data>
+  <data name="FinderKeysChoose" xml:space="preserve">
+    <value>wybór</value>
+  </data>
+  <data name="FinderKeysOpen" xml:space="preserve">
+    <value>otwórz</value>
+  </data>
+  <data name="FinderKeysClose" xml:space="preserve">
+    <value>Esc  zamknij</value>
   </data>
 </root>

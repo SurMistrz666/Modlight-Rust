@@ -946,7 +946,9 @@ impl AppState {
 
     /// `QuickTaskMenuEditorIntegration.Show`.
     pub fn open_quick_task_menu_editor(&mut self) {
-        if self.captures.quick_task_editor.is_none() {
+        if self.captures.quick_task_editor.is_some() {
+            self.bring_forward("quick-task-editor");
+        } else {
             let presets = crate::dialogs::quick_task_menu::QuickTaskInfo::presets(&self.config);
             self.captures.quick_task_editor = Some(
                 crate::dialogs::quick_task_editor::QuickTaskEditor::new(presets),
@@ -1096,6 +1098,7 @@ impl AppState {
     /// `AutoCaptureWindowIntegration.Show`.
     pub fn open_auto_capture(&mut self, settings: TaskSettings) {
         let region = self.auto_capture_region();
+        self.bring_forward("auto-capture");
         let auto = &mut self.captures.auto_capture;
         auto.settings = Some(settings);
         auto.window_open = true;

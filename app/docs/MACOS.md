@@ -274,8 +274,20 @@ own output and two Developer ID apps.
   names of the quick tasks and a few buttons its Polish table repeats in English. Ours:
   `assets/port/l10n/EffectSettings.pl.tsv` (English label, tab, Polish),
   `assets/port/l10n/Upstream.pl.resx` (laid over upstream's Polish by `build.rs` while that
-  is missing or the same as the English) and `QuickTask_*` in `Port.resx`. The settings file
-  keeps the English names of the quick tasks.
+  is missing or the same as the English, or still has the mistake named in `was="..."`: its
+  "Przeslij") and `QuickTask_*` in `Port.resx`. The settings file keeps the English names of
+  the quick tasks.
+- **One search for everything** (`finder.rs`, Cmd+K, Ctrl+K on Windows). Upstream has a search
+  over the pages of its settings window; under the Graphite skin, whose settings are in the
+  main window, there was none at all. This one finds the tabs, the entries of the menus, the
+  pages of the settings and every setting on them, the folders of My space; words may stand in
+  any order and without accents, and some are known by another word ("autostart"). What it
+  finds is run as the menu's entry would be. The settings are listed in `settings_index.rs`; a
+  test draws every page and compares, so a new setting that is not in the list fails it.
+  `landmarks.rs` scrolls a page to the setting and frames it for 2.6 seconds. The search field
+  of the settings window lists single settings too, at most six under a page. New keys of the
+  main window: Cmd+1 to Cmd+6 (tabs), Cmd+comma (settings), Cmd+F where the page has no search
+  of its own.
 - **The quick task menu** stays on the screen: near the right or the lower edge it opens to
   the other side of the pointer, as the system does with upstream's context menu.
 - **Windows at their smallest size** keep every control in reach. Upstream's layouts have

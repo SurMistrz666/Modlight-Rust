@@ -28,15 +28,16 @@ use crate::widgets::{
 
 /// The Dock plays the task bar's part on a Mac.
 #[cfg(windows)]
-const TASKBAR_PROGRESS: Key = s::ApplicationSettingsWindow_ShowProgressInTaskbarButton;
+pub(crate) const TASKBAR_PROGRESS: Key = s::ApplicationSettingsWindow_ShowProgressInTaskbarButton;
 #[cfg(not(windows))]
-const TASKBAR_PROGRESS: Key = mac::DockProgress;
+pub(crate) const TASKBAR_PROGRESS: Key = mac::DockProgress;
 
 /// "Don't show the print dialog": upstream's on Windows, the Mac's own text elsewhere.
 #[cfg(windows)]
-const DONT_SHOW_PRINT_DIALOG: Key = s::ApplicationSettingsWindow_DontShowWindowsPrintDialog;
+pub(crate) const DONT_SHOW_PRINT_DIALOG: Key =
+    s::ApplicationSettingsWindow_DontShowWindowsPrintDialog;
 #[cfg(not(windows))]
-const DONT_SHOW_PRINT_DIALOG: Key = mac::DontShowPrintDialog;
+pub(crate) const DONT_SHOW_PRINT_DIALOG: Key = mac::DontShowPrintDialog;
 
 /// What a page asks of the app.
 #[derive(Clone, Debug, PartialEq)]

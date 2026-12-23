@@ -663,6 +663,16 @@ pub fn settings_menu(state: &AppState) -> Vec<Entry> {
             icons::SETTINGS,
             Command::ShowSettings(None),
         ),
+        // Not upstream (`finder.rs`).
+        Entry::item(
+            format!(
+                "{}   {}",
+                t(port::FinderTitle),
+                crate::finder::command_key("K")
+            ),
+            icons::SEARCH,
+            Command::Find,
+        ),
         Entry::item(
             t(s::MainMenuBuilder_AccountSettings),
             icons::CIRCLE_USER,

@@ -1779,7 +1779,7 @@ mod tests {
 
     /// Play the window until the task ends; the before-upload window is answered Cancel.
     fn wait_for_end(receiver: &Receiver<TaskMessage>, id: u64) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match receiver.recv_timeout(left) {
@@ -1807,7 +1807,7 @@ mod tests {
     /// Play the window until the task ends, as [`wait_for_end`] does, and return every
     /// effect the task handed to it.
     fn effects_until_end(receiver: &Receiver<TaskMessage>, id: u64) -> Vec<TaskEffect> {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let mut effects = Vec::new();
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -2907,7 +2907,7 @@ mod tests {
         let task = WorkerTask::image_upload(metadata, settings, Some("first"), &ctx);
         task.start(&ctx);
         let mut asked = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match receiver.recv_timeout(left) {

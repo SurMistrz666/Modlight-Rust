@@ -8,7 +8,9 @@ session, is in `WINDOWS.md`.
 
 Snapshots of every screen below that is drawn live in
 `crates/modlight-app/tests/snapshots/<screen>/{dark,light}-{en,pl}.png`
-(`cargo test -p modlight-app --test snapshots`; `UPDATE_SNAPSHOTS=1` to refresh).
+(`cargo test -p modlight-app --test snapshots`; `UPDATE_SNAPSHOTS=1` to refresh), the main
+window's in the Graphite skin too: `graphite-dark-pl.png` and `graphite-light-en.png`, and
+the pages of its side panel, `side-settings` and `side-information`.
 
 ## Main window (`Presentation/MainWindow`)
 
@@ -35,6 +37,7 @@ Snapshots of every screen below that is drawn live in
 | Details drawer (every section and link format) | done | |
 | Context menus, keyboard, drag cards onto folders | done | Keys mapped as in `MACOS.md`. |
 | Actions: move, publish, custom URL, link settings, trash, restore, delete for good, empty trash, new / rename / public / delete folder, download, download as (conversion check) | done | |
+| Not upstream: one search for commands, settings, folders and tabs (Cmd+K) | done | `finder.rs`, `settings_index.rs`, `landmarks.rs`; single settings in the search of the settings window. Snapshots `finder`, `finder-found`, `settings-search`. |
 | Not upstream: rename a file | done | `PATCH /api/uploads` with `filename`; an older server is told apart. Snapshot `prompt-rename`. |
 | Not upstream: a selection or a folder as one ZIP | done | From this port's server (`GET /api/uploads/zip`); an older one is told apart before the save panel opens. |
 | Not upstream: search, order, undo of "Move to trash", a Refresh that keeps the place | done | `myspace/search.rs`; the parameters `search` and `sort` of `GET /api/uploads`. Snapshots `my-space-search`, `my-space-search-nothing`. |

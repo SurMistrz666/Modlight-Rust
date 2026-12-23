@@ -673,21 +673,52 @@ impl SettingsWindow {
         }
     }
 
+    /// Whether the tree lists a page: it, or a setting on it, is what the search says.
     fn matches(&self, group: &Group, section: &Section) -> bool {
-        let query = self.search.trim();
-        if query.is_empty() {
-            return true;
-        }
+        self.search.trim().is_empty()
+            || self.page_matches(group, section)
+            || !self.settings_found(section).is_empty()
+    }
+
+    fn page_matches(&self, group: &Group, section: &Section) -> bool {
         let haystack = format!(
-            "{} {} {} {}",
+            "{} {} {} {} {}",
             t(section.title),
             t(section.hint),
             section.aliases,
+            crate::settings_index::polish_words(section.id),
             t(group.title)
         );
-        crate::myspace::search::matches(&haystack, query)
+        crate::myspace::search::matches(&haystack, self.search.trim())
+    }
+
+    /// Not upstream: the single settings of a page that the search names, the best first.
+    /// Upstream's search knows the pages alone.
+    fn settings_found(&self, section: &Section) -> Vec<Key> {
+        use modlight_core::names::helpers::fold;
+        let query = fold(self.search.trim());
+        let words: Vec<&str> = query.split_whitespace().collect();
+        // One letter is in nearly every name.
+        if query.chars().count() < 2 {
+            return Vec::new();
+        }
+        let page = fold(t(section.title));
+        let mut found: Vec<(u8, Key)> = crate::settings_index::of(section.id)
+            .filter_map(|setting| {
+                let part = setting.part.map_or("", t);
+                let around = format!("{page} {}", fold(part));
+                let rank = crate::finder::fit(&fold(t(setting.key)), &around, &words)?;
+                (rank < crate::finder::AROUND).then_some((rank, setting.key))
+            })
+            .collect();
+        found.sort_by_key(|(rank, _)| *rank);
+        found.truncate(FOUND_ON_A_PAGE);
+        found.into_iter().map(|(_, key)| key).collect()
     }
 }
+
+/// The most settings of one page the tree lists for a search.
+const FOUND_ON_A_PAGE: usize = 6;
 
 impl AppState {
     /// Open the settings window, or bring it to `section` (`SettingsWindowIntegration`).
@@ -710,6 +741,9 @@ impl AppState {
                     window.embedded = true;
                     // The window's search box is not drawn in there.
                     window.search.clear();
+                }
+                if !window.embedded {
+                    self.bring_forward("settings");
                 }
             }
             None => {
@@ -879,6 +913,14 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) -> Vec<SettingsAsk> {
     let full = ui.max_rect();
     ui.painter()
         .rect_filled(full, 0.0, colors.background_main());
+    // Not upstream: the keys of the search in the main window lead to this window's own.
+    let find = |i: &mut egui::InputState| {
+        i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
+            || i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)
+    };
+    if ui.input_mut(find) {
+        ui.memory_mut(|m| m.request_focus(Id::new("settings-search")));
+    }
     let nav_width = (full.width() * 0.26).clamp(220.0, 276.0);
     let nav = Rect::from_min_size(full.min, vec2(nav_width, full.height()));
     navigation(ui, state, &colors, nav);
@@ -935,7 +977,9 @@ fn page_view(ui: &mut Ui, state: &mut AppState, colors: &Colors, right: Rect) ->
                 ui.add_space(28.0);
                 ui.vertical(|ui| {
                     ui.set_width((width - 56.0).max(200.0));
-                    page(ui, state, colors, &section_id, &mut asks);
+                    crate::landmarks::page(ui, |ui| {
+                        page(ui, state, colors, &section_id, &mut asks);
+                    });
                 });
             });
             ui.add_space(36.0);
@@ -960,7 +1004,7 @@ fn navigation(ui: &mut Ui, state: &mut AppState, colors: &Colors, rect: Rect) {
     // The search box: icon at 8, text padded 30 left, clear button when there is a query.
     let search = Rect::from_min_size(inner.min, vec2(inner.width(), 36.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(search));
-    Field {
+    let field = Field {
         height: 36.0,
         width: Some(search.width()),
         hint: t(avalonia::SettingsNavigation_Search_settings),
@@ -969,6 +1013,8 @@ fn navigation(ui: &mut Ui, state: &mut AppState, colors: &Colors, rect: Rect) {
         ..Field::new(&mut window.search)
     }
     .show(&mut child, colors);
+    // Not upstream: Enter opens the first page found, at the setting that was found on it.
+    let first = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     paint_icon(
         ui,
         &painter,
@@ -1011,6 +1057,20 @@ fn navigation(ui: &mut Ui, state: &mut AppState, colors: &Colors, rect: Rect) {
     list_ui.set_clip_rect(list);
     let searching = !window.search.trim().is_empty();
     let mut select = None;
+    let mut look_for = None;
+    if first && searching {
+        let mut pages = window
+            .groups
+            .iter()
+            .flat_map(|g| g.sections.iter().map(move |sec| (g, sec)));
+        if let Some((_, section)) = pages.find(|(g, sec)| window.matches(g, sec)) {
+            select = Some(section.id);
+            // A page that is called so itself opens at its top.
+            if !crate::myspace::search::matches(t(section.title), window.search.trim()) {
+                look_for = window.settings_found(section).first().copied();
+            }
+        }
+    }
     egui::ScrollArea::vertical()
         .id_salt("settings-nav")
         .auto_shrink([false, false])
@@ -1041,6 +1101,12 @@ fn navigation(ui: &mut Ui, state: &mut AppState, colors: &Colors, rect: Rect) {
                     .clicked()
                     {
                         select = Some(section);
+                    }
+                    if searching
+                        && let Some(key) = found_rows(ui, colors, width, 0.0, window, visible[0])
+                    {
+                        select = Some(section);
+                        look_for = Some(key);
                     }
                     continue;
                 }
@@ -1079,6 +1145,12 @@ fn navigation(ui: &mut Ui, state: &mut AppState, colors: &Colors, rect: Rect) {
                         {
                             select = Some(section.id);
                         }
+                        if searching
+                            && let Some(key) = found_rows(ui, colors, width, 16.0, window, section)
+                        {
+                            select = Some(section.id);
+                            look_for = Some(key);
+                        }
                     }
                 }
             }
@@ -1087,6 +1159,53 @@ fn navigation(ui: &mut Ui, state: &mut AppState, colors: &Colors, rect: Rect) {
         window.section = section.to_string();
         window.reveal(section);
     }
+    if let Some(key) = look_for {
+        crate::landmarks::look_for(ui.ctx(), t(key));
+    }
+}
+
+/// Not upstream: the settings a search found on a page, under the page's line. Returns the one
+/// that was clicked.
+fn found_rows(
+    ui: &mut Ui,
+    colors: &Colors,
+    width: f32,
+    indent: f32,
+    window: &SettingsWindow,
+    section: &Section,
+) -> Option<Key> {
+    let mut clicked = None;
+    for key in window.settings_found(section) {
+        let name = crate::settings_index::name(key);
+        let color = colors.text_on_panel();
+        // A long name goes on in a second line.
+        let room = width - 66.0 - indent;
+        let galley = layout(ui, trimmed(name, 12.0, Weight::Normal, color, room, 2));
+        let height = galley.size().y.max(16.0) + 10.0;
+        let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+        let painter = ui.painter();
+        if response.hovered() {
+            painter.rect_filled(rect, 6.0, colors.control_background_hover());
+        }
+        let left = rect.left() + 60.0 + indent;
+        painter.circle_filled(pos2(left - 12.0, rect.center().y), 2.0, colors.accent_ink());
+        let cut = galley.elided;
+        painter.galley(
+            pos2(left, rect.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+        let response = if cut {
+            response.on_hover_text(name)
+        } else {
+            response
+        };
+        if response.clicked() {
+            clicked = Some(key);
+        }
+    }
+    clicked
 }
 
 /// One line of the tree: 32 tall, 1 apart, the selected one on the accent.
@@ -1318,7 +1437,8 @@ fn section_card(ui: &mut Ui, colors: &Colors, add: impl FnOnce(&mut Ui)) {
 
 fn section_title(ui: &mut Ui, colors: &Colors, text: &str) {
     ui.add_space(1.0);
-    crate::widgets::text(ui, text, 15.0, Weight::SemiBold, colors.text());
+    let at = crate::widgets::text(ui, text, 15.0, Weight::SemiBold, colors.text());
+    crate::landmarks::title(ui, colors, text, at.rect);
     ui.add_space(3.0);
 }
 
@@ -1977,7 +2097,7 @@ fn storage_page(ui: &mut Ui, colors: &Colors) {
 }
 
 fn label_row(ui: &mut Ui, colors: &Colors, label: &str, add: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
+    let line = ui.horizontal(|ui| {
         let g = layout(
             ui,
             wrapped(label, 13.0, Weight::Normal, colors.text_secondary(), 190.0),
@@ -1991,6 +2111,7 @@ fn label_row(ui: &mut Ui, colors: &Colors, label: &str, add: impl FnOnce(&mut Ui
         ui.add_space(8.0);
         add(ui);
     });
+    crate::landmarks::here(ui, colors, label, line.response.rect);
 }
 
 fn theme_page(ui: &mut Ui, state: &mut AppState, colors: &Colors) {
@@ -2225,6 +2346,41 @@ mod tests {
         assert_eq!(found("  DŹWIEKI "), with);
         assert!(found("nie ma takiej strony").is_empty());
         set_thread_language(None);
+    }
+
+    /// The search knew the pages alone: "JPEG quality" was not found, though its page is there.
+    /// Now the setting stands under its page in the tree, and Enter opens the page at it.
+    #[test]
+    fn the_search_finds_single_settings() {
+        use egui::{Key as Press, Modifiers};
+        use modlight_core::l10n::Language;
+        let look = crate::qa::Look {
+            language: Language::Polish,
+            ..Default::default()
+        };
+        let mut app = crate::qa::app("settings-theme", &look);
+        let written = |app: &egui_kittest::Harness<'static, crate::qa::ShotApp>| {
+            crate::qa_words::texts(&app.output().shapes)
+        };
+        let row = "Jakość JPEG".to_string();
+        assert!(!written(&app).contains(&row));
+        // The keys that search the app lead to the field in this window.
+        app.key_press_modifiers(Modifiers::COMMAND, Press::K);
+        app.run_steps(2);
+        app.event(egui::Event::Text("jakosc jpeg".into()));
+        app.run_steps(2);
+        assert!(written(&app).contains(&row), "{:?}", written(&app));
+        app.key_press(Press::Enter);
+        app.run_steps(3);
+        let window = app.state().app.state.windows.settings.as_ref().unwrap();
+        assert_eq!(window.section, "task.image");
+        // Twice now: in the tree, and with its colon on the page, where it is framed.
+        assert!(written(&app).contains(&format!("{row}:")));
+        let framed = |shape: &egui::epaint::ClippedShape| {
+            matches!(&shape.shape, egui::Shape::Rect(r) if r.stroke_kind == egui::StrokeKind::Outside
+                && r.stroke.width == 2.0)
+        };
+        assert!(app.output().shapes.iter().any(framed));
     }
 
     /// The accent colour picked on the Theme page is stored as upstream's `AccentColor`

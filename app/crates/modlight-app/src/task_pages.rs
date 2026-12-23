@@ -20,9 +20,10 @@ use crate::theme::{Colors, Weight};
 
 /// The Dock plays the task bar's part on a Mac.
 #[cfg(windows)]
-const HIDE_TASKBAR: Key = s::TaskSettingsWindow_HideTaskbarWhenItIntersectsACapturedWindow;
+pub(crate) const HIDE_TASKBAR: Key =
+    s::TaskSettingsWindow_HideTaskbarWhenItIntersectsACapturedWindow;
 #[cfg(not(windows))]
-const HIDE_TASKBAR: Key = mac::DockOutOfWindowCaptures;
+pub(crate) const HIDE_TASKBAR: Key = mac::DockOutOfWindowCaptures;
 
 /// What a page asks the app to do.
 #[derive(Clone, Debug, PartialEq)]

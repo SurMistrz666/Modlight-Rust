@@ -83,6 +83,7 @@ impl AppState {
     /// (as upstream checks when About opens).
     pub fn show_about(&mut self) {
         if self.windows.about.is_some() {
+            self.bring_forward("about");
             return;
         }
         let build = crate::update_window::this_build(self);
@@ -118,7 +119,9 @@ impl AppState {
 
     /// `DebugLogWindowIntegration.Show`.
     pub fn show_debug_log(&mut self) {
-        if self.windows.debug_log.is_none() {
+        if self.windows.debug_log.is_some() {
+            self.bring_forward("debug-log");
+        } else {
             self.windows.debug_log = Some(DebugLogWindow {
                 startup_path: startup_path(),
                 text: modlight_core::debug_log::text(),

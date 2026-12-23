@@ -14,6 +14,12 @@ pub enum Command {
     SelectTab(Tab),
     ShowSignIn,
     ShowSettings(Option<&'static str>),
+    /// Not upstream: a single setting, on its page.
+    ShowSetting(&'static str, modlight_core::l10n::Key),
+    /// Not upstream: the search through the app, opened or put away.
+    Find,
+    /// Not upstream: the files with these words in their names, in My space.
+    FindFiles(String),
     SignOut,
     ShowMainWindow,
     Quit,
@@ -136,6 +142,12 @@ impl AppState {
             Command::SelectTab(tab) => self.select_tab(tab),
             Command::ShowSignIn => self.show_sign_in(),
             Command::ShowSettings(section) => self.show_settings(section),
+            Command::ShowSetting(section, key) => {
+                self.show_settings(Some(section));
+                crate::landmarks::look_for(ctx, modlight_core::l10n::t(key));
+            }
+            Command::Find => self.toggle_finder(ctx),
+            Command::FindFiles(words) => self.find_files(words),
             Command::SignOut => {
                 self.sign_out();
                 self.refresh_account_strip();
@@ -298,6 +310,37 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Asked for again, a window that is open comes forward, where upstream activates it:
+    /// "Settings" chosen while the window stood behind another one did nothing that could be
+    /// seen. Under Graphite the settings are a page of the main window.
+    #[test]
+    fn an_open_window_asked_for_again_comes_forward() {
+        let look = |skin: &str| crate::qa::Look {
+            skin: skin.into(),
+            ..Default::default()
+        };
+        let mut state = crate::qa::state(&look("default"), false);
+        let open = |state: &mut AppState| {
+            state.show_settings(None);
+            state.show_about();
+            state.show_debug_log();
+            state.show_sign_in();
+            state.open_paste_window();
+            std::mem::take(&mut state.forward)
+        };
+        assert!(open(&mut state).is_empty());
+        let again = open(&mut state);
+        assert_eq!(
+            again,
+            ["settings", "about", "debug-log", "sign-in", "paste"]
+        );
+
+        let mut state = crate::qa::state(&look("graphite"), false);
+        state.show_settings(None);
+        state.show_settings(None);
+        assert!(state.forward.is_empty());
+    }
 
     /// "Edit this menu..." closes the quick task menu before the editor opens (every
     /// item's `menu.Close()`): the picture it held goes, as upstream's does, instead of

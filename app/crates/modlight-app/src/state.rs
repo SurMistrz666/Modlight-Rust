@@ -117,6 +117,8 @@ pub struct AppState {
     pub quitting: Option<crate::quit::Quitting>,
     /// Commands raised while drawing, run after the frame.
     pub pending: Vec<crate::commands::Command>,
+    /// Windows asked for while they are open: they come to the front with the next frame.
+    pub forward: Vec<&'static str>,
     /// When the library panel last started to slide (UI seconds).
     pub panel_moved_at: f64,
     /// A drag of cards towards a folder.
@@ -170,6 +172,8 @@ pub struct AppState {
     pub side: crate::side_panel::SidePanel,
     /// Not upstream: the account's encrypted files, their grant and the unlock banner.
     pub vault: crate::vault::Vault,
+    /// Not upstream: the search through the app, while it is open.
+    pub finder: Option<crate::finder::Finder>,
 }
 
 /// A request to the platform layer, handled after the frame is drawn.
@@ -250,6 +254,7 @@ impl AppState {
             quit_requested: false,
             quitting: None,
             pending: Vec::new(),
+            forward: Vec::new(),
             panel_moved_at: f64::NEG_INFINITY,
             drag: Default::default(),
             emptying_trash: false,
@@ -278,6 +283,7 @@ impl AppState {
             tools: Default::default(),
             side: Default::default(),
             vault: Default::default(),
+            finder: None,
         }
     }
 
@@ -430,6 +436,12 @@ impl AppState {
             },
         );
         self.toasts.truncate(MAX_TOASTS);
+    }
+
+    /// The window called `id` ([`crate::app::dialog`]) was asked for while it is open
+    /// (`_window.Activate()`): it may be minimised or behind another one.
+    pub fn bring_forward(&mut self, id: &'static str) {
+        self.forward.push(id);
     }
 
     /// Ask for a command to run after this frame.

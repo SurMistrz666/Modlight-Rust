@@ -3,7 +3,7 @@
   <!--
     Polish for texts upstream's own Polish table leaves in English. The name is the
     upstream project, a colon and the key; build.rs uses the text only as long as
-    upstream's Polish is missing or the same as its English.
+    upstream's Polish is missing or the same as its English, or the misspelt text in "was".
   -->
   <data name="ShareX.HistoryLib:HistoryWindows_Advanced" xml:space="preserve">
     <value>Zaawansowane</value>
@@ -25,5 +25,11 @@
   </data>
   <data name="ShareX.ImageEditor:AnnotationToolbar_OpenEllipsis" xml:space="preserve">
     <value>Otwórz...</value>
+  </data>
+  <data name="ShareX:MainMenuBuilder_Upload" was="Przeslij" xml:space="preserve">
+    <value>Prześlij</value>
+  </data>
+  <data name="ShareX.HelpersLib:HotkeyType_Category_Upload" was="Przeslij" xml:space="preserve">
+    <value>Prześlij</value>
   </data>
 </root>

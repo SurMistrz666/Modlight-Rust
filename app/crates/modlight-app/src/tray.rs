@@ -341,6 +341,16 @@ fn flag(state: &AppState, member: &str) -> bool {
     value.and_then(|v| v.as_bool()).unwrap_or(false)
 }
 
+/// The hotkeys, on or off (`DisableHotkeys`).
+pub fn hotkeys_entry(state: &AppState) -> Entry {
+    let (label, icon) = if state.captures.hotkeys.disabled {
+        (s::MainMenuBuilder_EnableHotkeys, icons::KEYBOARD)
+    } else {
+        (s::MainMenuBuilder_DisableHotkeys, icons::KEYBOARD_OFF)
+    };
+    Entry::item(t(label), icon, Command::ToggleHotkeys)
+}
+
 /// `BuildTrayMenu`, as entries.
 pub fn tray_entries(state: &AppState) -> Vec<Entry> {
     let uploads = !state.app_upload_settings().disable_upload;
@@ -429,20 +439,7 @@ pub fn tray_entries(state: &AppState) -> Vec<Entry> {
         icons::SETTINGS,
         Command::ShowSettings(None),
     ));
-    let disabled = state.captures.hotkeys.disabled;
-    entries.push(Entry::item(
-        if disabled {
-            t(s::MainMenuBuilder_EnableHotkeys)
-        } else {
-            t(s::MainMenuBuilder_DisableHotkeys)
-        },
-        if disabled {
-            icons::KEYBOARD
-        } else {
-            icons::KEYBOARD_OFF
-        },
-        Command::ToggleHotkeys,
-    ));
+    entries.push(hotkeys_entry(state));
     entries.push(Entry::Separator);
     entries.push(Entry::item(
         t(s::MainMenuBuilder_ScreenshotsFolder),

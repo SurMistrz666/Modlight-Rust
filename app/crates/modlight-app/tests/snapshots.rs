@@ -44,6 +44,40 @@ fn looks() -> Vec<(String, Look)> {
     looks
 }
 
+/// Screens drawn in the Graphite skin too, dark in Polish and light in English: its window
+/// has a side panel where the others have tabs. New accounts start with that skin, and no
+/// picture showed it.
+const GRAPHITE: [&str; 9] = [
+    "finder",
+    "my-space",
+    "my-space-details",
+    "my-space-folder",
+    "signed-out",
+    "tab-create",
+    "tab-tools",
+    "tab-upload",
+    "toasts",
+];
+
+fn looks_of(screen: &str) -> Vec<(String, Look)> {
+    let mut looks = looks();
+    if GRAPHITE.contains(&screen) {
+        let graphite = |(name, look): &(String, Look)| {
+            let skin = "graphite".into();
+            (
+                format!("graphite-{name}"),
+                Look {
+                    skin,
+                    ..look.clone()
+                },
+            )
+        };
+        let pair = [graphite(&looks[1]), graphite(&looks[2])];
+        looks.extend(pair);
+    }
+    looks
+}
+
 /// The renders are deterministic on one machine; the slack is for the GPU driver's own
 /// rounding of anti-aliased edges after an OS update.
 const THRESHOLD: f32 = 0.6;
@@ -120,7 +154,7 @@ fn every_screen_in_every_look() {
         if only.as_deref().is_some_and(|only| only != *screen) || index % parts != part - 1 {
             continue;
         }
-        for (name, look) in looks() {
+        for (name, look) in looks_of(screen) {
             let image = match qa::render(screen, &look) {
                 Ok(image) => image,
                 Err(error) => {

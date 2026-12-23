@@ -850,6 +850,9 @@ pub fn checkbox_weighted(
             label.unwrap_or(""),
         )
     });
+    if let Some(label) = label {
+        crate::landmarks::here(ui, colors, label, rect);
+    }
     let box_rect = Rect::from_min_size(
         pos2(rect.left(), rect.center().y - box_size / 2.0),
         Vec2::splat(box_size),

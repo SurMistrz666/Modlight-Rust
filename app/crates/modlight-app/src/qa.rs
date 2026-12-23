@@ -33,6 +33,10 @@ pub const SCREENS: &[&str] = &[
     "my-space-error",
     "my-space-loading",
     "my-space-pager",
+    "finder",
+    "finder-found",
+    "side-settings",
+    "side-information",
     "signed-out",
     "toasts",
     "tab-upload",
@@ -108,6 +112,7 @@ pub const SCREENS: &[&str] = &[
     "image-editor-effects",
     "image-editor-effect-dialog",
     // Phase 3, settings (`qa_settings::SCREENS`).
+    "settings-search",
     "settings-capture-region",
     "settings-capture",
     "settings-image",
@@ -836,6 +841,27 @@ pub fn prepare(screen: &str, state: &mut AppState, ctx: &egui::Context) -> Vec2 
             load_library(state, ctx, files(), 9);
             state.space.select_file("4");
         }
+        // The search through the app: as it opens, and with something typed.
+        // Pages of the Graphite skin's side panel, which no other skin has.
+        "side-settings" | "side-information" => {
+            state.options.skin = "graphite".into();
+            state.refresh_theme(Some(ctx));
+            load_library(state, ctx, files(), 9);
+            if screen == "side-settings" {
+                state.show_settings(Some("task.capture"));
+            } else {
+                state.show_information();
+            }
+        }
+        "finder" | "finder-found" => {
+            load_library(state, ctx, files(), 9);
+            let mut finder = crate::finder::Finder::new(state);
+            if screen == "finder-found" {
+                let polish = state.language == Language::Polish;
+                finder.text = if polish { "kolor" } else { "color" }.into();
+            }
+            state.finder = Some(finder);
+        }
         "my-space-locked" | "my-space-locked-wrong" => {
             load_library(state, ctx, files(), 9);
             // The server answered 423 for every picture: the cards show their kind.
@@ -1399,6 +1425,12 @@ fn shot_harness(
         }
     }
     Ok(harness)
+}
+
+/// A whole app on `screen`, for the tests that press its keys.
+#[cfg(test)]
+pub(crate) fn app(screen: &str, look: &Look) -> egui_kittest::Harness<'static, ShotApp> {
+    shot_harness(screen, look, None, false).expect("a screen")
 }
 
 /// Where `--qa-shot` writes when given a bare name.

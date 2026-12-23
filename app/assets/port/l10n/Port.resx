@@ -1067,4 +1067,28 @@ Would you like to save them before another picture takes the place of this one?<
   <data name="KeepFoldersMaking" xml:space="preserve">
     <value>Creating folders: {0}</value>
   </data>
+  <data name="FinderTitle" xml:space="preserve">
+    <value>Search the app</value>
+  </data>
+  <data name="FinderHint" xml:space="preserve">
+    <value>Look for a command, a setting or a folder</value>
+  </data>
+  <data name="FinderRow" xml:space="preserve">
+    <value>Search...</value>
+  </data>
+  <data name="FinderFiles" xml:space="preserve">
+    <value>Look for files called "{0}"</value>
+  </data>
+  <data name="FinderNothing" xml:space="preserve">
+    <value>Nothing here is called "{0}"</value>
+  </data>
+  <data name="FinderKeysChoose" xml:space="preserve">
+    <value>choose</value>
+  </data>
+  <data name="FinderKeysOpen" xml:space="preserve">
+    <value>open</value>
+  </data>
+  <data name="FinderKeysClose" xml:space="preserve">
+    <value>Esc  close</value>
+  </data>
 </root>

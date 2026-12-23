@@ -10,6 +10,7 @@ use crate::task_editors::{ActionEditor, ButtonsEditor, TaskEditor, WatchFolderEd
 
 /// Each settings screen and the section it shows.
 pub const PAGES: &[(&str, &str)] = &[
+    ("settings-search", "application.theme"),
     ("settings-capture-region", "task.capture-region"),
     ("settings-capture", "task.capture"),
     ("settings-image", "task.image"),
@@ -68,6 +69,7 @@ pub const PAGES: &[(&str, &str)] = &[
 
 /// The screens this module draws.
 pub const SCREENS: &[&str] = &[
+    "settings-search",
     "settings-capture-region",
     "settings-capture",
     "settings-image",
@@ -176,6 +178,10 @@ pub fn prepare(screen: &str, state: &mut AppState) -> Option<Vec2> {
         let mut window = crate::settings::SettingsWindow::new(section, &state.options.skin);
         crate::custom_uploaders_page::qa_prepare(screen, state, &mut window.custom);
         window.task_pages.selected_action = (screen == "settings-actions").then_some(0);
+        if screen == "settings-search" {
+            let polish = state.language == modlight_core::l10n::Language::Polish;
+            window.search = if polish { "kolor" } else { "color" }.into();
+        }
         window.task_pages.editor = match screen {
             "settings-action-editor" => {
                 let action = state
