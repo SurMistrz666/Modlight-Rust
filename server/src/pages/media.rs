@@ -40,7 +40,7 @@ use crate::pages::meta::PageMeta;
 use crate::pages::{PageCtx, PageData, PageError, PageResult, SearchParams};
 use crate::password::{MediaUnlockSubject, is_media_unlocked};
 use crate::rpc::tagged::Num;
-use crate::storage::ByteRange;
+use crate::storage::{ByteRange, read_part};
 
 /// Discord (and friends) stop proxying media somewhere around this size.
 const EMBED_PROXY_LIMIT: i64 = 8 * 1024 * 1024;
@@ -131,32 +131,22 @@ struct MediaPageProps {
 
 // ── Metadata ────────────────────────────────────────────────────────────────
 
-/// A part of a stored file, None when storage fails.
-async fn read_part(state: &crate::state::AppState, storage_key: &str, part: ByteRange) -> Option<bytes::Bytes> {
-    use futures_util::StreamExt;
-    let storage = state.storage.get().ok()?;
-    let mut stream = storage.read_stream(storage_key, Some(part)).await.ok()?;
-    let mut out = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        out.extend_from_slice(&chunk.ok()?);
-    }
-    Some(out.into())
-}
-
 /// `readSnippet(storageKey, size)`: the first few kilobytes, never throws.
 async fn read_snippet(ctx: &PageCtx, storage_key: &str, size: i64) -> Option<String> {
     let whole = size as u64 <= SNIPPET_BYTES;
+    let storage = ctx.state.storage.get().ok()?;
     let bytes = if whole {
-        ctx.state.storage.get().ok()?.read_buffer(storage_key).await.ok()?
+        storage.read_buffer(storage_key).await.ok()?
     } else {
-        read_part(&ctx.state, storage_key, ByteRange { start: 0, end: SNIPPET_BYTES - 1 }).await?
+        read_part(&*storage, storage_key, ByteRange { start: 0, end: SNIPPET_BYTES - 1 }).await?
     };
     Some(text_encoding::read(&bytes, whole))
 }
 
 /// Not upstream: what is in a ZIP. A page waits two seconds for it at most.
 async fn read_archive(state: &crate::state::AppState, media: &Upload) -> Option<archive_list::ArchiveList> {
-    let part = |part| read_part(state, &media.storage_key, part);
+    let storage = state.storage.get().ok()?;
+    let part = |part| read_part(&*storage, &media.storage_key, part);
     let list = archive_list::list(u64::try_from(media.size).ok()?, part);
     tokio::time::timeout(std::time::Duration::from_secs(2), list).await.ok()?
 }
@@ -208,10 +198,11 @@ async fn media_metadata(ctx: &PageCtx, found: &MediaLookup) -> PageMeta {
 
 // ── Page ────────────────────────────────────────────────────────────────────
 
-/// `MEDIA_ACTIONS`: `/^(raw(\.[a-z0-9]+)?|download|convert|timeline\.(vtt|jpg))$/i`
+/// `MEDIA_ACTIONS`: `/^(raw(\.[a-z0-9]+)?|download|convert|timeline\.(vtt|jpg))$/i`, and `unpack`,
+/// which is not upstream's.
 fn is_media_action(second: &str) -> bool {
     let s = second.to_ascii_lowercase();
-    if s == "raw" || s == "download" || s == "convert" || s == "timeline.vtt" || s == "timeline.jpg" {
+    if matches!(s.as_str(), "raw" | "download" | "convert" | "timeline.vtt" | "timeline.jpg" | "unpack") {
         return true;
     }
     s.strip_prefix("raw.").is_some_and(|ext| !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric()))
@@ -601,7 +592,9 @@ mod tests {
 
     #[test]
     fn media_actions_like_the_upstream_pattern() {
-        for yes in ["raw", "RAW", "raw.png", "Raw.WebP", "download", "convert", "timeline.vtt", "TIMELINE.JPG"] {
+        for yes in
+            ["raw", "RAW", "raw.png", "Raw.WebP", "download", "convert", "timeline.vtt", "TIMELINE.JPG", "unpack"]
+        {
             assert!(is_media_action(yes), "{yes}");
         }
         for no in ["raw.", "raw.p-g", "raws", "render", "timeline.png", "delete", "raw.ąb"] {

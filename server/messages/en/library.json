@@ -248,6 +248,10 @@
     "unpacked": "{size} unpacked",
     "locked": "Unpacking it takes a password",
     "empty": "There are no files in this archive.",
-    "first": "{count, plural, one {This is the first file} other {These are the first # files}}. Download the archive to see the others."
+    "first": "{count, plural, one {This is the first file} other {These are the first # files}}. Download the archive to see the others.",
+    "sealed": "This file cannot be opened here: it needs the password of the archive, or is packed in an unusual way.",
+    "failed": "This file could not be opened. Download it to see what is in it.",
+    "previous": "Previous file",
+    "next": "Next file"
   }
 }

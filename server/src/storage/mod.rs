@@ -128,6 +128,17 @@ impl Storage {
     }
 }
 
+/// A part of an object, None when it cannot be read.
+pub async fn read_part(storage: &dyn StorageDriver, key: &str, part: ByteRange) -> Option<Bytes> {
+    use futures_util::StreamExt;
+    let mut stream = storage.read_stream(key, Some(part)).await.ok()?;
+    let mut out = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        out.extend_from_slice(&chunk.ok()?);
+    }
+    Some(out.into())
+}
+
 /// `readHead(key, bytes)`: the first bytes of an object for content sniffing,
 /// empty when it cannot be read.
 pub async fn read_head(storage: &dyn StorageDriver, key: &str, bytes: u64) -> Bytes {

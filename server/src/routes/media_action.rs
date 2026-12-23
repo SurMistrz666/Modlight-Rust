@@ -8,6 +8,7 @@
 //! | `render` | an uploaded HTML/SVG page or a .docx, rendered in a sandbox, admitted by a ticket |
 //! | `timeline.vtt`, `timeline.jpg` | the scrub-bar preview of a video (track and sprite sheet) |
 //! | `convert` | "Download as…" (`to=`, `check=1`, `t=`, `d=`) |
+//! | `unpack` | not upstream: one file out of a ZIP (`file=`) |
 //!
 //! Anything else is 404. The view counter follows upstream's rules for files
 //! without a view cap; for capped files security fix 1 applies (see
@@ -26,6 +27,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use axum::routing::get;
 use bytes::Bytes;
+use futures_util::StreamExt;
 use uuid::Uuid;
 
 use crate::auth_helpers::{RequestSession, Sessions};
@@ -34,13 +36,14 @@ use crate::error::AppResult;
 use crate::http::cookies::{encode_uri_component, parse_cookies_next};
 use crate::http::set_cookie::ResponseCookies;
 use crate::media::abort::{AbortController, AbortSignal};
+use crate::media::archive_list;
 use crate::media::av_targets::{AvSourceSize, av_option_for};
 use crate::media::bots::is_preview_bot;
 use crate::media::convert_targets::{ConvertTarget, Motion, convert_option_for};
 use crate::media::derived_cache::{content_hash, derived_key, may_cache_derived};
 use crate::media::ffmpeg::{AvAbortedError, AvTimeoutError};
 use crate::media::image::{ThumbnailFit, ThumbnailOptions, make_thumbnail};
-use crate::media::mime::{MediaKind, media_kind};
+use crate::media::mime::{MediaKind, media_kind, serve_decision};
 use crate::media::motion_preview::{MOTION_DEFAULT_SIZE, wants_motion};
 use crate::media::part_a::{
     self, AvConvertRequest, DocxResult, MAX_DOCX_BYTES, MotionOptions, MotionRefusal, MotionResult,
@@ -58,6 +61,8 @@ use crate::media::serve::{
     is_privileged_viewer, joined_header, lookup_media, not_modified, plain_text, put_headers, stream_media,
     view_budget, view_grant_cookie, viewer_relation,
 };
+use crate::media::sniff::{ext_of_name, mime_from_ext};
+use crate::media::text_encoding;
 use crate::media::transform_cost::{
     CONVERT_TIMEOUT_MS, CONVERT_WEIGHT, MAX_THUMBNAIL_PIXELS, MAX_TRANSFORM_BYTES, MOTION_TIMEOUT_MS, MOTION_WEIGHT,
     THUMBNAIL_TIMEOUT_MS, THUMBNAIL_WEIGHT, TIMELINE_TIMEOUT_MS, TIMELINE_TRACK_TIMEOUT_MS, TIMELINE_TRACK_WEIGHT,
@@ -66,6 +71,7 @@ use crate::media::transform_cost::{
 use crate::media::transform_queue::{AbortedError, BusyError, RunOptions, TimeoutError, image_transforms};
 use crate::password::{MediaUnlockSubject, is_media_unlocked};
 use crate::state::AppState;
+use crate::storage::{bytes_stream, read_part};
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/{userCode}/{mediaCode}/{action}", get(handle))
@@ -319,6 +325,7 @@ async fn dispatch(
         // On-the-fly conversion / "download as…". The set of targets depends
         // entirely on the file: media::download_menu is what the UI renders.
         ActionKind::Convert => convert_action(&gate, ask).await,
+        ActionKind::Unpack => unpack_action(&Gate { should_count: false, ..gate }, ask).await,
         ActionKind::Other => Ok(not_found()),
     }
 }
@@ -329,6 +336,7 @@ enum ActionKind {
     Download,
     Timeline,
     Convert,
+    Unpack,
     Other,
 }
 
@@ -341,6 +349,8 @@ fn action_kind(action: &str) -> ActionKind {
         ActionKind::Raw
     } else if action == "convert" {
         ActionKind::Convert
+    } else if action == "unpack" {
+        ActionKind::Unpack
     } else {
         ActionKind::Other
     }
@@ -560,6 +570,56 @@ async fn raw_action(gate: &Gate<'_>, ask: &Ask) -> AppResult<Response> {
         return Ok(not_found());
     }
     Ok(stream_media(state, media, &ask.headers, false).await)
+}
+
+/// Not upstream: one file out of a ZIP, by its path in the list on the page
+/// ([`archive_list`]), without the rest.
+///
+/// It belongs to the view of that page, as the frames above the scrub bar do: it is not
+/// counted, and with a limit of views it takes the page's grant or a view of its own. Always an
+/// attachment: a page or a drawing that somebody packed is not opened on this server's address.
+async fn unpack_action(gate: &Gate<'_>, ask: &Ask) -> AppResult<Response> {
+    let media = gate.media;
+    let Some(path) = ask.query.get("file").filter(|_| archive_list::is_archive(&media.mime_type, &media.ext)) else {
+        return Ok(not_found());
+    };
+    if let Some(same) = unchanged(ask, media) {
+        return Ok(same);
+    }
+    let storage = gate.state.storage.get()?;
+    let read = |part| read_part(&*storage, &media.storage_key, part);
+    let Some((entry, part)) = archive_list::find(media.size.max(0) as u64, read, path).await else {
+        return Ok(not_found());
+    };
+    let packed = match part {
+        Some(_) => storage.read_stream(&media.storage_key, part).await?,
+        None => bytes_stream(Bytes::new()),
+    };
+    let (name, size) = (entry.name().to_string(), entry.size());
+    let mut pieces = archive_list::unpack(entry, packed).boxed();
+    let first = match pieces.next().await.transpose() {
+        Ok(first) => first.unwrap_or_default(),
+        Err(error) => {
+            tracing::info!("a file in {} could not be unpacked: {error}", media.id);
+            return Ok(plain_text(StatusCode::UNPROCESSABLE_ENTITY, "This file is damaged in the archive"));
+        }
+    };
+    if !gate.admit_content(false).await? {
+        return Ok(not_found());
+    }
+    let ext = ext_of_name(Some(&name));
+    let decided = serve_decision(mime_from_ext(Some(&ext)), Some(&ext)).content_type;
+    let headers = [
+        ("Content-Type", text_encoding::content_type(&decided, &first, first.len() as u64 == size)),
+        ("X-Content-Type-Options", "nosniff".to_string()),
+        ("Content-Disposition", format!("attachment; filename*=UTF-8''{}", encode_uri_component(&name))),
+        ("Content-Length", size.to_string()),
+        ("Accept-Ranges", "none".to_string()),
+    ];
+    let pieces = futures_util::stream::iter([Ok(first)]).chain(pieces);
+    let mut res = Response::new(Body::from_stream(pieces));
+    put_headers(&mut res, headers.into_iter().chain(cache_headers_for(media)));
+    Ok(res)
 }
 
 /// Not upstream: "still the one I have?" about a picture made of a public file
@@ -1423,6 +1483,7 @@ mod tests {
         assert_eq!(action_kind("timeline.vtt"), ActionKind::Timeline);
         assert_eq!(action_kind("timeline.jpg"), ActionKind::Timeline);
         assert_eq!(action_kind("convert"), ActionKind::Convert);
+        assert_eq!(action_kind("unpack"), ActionKind::Unpack);
         assert_eq!(action_kind("Raw"), ActionKind::Other);
         assert_eq!(action_kind("poster"), ActionKind::Other);
     }

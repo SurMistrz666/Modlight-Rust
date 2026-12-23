@@ -1070,20 +1070,93 @@ async fn an_old_polish_text_can_be_read_on_its_page() {
     w.drop().await;
 }
 
+fn zip<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Vec<u8> {
+    let mut zip = modlight_server::archiver::ZipWriter::new(6);
+    let mut bytes = Vec::new();
+    for (name, file) in files {
+        bytes.extend(zip.begin_file(name, chrono::Utc::now(), false, file.len() as u64));
+        bytes.extend(zip.write(file).unwrap());
+        bytes.extend(zip.end_entry().unwrap());
+    }
+    bytes.extend(zip.finish());
+    bytes
+}
+
+/// One file of an archive meant all of it. It is as hidden as the archive, and belongs to the
+/// view of its page.
+#[tokio::test]
+async fn one_file_is_taken_out_of_an_archive() {
+    let Some(w) = World::new().await else { return eprintln!("skipped") };
+    w.user("ala").await;
+    // Not to be packed to nothing.
+    let sea: Vec<u8> = (0..300_000u32).map(|at| (at.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+    let page = b"<script>alert(1)</script>";
+    let bytes = zip([("Zdjęcia/morze.jpg", &sea[..]), ("strona.html", page), ("opis.txt", b"\xbf\xf3\xb3w i kot")]);
+    let id = w.file("ala", "zip001", "wakacje.zip", "application/octet-stream", &bytes).await;
+    let take = |file: &str| format!("/ala/zip001/unpack?file={file}");
+
+    let taken = w.get(&take("Zdj%C4%99cia%2Fmorze.jpg"), &[]).await;
+    assert_eq!((taken.status, &taken.body[..]), (StatusCode::OK, &sea[..]));
+    assert_eq!(taken.header("content-type").unwrap_or_default(), "image/jpeg");
+    assert_eq!(taken.header("content-length").unwrap_or_default(), "300000");
+    assert_eq!(taken.header("content-disposition").unwrap_or_default(), "attachment; filename*=UTF-8''morze.jpg");
+    let version = taken.header("etag").unwrap_or_default();
+    let same = w.get(&take("opis.txt"), &[("if-none-match", &version)]).await;
+    assert_eq!(same.status, StatusCode::NOT_MODIFIED);
+
+    // Never a page of this server, and a text of an old Windows is read as one.
+    let html = w.get(&take("strona.html"), &[]).await;
+    assert_eq!(&html.body[..], page);
+    assert_eq!(html.header("content-type").unwrap_or_default(), "text/plain; charset=utf-8");
+    assert!(html.header("content-disposition").unwrap_or_default().starts_with("attachment"));
+    assert_eq!(html.header("x-content-type-options").unwrap_or_default(), "nosniff");
+    let text = w.get(&take("opis.txt"), &[]).await;
+    assert_eq!(text.header("content-type").unwrap_or_default(), "text/plain; charset=windows-1250");
+
+    for none in ["nic.txt", "", "Zdj%C4%99cia%2F", "..%2Fopis.txt"] {
+        assert_eq!(w.get(&take(none), &[]).await.status, StatusCode::NOT_FOUND, "{none}");
+    }
+    assert_eq!(w.get("/ala/zip001/unpack", &[]).await.status, StatusCode::NOT_FOUND);
+    w.file("ala", "txt001", "a.txt", "text/plain", b"abc").await;
+    assert_eq!(w.get("/ala/txt001/unpack?file=a.txt", &[]).await.status, StatusCode::NOT_FOUND);
+    let counted: (i32, i32) =
+        sqlx::query_as("select views, downloads from uploads where id = $1").bind(id).fetch_one(&w.pool).await.unwrap();
+    assert_eq!(counted, (0, 0));
+
+    // For one view: whoever has opened the page takes out what they like, and nobody else.
+    w.set(id, r#""max_views" = 1"#).await;
+    let opened = w.get("/_page?path=%2Fala%2Fzip001", &[("user-agent", "Mozilla/5.0 Safari")]).await;
+    let given =
+        opened.headers.get_all("set-cookie").iter().filter_map(|cookie| cookie.to_str().ok()?.split(';').next());
+    let cookie = given.collect::<Vec<_>>().join("; ");
+    assert!(cookie.contains("ml_view_"), "{cookie}");
+    for _ in 0..2 {
+        let taken = w.get(&take("opis.txt"), &[("cookie", &cookie)]).await;
+        assert_eq!(taken.status, StatusCode::OK);
+    }
+    assert_eq!(w.get(&take("opis.txt"), &[]).await.status, StatusCode::NOT_FOUND);
+
+    w.set(id, r#""max_views" = null, "password_hash" = 'x', "password_version" = 1"#).await;
+    assert_eq!(w.get(&take("opis.txt"), &[]).await.status, StatusCode::UNAUTHORIZED);
+    w.set(id, r#""password_hash" = null, "published" = false"#).await;
+    assert_eq!(w.get(&take("opis.txt"), &[]).await.status, StatusCode::NOT_FOUND);
+
+    // Damaged where its first byte is.
+    let mut broken = zip([("opis.txt", &b"a text"[..])]);
+    broken[38 + 21] ^= 0x55;
+    w.file("ala", "zip002", "x.zip", "application/zip", &broken).await;
+    let broken = w.get("/ala/zip002/unpack?file=opis.txt", &[]).await;
+    assert_eq!(broken.status, StatusCode::UNPROCESSABLE_ENTITY);
+    w.drop().await;
+}
+
 /// The page of a ZIP said how large it is and nothing else. What is in it is as hidden as the
 /// file is: behind its password, and from the preview of a link.
 #[tokio::test]
 async fn the_page_of_an_archive_says_what_is_in_it() {
     let Some(w) = World::new().await else { return eprintln!("skipped") };
     w.user("ala").await;
-    let mut zip = modlight_server::archiver::ZipWriter::new(6);
-    let mut bytes = Vec::new();
-    for (name, size) in [("Zdjęcia/morze.jpg", 200_000), ("opis.txt", 12)] {
-        bytes.extend(zip.begin_file(name, chrono::Utc::now(), true, size as u64));
-        bytes.extend(zip.write(&vec![b'x'; size]).unwrap());
-        bytes.extend(zip.end_entry().unwrap());
-    }
-    bytes.extend(zip.finish());
+    let bytes = zip([("Zdjęcia/morze.jpg", &[b'x'; 200_000][..]), ("opis.txt", &[b'x'; 12])]);
     let id = w.file("ala", "zip001", "wakacje.zip", "application/octet-stream", &bytes).await;
     let page = |code: &str, agent: &'static str| {
         let uri = format!("/_page?path=%2Fala%2F{code}");

@@ -1482,7 +1482,17 @@ Deliberate, each for a reason:
       long a path is are bounded. Names of older programs are read as code page 852.
     - ZIPs by their extension (`is_archive`: also `.jar`, `.apk`, `.cbz`...). A Word document is
       one too, and has a preview of its own. RAR and 7z are as before.
-    Tests: `media::archive_list`, `tests/files_life_db.rs`, `web/tests/archive.test.tsx`.
+    - **One file is taken out** when somebody clicks it: `GET /{user}/{code}/unpack?file=<path>`
+      reads that file's part of the archive and unpacks it piece by piece, as fast as it is
+      taken. A picture (up to 40 MiB) or a text (up to 512 KiB) is shown in a window, with arrows
+      to the next one, everything else is downloaded. Every gate of the file stands before it, a
+      vault's archive is read through its key, and it belongs to the view of the page: it is not
+      counted, and with a limit of views it takes the page's grant or a view of its own. The
+      answer is always an attachment with `nosniff`, so a page that somebody packed never runs on
+      this address. What does not come to the size and the CRC the archive has for it ends as a
+      failed download, not as a damaged file that looks whole. Files with a password and
+      packed otherwise than by deflate (or not at all) are listed with a lock.
+    Tests: `media::archive_list`, `tests/{files_life_db,vault_db}.rs`, `web/tests/archive.test.tsx`.
 64. **Fixes of 2026-12-23 in what runs behind the pages** (upstream has these faults where nothing
     else is said). No change of the database.
     - *`S3_PREFIX` applies to uploads through tus as well.* The panel and the app send that way: the

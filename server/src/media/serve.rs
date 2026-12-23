@@ -535,11 +535,10 @@ pub async fn stream_media(state: &AppState, media: &Upload, headers: &HeaderMap,
         Ok(s) => s,
         Err(err) => return unreadable(&err),
     };
-    // Not upstream, which called every text UTF-8: a browser reads it as the file's page does.
-    if range.is_none() && decided.content_type == "text/plain; charset=utf-8" {
+    if range.is_none() && decided.content_type.starts_with("text/plain") {
         let first = stream.next().await;
         if let Some(Ok(bytes)) = &first {
-            pairs[0].1 = format!("text/plain; charset={}", text_encoding::charset(bytes, bytes.len() as u64 == size));
+            pairs[0].1 = text_encoding::content_type(&decided.content_type, bytes, bytes.len() as u64 == size);
         }
         stream = futures_util::stream::iter(first).chain(stream).boxed();
     }

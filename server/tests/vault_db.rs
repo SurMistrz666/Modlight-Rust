@@ -593,6 +593,7 @@ async fn every_public_surface_asks_for_the_file_password() {
         format!("/{owner}/pic/convert?to=webp"),
         format!("/{owner}/pic/timeline.vtt"),
         format!("/{owner}/pic/timeline.jpg"),
+        format!("/{owner}/pic/unpack?file=a.txt"),
         format!("/{owner}/txt/raw"),
         format!("/{owner}/doc/render?t={}", modlight_server::http::cookies::encode_uri_component(&ticket)),
         format!("/a/{owner}/trip/zip"),
@@ -1133,6 +1134,41 @@ async fn a_password_change_is_counted_before_it_is_looked_at() {
 /// view-capped item first, so anybody without the file password could burn the
 /// account's one-time links just by asking for the archive. (Since 2026-12-23 no
 /// such file is in a public folder's gallery or archive at all.)
+#[tokio::test]
+async fn an_encrypted_archive_is_read_through_its_key() {
+    let w = world!();
+    let owner = w.user("user").await;
+    let session = w.session(&owner).await;
+    let mut zip = modlight_server::archiver::ZipWriter::new(6);
+    let mut archive = Vec::new();
+    let film = noise(500_000);
+    for (name, bytes) in [("Dzień 1/film.mp4", &film[..]), ("opis.txt", b"spod klucza")] {
+        archive.extend(zip.begin_file(name, chrono::Utc::now(), false, bytes.len() as u64));
+        archive.extend(zip.write(bytes).unwrap());
+        archive.extend(zip.end_entry().unwrap());
+    }
+    archive.extend(zip.finish());
+    let id = w.file(&owner, "zip", "wakacje.zip", "application/zip", &archive).await;
+    let grant = w.enable(&owner, &session).await;
+    w.pass(u64::MAX).await;
+    let (key, ..) = w.row(id).await;
+    assert_ne!(w.stored(&key), archive);
+
+    let page = format!("/_page?path=/{owner}/zip");
+    assert!(!w.get(&page, &[]).await.text().contains("opis.txt"));
+    let shown = w.get(&page, &[("cookie", &grant)]).await.json();
+    let files = json!([{"path": "Dzień 1/film.mp4", "size": 500_000}, {"path": "opis.txt", "size": 11}]);
+    assert_eq!(shown["props"]["viewer"]["archive"]["files"], files, "{shown}");
+    let take = |file: &str| format!("/{owner}/zip/unpack?file={file}");
+    let taken = w.get(&take("Dzie%C5%84%201/film.mp4"), &[("cookie", &grant)]).await;
+    assert_eq!(taken.status, StatusCode::OK, "{}", taken.text());
+    assert_eq!(taken.body, film);
+    // Locked again for whoever has no key.
+    let locked = w.get(&take("opis.txt"), &[]).await;
+    assert_eq!(locked.status, StatusCode::UNAUTHORIZED);
+    w.drop().await;
+}
+
 #[tokio::test]
 async fn a_locked_album_zip_spends_no_views() {
     let w = world!();

@@ -62,6 +62,9 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
 - **New: the page of a ZIP shows what is in it**: its folders, to open and close, its files with
   their sizes, how large it is unpacked and whether it takes a password. Nobody has to download it
   to find out. It is as hidden as the file: behind its password, and not in the preview of a link.
+- **New: one file out of a ZIP.** A click on a picture or a text in that list shows it, with arrows to
+  the next one, and any other file is downloaded alone. A damaged one ends as a failed download, and
+  one with a password has a lock beside it.
 - **S3 with `S3_PREFIX`**: files sent from the panel or the app open, and go from the bucket when they
   are deleted. They were written outside the prefix, and the hourly sweep could abort the uploads of
   other programs in a shared bucket. Files from before open once they are copied from `<id>` to

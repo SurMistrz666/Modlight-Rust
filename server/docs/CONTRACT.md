@@ -4946,11 +4946,19 @@ section 9 item 61). What other clients can see of them:
 `null` for any other file, for one that cannot be read, for a preview bot and where the content is
 withheld from the visitor.
 
-- `{ files: [{ path, size }], count, size, locked }`. `files` are the first 1,000 in the order of
+- `{ files: [{ path, size, sealed? }], count, size, locked }`. `files` are the first 1,000 in the order of
   the archive, `path` with "/" between folders; folders themselves and what macOS adds under
   `__MACOSX/` are left out. `count` is how many there are, `size` all of them unpacked. An archive
   whose list is over 1 MiB has `size: null`, and `count` is then what the archive says, folders
-  among them. `locked`: some need a password.
+  among them. `locked`: some need a password. `sealed: true` (left out otherwise): this one cannot
+  be taken out by the server.
+- `GET /{userCode}/{mediaCode}/unpack?file=<path>`: that file alone, with the gates of `raw` before
+  it. 200 with `Content-Disposition: attachment`, `nosniff`, the type `raw` would give a file of
+  this name, `Content-Length`, `Accept-Ranges: none` and the cache headers of the archive (`ETag`,
+  304). 404 for a path that is not in the list, a sealed one and a file that is no ZIP; 422 when it
+  is damaged at its beginning (later on the answer ends early). Of two files with one path it is
+  the later one. Neither a view nor a download is counted; a file with a limit of views wants the
+  page's grant, or a view is spent.
 
 **Not upstream: the Graphite skin and layout** (the default skin).
 

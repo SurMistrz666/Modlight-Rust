@@ -248,6 +248,10 @@
     "unpacked": "{size} po rozpakowaniu",
     "locked": "Do rozpakowania potrzebne jest hasło",
     "empty": "W tym archiwum nie ma żadnych plików.",
-    "first": "{count, plural, one {To pierwszy plik} few {To pierwsze # pliki} many {To pierwsze # plików} other {To pierwsze # pliku}}. Pozostałe zobaczysz po pobraniu archiwum."
+    "first": "{count, plural, one {To pierwszy plik} few {To pierwsze # pliki} many {To pierwsze # plików} other {To pierwsze # pliku}}. Pozostałe zobaczysz po pobraniu archiwum.",
+    "sealed": "Tego pliku nie da się tu otworzyć: potrzebuje hasła do archiwum albo jest spakowany w nietypowy sposób.",
+    "failed": "Nie udało się otworzyć tego pliku. Pobierz go, żeby zobaczyć zawartość.",
+    "previous": "Poprzedni plik",
+    "next": "Następny plik"
   }
 }

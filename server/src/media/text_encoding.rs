@@ -22,6 +22,16 @@ pub fn charset(bytes: &[u8], whole: bool) -> String {
     encoding_of(bytes, whole).map_or("utf-8".to_string(), |encoding| encoding.name().to_ascii_lowercase())
 }
 
+/// The `Content-Type` of a file that begins with `first`. Not upstream, which called every text
+/// UTF-8: a browser reads it as the file's page does.
+pub fn content_type(decided: &str, first: &[u8], whole: bool) -> String {
+    if decided == "text/plain; charset=utf-8" {
+        format!("text/plain; charset={}", charset(first, whole))
+    } else {
+        decided.to_string()
+    }
+}
+
 /// `None` is UTF-8, with or without faults in it.
 fn encoding_of(bytes: &[u8], whole: bool) -> Option<&'static Encoding> {
     match bytes {

@@ -256,6 +256,7 @@ export function MediaViewer(props: MediaViewerProps) {
           filename={filename}
           mimeType={mimeType}
           rawUrl={rawUrl}
+          downloadUrl={downloadUrl}
           size={size}
           width={width}
           height={height}
@@ -336,6 +337,7 @@ function Stage({
   mimeType,
   ext,
   rawUrl,
+  downloadUrl,
   size,
   width,
   height,
@@ -357,6 +359,7 @@ function Stage({
   /** Fallback evidence when the stored MIME is application/octet-stream. */
   ext: string;
   rawUrl: string;
+  downloadUrl: string;
   size: number;
   width?: number | null;
   height?: number | null;
@@ -509,7 +512,11 @@ function Stage({
   if (archive) {
     return (
       <div data-stage="words" className="h-full w-full px-3 py-3 sm:px-4">
-        <ArchiveView archive={archive} filename={filename} />
+        <ArchiveView
+          archive={archive}
+          filename={filename}
+          unpackUrl={here(downloadUrl).replace(/download$/, "unpack")}
+        />
       </div>
     );
   }
