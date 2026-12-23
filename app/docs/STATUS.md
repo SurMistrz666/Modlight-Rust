@@ -143,6 +143,7 @@ The map of the crate and the effect registry contract are in `EDITOR.md`. Snapsh
 | Background panel (margin, padding, smart padding, corner, shadow, ratio, gradient presets, colour, image, wallpaper) | done | Wallpaper through `NSWorkspace`. |
 | Effect browser, schema-driven dialog, preview | done | All 230 effects of `modlight-effects`, registered at start (`EDITOR.md`). Snapshots `image-editor-effects`, `image-editor-effect-dialog`. |
 | Dialogs: start screen, new image, insert image, emoji picker, exit confirmation, toolbar customisation | done | |
+| "Cover private data" (not upstream) | done | Read by Vision on a Mac; on Windows by `Windows.Media.Ocr`, compiled and linted, not run there. `MACOS.md`, "Behaviour that differs on purpose". |
 | Integration: Image editor hotkey, after-capture "Annotate image" (task mode), "Beautify image" (Background panel open), the notice's "Annotate image", save, copy, upload, open, URL, clipboard, print, pin to screen, the screen colour picker | done | Print, pin and the screen colour picker are phase 5's tools. |
 | Region capture's annotation tools (`EditorView` as the overlay's workspace) | done | The editor under the overlay (one canvas per display), the tool strip beside the region tool with the options row, keys to the editor first; the annotations go with the captured picture. Snapshot `region-capture-annotate`; `modlight-app/tests/capture_tools.rs` uses the tools as a person does. |
 

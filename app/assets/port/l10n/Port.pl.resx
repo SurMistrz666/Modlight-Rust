@@ -923,4 +923,46 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="ActionFailed" xml:space="preserve">
     <value>Akcja „{0}” zakończyła się błędem ({1}). Plik zostaje bez zmian.</value>
   </data>
+  <data name="CoverPrivateData" xml:space="preserve">
+    <value>Zakryj dane prywatne</value>
+  </data>
+  <data name="CoverPrivateDataHint" xml:space="preserve">
+    <value>Zakryj dane prywatne: adresy e-mail, telefony, numery kart i kont, hasła, klucze</value>
+  </data>
+  <data name="PrivateDataLooking" xml:space="preserve">
+    <value>Szukam danych prywatnych...</value>
+  </data>
+  <data name="PrivateDataNone" xml:space="preserve">
+    <value>Nie znaleziono danych prywatnych. Przejrzyj obraz, zanim go udostępnisz.</value>
+  </data>
+  <data name="PrivateDataAlready" xml:space="preserve">
+    <value>Dane prywatne na tym obrazie są już zakryte.</value>
+  </data>
+  <data name="PrivateDataCovered" xml:space="preserve">
+    <value>Zakryte miejsca: {0} ({1}). Przejrzyj obraz, zanim go udostępnisz.</value>
+  </data>
+  <data name="PrivateDataFailed" xml:space="preserve">
+    <value>Nie udało się odczytać tekstu z obrazu: {0}</value>
+  </data>
+  <data name="PrivateEmail" xml:space="preserve">
+    <value>e-mail</value>
+  </data>
+  <data name="PrivatePhone" xml:space="preserve">
+    <value>telefon</value>
+  </data>
+  <data name="PrivateCard" xml:space="preserve">
+    <value>numer karty</value>
+  </data>
+  <data name="PrivateAccount" xml:space="preserve">
+    <value>numer konta</value>
+  </data>
+  <data name="PrivateDocument" xml:space="preserve">
+    <value>numer dokumentu</value>
+  </data>
+  <data name="PrivateAddress" xml:space="preserve">
+    <value>adres komputera</value>
+  </data>
+  <data name="PrivateSecret" xml:space="preserve">
+    <value>hasło lub klucz</value>
+  </data>
 </root>

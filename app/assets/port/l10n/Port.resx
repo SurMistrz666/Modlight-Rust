@@ -923,4 +923,46 @@ Would you like to save them before another picture takes the place of this one?<
   <data name="ActionFailed" xml:space="preserve">
     <value>Action "{0}" ended with an error ({1}). The file stays as it was.</value>
   </data>
+  <data name="CoverPrivateData" xml:space="preserve">
+    <value>Cover private data</value>
+  </data>
+  <data name="CoverPrivateDataHint" xml:space="preserve">
+    <value>Cover private data: e-mail addresses, telephone, card and account numbers, passwords, keys</value>
+  </data>
+  <data name="PrivateDataLooking" xml:space="preserve">
+    <value>Looking for private data...</value>
+  </data>
+  <data name="PrivateDataNone" xml:space="preserve">
+    <value>No private data found. Look the picture over before you share it.</value>
+  </data>
+  <data name="PrivateDataAlready" xml:space="preserve">
+    <value>The private data in this picture is covered already.</value>
+  </data>
+  <data name="PrivateDataCovered" xml:space="preserve">
+    <value>Covered places: {0} ({1}). Look the picture over before you share it.</value>
+  </data>
+  <data name="PrivateDataFailed" xml:space="preserve">
+    <value>The text of the picture could not be read: {0}</value>
+  </data>
+  <data name="PrivateEmail" xml:space="preserve">
+    <value>e-mail</value>
+  </data>
+  <data name="PrivatePhone" xml:space="preserve">
+    <value>telephone</value>
+  </data>
+  <data name="PrivateCard" xml:space="preserve">
+    <value>card number</value>
+  </data>
+  <data name="PrivateAccount" xml:space="preserve">
+    <value>account number</value>
+  </data>
+  <data name="PrivateDocument" xml:space="preserve">
+    <value>document number</value>
+  </data>
+  <data name="PrivateAddress" xml:space="preserve">
+    <value>computer address</value>
+  </data>
+  <data name="PrivateSecret" xml:space="preserve">
+    <value>password or key</value>
+  </data>
 </root>

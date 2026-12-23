@@ -56,6 +56,8 @@ pub const TOGGLE_ELLIPSE_SHAPE: char = TOOL_ELLIPSE;
 pub const PANEL_BACKGROUND: char = l::WALLPAPER;
 pub const PANEL_EFFECTS: char = l::SPARKLES;
 pub const LAYER_FLATTEN: char = l::LAYERS_2;
+/// Not upstream.
+pub const PRIVATE_DATA: char = l::EYE_OFF;
 pub const CHEVRON_DOWN: char = l::CHEVRON_DOWN;
 pub const CHEVRON_LEFT: char = l::CHEVRON_LEFT;
 pub const CHEVRON_RIGHT: char = l::CHEVRON_RIGHT;

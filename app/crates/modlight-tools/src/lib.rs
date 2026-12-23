@@ -20,6 +20,8 @@ pub mod metadata;
 pub mod ocr;
 pub mod pin;
 pub mod print;
+// Not upstream: what a picture's text gives away.
+pub mod private_data;
 pub mod qr;
 pub mod settings;
 pub mod video;

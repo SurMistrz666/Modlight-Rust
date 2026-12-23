@@ -42,6 +42,8 @@ enum Opt {
     Ellipse,
     Tail,
     Shadow,
+    /// Not upstream: private data covered with the tool in hand.
+    PrivateData,
 }
 
 /// How far a bar too long for its window is scrolled.
@@ -384,6 +386,7 @@ fn opt_width(ui: &Ui, editor: &Editor, opt: Opt) -> f32 {
         | Opt::Ellipse
         | Opt::Tail
         | Opt::Shadow
+        | Opt::PrivateData
         | Opt::SpotlightIcon => ITEM,
         Opt::StrokeColor | Opt::FillColor | Opt::TextColor | Opt::Width | Opt::CornerRadius => 60.0,
         Opt::BorderStyle => pickers::border_style_width(ui, tools.border_style),
@@ -423,6 +426,7 @@ fn visible_options(editor: &Editor) -> Vec<Opt> {
         (v.effect_ellipse, Opt::Ellipse),
         (v.speech_balloon_tail, Opt::Tail),
         (v.shadow, Opt::Shadow),
+        (v.private_data, Opt::PrivateData),
     ];
     list.extend(flags.into_iter().filter(|(on, _)| *on).map(|(_, o)| o));
     list
@@ -780,6 +784,15 @@ fn option_item(ui: &mut Ui, colors: &Colors, editor: &mut Editor, opt: Opt, rect
             }
         }
         Opt::Shadow => shadow_button(ui, colors, editor, rect),
+        Opt::PrivateData => {
+            let ready = editor.has_image() && !editor.is_covering();
+            if style::toolbar_button(ui, colors, rect, icons::PRIVATE_DATA, false, ready)
+                .on_hover_text(t(modlight_core::l10n::port::CoverPrivateDataHint))
+                .clicked()
+            {
+                editor.cover_private_data();
+            }
+        }
     }
 }
 

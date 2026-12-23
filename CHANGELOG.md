@@ -7,6 +7,17 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
 
 ## 0.13.0 (unreleased)
 
+### App
+
+- **New: the image editor covers private data by itself.** One press (the crossed-out eye beside
+  the strength of Blur and Pixelate, or the menu of the canvas) finds e-mail addresses, telephone,
+  card, account and document numbers, computers' addresses, passwords and keys in the picture and
+  covers them with the chosen effect, strongly enough for nobody to read them back. Undo takes it
+  back in one step, and each cover can be moved or deleted. The picture is read on this computer.
+  Look it over before you share it: what the system's text recognition misses stays visible.
+- **The menu of the editor's canvas scrolls** in a window lower than the menu; its last lines were
+  out of reach.
+
 ### Server and panel
 
 - **New: a log for administrators.** Administration has a tab that says who changed accounts,

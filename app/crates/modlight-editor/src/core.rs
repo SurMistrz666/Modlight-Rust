@@ -934,9 +934,14 @@ impl EditorCore {
     /// `AddAnnotation` at a position in the list. The view inserts highlights below the
     /// first non-effect annotation, where upstream's canvas puts their visuals.
     pub fn insert_annotation(&mut self, index: usize, annotation: Annotation) {
+        self.insert_annotations(index, vec![annotation]);
+    }
+
+    /// Several of them in one step.
+    pub fn insert_annotations(&mut self, index: usize, annotations: Vec<Annotation>) {
         self.create_annotations_memento(None, false);
         let index = index.min(self.annotations.len());
-        self.annotations.insert(index, annotation);
+        self.annotations.splice(index..index, annotations);
         self.raise(CoreEvents {
             history_changed: true,
             invalidate: true,

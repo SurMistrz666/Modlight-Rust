@@ -15,6 +15,7 @@ use modlight_core::messages;
 use modlight_core::tasks::TaskAnswer;
 use modlight_core::tasks::info::TaskMetadata;
 use modlight_core::tasks::settings::ImageFormat;
+use modlight_editor::editor::private_data::PrivateData;
 use modlight_editor::editor::{Editor, EditorConfig, Request, TaskResult};
 use modlight_editor::effects::ParamValue;
 use modlight_editor::options::ImageEditorOptions;
@@ -226,6 +227,7 @@ impl AppState {
             show_start_screen: !task_mode,
             open_background_panel: background_panel,
             background_previews: !self.env.qa && self.mode == crate::app::Mode::Normal,
+            reads_text: true,
         };
         let options = self.editor_options();
         let opened_options = options.to_value();
@@ -612,12 +614,42 @@ impl AppState {
                 });
             }
             Request::ClearClipboard => self.effects.push(crate::state::Effect::ClearClipboard),
+            Request::FindPrivateData => self.editor_find_private_data(key),
             Request::Close => {
                 if let Some(s) = self.session(key) {
                     s.closed = true;
                 }
             }
         }
+    }
+
+    /// `Request::FindPrivateData`: the picture's text is read off the windows' thread.
+    fn editor_find_private_data(&mut self, key: u64) {
+        let reader = self.private_data_reader();
+        let Some(session) = self.session(key) else {
+            return;
+        };
+        let generation = session.editor.core.generation();
+        let Some(image) = session.editor.core.source().cloned() else {
+            return;
+        };
+        self.rt.spawn_blocking(move || {
+            let found = reader.find(&image);
+            move |state: &mut AppState, _: &egui::Context| {
+                let Some(session) = state.session(key) else {
+                    return;
+                };
+                if let Err(error) = &found {
+                    log::warn!("the text of the picture could not be read: {error}");
+                }
+                let found = found.map(|(places, kinds)| PrivateData {
+                    generation,
+                    places,
+                    kinds,
+                });
+                session.editor.private_data_found(found);
+            }
+        });
     }
 
     /// The clipboard's picture, or the first picture file on it with its path
@@ -998,6 +1030,30 @@ mod tests {
         assert!(!s.closed, "an automatic copy must not close the editor");
         assert_eq!(s.editor.task_result, TaskResult::None);
         assert!(s.editor.notification.is_none());
+    }
+
+    /// The picture's text is read on another thread, and the answer finds its editor.
+    #[test]
+    fn private_data_is_looked_for_and_covered() {
+        let image = RgbaImage::from_fn(400, 60, |x, y| {
+            let mark = x % 5 == 0 && (6..24).contains(&(y % 30));
+            image::Rgba(if mark { [0, 0, 0, 255] } else { [255; 4] })
+        });
+        let (mut state, key) = editor_state(Some(image), false);
+        state.tools.qa_ocr_text = Some("Write to ola@example.com\nThe weather is fine".into());
+        state.session(key).unwrap().editor.cover_private_data();
+        state.editor_requests(key);
+        crate::myspace::actions::tests::settle(&mut state, |state| {
+            let editor = &state.windows.editors.sessions[0].editor;
+            !editor.is_covering()
+        });
+        let editor = &state.session(key).unwrap().editor;
+        assert_eq!(editor.core.annotations().len(), 1);
+        let covered = editor.core.annotations()[0].bounds();
+        assert!(covered.left > 30.0 && covered.right < 130.0, "{covered:?}");
+        assert!(covered.bottom < 30.0, "{covered:?}");
+        let said = &editor.notification.as_ref().unwrap().message;
+        assert!(said.contains("1 (e-mail)"), "{said}");
     }
 
     /// Print and Pin to screen are task actions (`PrintCommand`, `PinToScreenCommand`):

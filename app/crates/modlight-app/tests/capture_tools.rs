@@ -388,6 +388,21 @@ fn a_drag_on_the_options_row_draws_nothing() {
     );
 }
 
+/// Nobody reads the text of a frozen desktop, so nothing offers to look for private data in
+/// it: the button would have said "looking" for good.
+#[test]
+fn private_data_is_not_offered_over_a_frozen_desktop() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness();
+    let p = tool_button(&h, EditorTool::Blur);
+    click(&mut h, p);
+    h.run_steps(2);
+    assert!(editor(&h).visibility().strength);
+    assert!(!editor(&h).visibility().private_data);
+    let label = modlight_core::l10n::t(modlight_core::l10n::port::CoverPrivateData);
+    assert!(h.query_by_label(label).is_none());
+}
+
 /// The region tool's button places no step under itself.
 #[test]
 fn the_region_button_places_no_step() {

@@ -7,6 +7,7 @@
 pub mod background;
 pub mod effects_flow;
 pub mod input;
+pub mod private_data;
 pub mod toolbar;
 pub mod tools;
 
@@ -75,6 +76,9 @@ pub enum Request {
     ClearClipboard,
     /// Pick a colour from the screen (`ScreenColorPickerWindow`).
     PickScreenColor(ColorTarget),
+    /// Read the picture's text and say where private data is
+    /// ([`Editor::private_data_found`]). Not upstream.
+    FindPrivateData,
     /// The window should close (`CloseRequested`).
     Close,
 }
@@ -188,6 +192,9 @@ pub struct EditorConfig {
     pub open_background_panel: bool,
     /// The preview of an effect is made on a thread of its own (not upstream).
     pub background_previews: bool,
+    /// The host answers [`Request::FindPrivateData`]; without it nothing offers that (not
+    /// upstream).
+    pub reads_text: bool,
 }
 
 impl Default for EditorConfig {
@@ -201,6 +208,7 @@ impl Default for EditorConfig {
             show_start_screen: true,
             open_background_panel: false,
             background_previews: false,
+            reads_text: true,
         }
     }
 }
@@ -266,6 +274,8 @@ pub struct Editor {
     pub zoom_to_fit_requested: bool,
     pub preview: Option<crate::effects::PreviewState>,
     preview_work: Option<effects_flow::PreviewWork>,
+    /// The host looks for private data; with what it will be covered.
+    covering: Option<crate::model::EffectKind>,
     /// The window's, to be woken by a preview that is ready.
     context: Option<egui::Context>,
     /// Bumped on every visual change, for the view's texture caches.
@@ -315,6 +325,7 @@ impl Editor {
             zoom_to_fit_requested: false,
             preview: None,
             preview_work: None,
+            covering: None,
             context: None,
             revision: 1,
         };

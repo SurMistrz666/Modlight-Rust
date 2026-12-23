@@ -314,6 +314,13 @@ impl EditorView {
             )
             .enabled(has_selection),
             Entry::Separator,
+            // Not upstream.
+            Entry::item(
+                t(modlight_core::l10n::port::CoverPrivateData),
+                icons::PRIVATE_DATA,
+                None,
+            )
+            .enabled(editor.config.reads_text && editor.has_image() && !editor.is_covering()),
             Entry::item(toolbars, icons::ACTION_TOGGLE_TOOLBARS, Some("Ctrl+H")),
         ];
         let picked = egui::Popup::new(
@@ -338,7 +345,14 @@ impl EditorView {
                 }),
         )
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-        .show(|ui| menu::entries(ui, colors, &list, 6.0))
+        .show(|ui| {
+            // Not upstream: in a window lower than the menu its end was out of reach.
+            let most = ui.ctx().content_rect().height() - 16.0;
+            egui::ScrollArea::vertical()
+                .max_height(most)
+                .show(ui, |ui| menu::entries(ui, colors, &list, 6.0))
+                .inner
+        })
         .and_then(|r| r.inner);
         if let Some(path) = picked {
             egui::Popup::close_id(ui.ctx(), id);
@@ -356,7 +370,8 @@ impl EditorView {
                 13 => editor.bring_forward(),
                 14 => editor.send_backward(),
                 15 => editor.send_to_back(),
-                17 => editor.show_toolbars = !editor.show_toolbars,
+                17 => editor.cover_private_data(),
+                18 => editor.show_toolbars = !editor.show_toolbars,
                 _ => {}
             }
             editor.invalidate();

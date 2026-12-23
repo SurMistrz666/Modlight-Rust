@@ -881,7 +881,7 @@ impl AppState {
         named_languages(tags)
     }
 
-    fn ocr_recognizer(&self) -> Recognizer {
+    pub(super) fn ocr_recognizer(&self) -> Recognizer {
         if self.env.qa || self.mode != crate::app::Mode::Normal {
             Recognizer::Fixed(self.tools.qa_ocr_text.clone().unwrap_or_default())
         } else {

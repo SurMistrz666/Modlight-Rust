@@ -322,6 +322,38 @@ fn cmd_wheel_zooms_one_level_and_the_context_menu_deletes() {
 /// times the zoom. egui asserts that every glyph fits its font atlas (as wide as the
 /// largest texture, here 2048): a large text (sizes grow with Resize image, or come
 /// from the options) edited zoomed in ended the app.
+/// The menu is higher than the smallest window: its last lines could not be reached.
+#[test]
+fn the_context_menu_of_a_small_window_scrolls() {
+    let mut h = harness();
+    h.set_size(egui::vec2(640.0, 420.0));
+    h.run_steps(3);
+    let p = at(&h, 320.0, 200.0);
+    move_to(&mut h, p);
+    button(&mut h, p, PointerButton::Secondary, true, Modifiers::NONE);
+    button(&mut h, p, PointerButton::Secondary, false, Modifiers::NONE);
+    h.run_steps(3);
+    let window = h.ctx.content_rect();
+    assert!(window.contains_rect(h.get_by_label("Undo").rect()));
+    assert!(!window.contains_rect(h.get_by_label("Hide toolbars").rect()));
+    let entry = h.get_by_label("Undo").rect().center();
+    move_to(&mut h, entry);
+    for _ in 0..12 {
+        h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -60.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    let last = h.get_by_label("Hide toolbars").rect();
+    assert!(window.contains_rect(last), "{last:?} in {window:?}");
+    let cover = h.get_by_label("Cover private data").rect().center();
+    click(&mut h, cover);
+    assert!(h.state().editor.is_covering());
+}
+
 #[test]
 fn editing_a_huge_text_zoomed_in_does_not_crash() {
     use modlight_editor::model::Annotation;

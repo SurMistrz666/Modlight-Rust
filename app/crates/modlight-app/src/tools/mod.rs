@@ -32,6 +32,8 @@ pub mod metadata;
 pub mod ocr;
 pub mod pin;
 pub mod print;
+// Not upstream.
+pub mod private_data;
 pub mod qa;
 pub mod qr;
 pub mod region;

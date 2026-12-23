@@ -143,6 +143,8 @@ pub struct Visibility {
     pub speech_balloon_tail: bool,
     pub text_style: bool,
     pub text_italic: bool,
+    /// Not upstream: covering private data in one go.
+    pub private_data: bool,
 }
 
 impl Visibility {
@@ -276,6 +278,7 @@ impl Editor {
             },
             text_style: either(&[Text, SpeechBalloon, Step]),
             text_italic: either(&[Text, SpeechBalloon]),
+            private_data: self.config.reads_text && matches!(active, Blur | Pixelate),
         }
     }
 

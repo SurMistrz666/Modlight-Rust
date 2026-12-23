@@ -14,9 +14,10 @@
 
 use image::RgbaImage;
 use modlight_core::l10n::{self, Arg};
+use modlight_core::read_text::{Line, Place, Word};
 use winrt::Globalization::{Language, LanguageLayoutDirection};
 use winrt::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
-use winrt::Media::Ocr::{OcrEngine, OcrLine};
+use winrt::Media::Ocr::{OcrEngine, OcrLine, OcrResult};
 use winrt::Storage::Streams::DataWriter;
 use winrt::core::HSTRING;
 
@@ -48,6 +49,76 @@ pub fn language_name(tag: &str) -> Option<String> {
 /// Recognise the text of a picture (PNG or any format the `image` crate reads) in
 /// `language`. Each line, top to bottom.
 pub fn recognize(image: &[u8], language: &str) -> Result<Vec<String>, String> {
+    let (result, language, _) = read(image, language)?;
+    let tag = language
+        .LanguageTag()
+        .map(|t| t.to_string().to_ascii_lowercase())
+        .unwrap_or_default();
+    let joining = if tag.starts_with("zh") || tag.starts_with("ja") {
+        Joining::Concatenated
+    } else if language.LayoutDirection().ok() == Some(LanguageLayoutDirection::Rtl) {
+        Joining::Reversed
+    } else {
+        Joining::AsRead
+    };
+    let mut lines = Vec::new();
+    for line in result.Lines().map_err(|e| e.message())? {
+        lines.push(line_text(&line, joining).map_err(|e| e.message())?);
+    }
+    Ok(lines)
+}
+
+/// Not upstream: the lines of a picture with the place of every word, in the first of the
+/// languages Windows has (its engine reads one at a time).
+pub fn read_lines(image: &[u8], languages: &[&str]) -> Result<Vec<Line>, String> {
+    let known = |tag: &&&str| {
+        Language::CreateLanguage(&HSTRING::from(**tag))
+            .and_then(|language| OcrEngine::IsLanguageSupported(&language))
+            .unwrap_or(false)
+    };
+    let language = languages.iter().find(known).or(languages.first());
+    let (result, _, size) = read(image, language.copied().unwrap_or("en-US"))?;
+    let mut lines = Vec::new();
+    for line in result.Lines().map_err(|e| e.message())? {
+        let mut words = Vec::new();
+        for word in line.Words().map_err(|e| e.message())? {
+            let text = word.Text().map_err(|e| e.message())?.to_string();
+            let at = word.BoundingRect().map_err(|e| e.message())?;
+            words.push((text, [at.X, at.Y, at.Width, at.Height]));
+        }
+        lines.extend(line_of_words(&words, size));
+    }
+    Ok(lines)
+}
+
+/// The words of a line, each with its x, y, width and height in the picture's pixels.
+fn line_of_words(list: &[(String, [f32; 4])], (width, height): (u32, u32)) -> Option<Line> {
+    let mut text = String::new();
+    let mut words = Vec::new();
+    for (word, [x, y, w, h]) in list {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        let from = text.len();
+        text.push_str(word);
+        words.push(Word {
+            range: from..text.len(),
+            place: Place {
+                left: x / width.max(1) as f32,
+                top: y / height.max(1) as f32,
+                right: (x + w) / width.max(1) as f32,
+                bottom: (y + h) / height.max(1) as f32,
+            },
+        });
+    }
+    let place = (words.iter())
+        .map(|w| w.place)
+        .reduce(|all, place| all.union(&place))?;
+    Some(Line { text, place, words })
+}
+
+/// What the engine read, in which language, and how large the picture was it read.
+fn read(image: &[u8], language: &str) -> Result<(OcrResult, Language, (u32, u32)), String> {
     let picture = modlight_core::image_decode::from_bytes(image)
         .map_err(|e| e.to_string())?
         .into_rgba8();
@@ -66,22 +137,7 @@ pub fn recognize(image: &[u8], language: &str) -> Result<Vec<String>, String> {
         .and_then(|operation| operation.join())
         .map_err(|e| e.message())?;
     let _ = bitmap.Close();
-    let tag = language
-        .LanguageTag()
-        .map(|t| t.to_string().to_ascii_lowercase())
-        .unwrap_or_default();
-    let joining = if tag.starts_with("zh") || tag.starts_with("ja") {
-        Joining::Concatenated
-    } else if language.LayoutDirection().ok() == Some(LanguageLayoutDirection::Rtl) {
-        Joining::Reversed
-    } else {
-        Joining::AsRead
-    };
-    let mut lines = Vec::new();
-    for line in result.Lines().map_err(|e| e.message())? {
-        lines.push(line_text(&line, joining).map_err(|e| e.message())?);
-    }
-    Ok(lines)
+    Ok((result, language, picture.dimensions()))
 }
 
 /// How a line's words are put together (`OCRInternal`).
@@ -181,6 +237,21 @@ mod tests {
         assert_eq!(join_words(words(), Joining::Concatenated), "onetwothree");
         assert_eq!(join_words(words(), Joining::Reversed), "three two one");
         assert_eq!(join_words(words(), Joining::AsRead), "one two three");
+    }
+
+    #[test]
+    fn a_line_has_the_places_of_its_words() {
+        let words = [
+            ("jan@x.pl,".to_string(), [100.0, 40.0, 90.0, 20.0]),
+            ("tel.".to_string(), [200.0, 42.0, 40.0, 16.0]),
+        ];
+        let line = line_of_words(&words, (1000, 100)).unwrap();
+        assert_eq!(line.text, "jan@x.pl, tel.");
+        assert_eq!(line.words[1].range, 10..14);
+        assert_eq!(line.words[1].place.left, 0.2);
+        assert_eq!((line.place.left, line.place.right), (0.1, 0.24));
+        assert_eq!((line.place.top, line.place.bottom), (0.4, 0.6));
+        assert_eq!(line_of_words(&[], (1000, 100)), None);
     }
 
     #[test]

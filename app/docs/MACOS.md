@@ -326,6 +326,16 @@ own output and two Developer ID apps.
     becomes "_";
   - an auto capture counts the pictures it took, not its attempts, and stops when macOS
     refuses the screen.
+- **"Cover private data"** (not upstream) in the image editor, in the options row of Blur and
+  Pixelate and in the menu of the canvas. The system's text recognition reads the picture (the
+  languages of "Text recognition", the app's and English, nothing leaves the computer), and what
+  looks like an e-mail address, a telephone, a card, account or document number, a computer's
+  address, a password or a key gets the chosen effect, over the tool's own strength where that
+  would leave the letters readable. Each place is an annotation like any other, all of them one
+  step of Undo, laid over the other effects and under what was drawn. The notice counts them and
+  asks to look the picture over: what the engine does not read is not found.
+  `modlight-tools/src/private_data.rs` has the rules, `modlight-editor/src/editor/private_data.rs`
+  the covering. The menu of the canvas scrolls in a window lower than it.
 - **An upload that waits in the queue** has its row there alone. Upstream lists it as
   "Cancelled" too, with a "Retry" that sends the file a second time.
 - **"Retry" on the Upload tab** sends the file into the folder it was meant for and with the

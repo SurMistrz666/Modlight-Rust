@@ -130,6 +130,8 @@ impl RegionOverlay {
             show_start_screen: false,
             open_background_panel: false,
             background_previews: false,
+            // The words of a whole screen, most of them outside the region.
+            reads_text: false,
         };
         let mut editor = modlight_editor::editor::Editor::new(options, config);
         editor.show_toolbars = false;

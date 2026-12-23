@@ -26,6 +26,8 @@ pub mod names;
 #[cfg(target_os = "macos")]
 mod open_files;
 pub mod png;
+// Not upstream: where the words of a picture are.
+pub mod read_text;
 pub mod recording;
 // Not upstream: pictures without their metadata, for custom uploaders.
 pub mod strip;

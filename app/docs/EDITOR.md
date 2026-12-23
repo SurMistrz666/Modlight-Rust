@@ -124,6 +124,7 @@ The editor's tests do not know the library's effects. The library should test ea
 | `LoadFromUrl(url)` | Download in the background, then `load_bitmap` or `start_screen_status`. |
 | `ClearClipboard` | Clear the system clipboard (the editor copied an annotation). |
 | `PickScreenColor(target)` | The screen colour picker (a later phase). |
+| `FindPrivateData` | Read the text of `core.source()` off the windows' thread and answer with `private_data_found(Ok(PrivateData { generation, places, kinds }))`, `generation` being `core.generation()` when it was asked, or `Err(why)`. The app: `modlight-app/src/tools/private_data.rs` over `modlight_tools::private_data`. |
 | `Close` | Close the window; `task_result` says what to hand back: `Continue` → `snapshot()`, `ContinueNoSave` → `source_image()`, otherwise nothing. |
 
 Window close buttons call `Editor::request_close(true)` (the exit confirmation may
