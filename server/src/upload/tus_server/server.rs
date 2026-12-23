@@ -136,6 +136,11 @@ pub trait TusHooks: Send + Sync {
     fn has_room(&self) -> BoxFuture<'_, bool> {
         Box::pin(async { true })
     }
+    /// Not in `@tus/server`: a piece of this unfinished upload has come. Called for every
+    /// one, so it must cost next to nothing.
+    fn on_bytes(&self, _id: &str) {}
+    /// Not in `@tus/server`: the client took this unfinished upload back (DELETE).
+    fn on_upload_removed(&self, _id: &str) {}
 }
 
 /// How often (in bytes received) [`TusHooks::has_room`] is asked again.
@@ -678,6 +683,7 @@ impl TusServer {
         let no_room = Arc::new(AtomicBool::new(false));
         let full = no_room.clone();
         let hooks = self.hooks.clone();
+        let id = upload.id.clone();
         let token = ctx.token.clone();
         let mut total: u64 = 0;
         let mut checked_at: Option<u64> = None;
@@ -695,6 +701,7 @@ impl TusServer {
                 let Ok(chunk) = chunk else {
                     break;
                 };
+                hooks.on_bytes(&id);
                 // Not upstream (security fix 2, as on ShareX): the room on the
                 // machine was judged at creation for THIS upload alone; uploads
                 // running side by side (the panel sends several) each passed
@@ -1041,6 +1048,7 @@ impl TusServer {
         .await;
         drop(lock);
         removed?;
+        self.hooks.on_upload_removed(&id);
         Ok(base_write(204, headers, ""))
     }
 

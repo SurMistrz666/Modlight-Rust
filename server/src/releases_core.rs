@@ -380,6 +380,15 @@ pub async fn current_release_with<D: ReleaseDb>(db: &D, config: &Config) -> anyh
     let Some(stored) = parse(db.get_setting(RELEASE_APP).await?.as_deref()) else {
         return Ok(None);
     };
+    manifest_of(db, config, stored).await
+}
+
+/// What `stored` offers, or `None` when installed copies could not fetch it.
+async fn manifest_of<D: ReleaseDb>(
+    db: &D,
+    config: &Config,
+    stored: StoredRelease,
+) -> anyhow::Result<Option<ReleaseManifest>> {
     let Some(row) = db.manifest_row(&stored).await? else {
         return Ok(None);
     };
@@ -567,14 +576,15 @@ pub async fn publish_release_with<D: ReleaseDb>(
         notes,
         published_at: JsDate::now().to_iso_string(),
     };
-    db.set_setting(RELEASE_APP, Some(&serde_json::to_string(&stored)?)).await?;
-
-    // currentRelease re-reads and re-validates; if it says no, the write was
-    // pointless and the caller must not be told it worked.
-    Ok(match current_release_with(db, config).await? {
-        Some(manifest) => PublishResult::Ok(manifest),
-        None => PublishResult::NotPublic,
-    })
+    // Not upstream, which wrote first and validated after: a file that expires, or whose
+    // account is gone, was refused with the channel pointing at it by then, and the release
+    // that worked was gone for every installed copy.
+    let pointer = serde_json::to_string(&stored)?;
+    let Some(manifest) = manifest_of(db, config, stored).await? else {
+        return Ok(PublishResult::NotPublic);
+    };
+    db.set_setting(RELEASE_APP, Some(&pointer)).await?;
+    Ok(PublishResult::Ok(manifest))
 }
 
 /// [`publish_release_with`] against the database.
@@ -942,18 +952,21 @@ mod tests {
         assert_eq!(db.setting(RELEASE_APP), None);
     }
 
+    /// The pointer was written first (upstream too): the refused file took the place of the
+    /// release that worked.
     #[tokio::test]
-    async fn an_expiring_upload_is_written_and_then_reported_not_public() {
-        // currentRelease refuses what publishRelease let through: the pointer
-        // stays written (upstream behaviour), the caller hears "not-public".
+    async fn an_expiring_upload_is_not_public_and_the_last_release_stays() {
         let db = FakeReleaseDb::default();
-        db.queue_happy_path(INSTALLER, None);
-        db.manifest_rows.lock().unwrap()[0].expires_at = Some(JsDate::now());
-        assert_eq!(
-            publish_release_with(&db, &config(), input("0.7.0", "saluy6")).await.unwrap(),
-            PublishResult::NotPublic
-        );
-        assert!(db.setting(RELEASE_APP).flatten().is_some());
+        for last in [None, Some(r#"{"version":"0.6.0","code":"works1","publishedAt":""}"#)] {
+            db.set_setting(RELEASE_APP, last).await.unwrap();
+            db.queue_happy_path(INSTALLER, None);
+            db.manifest_rows.lock().unwrap()[0].expires_at = Some(JsDate::now());
+            assert_eq!(
+                publish_release_with(&db, &config(), input("0.7.0", "saluy6")).await.unwrap(),
+                PublishResult::NotPublic
+            );
+            assert_eq!(db.setting(RELEASE_APP).flatten().as_deref(), last);
+        }
     }
 
     /// Not upstream (srv-auth hunt NF-2): an upload installed copies could not

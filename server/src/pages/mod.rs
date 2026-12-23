@@ -655,7 +655,7 @@ pub fn not_ported_handler(route: &AppRoute) -> Response {
     )
 }
 
-fn malformed() -> Response {
+pub(crate) fn malformed() -> Response {
     crate::api_json::json_message(StatusCode::BAD_REQUEST, "Bad Request", None)
 }
 

@@ -312,6 +312,10 @@ pub fn parse_link_url(hosts: &LinkHosts, raw: Option<&str>) -> Parsed {
 
     let mut warnings = Vec::new();
     let mut path = url.path().to_string();
+    // Not upstream: Postgres takes no NUL, so looking such an address up failed (500).
+    if path.contains("%00") {
+        return refuse(ParseRefusal::Unparseable, "That is not a URL this endpoint can read.");
+    }
     if let Some(short) = hosts.short_hostname()
         && url.host_str().map(str::to_lowercase).as_deref() == Some(short.as_str())
         && path != "/"

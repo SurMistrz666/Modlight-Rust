@@ -234,12 +234,12 @@ pub struct S3Driver {
 }
 
 /// `(cfg.prefix ?? "").replace(/^\/+|\/+$/g, "")`
-fn trim_prefix(prefix: Option<&str>) -> String {
+pub(crate) fn trim_prefix(prefix: Option<&str>) -> String {
     prefix.unwrap_or("").trim_matches('/').to_string()
 }
 
 /// `this.prefix ? `${this.prefix}/${k}` : k`
-fn prefixed_key(prefix: &str, key: &str) -> String {
+pub(crate) fn prefixed_key(prefix: &str, key: &str) -> String {
     if prefix.is_empty() { key.to_string() } else { format!("{prefix}/{key}") }
 }
 
@@ -248,16 +248,18 @@ pub fn range_header(range: ByteRange) -> String {
     format!("bytes={}-{}", range.start, range.end)
 }
 
-/// An SDK body as the crate's [`ByteStream`].
+/// An SDK body as the crate's [`ByteStream`]. Fused, as a file's stream is: who reads the first
+/// chunk of an empty object and then the rest asks once more after its end.
 pub(crate) fn into_byte_stream(body: aws_sdk_s3::primitives::ByteStream) -> ByteStream {
-    Box::pin(futures_util::stream::unfold(Some(body), |state| async move {
+    let chunks = futures_util::stream::unfold(Some(body), |state| async move {
         let mut body = state?;
         match body.next().await {
             Some(Ok(bytes)) => Some((Ok(bytes), Some(body))),
             Some(Err(e)) => Some((Err(std::io::Error::other(e)), None)),
             None => None,
         }
-    }))
+    });
+    Box::pin(futures_util::StreamExt::fuse(chunks))
 }
 
 impl S3Driver {

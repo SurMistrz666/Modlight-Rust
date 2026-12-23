@@ -244,6 +244,11 @@ impl App {
             };
             return permanent_redirect(&location);
         }
+        // Not upstream: nothing here has a NUL in its address, and no text of Postgres can
+        // have one. Whoever tried (`/s/%00`, scanners do) was answered 500.
+        if raw_path.contains("%00") {
+            return crate::pages::malformed();
+        }
 
         // 3. proxy.ts
         let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).map(str::to_string);

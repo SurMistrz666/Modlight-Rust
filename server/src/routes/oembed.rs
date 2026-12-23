@@ -63,6 +63,10 @@ async fn oembed(State(state): State<AppState>, RawQuery(query): RawQuery) -> App
     let Ok(parsed) = url::Url::parse(target) else {
         return Ok(error(StatusCode::BAD_REQUEST, "Invalid url parameter"));
     };
+    // Not upstream: Postgres takes no NUL, so looking such an address up failed (500).
+    if parsed.path().contains("%00") {
+        return Ok(error(StatusCode::BAD_REQUEST, "Invalid url parameter"));
+    }
     let mut segments = parsed.path().split('/').filter(|s| !s.is_empty());
     let (Some(user_code), Some(media_code)) = (segments.next(), segments.next()) else {
         return Ok(error(StatusCode::BAD_REQUEST, "Invalid url parameter"));

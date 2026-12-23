@@ -4063,8 +4063,8 @@ The release lives in the `settings` row `release_app`. Its value is JSON `{versi
      - A non-trashed upload with `code` (any owner) is required, else `not-found`. Unpublished or password-protected gives `not-public`.
      - Not upstream (srv-auth hunt 2026-11-11, NF-2): an encrypted upload (`uploads.encryption` set) or one whose owner's file vault is `encrypting`/`on` gives `encrypted`; one with `max_views` gives `view-limited` (installed copies could not fetch it, or would stop being able to). Nothing is written. `currentRelease()` answers null for such a pointer, and `POST /api/releases/app` refuses with the same reasons (400, a sentence in `message`). The panel's toast reads `admin.release.errors.encrypted` / `view-limited` (added to `messages/{en,pl}/admin.json`).
      - `fileVersion` = the first token of the filename (extension stripped, split on `[-_\s]+`) that parses as a version. When it exists, `allowVersionMismatch !== true` and the versions differ after padding to 4 parts: `{ok:false, reason:"version-mismatch", fileVersion, filename}`.
+     - What `currentRelease()` would answer for the new pointer. Null gives `not-public` and nothing is written, so the last release stays (not upstream, which writes first and leaves the refused pointer). This happens for an upload with `expires_at` or without an owner.
      - Upsert `settings release_app = JSON {version, code, notes: notes?.trim() || undefined, publishedAt: now ISO}`.
-     - Re-read with `currentRelease()`. A null result gives `not-public`, and the setting **stays written**. This happens for an upload with `expires_at` or without an owner.
 - Returns: `{ok:true, manifest}` or a refusal.
 - Errors: non-string `version`, `code` or `notes` gives a TypeError [masked].
 - Redirect / notFound: `{"redirect":"/login"}` without a session, `{"redirect":"/dashboard"}` for a non-admin (requireAdmin). Never notFound.
@@ -4457,7 +4457,7 @@ Unknown or foreign ids give a silent no-op.
 6. **Upstream quirks a strict 1:1 port keeps.** None of them is in the PORT.md 12 fix list. Please confirm each:
    - a. (Not kept, SKELETON.md section 9, item 52.) #84: the "remember this file" cookie lives 30 days but carries a 24 h token.
    - b. (Not kept, the same item.) #76 trims the short-link password; #75 verifies it untrimmed.
-   - c. #73 writes `release_app` even when it then answers `not-public` (upload with an expiry, or without an owner).
+   - c. (Not kept: the release that worked was gone for every installed copy.) #73 writes `release_app` even when it then answers `not-public` (upload with an expiry, or without an owner).
    - d. (Not kept, the same item.) #49 and #51: renaming to the same name, or moving within the same parent, changes the slug to `-2`.
    - e. #51 checks only the new parent's depth, so a subtree can end up deeper than 8 levels.
    - f. #67: a negative `expiresInDays` creates an already-expired paste; the returned URL ignores `skip_tag_in_url`; the default folder is not applied.

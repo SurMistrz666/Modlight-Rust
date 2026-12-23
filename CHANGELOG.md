@@ -57,6 +57,23 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
 - **New: the page of a ZIP shows what is in it**: its folders, to open and close, its files with
   their sizes, how large it is unpacked and whether it takes a password. Nobody has to download it
   to find out. It is as hidden as the file: behind its password, and not in the preview of a link.
+- **S3 with `S3_PREFIX`**: files sent from the panel or the app open, and go from the bucket when they
+  are deleted. They were written outside the prefix, and the hourly sweep could abort the uploads of
+  other programs in a shared bucket. Files from before open once they are copied from `<id>` to
+  `<prefix>/<id>`.
+- **S3**: an empty file opens; a cancelled upload leaves nothing behind; the readable original of a
+  file that was encrypted or cleaned does not stay in the bucket when it cannot be deleted at once.
+- **A refused release of the app leaves the last one in place.** A file that expires was refused, and
+  from then on there was no download at all.
+- **The last administrator stays one**: two who demoted, suspended or deleted each other at the same
+  moment left nobody to administer the server.
+- **Quota**: uploads in progress count towards it, so a file that will not fit is refused before it is
+  sent, not after. The space of uploads that a crash cut off is given back at the next start.
+- **A suspended account cannot finish uploads it had begun.**
+- **Nothing is left in the storage** by a paste that failed, nor by a server that was killed while it
+  was writing a file.
+- **A limit that cannot be read** (`MAX_UPLOAD_SIZE=2GB`) is pointed out in the log at the start. It
+  counted as "no limit", without a word.
 
 ## 0.14.0 (2026-12-23)
 

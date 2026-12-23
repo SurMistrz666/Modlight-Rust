@@ -193,6 +193,19 @@ async fn delete_user_account(ctx: ActionCtx) -> ActionResult {
     };
     let disposition = ctx.args.raw(1).and_then(Value::as_str);
 
+    // Not upstream: of two administrators who delete each other at once, one stays
+    // (`auth::admin::turn_of`). Not for other accounts: a large one takes minutes, and
+    // somebody else may have to be suspended meanwhile.
+    let target = crate::auth::session::find_user(&ctx.state.db, &user_id).await?;
+    let _turn = if target.is_some_and(|t| crate::auth::admin::administers(&t)) {
+        let Some(turn) = crate::auth::admin::turn_of(&ctx.state.db, &session.user.id).await? else {
+            return refuse("forbidden");
+        };
+        Some(turn)
+    } else {
+        None
+    };
+
     let deleting = disposition == Some("delete");
     if deleting {
         // Not upstream: the account stops acting before its files go. Its

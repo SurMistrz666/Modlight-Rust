@@ -254,7 +254,8 @@ fn locked_folder(rows: &[TreeRow], id: &str) -> Result<Uuid, FolderOpError> {
 /// argument: anything but a string counts as blank.
 pub fn clean_name(name: Option<&serde_json::Value>, fallback: Option<&str>) -> Result<String, FolderOpError> {
     let trimmed = match name {
-        Some(serde_json::Value::String(s)) => crate::config::js_trim(s).to_string(),
+        // Without NUL, which no text of Postgres can have (upstream: 500).
+        Some(serde_json::Value::String(s)) => crate::config::js_trim(&s.replace('\0', "")).to_string(),
         _ => String::new(),
     };
     if trimmed.is_empty() {
@@ -304,8 +305,8 @@ pub async fn create_folder_for(
 /// The names in `Holidays/Rome`, as folders are called. Not cut off at the ceiling yet.
 fn names_in(path: &str) -> Result<Vec<String>, FolderOpError> {
     let names = path.split('/').filter(|name| !crate::config::js_trim(name).is_empty());
-    // A Mac may write `ż` as two characters. NUL is in no name, and no text for Postgres.
-    let as_one = |name: &str| serde_json::Value::String(name.replace('\0', "").nfc().collect());
+    // A Mac may write `ż` as two characters.
+    let as_one = |name: &str| serde_json::Value::String(name.nfc().collect());
     names.map(|name| clean_name(Some(&as_one(name)), Some("Folder"))).collect()
 }
 
@@ -726,6 +727,8 @@ mod tests {
     fn clean_names() {
         assert_eq!(clean_name(Some(&json!("  Docs  ")), Some("Folder")).unwrap(), "Docs");
         assert_eq!(clean_name(Some(&json!("   ")), Some("Folder")).unwrap(), "Folder");
+        assert_eq!(clean_name(Some(&json!("a\0b \0")), Some("Folder")).unwrap(), "ab");
+        assert_eq!(clean_name(Some(&json!("\0")), None).unwrap_err().reason, FolderIssue::InvalidName);
         assert_eq!(clean_name(Some(&json!(5)), Some("Folder")).unwrap(), "Folder");
         assert_eq!(clean_name(None, Some("Folder")).unwrap(), "Folder");
         assert_eq!(clean_name(Some(&json!("")), None).unwrap_err().reason, FolderIssue::InvalidName);

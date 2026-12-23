@@ -73,6 +73,35 @@ fn can(ctx: &EndpointCtx, resource: &'static str, action: &str) -> bool {
     has_permission(role.as_deref(), &[(resource, vec![action.to_string()])])
 }
 
+/// Whether the account administers this server.
+pub(crate) fn administers(user: &User) -> bool {
+    has_permission(user.role.as_deref(), &[("user", vec!["set-role".into()])])
+}
+
+/// Not upstream: who administers the server changes one request at a time, made by somebody
+/// who still does. Nobody can demote, suspend or delete themselves, which is what leaves an
+/// administrator; two who did it to each other at the same moment both succeeded, and nobody
+/// was left to undo it. Held until the change is written. `None`: `admin_id` is no
+/// administrator any more.
+pub(crate) async fn turn_of(
+    db: &sqlx::PgPool,
+    admin_id: &str,
+) -> sqlx::Result<Option<tokio::sync::MutexGuard<'static, ()>>> {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let turn = TURN.lock().await;
+    let admin = adapter::find_user_by_id(db, admin_id).await?;
+    Ok(admin.is_some_and(|a| a.banned != Some(true) && administers(&a)).then_some(turn))
+}
+
+/// [`turn_of`] whoever is calling, or `refusal`.
+async fn take_turn(
+    ctx: &EndpointCtx,
+    refusal: super::error::ErrorCode,
+) -> Result<tokio::sync::MutexGuard<'static, ()>, EndpointError> {
+    let caller = ctx.session.as_ref().map(|s| s.user.id.as_str()).unwrap_or_default();
+    turn_of(ctx.db(), caller).await?.ok_or_else(|| forbidden(refusal))
+}
+
 /// `parseRoles(role)`: an array is joined with commas.
 fn parse_roles(v: &Value) -> Option<String> {
     match v {
@@ -260,6 +289,7 @@ fn set_role(ctx: &mut EndpointCtx) -> BoxFuture<'_, HandlerResult> {
             return Err(forbidden(codes::YOU_ARE_NOT_ALLOWED_TO_CHANGE_USERS_ROLE));
         }
         let role = ctx.body_field("role").and_then(parse_roles).unwrap_or_default();
+        let _turn = take_turn(ctx, codes::YOU_ARE_NOT_ALLOWED_TO_CHANGE_USERS_ROLE).await?;
         let user = adapter::update_user(ctx.db(), &body_user_id(ctx), &[("role", SqlValue::Text(role))]).await?;
         ctx.json(json!({ "user": user_json(user.as_ref()) }))
     })
@@ -379,6 +409,7 @@ fn admin_update_user(ctx: &mut EndpointCtx) -> BoxFuture<'_, HandlerResult> {
             return Err(ApiError::from("BAD_REQUEST", codes::YOU_CANNOT_BAN_YOURSELF).into());
         }
         let patch_refs: Vec<(&str, SqlValue)> = patch.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let _turn = take_turn(ctx, codes::YOU_ARE_NOT_ALLOWED_TO_UPDATE_USERS).await?;
         let user = adapter::update_user(ctx.db(), &user_id, &patch_refs).await?;
         // Decided on the row as written (Postgres read the value as a boolean).
         if data.contains_key("banned")
@@ -604,6 +635,7 @@ fn ban_user(ctx: &mut EndpointCtx) -> BoxFuture<'_, HandlerResult> {
             patch.push(("banExpires", SqlValue::Date(at)));
         }
         patch.push(("updatedAt", SqlValue::Date(JsDate::now())));
+        let _turn = take_turn(ctx, codes::YOU_ARE_NOT_ALLOWED_TO_BAN_USERS).await?;
         let user = adapter::update_user(ctx.db(), &user_id, &patch).await?;
         adapter::delete_user_sessions(ctx.db(), &user_id).await?;
         ctx.json(json!({ "user": user_json(user.as_ref()) }))
@@ -709,6 +741,7 @@ fn remove_user(ctx: &mut EndpointCtx) -> BoxFuture<'_, HandlerResult> {
         if adapter::find_user_by_id(ctx.db(), &user_id).await?.is_none() {
             return Err(ApiError::from("NOT_FOUND", base::USER_NOT_FOUND).into());
         }
+        let _turn = take_turn(ctx, codes::YOU_ARE_NOT_ALLOWED_TO_DELETE_USERS).await?;
         adapter::delete_user_sessions(ctx.db(), &user_id).await?;
         adapter::delete_user(ctx.db(), &user_id).await?;
         ctx.json(json!({ "success": true }))

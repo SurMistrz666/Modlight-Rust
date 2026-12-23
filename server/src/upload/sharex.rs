@@ -278,8 +278,10 @@ async fn upload(state: &AppState, req: axum::extract::Request) -> anyhow::Result
     // the body is long (minutes for a recording), and finalize follows its
     // switches: "Remove metadata", the default file password (which "apply to
     // existing files" may have just rewritten), hidden uploads, the default
-    // folder. Who may upload was settled by the token above.
+    // folder. Who may upload was settled by the token above, unless the account
+    // was suspended while its file was on the way.
     let owner = match crate::auth::session::find_user(&state.db, &owner.id).await? {
+        Some(now) if now.banned == Some(true) => return Ok(refuse(&TokenAuth::Banned { user: now })),
         Some(now) => now,
         None => owner,
     };

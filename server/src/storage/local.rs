@@ -89,6 +89,13 @@ struct PartFile {
     path: Option<PathBuf>,
 }
 
+/// Whether a file of the storage is such a part, by its name. No object is called so: a key
+/// ends in the code of its file, and none of those begins with a dot.
+pub(crate) fn is_part(name: &str) -> bool {
+    let id = name.strip_prefix('.').and_then(|rest| rest.strip_suffix(".part"));
+    id.is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 impl PartFile {
     /// A name of its own in the target's folder (made when missing).
     async fn beside(target: &Path) -> anyhow::Result<PartFile> {

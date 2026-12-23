@@ -436,3 +436,63 @@ async fn refuses_undownloadable(pool: &PgPool) {
     assert_eq!(get(&app, "/api/releases/app", None).await.status, StatusCode::NOT_FOUND);
     assert_eq!(get(&app, "/download/app", None).await.status, StatusCode::NOT_FOUND);
 }
+
+/// "Publish" of a file that expires, or whose account was deleted, was refused ("not
+/// public"), but the channel had been pointed at it by then: the release that worked was
+/// gone, and every installed copy that asked for updates heard there was none.
+#[tokio::test]
+async fn a_refused_release_leaves_the_last_one() {
+    let Ok(url) = std::env::var("MODLIGHT_TEST_DATABASE_URL") else {
+        eprintln!("MODLIGHT_TEST_DATABASE_URL is not set: skipping the database tests");
+        return;
+    };
+    let db = TempDb::create(&url).await;
+    let result = std::panic::AssertUnwindSafe(refused_and_the_last_one_stays(&db.pool));
+    let outcome = futures_util::FutureExt::catch_unwind(result).await;
+    db.drop().await;
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+async fn refused_and_the_last_one_stays(pool: &PgPool) {
+    modlight_server::db::migrate::run(pool, &Paths::crate_dir().migrations, true).await.unwrap();
+    sql(pool, "insert into \"user\" (id, name, email, role, user_code, theme) values ('adm', 'Alicja Admin', 'alicja@example.test', 'admin', 'alicja', 'modern')").await;
+    let insert = |code: &str, owner: &str, expires: &str| {
+        format!(
+            "insert into uploads (owner_id, code, filename, ext, mime_type, size, storage_key, delete_token, expires_at) \
+             values ({owner}, '{code}', 'Modlight-setup.exe', 'exe', 'application/octet-stream', 1, '{code}.exe', 'dt-{code}', {expires})"
+        )
+    };
+    sql(pool, &insert("works1", "'adm'", "null")).await;
+    sql(pool, &insert("ends01", "'adm'", "now() + interval '7 days'")).await;
+    sql(pool, &insert("orph01", "null", "null")).await;
+    let token = create_api_token(pool, "adm", "release script", TokenScope::Full).await.unwrap();
+    let admin = session_for(pool, "adm", "admintoken0123456789abcdefghijkl").await;
+    let app = app_with(pool.clone());
+
+    let refused = |code: &str| json!({ "version": "0.8.0", "code": code }).to_string();
+    let body = json!({ "version": "0.7.0", "code": "works1" }).to_string();
+    assert_eq!(post_release(&app, &body, "application/json", &token).await.status, StatusCode::OK);
+    let working = get(&app, "/api/releases/app", None).await.json();
+    assert_eq!(working["version"], "0.7.0");
+    for code in ["ends01", "orph01"] {
+        // From a script, and from the panel.
+        let a = post_release(&app, &refused(code), "application/json", &token).await;
+        assert_eq!((a.status, &a.json()["reason"]), (StatusCode::BAD_REQUEST, &json!("not-public")), "{code}");
+        let args = json!([{ "version": "0.8.0", "code": code }]);
+        let r = call(&app, rpc("publishAppRelease", args, Some(&admin))).await.json();
+        assert_eq!(r["ok"], json!({ "ok": false, "reason": "not-public" }), "{code}");
+        let now = get(&app, "/api/releases/app", None).await;
+        assert_eq!(now.status, StatusCode::OK, "{code}: refused, and the release that worked is gone");
+        assert_eq!(now.json(), working, "{code}");
+    }
+
+    // Nothing published: nothing is after a refusal either.
+    assert_eq!(call(&app, rpc("unpublishAppRelease", json!([]), Some(&admin))).await.json()["ok"]["ok"], true);
+    let a = post_release(&app, &refused("ends01"), "application/json", &token).await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+    let stored = "select value from settings where key = 'release_app'";
+    let kept: Option<Option<String>> = sqlx::query_scalar(stored).fetch_optional(pool).await.unwrap();
+    assert_eq!(kept.flatten(), None);
+}

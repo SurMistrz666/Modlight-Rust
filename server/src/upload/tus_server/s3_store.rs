@@ -13,8 +13,14 @@
 //!
 //! Keys, bodies, user metadata and tags are the TypeScript store's, so an
 //! upload started on the reference server resumes here against the same
-//! bucket and the other way round. Like upstream, the store has no key prefix
-//! (`S3_PREFIX` does not apply to it) and keeps a per-process metadata cache.
+//! bucket and the other way round. Like upstream, the store keeps a
+//! per-process metadata cache.
+//!
+//! Not upstream: `S3_PREFIX` applies here as it does to the storage driver.
+//! The finished object becomes the file (its `storage_key` is the upload's
+//! id), and the driver looks for it under the prefix; written at the root of
+//! the bucket, as `@tus/s3-store` does, no file sent through tus could be
+//! opened, and deleting one left its object in the bucket.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -39,7 +45,7 @@ use super::store::{
 };
 use crate::db::types::JsDate;
 use crate::storage::ByteStream;
-use crate::storage::s3::{S3Config, s3_client, s3_error, sdk_err};
+use crate::storage::s3::{S3Config, prefixed_key, s3_client, s3_error, sdk_err, trim_prefix};
 
 /// `TUS_RESUMABLE` of `@tus/utils`.
 pub const TUS_RESUMABLE: &str = "1.0.0";
@@ -66,8 +72,7 @@ pub struct S3StoreOptions {
     pub max_concurrent_part_uploads: Option<usize>,
     /// Default 0 (never expire).
     pub expiration_period_in_milliseconds: Option<u64>,
-    /// `s3ClientConfig`: the bucket and the client settings (`prefix` is not
-    /// used: the store writes at the bucket root).
+    /// `s3ClientConfig`: the bucket, the client settings and the key prefix.
     pub s3_client_config: S3Config,
     /// Where chunks are staged (`os.tmpdir()`); not an upstream option.
     pub tmp_dir: Option<PathBuf>,
@@ -99,6 +104,8 @@ pub struct MetadataValue {
 
 pub struct S3Store {
     bucket: String,
+    /// `S3_PREFIX` without its slashes, empty for none (see the module docs).
+    prefix: String,
     /// `MemoryKvStore<MetadataValue>`
     cache: Mutex<HashMap<String, MetadataValue>>,
     client: Client,
@@ -208,7 +215,8 @@ impl IncompletePart {
 struct PartUploader {
     client: Client,
     bucket: String,
-    id: String,
+    /// The upload's object in the bucket.
+    key: String,
     upload_id: Option<String>,
     incomplete_tagging: Option<String>,
 }
@@ -220,14 +228,14 @@ impl PartUploader {
             .client
             .upload_part()
             .bucket(&self.bucket)
-            .key(&self.id)
+            .key(&self.key)
             .set_upload_id(self.upload_id.clone())
             .part_number(part_number)
             .body(body)
             .send()
             .await
             .map_err(sdk_err)?;
-        tracing::debug!("[{}] finished uploading part #{part_number}", self.id);
+        tracing::debug!("[{}] finished uploading part #{part_number}", self.key);
         Ok(data.e_tag().unwrap_or_default().to_string())
     }
 
@@ -237,13 +245,13 @@ impl PartUploader {
             .client
             .put_object()
             .bucket(&self.bucket)
-            .key(format!("{}.part", self.id))
+            .key(format!("{}.part", self.key))
             .body(body)
             .set_tagging(self.incomplete_tagging.clone())
             .send()
             .await
             .map_err(sdk_err)?;
-        tracing::debug!("[{}] finished uploading incomplete part", self.id);
+        tracing::debug!("[{}] finished uploading incomplete part", self.key);
         Ok(data.e_tag().unwrap_or_default().to_string())
     }
 }
@@ -394,6 +402,7 @@ impl S3Store {
     pub fn new(options: S3StoreOptions) -> S3Store {
         S3Store {
             bucket: options.s3_client_config.bucket.clone(),
+            prefix: trim_prefix(options.s3_client_config.prefix.as_deref()),
             cache: Mutex::new(HashMap::new()),
             client: s3_client(&options.s3_client_config),
             preferred_part_size: options.part_size.filter(|v| *v != 0).unwrap_or(8 * 1024 * 1024),
@@ -435,14 +444,26 @@ impl S3Store {
         self.should_use_expiration_tags().then(|| format!("Tus-Completed={value}"))
     }
 
-    /// `infoKey(id)`
+    /// `infoKey(id)`, under the prefix.
     pub fn info_key(&self, id: &str) -> String {
-        format!("{id}.info")
+        prefixed_key(&self.prefix, &format!("{id}.info"))
     }
 
-    /// `partKey(id, isIncomplete)`
+    /// `partKey(id, isIncomplete)`, under the prefix: the upload's object, or
+    /// its parked tail.
     pub fn part_key(&self, id: &str, is_incomplete: bool) -> String {
-        if is_incomplete { format!("{id}.part") } else { id.to_string() }
+        prefixed_key(&self.prefix, &if is_incomplete { format!("{id}.part") } else { id.to_string() })
+    }
+
+    /// The upload whose object `key` is, or `None` for any other object: the
+    /// storage driver writes its own large files as multipart uploads too.
+    fn id_of<'k>(&self, key: &'k str) -> Option<&'k str> {
+        let id = match self.prefix.as_str() {
+            "" => key,
+            prefix => key.strip_prefix(prefix)?.strip_prefix('/')?,
+        };
+        // `crypto.randomBytes(16).toString("hex")`
+        (id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
     }
 
     fn cache_get(&self, id: &str) -> Option<MetadataValue> {
@@ -463,7 +484,7 @@ impl S3Store {
         PartUploader {
             client: self.client.clone(),
             bucket: self.bucket.clone(),
-            id: metadata.file.id.clone(),
+            key: self.part_key(&metadata.file.id, false),
             upload_id: metadata.upload_id.clone(),
             incomplete_tagging: self.use_complete_tag("false"),
         }
@@ -667,7 +688,7 @@ impl S3Store {
             .client
             .complete_multipart_upload()
             .bucket(&self.bucket)
-            .key(&metadata.file.id)
+            .key(self.part_key(&metadata.file.id, false))
             .set_upload_id(metadata.upload_id.clone())
             .multipart_upload(CompletedMultipartUpload::builder().set_parts(Some(completed)).build())
             .send()
@@ -679,7 +700,7 @@ impl S3Store {
     /// `retrieveParts(id)`: every uploaded part, sorted by number.
     async fn retrieve_parts(&self, id: &str) -> anyhow::Result<Vec<Part>> {
         let metadata = self.get_metadata(id).await?;
-        self.parts_of(id, metadata.upload_id).await
+        self.parts_of(&self.part_key(id, false), metadata.upload_id).await
     }
 
     async fn parts_of(&self, key: &str, upload_id: Option<String>) -> anyhow::Result<Vec<Part>> {
@@ -731,7 +752,8 @@ impl S3Store {
     /// `read(id)`: the finished object (what `@tus/server`'s GET handler
     /// streams). Not part of [`DataStore`].
     pub async fn read(&self, id: &str) -> anyhow::Result<ByteStream> {
-        let data = self.client.get_object().bucket(&self.bucket).key(id).send().await.map_err(sdk_err)?;
+        let key = self.part_key(id, false);
+        let data = self.client.get_object().bucket(&self.bucket).key(key).send().await.map_err(sdk_err)?;
         Ok(crate::storage::s3::into_byte_stream(data.body))
     }
 
@@ -790,7 +812,7 @@ impl DataStore for S3Store {
     /// the object stayed in the bucket for good.
     fn discard_finished<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), StoreError>> {
         Box::pin(async move {
-            let objects = [id.to_string(), self.info_key(id), self.part_key(id, true)]
+            let objects = [self.part_key(id, false), self.info_key(id), self.part_key(id, true)]
                 .into_iter()
                 .map(|key| ObjectIdentifier::builder().key(key).build())
                 .collect::<Result<Vec<_>, _>>()
@@ -814,7 +836,7 @@ impl DataStore for S3Store {
                 .client
                 .create_multipart_upload()
                 .bucket(&self.bucket)
-                .key(&upload.id)
+                .key(self.part_key(&upload.id, false))
                 .metadata("tus-version", TUS_RESUMABLE);
             if let Some(content_type) = upload.meta("contentType").filter(|v| !v.is_empty()) {
                 request = request.content_type(content_type);
@@ -826,17 +848,23 @@ impl DataStore for S3Store {
             let res = request.send().await.map_err(sdk_err)?;
             upload.storage = Some(UploadStorage {
                 kind: "s3".to_string(),
-                path: res.key().unwrap_or(&upload.id).to_string(),
+                // Without the prefix: the storage driver puts it in front of every key.
+                path: upload.id.clone(),
                 bucket: Some(self.bucket.clone()),
             });
             self.save_metadata(&upload, res.upload_id()).await?;
             tracing::debug!("[{}] multipart upload created ({})", upload.id, res.upload_id().unwrap_or_default());
+            // Not upstream: nothing is sent of an empty file, so nothing completed its
+            // object. The library listed a file that answered 404 to whoever opened it.
+            if upload.size == Some(0) {
+                self.write(Box::pin(futures_util::stream::empty()), &upload.id, 0).await?;
+            }
             Ok(upload)
         })
     }
 
-    /// `remove(id)`: abort the multipart upload, delete the object and the
-    /// info object. (Upstream's "not found" branch tests `error.code`, which
+    /// `remove(id)`: abort the multipart upload, delete the object, the info
+    /// object and a parked part. (Upstream's "not found" branch tests `error.code`, which
     /// S3 errors never have, so every failure surfaces as it is.)
     fn remove<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), StoreError>> {
         Box::pin(async move {
@@ -845,13 +873,15 @@ impl DataStore for S3Store {
                 self.client
                     .abort_multipart_upload()
                     .bucket(&self.bucket)
-                    .key(id)
+                    .key(self.part_key(id, false))
                     .upload_id(upload_id)
                     .send()
                     .await
                     .map_err(sdk_err)?;
             }
-            let objects = [id.to_string(), self.info_key(id)]
+            // Not upstream: with the parked tail, which nothing else finds once the
+            // multipart upload is gone. Each cancelled upload left up to 5 MB of itself.
+            let objects = [self.part_key(id, false), self.info_key(id), self.part_key(id, true)]
                 .into_iter()
                 .map(|key| ObjectIdentifier::builder().key(key).build())
                 .collect::<Result<Vec<_>, _>>()
@@ -965,6 +995,10 @@ impl DataStore for S3Store {
 
     /// `deleteExpired()`: abort expired multipart uploads and delete their
     /// info and parked-part objects; the number of objects S3 reports deleted.
+    ///
+    /// Not upstream, which went through the whole bucket: only below the
+    /// prefix. What else is in a shared bucket belongs to somebody else, and
+    /// their upload (a large backup) was aborted once it was a day old.
     fn delete_expired(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
         Box::pin(async move {
             if self.get_expiration() == 0 {
@@ -978,6 +1012,7 @@ impl DataStore for S3Store {
                     .client
                     .list_multipart_uploads()
                     .bucket(&self.bucket)
+                    .set_prefix((!self.prefix.is_empty()).then(|| format!("{}/", self.prefix)))
                     .set_key_marker(key_marker.take())
                     .set_upload_id_marker(upload_id_marker.take())
                     .send()
@@ -1001,13 +1036,11 @@ impl DataStore for S3Store {
                         expired.push(upload);
                     }
                 }
-                let objects_to_delete: Vec<String> = expired
-                    .iter()
-                    .flat_map(|u| {
-                        let key = u.key().unwrap_or("undefined");
-                        [self.info_key(key), self.part_key(key, true)]
-                    })
-                    .collect();
+                // Of uploads of ours only. Upstream made these two names of any key: for a
+                // file the storage driver never finished, `tag/code.part` is another file.
+                let ids = expired.iter().filter_map(|u| self.id_of(u.key()?));
+                let objects_to_delete: Vec<String> =
+                    ids.flat_map(|id| [self.info_key(id), self.part_key(id, true)]).collect();
 
                 // Batch delete 1000 items at a time
                 let deletions = objects_to_delete.chunks(1000).map(|batch| {
@@ -1045,8 +1078,8 @@ impl DataStore for S3Store {
                 )
                 .await;
                 // Not upstream: what is known about them went only with a restart.
-                for upload in &expired {
-                    self.clear_cache(upload.key().unwrap_or_default());
+                for id in expired.iter().filter_map(|u| self.id_of(u.key()?)) {
+                    self.clear_cache(id);
                 }
                 deleted += objects_deleted.iter().flatten().sum::<u64>();
                 if let Some(err) = objects_deleted.into_iter().filter_map(Result::err).next() {
@@ -1136,7 +1169,7 @@ mod tests {
             "S3_BUCKET" => Some("media".into()),
             "S3_ACCESS_KEY_ID" => Some("a".into()),
             "S3_SECRET_ACCESS_KEY" => Some("s".into()),
-            "S3_PREFIX" => Some("ignored".into()),
+            "S3_PREFIX" => Some("/modlight/".into()),
             _ => None,
         })
         .unwrap();
@@ -1144,7 +1177,13 @@ mod tests {
         assert_eq!(s.get_expiration(), 24 * 60 * 60 * 1000);
         assert_eq!(s.calc_optimal_part_size(Some(200 * MIB)), 64 * MIB);
         assert_eq!(s.use_complete_tag("true").as_deref(), Some("Tus-Completed=true"));
-        assert_eq!(s.info_key("x"), "x.info");
+        assert_eq!(s.info_key("x"), "modlight/x.info");
+        assert_eq!((s.part_key("x", true), s.part_key("x", false)), ("modlight/x.part".into(), "modlight/x".into()));
+        let id = "0123456789abcdef0123456789abcdef";
+        assert_eq!(s.id_of(&format!("modlight/{id}")), Some(id));
+        for other in [id, &format!("modlight2/{id}"), "modlight/tag/code.png", &format!("modlight/tag/{id}")] {
+            assert_eq!(s.id_of(other), None, "{other}");
+        }
     }
 
     #[test]

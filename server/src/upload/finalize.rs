@@ -259,6 +259,33 @@ pub async fn recount_used_quota(db: &PgPool, user_id: &str) -> sqlx::Result<Opti
     Ok(Some((before, after)))
 }
 
+/// Not upstream: give back what a server that was stopped in the middle of uploads had
+/// reserved for files it did not live to store. The reservation is committed before the bytes
+/// are examined, encrypted and stored ([`reserve_quota`]), and only the upload that made it
+/// releases it; the account paid for a file that does not exist until an administrator had
+/// everything counted again. For the start of the server. Only accounts whose number is not
+/// the sum of their files are locked and counted. Returns how many were put right.
+pub async fn settle_reservations(db: &PgPool) -> sqlx::Result<u64> {
+    let off: Vec<String> = sqlx::query_scalar(
+        r#"select "user"."id" from "user"
+           left join (select "owner_id", sum("size") as "size" from "uploads" group by "owner_id") held
+             on held."owner_id" = "user"."id"
+           where coalesce("user"."used_quota", 0) <> coalesce(held."size", 0)"#,
+    )
+    .fetch_all(db)
+    .await?;
+    let mut settled = 0;
+    for user_id in off {
+        if let Some((before, after)) = recount_used_quota(db, &user_id).await?
+            && before != after
+        {
+            tracing::info!("[quota] {user_id}: {before} byte(s) were counted, its files are {after}");
+            settled += 1;
+        }
+    }
+    Ok(settled)
+}
+
 /// Bytes the ingest is still going to consume on the storage filesystem: 0 for
 /// a same-filesystem rename (charging it twice would reject a fully
 /// transferred file on a disk that has room for it), the full size for a
@@ -539,7 +566,7 @@ pub async fn finalize_upload(
             _ => None,
         };
         let mut attempts = 0;
-        let (tx, id, folder) = loop {
+        let (mut tx, id, folder) = loop {
         // Not upstream: the vault is re-read under a lock with the insert, so a
         // switch on or off that raced with this upload is never missed.
         let mut tx = db.begin().await?;
@@ -597,14 +624,26 @@ pub async fn finalize_upload(
             Err(err) => return Err(err.into()),
         }
         };
-        commit_reserved_row(tx, &owner.id, reserved).await?;
         // The object an S3 tus upload left in the bucket: its ciphertext, or
-        // its cleaned copy, now lives at `storage_key`.
-        if let Some(existing) = input.existing_key
-            && existing != storage_key
-            && let Err(e) = storage.delete(existing).await
-        {
-            tracing::error!("[finalize] original object left after encrypting or cleaning: {existing} {e:#}");
+        // its cleaned copy, now lives at `storage_key`. Not upstream: it is
+        // written down with the row that takes its place, for the background
+        // pass (`vault::pass`) to delete when this one cannot: the bucket does
+        // not answer, or the server is stopped right here. The file as it was
+        // before stayed in the bucket for good, in plain and listed nowhere.
+        let original = input.existing_key.filter(|existing| *existing != storage_key);
+        if let Some(original) = original {
+            crate::vault::store::add_cleanup(&mut *tx, original, Some(&owner.id)).await?;
+        }
+        commit_reserved_row(tx, &owner.id, reserved).await?;
+        if let Some(original) = original {
+            match storage.delete(original).await {
+                Ok(()) => {
+                    let _ = crate::vault::store::remove_cleanup(db, original).await;
+                }
+                Err(e) => {
+                    tracing::error!("[finalize] original object left after encrypting or cleaning: {original} {e:#}");
+                }
+            }
         }
         // Not upstream: the cleaned copy took the temp file's place, so the
         // temp file goes, as the ingest would have moved it.

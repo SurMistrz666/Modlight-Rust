@@ -554,6 +554,22 @@ impl Config {
             }
         };
 
+        // Not upstream, which took a number it could not read ("10GB") for a variable that is
+        // not set, and said nothing: the server had no limit where its owner had written one.
+        let number = |key: &str, fallback: f64| {
+            let value = env.get(key);
+            if value.is_some_and(|v| !js_number(v).is_finite()) {
+                warn(
+                    key,
+                    &format!(
+                        "{key} is not a number — using the default, {}. Sizes are written in bytes: 10 GB is 10000000000.",
+                        format_js_number(fallback)
+                    ),
+                );
+            }
+            env_number(value, fallback)
+        };
+
         let auth_secret = {
             let secret = env.trimmed("AUTH_SECRET").to_string();
             // AUTH_SECRET signs session cookies AND the e-mail verification
@@ -669,7 +685,7 @@ impl Config {
             app_name,
             embed_brand,
             short_url,
-            port: env_number(env.get("PORT"), 8420.0),
+            port: number("PORT", 8420.0),
             bind_addr,
             is_prod,
             trust_proxy: env_bool(env.get("TRUST_PROXY"), true),
@@ -683,16 +699,16 @@ impl Config {
                 local_path: env.or("STORAGE_LOCAL_PATH", "./data/storage"),
             },
             uploads: UploadsConfig {
-                max_size: as_i64(env_number(env.get("MAX_UPLOAD_SIZE"), 0.0)),
-                min_free_bytes: as_i64(env_number(env.get("MIN_FREE_DISK_BYTES"), 10.0 * 1024.0 * 1024.0 * 1024.0)),
-                tus_chunk_size: as_i64(env_number(env.get("TUS_CHUNK_SIZE"), 50.0 * 1024.0 * 1024.0)),
+                max_size: as_i64(number("MAX_UPLOAD_SIZE", 0.0)),
+                min_free_bytes: as_i64(number("MIN_FREE_DISK_BYTES", 10.0 * 1024.0 * 1024.0 * 1024.0)),
+                tus_chunk_size: as_i64(number("TUS_CHUNK_SIZE", 50.0 * 1024.0 * 1024.0)),
                 tus_tmp_path: env.or("TUS_TMP_PATH", "./data/tus"),
                 tmp_path: env.or("UPLOAD_TMP_PATH", "./data/tmp"),
             },
-            default_user_quota: as_i64(env_number(env.get("DEFAULT_USER_QUOTA"), -1.0)),
+            default_user_quota: as_i64(number("DEFAULT_USER_QUOTA", -1.0)),
             mail: MailConfig {
                 host: env.or("SMTP_HOST", ""),
-                port: as_i64(env_number(env.get("SMTP_PORT"), 587.0)),
+                port: as_i64(number("SMTP_PORT", 587.0)),
                 user: env.or("SMTP_USER", ""),
                 password: env.or("SMTP_PASSWORD", ""),
                 secure: env_bool(env.get("SMTP_SECURE"), false),
@@ -905,6 +921,16 @@ mod tests {
         assert!(c.mail.enabled());
         assert!(c.mail.secure);
         assert!(c.secure_cookies());
+    }
+
+    /// A size with a unit was read as "not set" (upstream too): no limit, and not a word of it.
+    #[test]
+    fn a_limit_that_is_no_number_is_pointed_out() {
+        let c = cfg(&[("MAX_UPLOAD_SIZE", "2GB"), ("MIN_FREE_DISK_BYTES", "1e9")]).unwrap();
+        assert_eq!((c.uploads.max_size, c.uploads.min_free_bytes), (0, 1_000_000_000));
+        let said = WARNED.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+        assert!(said.contains("MAX_UPLOAD_SIZE"));
+        assert!(!said.contains("MIN_FREE_DISK_BYTES"));
     }
 
     #[test]

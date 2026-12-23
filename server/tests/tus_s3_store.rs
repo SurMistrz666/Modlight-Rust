@@ -241,14 +241,14 @@ async fn termination_and_expiration() {
         let tmp = tempfile::tempdir().unwrap();
         let store = modlight_store(&b.config, tmp.path());
 
-        // DELETE of an upload in progress: multipart aborted, object and info
-        // deleted (a parked part is left, as upstream leaves it).
+        // DELETE of an upload in progress: multipart aborted, object, info and
+        // the parked part deleted (upstream leaves that one, for good).
         let id = new_id();
         store.create(Upload::new(id.clone(), Some(20 * MIB), 0, None)).await.unwrap();
         store.write(body(0, MIB), &id, 0).await.unwrap();
         store.remove(&id).await.unwrap();
         assert!(b.pending_multipart_uploads().await.is_empty());
-        assert_eq!(b.raw_keys().await, vec![format!("{id}.part")]);
+        assert_eq!(b.raw_keys().await, Vec::<String>::new());
         assert_eq!(store.get_upload(&id).await.unwrap_err().status_and_body().0, 404);
         // A finished upload: aborting its completed multipart upload is
         // NoSuchUpload on AWS (500 from the tus server) and a no-op on MinIO,

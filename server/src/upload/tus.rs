@@ -10,9 +10,10 @@
 //! Quota, free space and the drop target are checked at creation, before a
 //! single byte is stored.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::State;
@@ -114,6 +115,7 @@ pub fn create_tus_server(state: &AppState) -> TusServer {
             state: AppState { tus: Arc::default(), ..state.clone() },
             hard_max,
             datastore,
+            begun: Begun::default(),
         }),
     )
 }
@@ -138,6 +140,7 @@ pub enum TusAuth {
 
 const SIGN_IN: &str = "Sign in or send a valid API token.";
 const ANOTHER_ACCOUNT: &str = "Another account has signed in since.";
+const ACCOUNT_DISABLED: &str = "Account disabled.";
 
 /// `ownerFromRequest(req)`: an API token first, the browser session second.
 pub async fn owner_from_request(state: &AppState, headers: &axum::http::HeaderMap) -> anyhow::Result<TusAuth> {
@@ -163,15 +166,74 @@ pub async fn owner_from_request(state: &AppState, headers: &axum::http::HeaderMa
     };
     // A session is the account itself and carries no scope; only the ban applies.
     if user.banned == Some(true) {
-        return Ok(TusAuth::Refused(401, "Account disabled.".to_string()));
+        return Ok(TusAuth::Refused(401, ACCOUNT_DISABLED.to_string()));
     }
     Ok(TusAuth::Ok(Box::new(user)))
+}
+
+/// How long nothing has to come of an upload before a newer one may have its room ([`Begun`]).
+/// The panel's client asks again after a minute at most.
+const PAUSE: Duration = Duration::from_secs(2 * 60);
+
+/// Not upstream, where an upload counted towards the quota from its last byte on: what the
+/// accounts with a quota have begun to send, by upload id.
+///
+/// Each new upload was measured against the files that are stored, and only against them. Of
+/// three files dropped at once on room for two, the third was sent to its end and refused
+/// there. And uploads left one byte short of their end took nothing of a quota for a day: an
+/// account with room for 1 GB could fill the disk, until the server took no file from anybody.
+#[derive(Default)]
+struct Begun(Mutex<HashMap<String, InProgress>>);
+
+struct InProgress {
+    owner: String,
+    /// Its declared length.
+    size: u64,
+    /// When something of it came last.
+    at: Instant,
+}
+
+impl Begun {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, InProgress>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Count a new upload towards the `left` bytes of its account, or None when it does not
+    /// fit in beside those that are coming in. The ones nobody goes on with ([`PAUSE`]) make
+    /// room for it, the longest forgotten first, and are to be dropped: they could not end
+    /// any more once this one has.
+    fn take(&self, owner: &str, id: &str, size: u64, left: u64) -> Option<Vec<String>> {
+        let mut begun = self.lock();
+        begun.retain(|_, upload| upload.at.elapsed() < TUS_EXPIRATION);
+        let mut theirs: Vec<(Duration, u64, String)> = begun
+            .iter()
+            .filter(|(_, upload)| upload.owner == owner)
+            .map(|(id, upload)| (upload.at.elapsed(), upload.size, id.clone()))
+            .collect();
+        theirs.sort();
+        let mut taken = theirs.iter().fold(size, |sum, (_, size, _)| sum.saturating_add(*size));
+        let mut dropped = Vec::new();
+        while taken > left {
+            let (quiet, size, id) = theirs.pop()?;
+            if quiet < PAUSE {
+                return None;
+            }
+            taken -= size;
+            dropped.push(id);
+        }
+        for id in &dropped {
+            begun.remove(id);
+        }
+        begun.insert(id.to_string(), InProgress { owner: owner.to_string(), size, at: Instant::now() });
+        Some(dropped)
+    }
 }
 
 struct ModlightHooks {
     state: AppState,
     hard_max: u64,
     datastore: Arc<dyn DataStore>,
+    begun: Begun,
 }
 
 fn refusal(status: u16, body: &str) -> StoreError {
@@ -226,6 +288,16 @@ impl TusHooks for ModlightHooks {
             // names is not this user's.
             if resolve_folder_from_metadata(&self.state.db, &owner.id, upload.metadata.as_ref()).await.is_err() {
                 return Err(refusal(403, "Folder not found."));
+            }
+            if let Some(left) = remaining_quota(owner.used_quota, owner.max_quota) {
+                let Some(dropped) = self.begun.take(&owner.id, &upload.id, size, left.max(0) as u64) else {
+                    return Err(refusal(507, "Quota exceeded."));
+                };
+                for id in dropped {
+                    if let Err(e) = self.datastore.remove(&id).await {
+                        tracing::debug!("[tus] could not drop the forgotten upload {id}: {e}");
+                    }
+                }
             }
             let mut meta = upload.metadata.clone().unwrap_or_default();
             meta.insert("userId".to_string(), Some(owner.id.clone()));
@@ -284,6 +356,16 @@ impl TusHooks for ModlightHooks {
         })
     }
 
+    fn on_bytes(&self, id: &str) {
+        if let Some(upload) = self.begun.lock().get_mut(id) {
+            upload.at = Instant::now();
+        }
+    }
+
+    fn on_upload_removed(&self, id: &str) {
+        self.begun.lock().remove(id);
+    }
+
     /// Finalize into our storage + DB.
     fn on_upload_finish<'a>(
         &'a self,
@@ -291,6 +373,8 @@ impl TusHooks for ModlightHooks {
         upload: &'a Upload,
     ) -> BoxFuture<'a, Result<FinishPatch, StoreError>> {
         Box::pin(async move {
+            // From here on it takes its room of the account itself.
+            self.begun.lock().remove(&upload.id);
             let finished = match self.adopted(upload).await? {
                 Some(already) => Ok(already),
                 None => self.finalize(req, upload).await,
@@ -406,6 +490,11 @@ impl ModlightHooks {
         let Some(owner) = find_user(&state.db, user_id).await? else {
             return Err(refusal(401, "Missing user."));
         };
+        // Not upstream: whoever has the address of an upload may go on sending it, and an
+        // account that was suspended meanwhile had a day to get what it had begun published.
+        if owner.banned == Some(true) {
+            return Err(refusal(401, ACCOUNT_DISABLED));
+        }
         let filename = upload
             .meta("filename")
             .filter(|f| !f.is_empty())
@@ -574,6 +663,33 @@ mod tests {
         assert_eq!(tus_max_size(Some(20 * GIB), Some(20 * GIB), 0), 1);
         assert_eq!(tus_max_size(Some(30 * GIB), Some(20 * GIB), 5 * GIB as u64), 1);
         assert_eq!(TUS_EXPIRATION_MS, 24 * 60 * 60 * 1000);
+    }
+
+    /// A forgotten upload makes room for a new one, one that is coming in does not.
+    #[test]
+    fn what_is_being_sent_keeps_its_room() {
+        let begun = Begun::default();
+        let take = |id: &str, size: u64| begun.take("ana", id, size, 1000);
+        let forgotten = |id: &str, pauses: u32| {
+            begun.lock().get_mut(id).unwrap().at = Instant::now().checked_sub(PAUSE * pauses).unwrap();
+        };
+        assert_eq!(take("a", 500), Some(vec![]));
+        assert_eq!(take("b", 300), Some(vec![]));
+        assert_eq!(take("c", 200), Some(vec![]));
+        assert_eq!(take("d", 1), None);
+        assert_eq!(begun.take("ben", "e", 1000, 1000), Some(vec![]));
+
+        forgotten("b", 2);
+        forgotten("c", 3);
+        // Not even without them: they stay.
+        assert_eq!(take("d", 501), None);
+        assert_eq!(begun.lock().len(), 4);
+        assert_eq!(take("d", 100), Some(vec!["c".to_string()]));
+        assert_eq!(take("f", 400), Some(vec!["b".to_string()]));
+        assert_eq!(take("g", 1), None);
+        // After a day the store has dropped it as well.
+        begun.lock().get_mut("a").unwrap().at = Instant::now().checked_sub(TUS_EXPIRATION).unwrap();
+        assert_eq!(take("g", 500), Some(vec![]));
     }
 
     async fn files(dir: &Path) -> Vec<String> {

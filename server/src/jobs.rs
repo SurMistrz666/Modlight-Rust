@@ -6,6 +6,8 @@
 //! | trash purge | 60 s after boot | every 6 hours from boot | `purgeExpiredTrash` (lib/maintenance/trash.ts) |
 //! | temp sweep | immediately at boot | every hour from boot | none ([`crate::maintenance::temp_files`]) |
 //! | mail settings warm-up | once, before listening (not awaited) | - | `warmMailSettings` (lib/mail-settings.ts) |
+//! | space of interrupted uploads | once, at boot | - | none ([`crate::upload::finalize::settle_reservations`]) |
+//! | parts of stored objects | once, 70 min after boot | - | none ([`crate::maintenance::temp_files::sweep_parts`]) |
 //!
 //! Like `setInterval(...).unref()` upstream, the timers never keep the process
 //! alive: they are aborted on shutdown. A failing run is logged and the timer
@@ -111,6 +113,25 @@ pub fn start(state: &AppState) -> JoinSet<()> {
             tracing::warn!("[turnstile] could not preload settings: {err}");
         }
     });
+    // Not upstream: what the last run had reserved for uploads it did not finish.
+    let db = state.db.clone();
+    set.spawn(async move {
+        if let Err(err) = crate::upload::finalize::settle_reservations(&db).await {
+            tracing::error!("[quota] could not count what accounts hold: {err}");
+        }
+    });
+    // Not upstream: what it had written of objects it did not finish.
+    if state.config.storage.driver == "local" {
+        let storage = std::path::PathBuf::from(&state.config.storage.local_path);
+        set.spawn(async move {
+            use crate::maintenance::temp_files::{PART_SWEEP_DELAY, sweep_parts};
+            tokio::time::sleep(PART_SWEEP_DELAY).await;
+            let swept = sweep_parts(&storage, std::time::SystemTime::now()).await;
+            if swept > 0 {
+                tracing::info!("[storage] removed {swept} unfinished object(s) of a server that was killed");
+            }
+        });
+    }
     // Not upstream: the file vault's background pass (docs/ENCRYPTION.md
     // section 7). It runs its own loop: at boot, when kicked, every 30 s.
     set.spawn(crate::vault::pass::worker(state.clone()));

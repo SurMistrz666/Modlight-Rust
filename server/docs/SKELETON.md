@@ -1483,6 +1483,38 @@ Deliberate, each for a reason:
     - ZIPs by their extension (`is_archive`: also `.jar`, `.apk`, `.cbz`...). A Word document is
       one too, and has a preview of its own. RAR and 7z are as before.
     Tests: `media::archive_list`, `tests/files_life_db.rs`, `web/tests/archive.test.tsx`.
+64. **Fixes of 2026-12-23 in what runs behind the pages** (upstream has these faults where nothing
+    else is said). No change of the database.
+    - *`S3_PREFIX` applies to uploads through tus as well.* The panel and the app send that way: the
+      object was written at the root of the bucket, the driver looked for it below the prefix, and
+      no such file opened, nor went from the bucket when it was deleted. The hourly sweep went
+      through the whole bucket: in one that is shared it aborted other programs' uploads after a
+      day. It stays below the prefix and deletes only what is named like an upload of ours. A bucket
+      that was used with a prefix before has such files at `<id>`; copied to `<prefix>/<id>` they
+      open.
+    - *An empty file on S3* is stored. It was listed and answered 404, and to an account that
+      encrypts, 500. *A cancelled upload* takes its parked tail (up to 5 MB) with it.
+    - *The readable original of an encrypted or cleaned file* (the port's own features) is written
+      down in `vault_cleanup` with the row that takes its place: a bucket that refused the delete,
+      or a server stopped right there, left it in the bucket for good, listed nowhere.
+    - *Releases of the app*: a file that cannot be the release (it expires, its owner is gone) is
+      refused before the pointer moves. The channel was empty after the refusal.
+    - *The last administrator*: demoting, suspending and deleting administrators happens one at a
+      time, by somebody who still is one (`auth::admin::turn_of`). Two who did it to each other at
+      once left nobody. Within one process, as everything here.
+    - *A suspended account* does not get in what it had begun to send.
+    - *Quota*: uploads in progress count towards it (`upload::tus::Begun`, in memory). Of three
+      files dropped on room for two the third is refused at once and not after its last byte, and
+      uploads left one byte short of their end cannot fill the disk any more. One that has been quiet
+      for two minutes makes room for a new one. After a crash the space of uploads that were being
+      stored is given back at the next start (`finalize::settle_reservations`).
+    - *A paste that fails* leaves no text in the storage. *A server that is killed* while it writes
+      an object leaves a hidden `.part` file in the local storage: swept once, 70 minutes after the
+      start (`maintenance::temp_files::sweep_parts`).
+    - *A limit with a unit* (`MAX_UPLOAD_SIZE=2GB`) is still no limit, and the log says so at the
+      start. *An address with a NUL* is answered 400, no longer 500.
+    Tests: `tests/{behind_the_panel_db,s3_prefix_db,tus_s3_store,releases}.rs`, unit tests beside
+    the code. `tests/s3_common/fake.rs` stands in for a bucket that refuses things.
 
 ## 10. Verified on 2026-10-18
 

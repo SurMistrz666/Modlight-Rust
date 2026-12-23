@@ -1,10 +1,10 @@
 //! Port of `app/actions/pastes.ts`: create a text/code paste, stored as a
 //! text "upload" so it reuses links, expiry, password and viewing.
 //!
-//! The steps run in upstream's order, side effects included: the bytes are
-//! written to storage before the title, expiry and password are read, so an
-//! argument of the wrong type there leaves the stored object behind and
-//! throws, exactly as upstream did.
+//! The steps run in upstream's order: the bytes are written to storage before
+//! the title, expiry and password are read. Not upstream: an argument of the
+//! wrong type there (or a row the database refuses) takes them away again.
+//! They stayed, counted nowhere, for as long as the server.
 
 use bytes::Bytes;
 use serde_json::{Value, json};
@@ -152,6 +152,8 @@ async fn create_paste(ctx: ActionCtx) -> ActionResult {
         }
         Err(err) => return Err(ActionError::Internal(anyhow::Error::from(err))),
     }
+    // Where the text was written to, for the storage to forget when no row comes of it.
+    let mut written = None;
     let stored: Result<_, ActionError> = async {
         let code = unique_code(&ctx.state.db).await?;
         let user_code = session.user.user_code.clone().unwrap_or_else(|| "u".to_string());
@@ -162,6 +164,7 @@ async fn create_paste(ctx: ActionCtx) -> ActionResult {
         // encrypted with its public key (docs/ENCRYPTION.md section 5).
         let sealer =
             crate::vault::write::sealer_for(&ctx.state.db, &ctx.state.config.auth.secret, &session.user.id).await?;
+        written = Some((storage.clone(), key.clone()));
         let encryption = match &sealer {
             Some(sealer) => Some(sealer.write_bytes(storage.as_ref(), &key, buf.clone()).await?),
             None => {
@@ -210,11 +213,7 @@ async fn create_paste(ctx: ActionCtx) -> ActionResult {
             .unwrap_or_else(|| "text/plain; charset=utf-8".into());
         let published = !session.user.hide_uploads.unwrap_or(false);
         let mut tx = ctx.state.db.begin().await?;
-        if let Err(err) = crate::vault::write::confirm_vault_for_write(&mut tx, &session.user.id, sealer.as_ref()).await
-        {
-            let _ = storage.delete(&key).await;
-            return Err(err.into());
-        }
+        crate::vault::write::confirm_vault_for_write(&mut tx, &session.user.id, sealer.as_ref()).await?;
         sqlx::query(
             r#"insert into "uploads" ("owner_id", "code", "filename", "ext", "kind", "language", "mime_type", "size",
              "checksum", "storage_key", "published", "delete_token", "expires_at", "password_hash",
@@ -246,6 +245,11 @@ async fn create_paste(ctx: ActionCtx) -> ActionResult {
     let (code, user_code, expires_at, max_views, has_password, published) = match stored {
         Ok(stored) => stored,
         Err(err) => {
+            if let Some((storage, key)) = written
+                && let Err(e) = storage.delete(&key).await
+            {
+                tracing::error!("[pastes] the text of a paste that was not made may stay in storage: {key} {e:#}");
+            }
             if let Err(e) = crate::upload::finalize::release_quota(db, &session.user.id, size).await {
                 tracing::error!("[pastes] could not release quota reservation: {} {e}", session.user.id);
             }

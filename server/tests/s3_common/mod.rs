@@ -4,6 +4,8 @@
 //! bare HTTP GET for presigned URLs.
 #![allow(dead_code)]
 
+pub mod fake;
+
 use aws_sdk_s3::Client;
 use aws_sdk_s3::operation::head_object::HeadObjectOutput;
 use aws_sdk_s3::types::{ChecksumMode, Delete, ObjectIdentifier};
