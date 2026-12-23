@@ -341,7 +341,9 @@ fn font_set(geist: bool) -> FontDefinitions {
 /// egui's style, made to look like `ControlStyles.axaml` where egui draws for us.
 pub fn apply_style(ctx: &egui::Context, colors: &Colors) {
     // The skin's fonts (a no-op when they are already the ones in use).
-    ctx.set_fonts(fonts_for(colors));
+    let mut fonts = fonts_for(colors);
+    crate::system_fonts::keep(ctx, &mut fonts);
+    ctx.set_fonts(fonts);
     let mut visuals = if colors.dark {
         egui::Visuals::dark()
     } else {

@@ -146,4 +146,23 @@ Turn Modlight on in System Settings, Privacy &amp; Security, Screen &amp; System
   <data name="ScrollingNeedsAccessibility" xml:space="preserve">
     <value>To scroll another app's window, allow Modlight under System Settings &gt; Privacy &amp; Security &gt; Accessibility, then start the capture again.</value>
   </data>
+  <!-- The app's own menu, beside the apple (modlight-macos, menu.rs). -->
+  <data name="AppMenuAbout" xml:space="preserve">
+    <value>About Modlight</value>
+  </data>
+  <data name="AppMenuServices" xml:space="preserve">
+    <value>Services</value>
+  </data>
+  <data name="AppMenuHide" xml:space="preserve">
+    <value>Hide Modlight</value>
+  </data>
+  <data name="AppMenuHideOthers" xml:space="preserve">
+    <value>Hide Others</value>
+  </data>
+  <data name="AppMenuShowAll" xml:space="preserve">
+    <value>Show All</value>
+  </data>
+  <data name="AppMenuQuit" xml:space="preserve">
+    <value>Quit Modlight</value>
+  </data>
 </root>

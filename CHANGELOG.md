@@ -23,9 +23,9 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   with its videos, which come in while the list is read: tick the ones you want (Shift takes a range),
   search among them, and each gets a row of its own in the queue, in the order of the list and in a
   folder with its name, on the disk or on Modlight. The files can be numbered as the list is. All of
-  a playlist are ticked at first, of a channel none. Until now only the
-  first video came. Of a video that is on a list "Download" takes only that one, and "Choose from the
-  list" beside it opens the rest.
+  a playlist are ticked at first, of a channel none. Until now only the first video came. Of a video
+  that is on a list "Download" takes only that one, and "Choose from the list" beside it opens the
+  rest.
 - **All downloads can be paused, resumed or cancelled at once**, the queue says how many wait, and the
   videos of a list end with one notice instead of one each.
 - **A failed download says why** also when yt-dlp gave more than 200 warnings before.
@@ -64,6 +64,37 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   window is out of the way while it captures, so a page that never ends ran on for whoever had no
   shortcut for it. Stopped, it keeps what it has.
 - **A scrolling capture leaves out the pictures pinned over the page.** (Mac)
+- **"Open Modlight when you log in" can be switched on.** The box was grey for everybody who had
+  never used it, with an untrue reason beside it. Allowed in System Settings, the page says so as
+  soon as you are back. (Mac)
+- **A recording keeps its microphone.** Whoever opened the recording options while the headphones
+  were in their case had "None" from then on, and recordings without sound. What is not there stays
+  chosen and is marked "not connected".
+- **A new shortcut is typed without surprises**: Cmd+Shift+2 opened the Upload tab instead of being
+  taken, and all shortcuts stayed off when another program came to the front meanwhile. A shortcut
+  that cannot be had says which row has it, and "Oemcomma" is "," now.
+- **Names and texts in Chinese, Japanese, Korean, Arabic, Hebrew, Thai and Hindi** are written, with
+  a font of the system. They were rows of boxes.
+- **Long menus scroll**: with more than about 20 folders the last ones and "New folder" in "Move to
+  folder" were out of reach.
+- **"Follow system accent color" follows it.** It only took the colour's picker away.
+- **"Minimize to tray on start" works on a Mac.**
+- **Settings that cannot be saved say so** (a full disk, a folder without permission). They were gone
+  with the next start, without a word.
+- **Another account, another library**: after signing in as somebody else the account page, the
+  folders to choose from, the folders of My space and the window with duplicates stayed those of the
+  account before. "About" went on "Checking for updates..." with nothing asked.
+- **After a backup or a reset with another theme** no part of the app stays in the old one, and after
+  a change of the language neither do the storage figure, the Server tab and the app's own menu. The
+  system's questions about the camera and the microphone are in Polish on a Polish Mac.
+- **Dates and sizes follow the region**, also for American English with Poland as the region. (Mac)
+- **Cmd+W closes the window in front, Cmd+M puts it into the Dock**, as everywhere on a Mac. The arrows
+  Up and Down turn a number in the settings, and Escape empties their search before it closes them.
+- **Smaller ones**: "Open" on the Paths page works before the month's first capture; "Screen recording
+  options" come to the front when they are asked for again, with the options of the right shortcut;
+  one unreadable `.sxcu` among several is named; "Remove password" of a link stays removed when
+  something was typed and erased after it; the automatic update checks come back when they are
+  switched on again after a "No".
 - **The app starts faster**: it ran four of the system's programs one after the other to learn the
   computer's name, the language, the region and whether to go easy on animations. It asks the
   system itself now. The sign-in is read while the window is being made, not before. (Mac)

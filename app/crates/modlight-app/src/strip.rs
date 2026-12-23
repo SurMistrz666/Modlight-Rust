@@ -257,6 +257,35 @@ mod tests {
         }
     }
 
+    /// The interface changes its language at once (upstream's with the next start), and what
+    /// the server had said went on in the old one: "5,8 MB z 10,0 GB" beside the account, and
+    /// the whole Server tab.
+    #[test]
+    fn what_the_server_said_is_written_anew_in_another_language() {
+        use modlight_core::l10n::{Language, LanguageSetting};
+        let look = Look {
+            language: Language::Polish,
+            ..Look::default()
+        };
+        let mut app = state(&look, true);
+        app.account = account("first", "first-token");
+        let info = AccountInfo {
+            quota: Some(Default::default()),
+            ..Default::default()
+        };
+        let identity = identity_of(&app.credential().unwrap());
+        app.strip.show(identity, &info);
+        app.strip.in_flight = None;
+        app.server_tab.read_at = Some(Instant::now());
+        // English: what the other tests of this process are written for.
+        app.set_language_setting(LanguageSetting::English);
+        assert!(app.strip.in_flight.take().is_some(), "asked for again");
+        assert!(app.server_tab.read_at.is_none(), "read when it is opened");
+        app.strip.read_at = Some(Instant::now());
+        app.set_language_setting(LanguageSetting::English);
+        assert!(app.strip.in_flight.is_none(), "that changed nothing");
+    }
+
     /// Another account signs in while the chip's request for the previous one is out:
     /// the new account's reading is asked for at once, and the old answer is not shown
     /// under the new name (`AccountStripViewModel.Owns`).

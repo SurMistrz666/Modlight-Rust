@@ -541,9 +541,7 @@ impl AppState {
         };
         if !sxcu.is_empty() {
             if self.takes_dropped_sxcu() {
-                for path in &sxcu {
-                    self.import_custom_uploader_file(path);
-                }
+                self.import_custom_uploader_files(&sxcu);
             } else if self.uploads.custom_uploaders.config().enabled {
                 let text = format(
                     t(port::CustomUploaderPageDropQuestion),
@@ -599,16 +597,29 @@ impl AppState {
         });
     }
 
-    /// Read a `.sxcu` and show what it does; nothing is saved yet.
-    pub fn import_custom_uploader_file(&mut self, path: &Path) {
-        let outcome = match import::read_file(path) {
-            Ok(bytes) => import::read(&bytes),
-            Err(error) => Err(format(
-                t(port::CustomUploaderPageReadFailed),
-                &[Arg::from(messages::plain(&error.to_string()))],
-            )),
-        };
-        self.preview_import(outcome);
+    /// Read `.sxcu` files and show what they do; nothing is saved yet. One of several that
+    /// cannot be read is said by its name.
+    pub fn import_custom_uploader_files(&mut self, paths: &[std::path::PathBuf]) {
+        let mut imports = Vec::new();
+        let mut problems = Vec::new();
+        for path in paths {
+            let outcome = match import::read_file(path) {
+                Ok(bytes) => import::read(&bytes),
+                Err(error) => Err(format(
+                    t(port::CustomUploaderPageReadFailed),
+                    &[Arg::from(messages::plain(&error.to_string()))],
+                )),
+            };
+            match outcome {
+                Ok(import) => imports.push(import),
+                Err(error) if paths.len() == 1 => problems.push(error),
+                Err(error) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    problems.push(format!("{name}: {error}"));
+                }
+            }
+        }
+        self.preview_import(imports, problems);
     }
 
     fn import_custom_uploader_clipboard(&mut self) {
@@ -620,28 +631,29 @@ impl AppState {
             _ => Vec::new(),
         };
         if !files.is_empty() {
-            for path in &files {
-                self.import_custom_uploader_file(path);
-            }
+            self.import_custom_uploader_files(&files);
             return;
         }
         let outcome = match self.clipboard_text() {
             Some(text) => import::read_text(&text),
             None => Err(t(port::CustomUploaderPageClipboardEmpty).to_string()),
         };
-        self.preview_import(outcome);
+        match outcome {
+            Ok(import) => self.preview_import(vec![import], Vec::new()),
+            Err(error) => self.preview_import(Vec::new(), vec![error]),
+        }
     }
 
     /// Show what was read. One that still waits for its answer keeps waiting, above it.
-    fn preview_import(&mut self, outcome: Result<Import, String>) {
+    fn preview_import(&mut self, imports: Vec<Import>, problems: Vec<String>) {
         let Some(page) = self.custom_uploaders_page() else {
             return;
         };
         page.notice = None;
-        page.problem = None;
+        page.problem = (!problems.is_empty()).then(|| problems.join("\n"));
         page.scroll_to = Some(ScrollTo::Message);
-        match outcome {
-            Ok(import) => match page.pending.as_mut() {
+        for import in imports {
+            match page.pending.as_mut() {
                 Some(pending) => {
                     pending.import.uploaders.extend(import.uploaders);
                     pending.import.refused.extend(import.refused);
@@ -652,8 +664,7 @@ impl AppState {
                         use_now: false,
                     })
                 }
-            },
-            Err(error) => page.problem = Some(error),
+            }
         }
     }
 
@@ -738,7 +749,7 @@ enum Ask {
     StopTest,
     Copy(String),
     Open(String),
-    Dropped(std::path::PathBuf),
+    Dropped(Vec<std::path::PathBuf>),
     CloseMessage,
 }
 
@@ -829,13 +840,15 @@ pub fn page(ui: &mut Ui, state: &mut AppState, colors: &Colors) {
     }
     // A .sxcu dropped on this window; in the main window the drop is handled there.
     if !embedded {
-        for path in ui.input(|i| {
-            let files = i.raw.dropped_files.iter();
-            files.map(|f| f.path().to_path_buf()).collect::<Vec<_>>()
-        }) {
-            if is_sxcu(&path) {
-                asks.push(Ask::Dropped(path));
-            }
+        let dropped: Vec<_> = ui.input(|i| {
+            let files = i.raw.dropped_files.iter().map(|f| f.path());
+            files
+                .filter(|p| is_sxcu(p))
+                .map(Path::to_path_buf)
+                .collect()
+        });
+        if !dropped.is_empty() {
+            asks.push(Ask::Dropped(dropped));
         }
     }
 
@@ -926,7 +939,7 @@ fn carry_out(state: &mut AppState, ask: Ask) {
                 &[("*.sxcu", &["sxcu", "json"])],
             );
             if let Some(path) = path {
-                state.import_custom_uploader_file(&path);
+                state.import_custom_uploader_files(&[path]);
             }
         }
         Ask::ImportClipboard => state.import_custom_uploader_clipboard(),
@@ -1014,7 +1027,7 @@ fn carry_out(state: &mut AppState, ask: Ask) {
                 page.show_row = true;
             }
         }
-        Ask::Dropped(path) => state.import_custom_uploader_file(&path),
+        Ask::Dropped(paths) => state.import_custom_uploader_files(&paths),
         Ask::Copy(text) => state.copy_text(&text),
         Ask::Open(link) => state.open_url(&link),
         Ask::Test => state.test_custom_uploader(),
@@ -2310,7 +2323,7 @@ mod tests {
             item.request_url = address.into();
             let path = dir.path().join(format!("{name}.sxcu"));
             std::fs::write(&path, item.to_sxcu()).unwrap();
-            state.import_custom_uploader_file(&path);
+            state.import_custom_uploader_files(&[path]);
         }
         let pending = state
             .custom_uploaders_page()
@@ -2336,6 +2349,28 @@ mod tests {
         let mut uploaders = using(&[], &[]);
         assert_eq!(add_imported(&mut uploaders, &only_broken), (Some(0), true));
         assert!(uploaders.target(UploaderKind::Image).is_none());
+    }
+
+    /// Several files at once, one of them unreadable: only the good one was heard of.
+    #[test]
+    fn a_file_that_cannot_be_read_is_named_beside_the_good_ones() {
+        let mut state = with(using(&[], &[]), false);
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("good.sxcu");
+        let item = uploader("Host", &[UploaderKind::Image], Body::Binary);
+        std::fs::write(&good, item.to_sxcu()).unwrap();
+        let broken = dir.path().join("broken.sxcu");
+        std::fs::write(&broken, "<html>").unwrap();
+        state.open_files(vec![broken.clone(), good]);
+        let page = state.custom_uploaders_page().unwrap();
+        assert_eq!(page.pending.take().unwrap().import.uploaders.len(), 1);
+        let problem = page.problem.take().expect("the broken one is mentioned");
+        assert!(problem.starts_with("broken.sxcu: "), "{problem}");
+        // Alone it needs no name.
+        state.open_files(vec![broken]);
+        let page = state.custom_uploaders_page().unwrap();
+        let alone = page.problem.take().unwrap();
+        assert_eq!(problem, format!("broken.sxcu: {alone}"));
     }
 
     /// A `.sxcu` dropped while the page is open is for it, on or off. Elsewhere it is asked

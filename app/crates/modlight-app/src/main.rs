@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use egui::{ViewportBuilder, vec2};
-use modlight_app::app::{Mode, ModlightApp};
+use modlight_app::app::{Mode, ModlightApp, starts_hidden};
 use modlight_app::state::{AppState, Env};
 use modlight_app::{platform, qa};
 use modlight_core::account::{AccountStore, CredentialStore, FileCredentialStore};
@@ -356,12 +356,11 @@ fn main() -> ExitCode {
     };
     modlight_core::proxy::ask_the_system_with(platform::network::system_proxy);
     let bounds = config.main_window();
-    // `MainForm`: `-silent` or "Minimize to tray on start" keep the window hidden, when
-    // there is a tray icon to bring it back from.
     #[cfg(windows)]
-    let start_hidden = !qa_mode && (args.silent || config.silent_run()) && config.show_tray();
+    let silent = args.silent;
     #[cfg(not(windows))]
-    let start_hidden = false;
+    let silent = false;
+    let start_hidden = !qa_mode && starts_hidden(&config, silent);
     let nobody_yet = AccountStore::in_memory(Default::default(), "");
     let mut state = AppState::new(env, config, nobody_yet);
     state.first_launch = first_launch && !qa_mode;

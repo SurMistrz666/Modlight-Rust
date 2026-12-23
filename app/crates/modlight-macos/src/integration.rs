@@ -44,7 +44,8 @@ pub fn startup_state() -> StartupState {
         match status {
             SMAppServiceStatus::Enabled => StartupState::Enabled,
             SMAppServiceStatus::RequiresApproval => StartupState::RequiresApproval,
-            SMAppServiceStatus::NotFound => StartupState::NotAvailable,
+            // `NotFound` as well as `NotRegistered`: the system does not know an app that never
+            // was a login item. What really stands in the way, registering says.
             _ => StartupState::Disabled,
         }
     }
@@ -207,5 +208,45 @@ mod tests {
         assert_eq!(super::startup_state(), super::StartupState::NotAvailable);
         assert!(super::set_startup(true).is_err());
         assert!(super::take_service_files().is_empty());
+    }
+
+    /// The box "Open Modlight when you log in" was grey for everybody who had never used it,
+    /// and said that this copy is no app bundle: what the system does not know yet it calls
+    /// "not found". This program, put into a bundle nobody ever saw, asks it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_app_that_never_opened_at_login_can_begin_to() {
+        const INSIDE: &str = "MODLIGHT_TEST_IN_A_BUNDLE";
+        if std::env::var_os(INSIDE).is_some() {
+            assert!(super::in_app_bundle());
+            assert_eq!(super::startup_state(), super::StartupState::Disabled);
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let contents = dir.path().join("Never.app/Contents");
+        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+        let info = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>test.modlight.never-at-login</string>
+<key>CFBundleExecutable</key><string>Never</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>"#;
+        std::fs::write(contents.join("Info.plist"), info).unwrap();
+        let program = contents.join("MacOS/Never");
+        std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+        let answer = std::process::Command::new(&program)
+            .args([
+                "an_app_that_never_opened_at_login_can_begin_to",
+                "--nocapture",
+            ])
+            .env(INSIDE, "1")
+            .output()
+            .unwrap();
+        let said = [answer.stdout, answer.stderr].concat();
+        assert!(
+            answer.status.success(),
+            "{}",
+            String::from_utf8_lossy(&said)
+        );
     }
 }

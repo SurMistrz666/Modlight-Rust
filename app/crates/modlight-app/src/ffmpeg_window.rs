@@ -182,12 +182,26 @@ impl FFmpegWindow {
             video.extend(devices.video.iter().map(|d| CaptureDevice::device(d)));
             audio.extend(devices.audio.iter().map(|d| CaptureDevice::device(d)));
         }
-        let ffmpeg = &mut self.options.ffmpeg;
-        if !video.iter().any(|d| d.matches(&ffmpeg.VideoSource)) {
-            ffmpeg.VideoSource = capture_device::SCREEN.into();
-        }
-        if !audio.iter().any(|d| d.matches(&ffmpeg.AudioSource)) {
-            ffmpeg.AudioSource = capture_device::NONE.into();
+        let count = (video.len() - 2) + (audio.len() - 1);
+        // Not upstream, which puts the screen, or no sound, in the place of a device that is
+        // not there now, and that is what the next recordings had. It stays chosen until the
+        // person chooses another.
+        let listed = matches!(devices, Some(Ok(_)));
+        let ffmpeg = &self.options.ffmpeg;
+        for (list, chosen) in [
+            (&mut video, &ffmpeg.VideoSource),
+            (&mut audio, &ffmpeg.AudioSource),
+        ] {
+            if !list.iter().any(|d| d.matches(chosen)) {
+                let mut away = CaptureDevice::device(chosen);
+                if listed {
+                    away.title = format(
+                        t(port::SourceNotConnected),
+                        &[Arg::from(away.title.as_str())],
+                    );
+                }
+                list.push(away);
+            }
         }
         self.status = match &devices {
             None => format(
@@ -198,14 +212,11 @@ impl FFmpegWindow {
                 log::warn!("FFmpeg devices: {error}");
                 t(texts::ENUMERATION_FAILED).to_string()
             }
-            Some(Ok(_)) => {
-                let count = (video.len() - 2) + (audio.len() - 1);
-                match count {
-                    0 => t(texts::NO_DEVICES).to_string(),
-                    1 => format(t(texts::ONE_DEVICE), &[Arg::from(count as i64)]),
-                    _ => format(t(texts::DEVICES), &[Arg::from(count as i64)]),
-                }
-            }
+            Some(Ok(_)) => match count {
+                0 => t(texts::NO_DEVICES).to_string(),
+                1 => format(t(texts::ONE_DEVICE), &[Arg::from(count as i64)]),
+                _ => format(t(texts::DEVICES), &[Arg::from(count as i64)]),
+            },
         };
         self.video_sources = video;
         self.audio_sources = audio;
@@ -247,9 +258,17 @@ mod texts {
 
 impl AppState {
     /// Open the window for `target` (one at a time) and look for devices.
+    ///
+    /// Not upstream, where the window holds back the one it was opened from: here the button
+    /// can be pressed while it is open, for other settings too.
     pub fn open_ffmpeg_options(&mut self, target: TaskTarget) {
-        if self.captures.ffmpeg_window.is_some() {
-            return;
+        if let Some(open) = self.captures.ffmpeg_window.as_ref().map(|w| w.target) {
+            self.bring_forward("ffmpeg-options");
+            if open == target {
+                return;
+            }
+            // What was changed for the other ones is kept, as closing it does.
+            self.ffmpeg_options_closed();
         }
         self.captures.ffmpeg_window = Some(FFmpegWindow::new(self, target));
         self.refresh_ffmpeg_devices();
@@ -1596,6 +1615,56 @@ mod tests {
         let off = texts(FFmpegVideoCodec::gif);
         assert!(off.contains(&opus), "{off:?}");
         modlight_core::l10n::set_thread_language(None);
+    }
+
+    /// Asked for while it is open, the window stayed behind the settings, also when the
+    /// button belonged to the settings of another hotkey.
+    #[test]
+    fn asked_for_again_the_window_comes_forward_with_the_right_options() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        state.captures.hotkeys.hotkeys = modlight_core::hotkeys::default_hotkeys();
+        let hotkey = TaskTarget::Hotkey(state.captures.hotkeys.hotkeys[0].serial);
+        state.open_ffmpeg_options(TaskTarget::Defaults);
+        assert!(
+            state.forward.is_empty(),
+            "a new window is in front by itself"
+        );
+        state.open_ffmpeg_options(TaskTarget::Defaults);
+        assert_eq!(std::mem::take(&mut state.forward), ["ffmpeg-options"]);
+        // What was changed in it is not lost when it goes over to other settings.
+        let window = state.captures.ffmpeg_window.as_mut().unwrap();
+        window.options.ffmpeg.UserArgs = "-an".into();
+        state.open_ffmpeg_options(hotkey);
+        assert_eq!(std::mem::take(&mut state.forward), ["ffmpeg-options"]);
+        assert_eq!(
+            state.captures.ffmpeg_window.as_ref().unwrap().target,
+            hotkey
+        );
+        let settings = state.default_task_settings().capture_settings;
+        assert_eq!(settings.ffmpeg_options.UserArgs, "-an");
+    }
+
+    /// Opened while the headphones were in their case, the window took their microphone off:
+    /// it was saved as "None", and the recordings from then on had no sound.
+    #[test]
+    fn a_source_that_is_away_stays_chosen() {
+        let state = crate::qa::state(&crate::qa::Look::default(), false);
+        let mut window = FFmpegWindow::new(&state, TaskTarget::Defaults);
+        window.options.ffmpeg.AudioSource = "AirPods Pro".into();
+        window.options.ffmpeg.VideoSource = "Studio Camera".into();
+        let others = Devices {
+            video: vec!["FaceTime HD Camera".into()],
+            audio: vec!["MacBook Pro Microphone".into()],
+        };
+        for found in [Some(Ok(others)), Some(Err("no".to_string())), None] {
+            window.sources_found(found);
+            let ffmpeg = &window.options.ffmpeg;
+            assert_eq!(ffmpeg.AudioSource, "AirPods Pro");
+            assert_eq!(ffmpeg.VideoSource, "Studio Camera");
+            let shows = |list: &[CaptureDevice], name| list.iter().any(|d| d.matches(name));
+            assert!(shows(&window.audio_sources, "AirPods Pro"));
+            assert!(shows(&window.video_sources, "Studio Camera"));
+        }
     }
 
     #[test]

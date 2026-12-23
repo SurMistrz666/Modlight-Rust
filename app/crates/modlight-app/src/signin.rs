@@ -431,6 +431,14 @@ impl AppState {
         self.refresh_account_strip();
         self.request_avatar(ctx);
         self.space_refresh_account();
+        // Not upstream, whose open settings stay on the account before, or on none.
+        if let Some(window) = self.windows.settings.as_mut() {
+            window.account.info = None;
+            window.strip.enabled = None;
+        }
+        self.refresh_account_page();
+        self.forget_modlight_folders();
+        crate::update_window::signed_in(self);
     }
 
     /// Forget the account here; the token stays valid on the server (`SignOut`).
@@ -447,6 +455,8 @@ impl AppState {
         // A reading still out is about the account just signed out of (`Clear` cancels).
         self.strip.in_flight = None;
         self.space_refresh_account();
+        self.refresh_account_page();
+        self.forget_modlight_folders();
         if let Some(window) = self.windows.sign_in.as_mut() {
             // Asked for in the tray or in Settings, for in the window the link waits. What
             // the window waits for is about the account that goes, or would sign in again.
@@ -1043,6 +1053,37 @@ mod tests {
             "another window's answer"
         );
         assert!(state.windows.sign_in.as_ref().unwrap().busy);
+    }
+
+    /// Signed in as somebody else without signing out first: My space showed the folders of
+    /// the account before under the new name, for good when the new ones could not be read.
+    #[test]
+    fn the_folders_of_the_account_before_go_with_it() {
+        let ctx = egui::Context::default();
+        let mut app = state(&Look::default(), true);
+        let account = |tag: &str| {
+            let account = StoredAccount {
+                // Nobody listens there.
+                host: "http://127.0.0.1:1".into(),
+                tag: tag.into(),
+                ..StoredAccount::default()
+            };
+            AccountStore::in_memory(account, &format!("token of {tag}"))
+        };
+        app.account = account("anna");
+        app.signed_in(&ctx);
+        let list = serde_json::json!({ "folders": [{ "id": "f1", "name": "Anna's" }] });
+        app.space
+            .apply_folders(serde_json::from_value(list).unwrap());
+        app.windows.duplicates = Some(Default::default());
+        app.signed_in(&ctx);
+        assert_eq!(app.space.folders.len(), 1, "the same account");
+        assert!(app.windows.duplicates.is_some());
+        app.account = account("bartek");
+        app.signed_in(&ctx);
+        assert!(app.space.folders.is_empty());
+        // The window with her duplicates stayed too.
+        assert!(app.windows.duplicates.is_none());
     }
 
     /// "Sign out" in the tray and in Settings did nothing while the sign-in window waited

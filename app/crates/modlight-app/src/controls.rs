@@ -125,6 +125,25 @@ fn number_box_impl(
     };
     let text_id = id.with("text");
     let focused = ui.memory(|m| m.has_focus(text_id));
+    let clamp = |v: f64| {
+        let scale = 10f64.powi(decimals as i32);
+        ((v * scale).round() / scale).clamp(min, max)
+    };
+    let mut changed = false;
+    // The arrows turn the number, as Avalonia's spinner does.
+    if focused && enabled {
+        let turned = ui.input_mut(|i| {
+            let up = i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+            let down = i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+            up as f64 - down as f64
+        });
+        let v = clamp(*value + step * turned);
+        if turned != 0.0 && (v - *value).abs() > f64::EPSILON {
+            *value = v;
+            changed = true;
+            ui.data_mut(|d| d.insert_temp(id, format(v)));
+        }
+    }
     let mut text: String = ui
         .data(|d| d.get_temp::<String>(id))
         .filter(|_| focused)
@@ -173,11 +192,6 @@ fn number_box_impl(
             .margin(egui::Margin::ZERO)
             .desired_width(inner.width()),
     );
-    let mut changed = false;
-    let clamp = |v: f64| {
-        let scale = 10f64.powi(decimals as i32);
-        ((v * scale).round() / scale).clamp(min, max)
-    };
     if response.changed() {
         ui.data_mut(|d| d.insert_temp(id, text.clone()));
         let parsed = text
@@ -425,5 +439,17 @@ mod tests {
         assert_eq!(*harness.state(), (48.0, 0.0));
         wheel(&mut harness, egui::MouseWheelUnit::Point, 5.0, 20);
         assert_eq!(*harness.state(), (50.0, 0.0));
+        // The arrows of the keyboard do the same (they moved the text cursor), and what is
+        // typed after them goes on from there.
+        for _ in 0..3 {
+            harness.key_press(egui::Key::ArrowUp);
+            harness.run_steps(2);
+        }
+        assert_eq!(*harness.state(), (53.0, 0.0));
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run_steps(2);
+        harness.key_press(egui::Key::Backspace);
+        harness.run_steps(2);
+        assert_eq!(*harness.state(), (5.0, 0.0));
     }
 }

@@ -9,9 +9,9 @@ use modlight_api::{AccountInfo, Api, Credential};
 use modlight_core::account::{AccountStore, AdminFlag};
 use modlight_core::config::AppConfig;
 use modlight_core::culture::{Culture, set_culture};
-use modlight_core::l10n::{self, Language};
+use modlight_core::l10n::{self, Language, s, t};
 use modlight_core::sync::{SyncSchedule, SyncState};
-use modlight_core::theme::{ResolvedTheme, ThemeOptions, resolve};
+use modlight_core::theme::{ResolvedTheme, Rgba, ThemeOptions, resolve};
 
 use crate::dialogs::Windows;
 use crate::media::Media;
@@ -84,6 +84,8 @@ pub struct AppState {
     pub account: AccountStore,
     pub admin: AdminFlag,
     pub options: ThemeOptions,
+    /// The system's accent colour, read while the theme follows it.
+    pub system_accent: Option<Rgba>,
     pub theme: ResolvedTheme,
     pub colors: Colors,
     pub language: Language,
@@ -116,6 +118,8 @@ pub struct AppState {
     pub quitting: Option<crate::quit::Quitting>,
     /// When a quit was put off because of a conversion or a download ([`crate::quit`]).
     pub quit_put_off: Option<Instant>,
+    /// The settings could not be written the last time, and the person was told.
+    pub save_failed: bool,
     /// Commands raised while drawing, run after the frame.
     pub pending: Vec<crate::commands::Command>,
     /// Windows asked for while they are open: they come to the front with the next frame.
@@ -234,6 +238,7 @@ impl AppState {
             account,
             admin: AdminFlag::default(),
             options,
+            system_accent: None,
             theme,
             colors,
             language,
@@ -256,6 +261,7 @@ impl AppState {
             quit_requested: false,
             quitting: None,
             quit_put_off: None,
+            save_failed: false,
             pending: Vec::new(),
             forward: Vec::new(),
             panel_moved_at: f64::NEG_INFINITY,
@@ -304,7 +310,7 @@ impl AppState {
     /// Re-resolve the skin after the options, the system appearance or the language moved.
     pub fn refresh_theme(&mut self, ctx: Option<&egui::Context>) {
         let before = self.theme.skin.id;
-        self.theme = resolve(&self.options, self.env.system_dark, None);
+        self.theme = resolve(&self.options, self.env.system_dark, self.system_accent);
         self.colors = Colors::new(&self.theme);
         // A skin without the side panel has nowhere to show its pages in the window.
         if !crate::shell::uses_side_panel(self) {
@@ -345,9 +351,16 @@ impl AppState {
             log::warn!("Explorer integration: {error}");
         }
         #[cfg(not(windows))]
-        let _ = changed;
+        if changed && matches!(self.mode, crate::app::Mode::Normal | crate::app::Mode::Qa) {
+            crate::platform::menu::name_app_menu();
+        }
         self.space.pager.refresh_texts();
         self.space.update_count();
+        if changed {
+            // The words of both were put together when the server answered.
+            self.storage_changed();
+            self.apply_admin_role();
+        }
         self.save_config();
     }
 
@@ -361,12 +374,37 @@ impl AppState {
         // changes them (`remember_folder`, `space_set_page_size`), as upstream's
         // RememberFolder and RememberPageSize do. Copying them here wrote the defaults of
         // a library that never loaded (signed out) over what was remembered.
-        if let Err(error) = self.config.save() {
-            log::warn!("Modlight: settings could not be saved: {error}");
-        }
+        self.write_config();
         // `HelpersOptions.CurrentProxy = Program.Settings.ProxySettings`.
         modlight_core::proxy::choose(self.config.proxy_choice());
         self.schedule.nudge(Instant::now());
+    }
+
+    /// Write the settings as they are; whether that worked. When it did not, they are gone
+    /// with the next start, and the person hears of it (`Settings_SettingsSaveFailed`): once
+    /// until they can be written again, for a full disk stays full.
+    pub fn write_config(&mut self) -> bool {
+        let saved = self.config.save();
+        let told = std::mem::replace(&mut self.save_failed, saved.is_err());
+        let Err(error) = saved else {
+            return true;
+        };
+        log::warn!("Modlight: settings could not be saved: {error}");
+        if !told {
+            let kept_out = matches!(
+                error.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
+            );
+            let text = if cfg!(windows) && kept_out {
+                t(s::YourAntiVirusSoftwareOrTheControlledFolderAccessFeatureInWindowsCouldBeBlockingShareX)
+                    .to_string()
+            } else {
+                modlight_core::messages::io(&error)
+            };
+            let title = format!("Modlight - {}", t(s::FailedToSaveSettings));
+            self.show_notification_tip(&text, &title, Some(5000.0));
+        }
+        false
     }
 
     pub fn open_url(&mut self, url: &str) {

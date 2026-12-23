@@ -22,7 +22,7 @@ use modlight_core::hotkeys::{
     HotkeyCategory, HotkeyInfo, HotkeySettings, HotkeyStatus, HotkeyType, gesture,
 };
 use modlight_core::icons;
-use modlight_core::l10n::{port, s, t};
+use modlight_core::l10n::{Arg, format, port, s, t};
 
 use crate::commands::Command;
 use crate::menus::{Entry, Toggle};
@@ -582,8 +582,8 @@ fn list(
                 );
                 return;
             }
-            for (index, hotkey) in rows.iter().enumerate() {
-                row(ui, colors, page, index, hotkey, hotkey_w, asks);
+            for index in 0..rows.len() {
+                row(ui, colors, page, index, rows, hotkey_w, asks);
             }
         });
 }
@@ -594,10 +594,11 @@ fn row(
     colors: &Colors,
     page: &mut HotkeyPageState,
     index: usize,
-    hotkey: &HotkeySettings,
+    rows: &[HotkeySettings],
     hotkey_w: f32,
     asks: &mut Vec<Ask>,
 ) {
+    let hotkey = &rows[index];
     // `Border.hotkey-item`: 4,3 padding, the hover colour when selected or hovered.
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), 34.0 + 6.0), Sense::click());
@@ -793,7 +794,19 @@ fn row(
     };
     paint_icon(ui, ui.painter(), state_rect.center(), glyph, 19.0, color);
     ui.interact(state_rect, ui.id().with(("state", index)), Sense::hover())
-        .on_hover_text(tip);
+        .on_hover_text(holder(rows, index).unwrap_or_else(|| tip.to_string()));
+}
+
+/// Not upstream, where it only says that it did not work: the row that has the key this one
+/// failed to get.
+fn holder(rows: &[HotkeySettings], index: usize) -> Option<String> {
+    let row = &rows[index];
+    let has_it = |other: &&HotkeySettings| {
+        other.status == HotkeyStatus::Registered && other.info == row.info
+    };
+    let holder = (rows.iter().find(has_it)).filter(|_| row.status == HotkeyStatus::Failed)?;
+    let name = holder.description();
+    Some(format(t(port::HotkeyTakenBy), &[Arg::from(name.as_str())]))
 }
 
 fn reset_question(ui: &mut Ui, colors: &Colors, area: Rect, asks: &mut Vec<Ask>) {
@@ -906,13 +919,17 @@ fn reset_question(ui: &mut Ui, colors: &Colors, area: Rect, asks: &mut Vec<Ask>)
 const ESCAPE: u32 = 27;
 
 /// While a row captures: key presses become its binding (`OnHotkeyKeyDown`), Escape
-/// clears it, a click elsewhere ends the capture (`OnHotkeyLostFocus`).
+/// clears it, a click elsewhere or another window in front ends the capture
+/// (`OnHotkeyLostFocus`).
 fn capture_keys(ui: &mut Ui, state: &mut AppState, page: &mut HotkeyPageState) {
     let Some(index) = page.capturing else {
         return;
     };
     let events = ui.input(|i| i.events.clone());
     let modifiers = ui.input(|i| i.modifiers);
+    // Another program came to the front: no key is registered while one is typed, and the
+    // person would press the others there in vain.
+    let window_left = events.contains(&egui::Event::WindowFocused(false));
     let mut done = false;
     let mut seen_key = false;
     if let Some(key) = crate::platform::keys::take_key() {
@@ -996,7 +1013,7 @@ fn capture_keys(ui: &mut Ui, state: &mut AppState, page: &mut HotkeyPageState) {
     });
     let clicked_away =
         pressed_at.is_some_and(|p| !page.capture_rect.is_some_and(|r| r.contains(p)));
-    if done || clicked_away {
+    if done || clicked_away || window_left {
         state.stop_hotkey_capture(page);
     }
 }
@@ -1494,6 +1511,10 @@ mod tests {
             ..HotkeySettings::new(HotkeyType::ScreenColorPicker, 0)
         };
         let index = state.captures.hotkeys.add(waiting);
+        let rows = &state.captures.hotkeys.hotkeys;
+        let said = holder(rows, index).expect("it is said who has it");
+        assert!(said.contains(&rows[0].description()), "{said}");
+        assert_eq!(holder(rows, 0), None);
         assert_eq!(
             state.captures.hotkeys.hotkeys[index].status,
             HotkeyStatus::Failed
@@ -1570,6 +1591,68 @@ mod tests {
         if cfg!(not(windows)) {
             assert_eq!(typed(Key::Slash, Key::Num7), serde_json::json!("D7, Shift"));
         }
+    }
+
+    /// The window's own keys were quicker than the shortcut being typed. With the settings in
+    /// the main window (Graphite) Cmd+Shift+2, the app's own default for a region, opened the
+    /// Upload tab; in the settings window Cmd+Shift+F and Cmd+Shift+K went to its search.
+    #[test]
+    fn the_keys_of_the_window_wait_while_a_hotkey_is_typed() {
+        let modifiers = egui::Modifiers {
+            ctrl: cfg!(windows),
+            mac_cmd: cfg!(not(windows)),
+            command: true,
+            shift: true,
+            alt: false,
+        };
+        for (screen, skin) in [("settings-hotkeys", "default"), ("tab-tools", "graphite")] {
+            let look = crate::qa::Look {
+                skin: skin.into(),
+                ..Default::default()
+            };
+            let mut app = crate::qa::app(screen, &look);
+            let state = &mut app.state_mut().app.state;
+            // Nobody signed in: opening the settings asks no server.
+            state.account = modlight_core::account::AccountStore::in_memory(Default::default(), "");
+            state.captures.hotkeys.hotkeys = default_hotkeys();
+            state.show_settings(Some(HOTKEYS_SECTION));
+            app.run_steps(3);
+            let tab = app.state().app.state.tab;
+            for (key, bound) in [
+                (egui::Key::K, "K, Shift, Control"),
+                (egui::Key::F, "F, Shift, Control"),
+                (egui::Key::Num2, "D2, Shift, Control"),
+                (egui::Key::Comma, "Oemcomma, Shift, Control"),
+            ] {
+                let state = &mut app.state_mut().app.state;
+                state.hotkey_page_ask(Ask::Capture(0));
+                app.run_steps(2);
+                app.key_press_modifiers(modifiers, key);
+                app.run_steps(3);
+                let state = &app.state().app.state;
+                assert_eq!(
+                    state.captures.hotkeys.hotkeys[0].info.hotkey.to_value(),
+                    serde_json::json!(bound),
+                    "{skin}"
+                );
+                assert!(!state.captures.hotkeys.ignore, "{skin}: {bound}");
+                assert!(state.finder.is_none() && state.tab == tab, "{skin}");
+            }
+        }
+    }
+
+    /// The button was clicked and then another program: every hotkey stayed unregistered for
+    /// as long as that one was in use. Upstream's capture ends with the window's focus.
+    #[test]
+    fn another_program_in_front_ends_the_typing_of_a_hotkey() {
+        let (mut state, registered) = state_with_hotkeys(false);
+        let before = state.captures.hotkeys.hotkeys[1].info;
+        state.hotkey_page_ask(Ask::Capture(1));
+        assert_eq!(count(&registered), 0);
+        typing(&mut state, vec![egui::Event::WindowFocused(false)]);
+        assert!(!state.captures.hotkeys.ignore);
+        assert_eq!(state.captures.hotkeys.hotkeys[1].info, before);
+        assert_eq!(count(&registered), 6);
     }
 
     /// `HotkeyManager.ResetHotkeys` turns hotkeys back on when they were disabled

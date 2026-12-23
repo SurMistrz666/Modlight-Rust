@@ -104,6 +104,12 @@ impl AppState {
         };
         self.space.has_account = true;
         if identity_of(&credential) != self.space.identity {
+            self.forget_duplicates();
+            // Not upstream, where the folders of the account before stay until the new ones
+            // are there, and for good when they cannot be read.
+            self.space.folders.clear();
+            self.space.unfiled = None;
+            self.space.selected_folder = None;
             self.space.current_folder = None;
             self.space.search.clear();
             self.space_reload();
@@ -137,6 +143,7 @@ impl AppState {
     }
 
     fn space_signed_out(&mut self) {
+        self.forget_duplicates();
         self.space.generation += 1;
         self.space.search.clear();
         self.clear_listing();
@@ -1932,7 +1939,9 @@ impl AppState {
         self.rt.spawn(async move {
             let answer = api.get_duplicates(&credential).await;
             Box::new(move |state: &mut AppState, _ctx: &egui::Context| {
-                let Some(window) = state.windows.duplicates.as_mut() else {
+                let same_account = state.credential().as_ref() == Some(&credential);
+                let window = state.windows.duplicates.as_mut();
+                let Some(window) = window.filter(|_| same_account) else {
                     return;
                 };
                 window.busy = false;
@@ -1946,6 +1955,13 @@ impl AppState {
                 }
             })
         });
+    }
+
+    /// Somebody else is signed in, or nobody: the files in the window are of the account
+    /// before.
+    fn forget_duplicates(&mut self) {
+        self.windows.duplicates = None;
+        self.scanning_duplicates = false;
     }
 
     pub fn duplicates_action(&mut self, action: DuplicatesAction) {

@@ -123,12 +123,19 @@ impl Culture {
         }
     }
 
-    /// Pick the culture for a system locale identifier such as `pl_PL`, `en_PL`, `en-US`.
+    /// Pick the culture for a system locale identifier such as `pl_PL`, `en_PL`, `en-US`,
+    /// or `en_US@rg=plzzzz`: a language that has a region in its own name, and the region
+    /// the person chose, which is the one that dates and numbers follow.
     pub fn for_locale(locale: &str) -> Culture {
         let normalized = locale.replace('-', "_");
         let mut parts = normalized.split(['_', '@', '.']);
         let language = parts.next().unwrap_or_default().to_ascii_lowercase();
-        let region = parts.next().unwrap_or_default().to_ascii_uppercase();
+        let chosen = locale
+            .split(['@', ';'])
+            .skip(1)
+            .find_map(|keyword| keyword.strip_prefix("rg=")?.get(..2));
+        let region = chosen.or(parts.next()).unwrap_or_default();
+        let region = region.to_ascii_uppercase();
         if region == "PL" || (region.is_empty() && language == "pl") {
             Culture::polish()
         } else {
@@ -300,6 +307,14 @@ mod tests {
         assert_eq!(Culture::for_locale("pl").id, CultureId::PolishPl);
         assert_eq!(Culture::for_locale("en_US").id, CultureId::EnglishUs);
         assert_eq!(Culture::for_locale("de-DE").id, CultureId::EnglishUs);
+        // American English with the region set to Poland, as macOS writes it: the dates and
+        // sizes were American, in no other app.
+        let polish = Culture::for_locale("en_US@rg=plzzzz").id;
+        assert_eq!(polish, CultureId::PolishPl);
+        let polish = Culture::for_locale("en_GB@currency=EUR;rg=plzzzz").id;
+        assert_eq!(polish, CultureId::PolishPl);
+        let american = Culture::for_locale("pl_PL@rg=uszzzz").id;
+        assert_eq!(american, CultureId::EnglishUs);
     }
 
     #[test]

@@ -4,6 +4,7 @@ pub use crate::windows::{
     active_window_fullscreen, show_app_windows, visible_frame, visible_frames,
 };
 
+use modlight_core::theme::Rgba;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -177,6 +178,25 @@ pub fn reduce_motion() -> bool {
     return objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
     #[cfg(not(target_os = "macos"))]
     false
+}
+
+/// The accent colour of System Settings, "Appearance" (`PlatformColorValues.AccentColor1`).
+pub fn accent_color() -> Option<Rgba> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSColor, NSColorSpace};
+        let color =
+            NSColor::controlAccentColor().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
+        let channel = |value: f64| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Some(Rgba([
+            channel(color.redComponent()),
+            channel(color.greenComponent()),
+            channel(color.blueComponent()),
+            255,
+        ]))
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
 }
 
 /// Tell the system what goes on out of sight; called in every frame, on the main thread.

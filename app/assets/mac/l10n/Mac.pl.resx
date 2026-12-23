@@ -146,4 +146,23 @@ Włącz Modlight w Ustawieniach systemowych, w sekcji Prywatność i ochrona, Na
   <data name="ScrollingNeedsAccessibility" xml:space="preserve">
     <value>Aby przewijać okno innej aplikacji, zezwól na to aplikacji Modlight w Ustawieniach systemowych &gt; Prywatność i ochrona &gt; Dostępność, a potem zacznij przechwytywanie od nowa.</value>
   </data>
+  <!-- The app's own menu, beside the apple (modlight-macos, menu.rs). -->
+  <data name="AppMenuAbout" xml:space="preserve">
+    <value>Informacje o Modlight</value>
+  </data>
+  <data name="AppMenuServices" xml:space="preserve">
+    <value>Usługi</value>
+  </data>
+  <data name="AppMenuHide" xml:space="preserve">
+    <value>Ukryj Modlight</value>
+  </data>
+  <data name="AppMenuHideOthers" xml:space="preserve">
+    <value>Ukryj pozostałe</value>
+  </data>
+  <data name="AppMenuShowAll" xml:space="preserve">
+    <value>Pokaż wszystkie</value>
+  </data>
+  <data name="AppMenuQuit" xml:space="preserve">
+    <value>Zakończ Modlight</value>
+  </data>
 </root>

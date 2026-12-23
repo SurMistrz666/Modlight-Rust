@@ -58,8 +58,8 @@ pub struct ModlightApp {
     tray_checked_at: f64,
     /// The window title last given to the system.
     window_title: String,
-    /// Windows, `-silent` or "Minimize to tray on start": hide the window after its first
-    /// frame (eframe shows the window once it has drawn it).
+    /// "Minimize to tray on start" (and `-silent` on Windows): hide the window after its
+    /// first frame (eframe shows the window once it has drawn it).
     pub start_hidden: bool,
     /// Windows: the taskbar button's progress (`TaskbarManager`).
     #[cfg(windows)]
@@ -154,6 +154,12 @@ impl egui::Plugin for UnseenTextures {
 /// window's bounds must stay put before they are written to disk.
 const SETTINGS_LOOK: f64 = 1.0;
 
+/// Whether the main window stays away at the start (`MainForm`): `-silent` or "Minimize to
+/// tray on start", when there is a tray icon to bring it back from.
+pub fn starts_hidden(config: &modlight_core::config::AppConfig, silent: bool) -> bool {
+    (silent || config.silent_run()) && config.show_tray()
+}
+
 /// What a frame says about the main window (`WindowState`, `Position`, `ClientSize`).
 pub fn window_snapshot(info: &egui::ViewportInfo) -> modlight_core::config::WindowSnapshot {
     modlight_core::config::WindowSnapshot {
@@ -223,6 +229,13 @@ impl ModlightApp {
         ctx.set_fonts(crate::theme::fonts());
         state.rt.attach(ctx);
         crate::theme::apply_style(ctx, &state.colors);
+        crate::system_fonts::install(ctx);
+        #[cfg(not(windows))]
+        crate::window_keys::install(ctx);
+        #[cfg(not(windows))]
+        if matches!(mode, Mode::Normal | Mode::Qa) {
+            crate::platform::menu::name_app_menu();
+        }
         // The image effects library: the editor's effects, and `%ShareXImageEffects%`
         // (`HelpersOptions.ShareXSpecialFolders`) for the presets' pictures.
         modlight_effects::register();
@@ -345,6 +358,14 @@ impl ModlightApp {
             self.system_dark = system;
             state.env.system_dark = system;
             state.refresh_theme(Some(ctx));
+        }
+        // The system's accent colour, when following it. Nothing tells that it changed.
+        if self.mode == Mode::Normal && state.options.use_system_accent_color {
+            let accent = crate::platform::system::accent_color();
+            if accent != state.system_accent {
+                state.system_accent = accent;
+                state.refresh_theme(Some(ctx));
+            }
         }
         // Coming back to the window refreshes the storage reading (at most every 20 s).
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
@@ -1246,10 +1267,7 @@ impl ModlightApp {
             return;
         }
         self.settings_look_at = now + SETTINGS_LOOK;
-        if self.state.config.unsaved()
-            && let Err(error) = self.state.config.save()
-        {
-            log::warn!("Modlight: settings could not be saved: {error}");
+        if self.state.config.unsaved() && !self.state.write_config() {
             // A full disk is not asked again every second.
             self.settings_look_at = now + 60.0;
         }
@@ -1473,6 +1491,20 @@ pub(crate) fn dialog_resizable<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Mac shows the check box as well, and the window opened at every login all the same.
+    #[test]
+    fn minimize_to_tray_on_start_keeps_the_window_away() {
+        let mut config = modlight_core::config::AppConfig::in_memory();
+        assert!(!starts_hidden(&config, false));
+        config.set("SilentRun", true.into());
+        assert!(starts_hidden(&config, false));
+        config.set("ShowTray", false.into());
+        assert!(
+            !starts_hidden(&config, false),
+            "nothing would bring it back"
+        );
+    }
 
     /// Frames rest between two of them only while no window can be seen, and what the
     /// system has said nothing about may be seen. The window that is never shown is what

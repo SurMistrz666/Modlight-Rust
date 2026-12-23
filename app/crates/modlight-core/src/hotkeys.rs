@@ -457,6 +457,26 @@ pub fn modifier_names() -> [&'static str; 4] {
     }
 }
 
+/// Not upstream, which says "Oemcomma": what stands on the key. On a Mac a code is a place on
+/// the American keyboard, as the letters are; on Windows it is another key in every layout.
+fn sign(code: u32) -> Option<&'static str> {
+    Some(match code {
+        _ if cfg!(windows) => return None,
+        186 => ";",
+        187 => "=",
+        188 => ",",
+        189 => "-",
+        190 => ".",
+        191 => "/",
+        192 => "`",
+        219 => "[",
+        220 => "\\",
+        221 => "]",
+        222 => "'",
+        _ => return None,
+    })
+}
+
 impl HotkeyInfo {
     pub fn new(hotkey: u32) -> HotkeyInfo {
         HotkeyInfo {
@@ -543,6 +563,8 @@ impl HotkeyInfo {
             text.push_str(&(code - 96).to_string());
         } else if code == 0 {
             text.push_str("None");
+        } else if let Some(sign) = sign(code) {
+            text.push_str(sign);
         } else {
             text.push_str(&with_spaces(key_name(code).unwrap_or("?")));
         }
@@ -1309,6 +1331,9 @@ mod tests {
         assert_eq!(HotkeyInfo::new(Keys::ALT | 44).text(), "Option + F13");
         assert_eq!(HotkeyInfo::new(34).text(), t(helpers::HotkeyInfo_Page_down));
         assert_eq!(HotkeyInfo::new(Keys::CONTROL | 99).text(), "Cmd + Numpad 3");
+        // It said "Cmd + Oemcomma".
+        assert_eq!(HotkeyInfo::new(Keys::CONTROL | 188).text(), "Cmd + ,");
+        assert_eq!(HotkeyInfo::new(Keys::SHIFT | 220).text(), "Shift + \\");
         let only = HotkeyInfo::new(Keys::CONTROL | 17);
         assert!(only.is_only_modifiers());
         assert!(!only.is_valid());

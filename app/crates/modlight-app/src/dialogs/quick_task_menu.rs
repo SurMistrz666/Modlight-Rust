@@ -272,7 +272,7 @@ impl QuickTaskMenu {
     pub fn ui(&self, ui: &mut Ui, colors: &Colors) -> (Option<Command>, egui::Rect) {
         let entries = self.entries();
         let response =
-            crate::menus::frame(colors).show(ui, |ui| crate::menus::entries(ui, colors, &entries));
+            crate::menus::frame(colors).show(ui, |ui| crate::menus::rows(ui, colors, &entries));
         (response.inner, response.response.rect)
     }
 
@@ -391,5 +391,17 @@ mod tests {
         assert!(!menu.focus_lost(Some(false)));
         assert!(!menu.focus_lost(Some(true)), "the focus arrived");
         assert!(menu.focus_lost(Some(false)), "a click elsewhere");
+    }
+
+    /// The menus inside a window scroll when they are higher than it. This one is a window of
+    /// its own that takes the size it says, and would have stayed as low as it opened.
+    #[test]
+    fn a_long_menu_asks_for_all_the_room_it_needs() {
+        let mut menu = QuickTaskMenu::new(&AppConfig::in_memory());
+        menu.presets = vec![menu.presets[0].clone(); 40];
+        let shown = crate::media::render(0.0, move |ui, height| {
+            *height = menu.ui(ui, &crate::media::test_colors()).1.height();
+        });
+        assert!(*shown.state() > 40.0 * crate::menus::ITEM_HEIGHT);
     }
 }

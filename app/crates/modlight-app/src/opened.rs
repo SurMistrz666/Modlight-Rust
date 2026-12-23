@@ -25,19 +25,23 @@ impl AppState {
     /// A picture is edited, the app's own kinds of files are imported, the rest is uploaded.
     pub fn open_files(&mut self, files: Vec<PathBuf>) {
         let mut pictures = Vec::new();
+        let mut uploaders = Vec::new();
         let mut others = Vec::new();
         for file in files {
             if is_sxie(&file) {
                 self.import_image_effect(&file);
             } else if is_sxcu(&file) {
-                self.push(Command::ShowMainWindow);
-                self.show_settings(Some(crate::custom_uploaders_page::SECTION));
-                self.import_custom_uploader_file(&file);
+                uploaders.push(file);
             } else if is_picture_file(&file.to_string_lossy()) && !file.is_dir() {
                 pictures.push(file);
             } else {
                 others.push(file);
             }
+        }
+        if !uploaders.is_empty() {
+            self.push(Command::ShowMainWindow);
+            self.show_settings(Some(crate::custom_uploaders_page::SECTION));
+            self.import_custom_uploader_files(&uploaders);
         }
         self.edit_pictures(pictures);
         if !others.is_empty() {

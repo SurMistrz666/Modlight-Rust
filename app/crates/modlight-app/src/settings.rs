@@ -594,6 +594,9 @@ pub struct AccountPage {
 pub struct SettingsWindow {
     pub section: String,
     pub search: String,
+    /// The search had the keyboard when it was drawn last: the Escape that takes it away from
+    /// there is for the search.
+    searching: bool,
     pub expanded: Vec<bool>,
     pub account: AccountPage,
     /// The skin when the window opened: pushed to the server on close if it changed.
@@ -632,6 +635,7 @@ impl SettingsWindow {
         let mut window = SettingsWindow {
             section: section.to_string(),
             search: String::new(),
+            searching: false,
             expanded: vec![false; GROUPS.len().max(OVERRIDE_GROUPS.len())],
             account: AccountPage::default(),
             opened_skin: skin.to_string(),
@@ -678,6 +682,11 @@ impl SettingsWindow {
         self.search.trim().is_empty()
             || self.page_matches(group, section)
             || !self.settings_found(section).is_empty()
+    }
+
+    fn any_match(&self) -> bool {
+        let mut groups = self.groups.iter();
+        groups.any(|g| g.sections.iter().any(|sec| self.matches(g, sec)))
     }
 
     fn page_matches(&self, group: &Group, section: &Section) -> bool {
@@ -764,7 +773,11 @@ impl AppState {
             return;
         };
         let Some(credential) = credential else {
-            window.account = AccountPage::default();
+            // Counted on: an answer still out is about the account that went.
+            window.account = AccountPage {
+                generation: window.account.generation + 1,
+                ..AccountPage::default()
+            };
             window.strip = StripSwitch {
                 generation: window.strip.generation + 1,
                 ..StripSwitch::default()
@@ -918,8 +931,21 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) -> Vec<SettingsAsk> {
         i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
             || i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)
     };
-    if ui.input_mut(find) {
-        ui.memory_mut(|m| m.request_focus(Id::new("settings-search")));
+    let search = Id::new("settings-search");
+    // Not while a shortcut is being typed: it may be made of these very keys.
+    if !state.captures.hotkeys.ignore && ui.input_mut(find) {
+        ui.memory_mut(|m| m.request_focus(search));
+    }
+    let Some(window) = state.windows.settings.as_mut() else {
+        return Vec::new();
+    };
+    let mut escape = crate::dialogs::chrome::escape_is_for_the_window(ui);
+    // Not upstream, where Escape closes the window with the search in it, and does nothing at
+    // all when nothing was found: it empties the search first.
+    if escape && !window.search.is_empty() && (window.searching || !window.any_match()) {
+        window.search.clear();
+        ui.memory_mut(|m| m.request_focus(search));
+        escape = false;
     }
     let nav_width = (full.width() * 0.26).clamp(220.0, 276.0);
     let nav = Rect::from_min_size(full.min, vec2(nav_width, full.height()));
@@ -928,19 +954,14 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) -> Vec<SettingsAsk> {
     let Some(window) = state.windows.settings.as_ref() else {
         return Vec::new();
     };
-    let any_match = window
-        .groups
-        .iter()
-        .any(|g| g.sections.iter().any(|sec| window.matches(g, sec)));
-    if !any_match {
+    if !window.any_match() {
         no_results(ui, state, &colors, right);
         return Vec::new();
     }
     let editor_open = window.task_pages.editor.is_some() || window.app_pages.editor.is_some();
-    // Asked before the page is drawn: a list that Escape closes is closed by then.
-    let list_open = egui::Popup::is_any_open(ui.ctx());
     let mut asks = page_view(ui, state, &colors, right);
-    if !editor_open && !list_open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    // Something on the page may have taken it.
+    if !editor_open && escape && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         asks.push(SettingsAsk::Close);
     }
     asks
@@ -1015,6 +1036,7 @@ fn navigation(ui: &mut Ui, state: &mut AppState, colors: &Colors, rect: Rect) {
         ..Field::new(&mut window.search)
     }
     .show(&mut child, colors);
+    window.searching = field.has_focus();
     // Not upstream: Enter opens the first page found, at the setting that was found on it.
     let first = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     paint_icon(
@@ -1566,6 +1588,11 @@ fn app_page(
     let Some(window) = state.windows.settings.as_mut() else {
         return;
     };
+    // Back from the system's settings, where the app is allowed to start with the computer or
+    // taken off the list: the page says how it is there now.
+    if ui.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
+        window.startup = None;
+    }
     if section == "application.integration" && window.startup.is_none() {
         window.startup = Some(if qa {
             crate::platform::integration::StartupState::NotAvailable
@@ -2278,16 +2305,8 @@ pub fn handle(state: &mut AppState, asks: Vec<SettingsAsk>) {
                     state.open_url(&url);
                 }
             }
-            SettingsAsk::SignOut => {
-                state.push(Command::SignOut);
-                if let Some(window) = state.windows.settings.as_mut() {
-                    window.account = AccountPage::default();
-                    window.strip = StripSwitch {
-                        generation: window.strip.generation + 1,
-                        ..StripSwitch::default()
-                    };
-                }
-            }
+            // The pages follow it.
+            SettingsAsk::SignOut => state.push(Command::SignOut),
             SettingsAsk::AppPage(ask) => state.app_page_ask(ask),
             SettingsAsk::TaskPage(ask) => {
                 let target = state
@@ -2327,6 +2346,128 @@ pub fn task_page_ask(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "Follow system accent color" took the colour's picker away and changed nothing.
+    #[test]
+    fn the_accent_colour_of_the_system_is_followed_when_asked_for() {
+        use modlight_core::theme::Rgba;
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let own = state.theme.palette.accent_start;
+        let orange = Rgba([247, 130, 27, 255]);
+        state.system_accent = Some(orange);
+        state.refresh_theme(None);
+        assert_eq!(state.theme.palette.accent_start, own, "not asked for");
+        state.options.use_system_accent_color = true;
+        state.refresh_theme(None);
+        assert_eq!(state.theme.palette.accent_start, orange);
+        assert_eq!(state.colors.palette.accent_start, orange);
+    }
+
+    /// Signing in from the account page itself left it empty (no storage, blank links and
+    /// privacy) and the upload page's metadata switch "loading" until the settings were opened
+    /// again; signing in as somebody else left the one before on both.
+    #[test]
+    fn the_account_pages_follow_who_signs_in() {
+        use modlight_core::account::{AccountStore, StoredAccount};
+        let account = |tag: &str| {
+            let account = StoredAccount {
+                // Nobody listens there.
+                host: "http://127.0.0.1:1".into(),
+                tag: tag.into(),
+                ..StoredAccount::default()
+            };
+            AccountStore::in_memory(account, &format!("token of {tag}"))
+        };
+        let ctx = egui::Context::default();
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        state.show_settings(Some(ACCOUNT_SECTION));
+        assert!(!state.windows.settings.as_ref().unwrap().account.busy);
+        state.account = account("anna");
+        state.signed_in(&ctx);
+        let window = state.windows.settings.as_mut().unwrap();
+        assert!(window.account.busy, "the account is read");
+        assert_eq!(window.account.host, "http://127.0.0.1:1");
+        // What the server says of her.
+        window.account.info = Some(AccountInfo {
+            tag: Some("anna".into()),
+            ..Default::default()
+        });
+        window.strip.enabled = Some(true);
+        // "Refresh" keeps it on the page while it asks again.
+        state.refresh_account_page();
+        let window = state.windows.settings.as_ref().unwrap();
+        assert!(window.account.info.is_some() && window.strip.enabled.is_some());
+        // Somebody else, without signing out first.
+        state.account = account("bartek");
+        state.signed_in(&ctx);
+        let window = state.windows.settings.as_ref().unwrap();
+        assert!(window.account.info.is_none(), "that was somebody else");
+        assert_eq!(window.strip.enabled, None);
+        assert!(window.account.busy);
+        // And nobody: "Sign out" on the page itself, while he is still being read.
+        let asked = window.account.generation;
+        handle(&mut state, vec![SettingsAsk::SignOut]);
+        assert!(state.pending.contains(&Command::SignOut));
+        state.sign_out();
+        let window = state.windows.settings.as_ref().unwrap();
+        assert!(!window.account.busy);
+        assert!(window.account.host.is_empty());
+        assert!(window.account.generation > asked, "that answer is too late");
+    }
+
+    /// The Modlight folder page kept offering the folders of the account before, or "Sign in
+    /// to choose a folder", after somebody signed in.
+    #[test]
+    fn the_folders_to_choose_from_are_of_who_is_signed_in() {
+        use modlight_core::account::{AccountStore, StoredAccount};
+        let ctx = egui::Context::default();
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        let account = StoredAccount {
+            // Nobody listens there.
+            host: "http://127.0.0.1:1".into(),
+            tag: "bartek".into(),
+            ..StoredAccount::default()
+        };
+        state.account = AccountStore::in_memory(account, "his token");
+        state.show_settings(Some("task.upload-modlight"));
+        let folders = &mut state.windows.settings.as_mut().unwrap().task_pages.folders;
+        folders.requested = true;
+        folders.folders = Some(vec![("f1".into(), "Anna's".into(), "Anna's".into())]);
+        state.signed_in(&ctx);
+        let folders = &mut state.windows.settings.as_mut().unwrap().task_pages.folders;
+        assert!(
+            folders.folders.is_none() && !folders.requested,
+            "asked anew"
+        );
+        folders.folders = Some(Vec::new());
+        state.sign_out();
+        let folders = &state.windows.settings.as_ref().unwrap().task_pages.folders;
+        assert!(folders.folders.is_none() && !folders.requested);
+    }
+
+    /// "Open Login Items..." leads to System Settings, where the app is allowed; back on the
+    /// page it still said that it waits to be allowed, until the settings were closed.
+    #[test]
+    fn the_login_item_is_read_again_when_the_window_comes_back() {
+        use crate::platform::integration::StartupState;
+        let mut app = crate::qa::app("settings-theme", &crate::qa::Look::default());
+        let state = &mut app.state_mut().app.state;
+        state.show_settings(Some("application.integration"));
+        app.run_steps(2);
+        let window = |app: &mut egui_kittest::Harness<'static, crate::qa::ShotApp>| {
+            let settings = &app.state().app.state.windows.settings;
+            settings.as_ref().unwrap().startup
+        };
+        let read = window(&mut app);
+        assert_eq!(read, Some(StartupState::NotAvailable));
+        let settings = &mut app.state_mut().app.state.windows.settings;
+        settings.as_mut().unwrap().startup = Some(StartupState::RequiresApproval);
+        app.run_steps(2);
+        assert_eq!(window(&mut app), Some(StartupState::RequiresApproval));
+        app.event(egui::Event::WindowFocused(true));
+        app.run_steps(2);
+        assert_eq!(window(&mut app), read);
+    }
 
     /// "powiadomien" found nothing: the page is about "powiadomień".
     #[test]
@@ -2386,6 +2527,39 @@ mod tests {
         assert!(app.output().shapes.iter().any(framed));
     }
 
+    /// Escape in the search closed the window, what was typed with it; when nothing was found
+    /// it did nothing.
+    #[test]
+    fn escape_empties_the_search_before_it_closes_the_window() {
+        use egui::{Key as Press, Modifiers};
+        let mut shown = window("application.theme");
+        type Shown = egui_kittest::Harness<'static, (AppState, usize)>;
+        let search = |shown: &Shown| {
+            let window = shown.state().0.windows.settings.as_ref().unwrap();
+            window.search.clone()
+        };
+        let write = |shown: &mut Shown, words: &str| {
+            shown.event(egui::Event::Text(words.into()));
+            shown.run_steps(2);
+            assert_eq!(search(shown), words);
+        };
+        let escape = |shown: &mut Shown| {
+            shown.key_press(Press::Escape);
+            shown.run_steps(2);
+            (search(shown), shown.state().1)
+        };
+        for words in ["quality", "nothing is called so"] {
+            shown.key_press_modifiers(Modifiers::COMMAND, Press::F);
+            shown.run_steps(2);
+            write(&mut shown, words);
+            assert_eq!(escape(&mut shown), (String::new(), 0));
+        }
+        // The keyboard is still there.
+        write(&mut shown, "proxy");
+        assert_eq!(escape(&mut shown).1, 0);
+        assert_eq!(escape(&mut shown).1, 1, "and now the window");
+    }
+
     /// The accent colour picked on the Theme page is stored as upstream's `AccentColor`
     /// setter writes it (`#AARRGGBB`) and read back as that colour; a transparent pick
     /// reads as the brand default, as upstream's getter does.
@@ -2411,34 +2585,36 @@ mod tests {
         );
     }
 
+    /// The window at a page, and how often it asked to be closed.
+    fn window(section: &'static str) -> egui_kittest::Harness<'static, (AppState, usize)> {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        state.show_settings(Some(section));
+        // The first pass runs before the app's fonts are in.
+        let ready = std::rc::Rc::new(std::cell::Cell::new(false));
+        let fonts_in = ready.clone();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(1000.0, 800.0))
+            .build_ui_state(
+                move |ui, (state, closed): &mut (AppState, usize)| {
+                    if ready.get() {
+                        let asks = super::ui(ui, state);
+                        let close = |ask: &&SettingsAsk| matches!(ask, SettingsAsk::Close);
+                        *closed += asks.iter().filter(close).count();
+                    }
+                },
+                (state, 0),
+            );
+        harness.ctx.set_fonts(crate::theme::fonts());
+        harness.step();
+        fonts_in.set(true);
+        harness.run_steps(3);
+        harness
+    }
+
     /// Escape with a list open closed the settings with it, and so did Escape on the question
     /// about resetting the hotkeys. While a hotkey is typed it clears the key.
     #[test]
     fn escape_closes_what_is_open_on_a_page_before_the_window() {
-        fn window(section: &'static str) -> egui_kittest::Harness<'static, (AppState, usize)> {
-            let mut state = crate::qa::state(&crate::qa::Look::default(), false);
-            state.show_settings(Some(section));
-            // The first pass runs before the app's fonts are in.
-            let ready = std::rc::Rc::new(std::cell::Cell::new(false));
-            let fonts_in = ready.clone();
-            let mut harness = egui_kittest::Harness::builder()
-                .with_size(vec2(1000.0, 800.0))
-                .build_ui_state(
-                    move |ui, (state, closed): &mut (AppState, usize)| {
-                        if ready.get() {
-                            let asks = super::ui(ui, state);
-                            let close = |ask: &&SettingsAsk| matches!(ask, SettingsAsk::Close);
-                            *closed += asks.iter().filter(close).count();
-                        }
-                    },
-                    (state, 0),
-                );
-            harness.ctx.set_fonts(crate::theme::fonts());
-            harness.step();
-            fonts_in.set(true);
-            harness.run_steps(3);
-            harness
-        }
         let escape = |window: &mut egui_kittest::Harness<'static, (AppState, usize)>| {
             window.key_press(egui::Key::Escape);
             window.run_steps(2);

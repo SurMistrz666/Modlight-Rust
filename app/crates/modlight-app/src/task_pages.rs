@@ -3345,6 +3345,14 @@ impl crate::state::AppState {
         .map(|w| &mut w.task_pages.folders)
     }
 
+    /// Somebody else is signed in, or nobody: the folders to choose from were of the account
+    /// before. The page asks again when it is drawn.
+    pub fn forget_modlight_folders(&mut self) {
+        for picker in self.folder_pickers() {
+            *picker = ModlightFolders::default();
+        }
+    }
+
     /// `ModlightFolderPicker.LoadAsync`: the account's folders, 20 s at most.
     pub fn load_modlight_folders(&mut self) {
         let Some(credential) = self.credential() else {
@@ -3367,6 +3375,9 @@ impl crate::state::AppState {
             .await;
             Box::new(
                 move |state: &mut crate::state::AppState, _ctx: &egui::Context| {
+                    if state.credential().as_ref() != Some(&credential) {
+                        return;
+                    }
                     let selected: Vec<(String, String)> = [
                         state.windows.settings.as_ref(),
                         state.windows.hotkey_task.as_ref(),

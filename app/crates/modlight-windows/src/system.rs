@@ -4,6 +4,7 @@ pub use crate::windows::{
     active_window_fullscreen, show_app_windows, visible_frame, visible_frames,
 };
 
+use modlight_core::theme::Rgba;
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::process::CommandExt;
@@ -25,6 +26,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     FORMAT_MESSAGE_ALLOCATE_BUFFER, FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS,
     FormatMessageW,
 };
+use windows_sys::Win32::System::Registry::RRF_RT_REG_DWORD;
 use windows_sys::Win32::System::SystemInformation::{
     ComputerNameNetBIOS, GetComputerNameExW, GetSystemWindowsDirectoryW,
 };
@@ -38,6 +40,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SPI_GETCLIENTAREAANIMATION, SW_SHOWNORMAL, SystemParametersInfoW,
 };
 
+use crate::integration::registry_get;
 use crate::wide::{from_wide, wide};
 
 /// Run `work` on a thread of its own with COM initialised there (a single-threaded
@@ -477,6 +480,16 @@ pub fn reduce_motion() -> bool {
         )
     };
     read != 0 && enabled == 0
+}
+
+/// The accent colour of the settings, "Personalization" (`PlatformColorValues.AccentColor1`),
+/// where the window manager keeps it.
+pub fn accent_color() -> Option<Rgba> {
+    let key = r"Software\Microsoft\Windows\DWM";
+    let bytes = registry_get(key, Some("AccentColor"), RRF_RT_REG_DWORD)?;
+    // 0xAABBGGRR.
+    let [red, green, blue, _] = *bytes.first_chunk::<4>()?;
+    Some(Rgba([red, green, blue, 255]))
 }
 
 /// Tell the system what goes on out of sight; called in every frame, on the main thread

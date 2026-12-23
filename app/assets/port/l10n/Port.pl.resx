@@ -779,6 +779,9 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="NoSource" xml:space="preserve">
     <value>Brak</value>
   </data>
+  <data name="SourceNotConnected" xml:space="preserve">
+    <value>{0}, niepodłączone</value>
+  </data>
   <data name="CombineTooLarge" xml:space="preserve">
     <value>Połączony obraz byłby za duży.</value>
   </data>
@@ -1249,5 +1252,8 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   </data>
   <data name="DownloadListNumbers" xml:space="preserve">
     <value>Numeruj pliki w kolejności listy</value>
+  </data>
+  <data name="HotkeyTakenBy" xml:space="preserve">
+    <value>Ten skrót ma już na tej liście „{0}”.</value>
   </data>
 </root>

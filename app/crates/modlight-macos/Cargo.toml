@@ -43,3 +43,7 @@ tempfile.workspace = true
 [[test]]
 name = "quit"
 harness = false
+
+[[test]]
+name = "app_menu"
+harness = false

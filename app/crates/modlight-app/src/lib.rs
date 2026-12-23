@@ -56,6 +56,8 @@ pub mod signin;
 pub mod state;
 pub mod strip;
 pub mod sync;
+// Not upstream: Avalonia finds the system's fonts by itself.
+pub mod system_fonts;
 pub mod task_editors;
 pub mod task_pages;
 pub mod theme;
@@ -67,6 +69,8 @@ pub mod vault;
 pub mod widgets;
 #[cfg(windows)]
 pub mod win32;
+#[cfg(not(windows))]
+pub mod window_keys;
 // Phase 3, media: components, the Download tab, the app update.
 pub mod components_window;
 pub mod download_list;

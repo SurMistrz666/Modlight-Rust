@@ -296,6 +296,21 @@ own output and two Developer ID apps.
   window. Here the search box, the list or the picture gives way first; the options of Pin to
   screen and Analyze image and the metadata window have a larger minimum. The two notes of
   the download page go below their row when there is no room beside it.
+- **Cmd+W and Cmd+M** (`window_keys.rs`) close the window in front and put it into the Dock. The menu
+  that winit makes has neither.
+- **The Hotkeys page** says which row has the key that another one failed to get, and what stands on
+  the key ("," for "Oemcomma"; on Windows, where that depends on the layout, upstream's words). While
+  a key is typed there, the window's own keys wait, and another program in front ends the typing.
+- **Escape in the search of the settings** empties it first; upstream closes the window.
+- **Letters the app's fonts do not have** (`system_fonts.rs`: Chinese, Japanese, Korean, Arabic,
+  Hebrew, Thai, Hindi; Vietnamese in most skins) are written with a font of the system, which is
+  read when one of them is on the screen. Arabic and Hebrew run from left to right: egui has no
+  other direction.
+- **A menu higher than the window scrolls** (`menus.rs`). Upstream's are windows of their own.
+- **A camera or microphone that is not there stays chosen** in the recording options
+  (`ffmpeg_window.rs`), marked as not connected; upstream saves the screen or "None" in its place.
+- **Settings that cannot be written** are said once (`AppState::write_config`), until a save works
+  again.
 - **A wheel turns one step a notch, a trackpad one every 40 or 50 points**
   (`controls::Wheel`): upstream takes a step for each event, and a trackpad sends dozens of
   them for one swipe. A number box turns only while it has the keyboard, as Avalonia's.

@@ -1961,7 +1961,9 @@ impl crate::state::AppState {
         // My space reads its page size only when it starts: the restored one (the default
         // after a reset) is taken before anything saves the one on screen over it.
         let page_size = self.config.page_size();
-        self.apply_settings_document(None);
+        // They may bring another look.
+        let ctx = self.rt.context();
+        self.apply_settings_document(ctx.as_ref());
         self.space_set_page_size(page_size);
         if reset {
             self.save_hotkeys();
@@ -2017,12 +2019,9 @@ impl crate::state::AppState {
             AppPageAsk::ContextMenu(on) => self.set_explorer_menu(on, false),
             #[cfg(windows)]
             AppPageAsk::SendTo(on) => self.set_explorer_menu(on, true),
-            AppPageAsk::OpenScreenshotsFolder => {
-                let folder = std::path::PathBuf::from(self.screenshots_folder_preview());
-                if folder.is_dir() {
-                    self.effects.push(crate::state::Effect::OpenFile(folder));
-                }
-            }
+            // Not upstream, whose button does nothing before the month's first capture: the
+            // menu's entry, which makes the folder.
+            AppPageAsk::OpenScreenshotsFolder => self.open_screenshots_folder(),
             AppPageAsk::BrowseScreenshotsFolder => {
                 if !self.dialogs_allowed() {
                     return;
@@ -2087,7 +2086,11 @@ impl crate::state::AppState {
                 }
             }
             AppPageAsk::DisableHotkeys(disabled) => self.captures.hotkeys.toggle(disabled),
-            AppPageAsk::UpdatesOn => crate::update_window::on_startup(self),
+            AppPageAsk::UpdatesOn => {
+                // "No" to an update ended the checks of this run; the person wants them again.
+                self.updates.enabled = true;
+                crate::update_window::on_startup(self);
+            }
             AppPageAsk::ForgetPictureTexts => self.forget_picture_texts(),
         }
     }
@@ -2356,6 +2359,66 @@ mod tests {
         crate::state::AppState::new(env, config, account)
     }
 
+    /// Settings that cannot be written (a full disk, a folder that lost its permissions) were
+    /// changed on the screen, gone after the next start, and nobody said so. Upstream does
+    /// (`Settings_SettingsSaveFailed`); here once, until a save works again.
+    #[test]
+    fn settings_that_cannot_be_saved_are_said_so_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = profile_state(dir.path());
+        state.save_config();
+        assert!(state.windows.notification.is_none());
+        // The file every save begins with is in the way.
+        let temp = dir.path().join("ApplicationConfig.json.temp");
+        std::fs::create_dir(&temp).unwrap();
+        state.config.set("ShowTray", json!(false));
+        state.save_config();
+        let notice = state.windows.notification.take().expect("it is said");
+        assert!(
+            notice.title.contains(t(s::FailedToSaveSettings)),
+            "{}",
+            notice.title
+        );
+        assert!(!notice.text.is_empty());
+        state.save_config();
+        assert!(state.windows.notification.is_none(), "not at every change");
+        std::fs::remove_dir(&temp).unwrap();
+        state.save_config();
+        assert!(!state.config.unsaved());
+        std::fs::create_dir(&temp).unwrap();
+        state.config.set("ShowTray", json!(true));
+        state.save_config();
+        assert!(state.windows.notification.is_some(), "it failed anew");
+    }
+
+    /// "Open" on the Paths page did nothing at all in a new month (or a new installation),
+    /// before the first capture had made the month's folder. The menu's entry makes it.
+    #[test]
+    fn the_screenshots_folder_opens_before_the_first_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = profile_state(dir.path());
+        let folder = std::path::PathBuf::from(state.screenshots_folder_preview());
+        assert!(folder.starts_with(dir.path()) && !folder.exists());
+        state.effects.clear();
+        state.app_page_ask(AppPageAsk::OpenScreenshotsFolder);
+        assert_eq!(
+            state.effects,
+            vec![crate::state::Effect::OpenFile(folder.clone())]
+        );
+        assert!(folder.is_dir());
+    }
+
+    /// After "No" to an update, ticking the box again looked as if the checks were back on,
+    /// and there was none until the app was started anew (upstream has the same).
+    #[test]
+    fn ticking_the_update_checks_again_brings_them_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = profile_state(dir.path());
+        state.updates.enabled = false;
+        state.app_page_ask(AppPageAsk::UpdatesOn);
+        assert!(state.updates.enabled);
+    }
+
     /// Settings brought back from a backup, or reset, are the person's newest wish: the
     /// next round of the account's settings sends them. Both used to look like a machine
     /// that lags behind (the backup carries the note of the day it was made, after a reset
@@ -2460,6 +2523,28 @@ mod tests {
         state.reset_settings_confirmed();
         assert_eq!(state.config.cloud_marker(), CloudMarker::default());
         assert_eq!(state.options.skin_confirmed, state.options.skin);
+    }
+
+    /// A backup, or a reset, that brings another look: what egui draws by itself (the text
+    /// cursor, selections, the fonts) stayed with the look before until the next start, a
+    /// black cursor in a dark text box after a light theme.
+    #[test]
+    fn settings_read_anew_are_drawn_in_their_own_look() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = profile_state(dir.path());
+        let ctx = egui::Context::default();
+        state.rt.attach(&ctx);
+        state.options.skin = "paper".into();
+        state.options.theme = "Light".into();
+        state.options.use_system_theme = false;
+        state.refresh_theme(Some(&ctx));
+        state.save_config();
+        assert!(!state.colors.dark);
+        state.reset_settings_confirmed();
+        assert!(state.colors.dark, "as the system is");
+        let visuals = ctx.global_style().visuals.clone();
+        assert!(visuals.dark_mode);
+        assert_eq!(visuals.text_cursor.stroke.color, state.colors.text());
     }
 
     /// `SettingManager.ResetSettings` loads without fallback support: the settings that

@@ -200,7 +200,7 @@ fn registry_set(key: &str, name: Option<&str>, value: &OsStr) -> Result<(), Stri
 }
 
 /// A value's bytes, of the type `flags` asks for.
-fn registry_get(key: &str, name: Option<&str>, flags: u32) -> Option<Vec<u8>> {
+pub(crate) fn registry_get(key: &str, name: Option<&str>, flags: u32) -> Option<Vec<u8>> {
     let key_name = wide(key);
     let name = name.map(wide);
     let name = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());

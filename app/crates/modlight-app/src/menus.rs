@@ -131,6 +131,7 @@ pub fn frame(colors: &Colors) -> egui::Frame {
 }
 
 pub const ITEM_HEIGHT: f32 = 28.0;
+const SEPARATOR_HEIGHT: f32 = 5.0;
 const PAD_X: f32 = 7.0;
 const ICON_COLUMN: f32 = 16.0 + 12.0;
 const CHEVRON: f32 = 22.0;
@@ -158,7 +159,27 @@ pub fn natural_width(ui: &Ui, entries: &[Entry]) -> f32 {
 }
 
 /// Draw the entries into the current (menu) Ui. Returns the command picked, if any.
+///
+/// Not upstream: more of them than the window is high (every folder of "Move to folder")
+/// scroll. Upstream's menus are windows of their own, as high as the screen.
 pub fn entries(ui: &mut Ui, colors: &Colors, entries: &[Entry]) -> Option<Command> {
+    let height = |entry: &Entry| match entry {
+        Entry::Separator => SEPARATOR_HEIGHT,
+        _ => ITEM_HEIGHT,
+    };
+    // The frame around them, and a little air.
+    let room = ui.ctx().content_rect().height() - 24.0;
+    if entries.iter().map(height).sum::<f32>() <= room {
+        return rows(ui, colors, entries);
+    }
+    egui::ScrollArea::vertical()
+        .max_height(room.max(ITEM_HEIGHT))
+        .show(ui, |ui| rows(ui, colors, entries))
+        .inner
+}
+
+/// The entries one under the other, for a menu that is a window of its own.
+pub fn rows(ui: &mut Ui, colors: &Colors, entries: &[Entry]) -> Option<Command> {
     let width = natural_width(ui, entries);
     ui.set_min_width(width);
     ui.set_max_width(width.max(ui.min_rect().width()));
@@ -174,7 +195,8 @@ pub fn entries(ui: &mut Ui, colors: &Colors, entries: &[Entry]) -> Option<Comman
                 if previous_separator || index + 1 == entries.len() {
                     continue;
                 }
-                let (rect, _) = ui.allocate_exact_size(vec2(width, 5.0), Sense::hover());
+                let size = vec2(width, SEPARATOR_HEIGHT);
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                 ui.painter().hline(
                     (rect.left() + 6.0)..=(rect.right() - 6.0),
                     rect.center().y,
@@ -444,4 +466,80 @@ pub fn context(
             entries(ui, colors, &list)
         })
         .and_then(|r| r.inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Pos2, Shape};
+
+    type Shown = egui_kittest::Harness<'static, Option<Command>>;
+
+    /// Where these words can be clicked: on the window, and not cut off.
+    fn place(shown: &Shown, words: &str) -> Option<Pos2> {
+        shown.output().shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(text) if text.galley.text() == words => {
+                let at = text.visual_bounding_rect().center();
+                s.clip_rect.contains(at).then_some(at)
+            }
+            _ => None,
+        })
+    }
+
+    fn click(shown: &mut Shown, at: Pos2) {
+        shown.hover_at(at);
+        shown.step();
+        shown.drag_at(at);
+        shown.step();
+        shown.drop_at(at);
+        shown.run_steps(4);
+    }
+
+    fn wheel_to_the_end(shown: &mut Shown) {
+        for _ in 0..10 {
+            shown.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -400.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            });
+            shown.run_steps(5);
+        }
+    }
+
+    /// "Move to folder" lists every folder: with more than the window is high the last ones,
+    /// and "New folder", lay under its edge, where nobody could click them.
+    #[test]
+    fn the_last_entry_of_a_long_menu_can_be_chosen() {
+        let folders = || -> Vec<Entry> {
+            let folder = |i| Entry::plain(format!("Folder {i}"), Command::Local(i));
+            (0..60).map(folder).collect()
+        };
+        for inside in [false, true] {
+            let mut shown = crate::media::render(None, move |ui, picked| {
+                let (_, anchor) = ui.allocate_exact_size(vec2(60.0, 30.0), Sense::click());
+                let list = || match inside {
+                    true => vec![Entry::submenu("Move", ' ', true, folders())],
+                    false => folders(),
+                };
+                let colors = crate::media::test_colors();
+                if let Some(command) = popup_right(&colors, &anchor, list) {
+                    *picked = Some(command);
+                }
+            });
+            click(&mut shown, pos2(30.0, 15.0));
+            if inside {
+                let at = place(&shown, "Move").expect("the menu opens");
+                shown.hover_at(at);
+                shown.run_steps(4);
+            }
+            let first = place(&shown, "Folder 0").expect("the list opens");
+            shown.hover_at(first);
+            shown.run_steps(4);
+            wheel_to_the_end(&mut shown);
+            let last = place(&shown, "Folder 59").expect("the last one can be reached");
+            click(&mut shown, last);
+            assert_eq!(*shown.state(), Some(Command::Local(59)), "{inside}");
+        }
+    }
 }

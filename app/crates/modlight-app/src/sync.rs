@@ -166,9 +166,7 @@ impl AppState {
         if marker != self.config.cloud_marker() {
             // The note an earlier build left, in today's words from now on.
             self.config.set_cloud_marker(&marker);
-            if let Err(error) = self.config.save() {
-                log::warn!("Modlight: settings could not be saved: {error}");
-            }
+            self.write_config();
         }
         let mut sync = self.sync.clone();
         let backup = self.config.backup_folder();
@@ -262,10 +260,8 @@ impl AppState {
                 window.opened_skin = self.options.skin.clone();
             }
         }
-        if !matches!(report.apply, SyncApply::None)
-            && let Err(error) = self.config.save()
-        {
-            log::warn!("Modlight: settings could not be saved: {error}");
+        if !matches!(report.apply, SyncApply::None) {
+            self.write_config();
         }
     }
 }

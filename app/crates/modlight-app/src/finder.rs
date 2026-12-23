@@ -500,6 +500,11 @@ impl AppState {
     /// The keys of the main window on every tab, while no dialog is open. `searches`: the page
     /// has a search of its own, and Cmd+F is its.
     pub fn window_keys(&mut self, ctx: &Context, searches: bool) {
+        // Every key belongs to the shortcut that is being typed on the Hotkeys page, also
+        // Cmd+Shift+2, which would open a tab here.
+        if self.captures.hotkeys.ignore {
+            return;
+        }
         let pressed = |key| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key));
         if pressed(Key::K) || (!searches && pressed(Key::F)) {
             self.toggle_finder(ctx);

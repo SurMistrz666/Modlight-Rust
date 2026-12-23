@@ -1,5 +1,5 @@
 //! A menu at the pointer that no click opened (`MainWindow.ShowTrayMenu`): the menu bar
-//! extra's own, asked for by a hotkey.
+//! extra's own, asked for by a hotkey. And the words of the app's own menu.
 
 use std::any::Any;
 use std::time::Duration;
@@ -19,6 +19,40 @@ pub fn steady_digits(item: &objc2_app_kit::NSStatusItem) {
         let weight = unsafe { NSFontWeightRegular };
         let font = NSFont::monospacedDigitSystemFontOfSize_weight(size, weight);
         button.setFont(Some(&font));
+    }
+}
+
+/// Name the entries of the app's own menu, the one beside the apple, in the language of the
+/// app. winit makes that menu, in English whatever the language.
+pub fn name_app_menu() {
+    #[cfg(target_os = "macos")]
+    {
+        use modlight_core::l10n::{mac, t};
+        use objc2_app_kit::NSApplication;
+        use objc2_foundation::{MainThreadMarker, NSString};
+
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let bar = NSApplication::sharedApplication(mtm).mainMenu();
+        let first = bar.and_then(|bar| bar.itemAtIndex(0));
+        let Some(menu) = first.and_then(|item| item.submenu()) else {
+            return;
+        };
+        for item in menu.itemArray() {
+            let action = item.action().map(|action| action.name().to_string_lossy());
+            let words = match action.as_deref() {
+                Some("orderFrontStandardAboutPanel:") => mac::AppMenuAbout,
+                Some("hide:") => mac::AppMenuHide,
+                Some("hideOtherApplications:") => mac::AppMenuHideOthers,
+                Some("unhideAllApplications:") => mac::AppMenuShowAll,
+                Some("terminate:") => mac::AppMenuQuit,
+                // The system fills the menu of this one.
+                _ if item.hasSubmenu() => mac::AppMenuServices,
+                _ => continue,
+            };
+            item.setTitle(&NSString::from_str(t(words)));
+        }
     }
 }
 

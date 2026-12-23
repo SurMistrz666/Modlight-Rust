@@ -280,6 +280,16 @@ pub fn check_quietly(state: &mut AppState) {
     begin_check(state, Check::Quiet);
 }
 
+/// Somebody signed in. What is known of updates was said by another server, or nobody was
+/// asked yet; About on the screen asks as it does when it opens.
+pub fn signed_in(state: &mut AppState) {
+    state.updates.last_outcome = None;
+    state.updates.last_checked = None;
+    if state.windows.about.is_some() || state.side.information.is_some() {
+        check_quietly(state);
+    }
+}
+
 /// Start one check; false when none was started (signed out, or one is running).
 fn begin_check(state: &mut AppState, kind: Check) -> bool {
     if state.updates.checking {
@@ -331,6 +341,9 @@ fn finished(state: &mut AppState, host: &str, token: &str, outcome: UpdateOutcom
             Check::Timer => checked(state, outcome),
             Check::Quiet => {}
         }
+    } else {
+        // Somebody else signed in while it ran, and About may wait for their answer.
+        signed_in(state);
     }
     if kind == Check::Timer {
         if state.updates.enabled && auto_check(state) {
@@ -1078,6 +1091,43 @@ pub(crate) mod tests {
         check_now(&mut app);
         assert!(!app.updates.checking);
         assert_eq!(app.updates.last_outcome, None);
+    }
+
+    /// Signed in with About open ("Sign in to check for updates."): it said "Checking for
+    /// updates..." from then on, with nothing asked and no "Check now", for up to half an
+    /// hour, or for good with the automatic checks off. And what one server had said of
+    /// updates was shown for the next one.
+    #[test]
+    fn signing_in_with_about_open_checks_for_updates() {
+        use modlight_core::account::{AccountStore, StoredAccount};
+        let account = |tag: &str| {
+            let account = StoredAccount {
+                // Nobody listens there.
+                host: "http://127.0.0.1:1".into(),
+                tag: tag.into(),
+                ..StoredAccount::default()
+            };
+            AccountStore::in_memory(account, &format!("token of {tag}"))
+        };
+        let ctx = egui::Context::default();
+        let mut app = state(&Look::default(), false);
+        app.mode = crate::app::Mode::Headless;
+        app.account = account("anna");
+        app.signed_in(&ctx);
+        assert!(!app.updates.checking, "nobody looks at About");
+        app.updates.last_outcome = Some(UpdateOutcome::UpToDate);
+        app.show_about();
+        app.account = account("bartek");
+        app.signed_in(&ctx);
+        assert_eq!(app.updates.last_outcome, None, "that was another server");
+        assert!(app.updates.checking);
+        // An answer that comes when somebody else is signed in: theirs is asked for.
+        app.account = account("celina");
+        let host = "http://127.0.0.1:1";
+        let answer = UpdateOutcome::UpToDate;
+        finished(&mut app, host, "token of bartek", answer, Check::Quiet);
+        assert_eq!(app.updates.last_outcome, None);
+        assert!(app.updates.checking);
     }
 
     #[test]

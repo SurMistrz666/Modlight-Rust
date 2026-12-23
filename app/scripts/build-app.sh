@@ -454,6 +454,11 @@ cat > "$bundle/Contents/Resources/pl.lproj/ServicesMenu.strings" <<'STRINGS'
 "Upload with Modlight" = "Prześlij za pomocą Modlight";
 "Edit with Modlight" = "Edytuj za pomocą Modlight";
 STRINGS
+# Why the camera and the microphone are asked for, in the system's own question.
+cat > "$bundle/Contents/Resources/pl.lproj/InfoPlist.strings" <<'STRINGS'
+NSCameraUsageDescription = "Modlight nagrywa kamerę, którą wybierzesz jako źródło nagrania ekranu.";
+NSMicrophoneUsageDescription = "Modlight nagrywa mikrofon, który wybierzesz do nagrania ekranu.";
+STRINGS
 
 # --- Signature ------------------------------------------------------------------
 # macOS keeps the Screen Recording permission (and the others) for one signature. An ad

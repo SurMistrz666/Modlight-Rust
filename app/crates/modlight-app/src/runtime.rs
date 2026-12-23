@@ -39,6 +39,11 @@ impl Runtime {
         *self.ctx.lock().unwrap() = Some(ctx.clone());
     }
 
+    /// The context of the app's windows, once one is attached.
+    pub fn context(&self) -> Option<egui::Context> {
+        self.ctx.lock().unwrap().clone()
+    }
+
     /// Run `work` in the background; its completion runs on the UI thread.
     pub fn spawn<F, C>(&self, work: F)
     where

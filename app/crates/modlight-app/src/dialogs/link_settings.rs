@@ -35,6 +35,9 @@ pub struct LinkSettings {
     pub view_limit: Option<i64>,
     pub view_limit_text: String,
     pub wants_password: bool,
+    /// "Remove password" was pressed: an empty field means that, whatever was typed into it
+    /// and erased since.
+    pub removes_password: bool,
     pub password: String,
     pub content_height: f32,
 }
@@ -69,6 +72,7 @@ impl LinkSettings {
             view_limit: left,
             view_limit_text: left.map(|v| v.to_string()).unwrap_or_default(),
             wants_password: false,
+            removes_password: false,
             password: String::new(),
             content_height: 640.0,
         }
@@ -113,6 +117,17 @@ impl LinkSettings {
             state += &format(t(port::MySpaceLinkViewsSoFar), &[Arg::Int(self.views)]);
         }
         state
+    }
+
+    fn password_typed(&mut self) {
+        self.wants_password = self.removes_password || !self.password.is_empty();
+    }
+
+    fn remove_password(&mut self) {
+        self.password.clear();
+        self.wants_password = true;
+        self.removes_password = true;
+        self.had_password = false;
     }
 
     fn password_state(&self) -> &'static str {
@@ -306,14 +321,12 @@ impl LinkSettings {
             }
             .show(ui, colors);
             if self.password != before {
-                self.wants_password = !self.password.is_empty();
+                self.password_typed();
             }
             if self.had_password {
                 ui.add_space(8.0);
                 if button(ui, colors, &chip, Content::label(remove_label), true).clicked() {
-                    self.password.clear();
-                    self.wants_password = true;
-                    self.had_password = false;
+                    self.remove_password();
                 }
             }
         });
@@ -485,6 +498,30 @@ mod tests {
             edit.fields()[1],
             ("password".to_string(), serde_json::Value::Null)
         );
+    }
+
+    /// "Remove password", then a new one typed and erased again: the window said that there
+    /// is no password, and Save left the old one on the link.
+    #[test]
+    fn a_removed_password_stays_removed_when_the_field_is_empty_again() {
+        let mut dialog = LinkSettings::new(&file(true));
+        dialog.password = "a".into();
+        dialog.password_typed();
+        dialog.password.clear();
+        dialog.password_typed();
+        assert_eq!(dialog.edit(), None, "an empty field alone removes nothing");
+        dialog.remove_password();
+        dialog.password = "a".into();
+        dialog.password_typed();
+        assert_eq!(dialog.password_state(), t(s::MySpace_LinkPasswordWillBeSet));
+        dialog.password.clear();
+        dialog.password_typed();
+        assert_eq!(
+            dialog.password_state(),
+            t(s::MySpace_LinkPasswordWillBeRemoved)
+        );
+        let removed = ("password".to_string(), serde_json::Value::Null);
+        assert_eq!(dialog.edit().unwrap().fields(), &[removed]);
     }
 
     /// Save is the window's default button (`IsDefault="True"`): Enter saves what was
