@@ -11,6 +11,7 @@ use modlight_core::library::{CloudFile, CloudFolder, LIBRARY_VIEWS};
 
 use crate::commands::Command;
 use crate::myspace::drag::{CLICK_SLOP, Press, paint_cover};
+use crate::myspace::keys::{Place, Shape};
 use crate::state::AppState;
 use crate::theme::{Colors, Weight, rgba};
 use crate::widgets::{
@@ -802,6 +803,16 @@ fn grid(ui: &mut Ui, state: &mut AppState, rect: Rect) -> Vec<String> {
         };
         let grid_top = y;
         let file_count = state.space.files.len();
+        let card_at = |index: usize| {
+            let (col, row) = (index % card_cols, index / card_cols);
+            Rect::from_min_size(
+                pos2(
+                    GRID_MARGIN_LEFT + col as f32 * (CARD_WIDTH + GAP),
+                    grid_top + row as f32 * (card_h + GAP),
+                ),
+                vec2(CARD_WIDTH, card_h),
+            )
+        };
         if has_files && state.files_section {
             let rows = file_count.div_ceil(card_cols);
             y += rows as f32 * (card_h + GAP);
@@ -819,6 +830,26 @@ fn grid(ui: &mut Ui, state: &mut AppState, rect: Rect) -> Vec<String> {
         ui.set_min_size(vec2(width, content_height));
 
         let to_screen = |r: Rect| r.translate(origin.to_vec2());
+        state.grid_shape = Shape {
+            folders: folder_rects.len(),
+            files: if state.files_section { file_count } else { 0 },
+            folder_columns: folder_cols,
+            card_columns: card_cols,
+            rows: (viewport.height() / (card_h + GAP)).max(1.0) as usize,
+        };
+        // A first row with its heading.
+        let marked = match state.bring_into_view.take() {
+            Some(Place::Folder(at)) => folder_rects.get(at).map(|r| (*r, folders_header)),
+            Some(Place::File(at)) => Some((card_at(at), files_header)),
+            None => None,
+        };
+        if let Some((mut item, heading)) = marked {
+            let heading = heading.unwrap_or(0.0);
+            if item.top() - heading < SECTION_HEADER_HEIGHT + GAP {
+                item.min.y = heading;
+            }
+            ui.scroll_to_rect(to_screen(item.expand2(vec2(0.0, GAP))), None);
+        }
         let content_rect =
             Rect::from_min_size(origin, vec2(width, content_height.max(viewport.height())));
 
@@ -901,15 +932,7 @@ fn grid(ui: &mut Ui, state: &mut AppState, rect: Rect) -> Vec<String> {
             let first = (first_row * card_cols).min(file_count);
             let last = ((last_row + 1) * card_cols).min(file_count);
             for index in first..last {
-                let col = index % card_cols;
-                let row = index / card_cols;
-                let local = Rect::from_min_size(
-                    pos2(
-                        GRID_MARGIN_LEFT + col as f32 * (CARD_WIDTH + GAP),
-                        grid_top + row as f32 * (card_h + GAP),
-                    ),
-                    vec2(CARD_WIDTH, card_h),
-                );
+                let local = card_at(index);
                 if !local.intersects(viewport) {
                     continue;
                 }

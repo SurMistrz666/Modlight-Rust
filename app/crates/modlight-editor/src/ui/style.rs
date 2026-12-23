@@ -824,6 +824,17 @@ pub fn toolbar_button(
     response
 }
 
+/// An indeterminate `ProgressBar`.
+pub fn working_bar(ui: &Ui, colors: &Colors, bar: Rect) {
+    let painter = ui.painter();
+    painter.rect_filled(bar, 2.0, colors.control_background_disabled());
+    let t = (ui.input(|i| i.time) as f32 * 0.8).fract();
+    let at = pos2(bar.left() + (bar.width() - 60.0) * t, bar.top());
+    let part = Rect::from_min_size(at, vec2(60.0, bar.height()));
+    painter.rect_filled(part, 2.0, colors.accent_start());
+    ui.ctx().request_repaint();
+}
+
 /// The chevron of the drop-downs (`dropdown-chevron`, turned while open).
 pub fn paint_chevron(ui: &Ui, painter: &Painter, center: Pos2, open: bool, color: Color32) {
     let g = icon_galley(ui, crate::ui::icons::CHEVRON_DOWN, 10.0, color);

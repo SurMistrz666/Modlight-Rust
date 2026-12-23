@@ -4,7 +4,7 @@
 //!   cursors with `WindowsCursorBitmapRenderer`);
 //! - the desktop picture behind the Wallpaper background (`NSWorkspace`, where upstream
 //!   asked System Events through `osascript`, which needs the Automation permission);
-//! - pictures the `image` crate cannot read (HEIC wallpapers), through `NSImage`.
+//! - pictures the `image` crate cannot read (HEIC wallpapers and photos): [`load_image`].
 
 use std::path::{Path, PathBuf};
 
@@ -45,22 +45,15 @@ pub fn desktop_wallpaper() -> Option<(PathBuf, WallpaperOptions)> {
     }
 }
 
-/// A picture file read by `NSImage` (HEIC and every other format the system knows).
-pub fn load_image(path: &Path) -> Option<RgbaImage> {
-    #[cfg(target_os = "macos")]
-    {
-        mac::load_image(path)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = path;
-        None
-    }
+/// A picture file in a format of the system's (HEIC, AVIF, camera RAW and so on), upright
+/// when `turned` is set.
+pub fn load_image(path: &Path, turned: bool) -> Option<RgbaImage> {
+    crate::pictures::read(path, turned)
 }
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use image::RgbaImage;
     use objc2::rc::Retained;
@@ -69,7 +62,7 @@ mod mac {
         NSBitmapImageFileType, NSBitmapImageRep, NSCursor, NSImage, NSScreen, NSWorkspace,
         NSWorkspaceDesktopImageAllowClippingKey, NSWorkspaceDesktopImageScalingKey,
     };
-    use objc2_foundation::{NSDictionary, NSNumber, NSRect, NSSize, NSString};
+    use objc2_foundation::{NSDictionary, NSNumber, NSRect, NSSize};
 
     use super::WallpaperOptions;
 
@@ -200,36 +193,5 @@ mod mac {
             }
         }
         Some((path, options))
-    }
-
-    pub fn load_image(path: &Path) -> Option<RgbaImage> {
-        let file = NSString::from_str(&path.to_string_lossy());
-        let image = NSImage::initWithContentsOfFile(NSImage::alloc(), &file)?;
-        // The picture's own pixels: the representation at its pixel size.
-        let reps = image.representations();
-        // The system decodes on demand; a picture claiming more pixels than the app
-        // opens is never asked to.
-        if reps.iter().any(|r| {
-            !modlight_core::image_decode::fits(
-                r.pixelsWide().max(0) as u64,
-                r.pixelsHigh().max(0) as u64,
-            ) && (r.pixelsWide() > 0 || r.pixelsHigh() > 0)
-        }) {
-            log::warn!("Modlight: {} is larger than the app opens.", path.display());
-            return None;
-        }
-        let scale = reps
-            .iter()
-            .map(|r| {
-                let w = r.pixelsWide() as f64;
-                let size = r.size();
-                if size.width > 0.0 {
-                    w / size.width
-                } else {
-                    1.0
-                }
-            })
-            .fold(1.0f64, f64::max);
-        image_pixels(&image, scale)
     }
 }

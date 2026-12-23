@@ -9,7 +9,6 @@ use std::sync::Arc;
 
 use egui::{Vec2, vec2};
 use image::RgbaImage;
-use modlight_core::names::file_helpers;
 use modlight_core::tasks::info::{DataType, TaskInfo};
 
 use crate::media::Preview;
@@ -55,7 +54,7 @@ impl Seen {
 
 /// The picture in a file.
 pub fn read(path: &str) -> Option<Arc<RgbaImage>> {
-    if path.is_empty() || !file_helpers::is_image_file(path) {
+    if path.is_empty() || !modlight_core::image_decode::is_picture_file(path) {
         return None;
     }
     let picture = modlight_core::image_decode::open(Path::new(path)).ok()?;

@@ -227,7 +227,7 @@ async fn without_metadata(data: TaskData) -> Result<TaskData, String> {
     });
     match cleaned.await {
         Ok(Ok(data)) => Ok(data),
-        Ok(Err(RewriteError::Io(error))) => Err(error.to_string()),
+        Ok(Err(RewriteError::Io(error))) => Err(crate::messages::io(&error)),
         // A panic in a parser too: nothing is known of what is left in the picture.
         refused => {
             if let Ok(Err(error)) = refused {

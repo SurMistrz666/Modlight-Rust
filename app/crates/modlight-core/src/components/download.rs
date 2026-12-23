@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::net;
 use crate::l10n::{s, t};
+use crate::messages;
 
 /// How long a silent connection is given before it is called dead: not a total
 /// timeout, a no-progress timeout.
@@ -170,7 +171,7 @@ async fn attempt(
             } else {
                 DownloadOutcome::Offline
             };
-            return Attempt::Done(DownloadResult::new(outcome, error.to_string()));
+            return Attempt::Done(DownloadResult::new(outcome, messages::web(error)));
         }
     };
     let status = response.status();
@@ -259,7 +260,7 @@ async fn attempt(
                 let _ = file.flush();
                 return Attempt::Done(DownloadResult::new(
                     DownloadOutcome::Offline,
-                    error.to_string(),
+                    messages::web(error),
                 ));
             }
             Ok(Ok(None)) => break,

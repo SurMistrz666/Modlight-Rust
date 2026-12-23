@@ -40,6 +40,18 @@ pub fn background(state: &AppState) -> Vec<Entry> {
         ));
     }
     entries.push(Entry::Separator);
+    // Not upstream: what is open here as one archive, at the top the whole library.
+    if space.can_upload() && space.current_kind.is_none() && space.has_content() {
+        let (label, what) = match &space.current_folder {
+            Some(id) => (port::MySpaceDownloadZip, ZipOf::Folder(id.clone())),
+            None => (port::MySpaceDownloadAll, ZipOf::Library),
+        };
+        entries.push(Entry::item(
+            t(label),
+            icons::DOWNLOAD,
+            Command::DownloadZip(what),
+        ));
+    }
     entries.push(Entry::item(
         t(s::MySpace_Refresh),
         icons::REFRESH_CW,
@@ -55,7 +67,14 @@ pub fn folder(state: &AppState, folder: &CloudFolder) -> Vec<Entry> {
         icons::FOLDER_OPEN,
         Command::NavigateTo(Some(folder.id.clone())),
     )];
+    let zip = Entry::item_if(
+        t(port::MySpaceDownloadZip),
+        icons::DOWNLOAD,
+        Command::DownloadZip(ZipOf::Folder(folder.id.clone())),
+        folder.file_count > 0,
+    );
     if !folder.is_real_folder() {
+        entries.push(zip);
         return entries;
     }
     let id = folder.id.clone();
@@ -100,12 +119,7 @@ pub fn folder(state: &AppState, folder: &CloudFolder) -> Vec<Entry> {
         Command::ShowInPanel(id.clone()),
     ));
     // Not upstream.
-    entries.push(Entry::item_if(
-        t(port::MySpaceDownloadZip),
-        icons::DOWNLOAD,
-        Command::DownloadZip(ZipOf::Folder(id.clone())),
-        folder.file_count > 0,
-    ));
+    entries.push(zip);
     entries.push(Entry::Separator);
     entries.push(Entry::item(
         t(s::MySpace_DeleteFolder),

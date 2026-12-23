@@ -354,6 +354,9 @@ pub struct Media {
     /// The details drawer's preview: which file, and the picture.
     pub preview: Option<(String, TextureHandle)>,
     pub preview_generation: u64,
+    /// The last fetch for it, and when that was asked for.
+    pub preview_fetch: tokio_util::sync::CancellationToken,
+    pub preview_asked: f64,
     /// The listing's token (`MySpaceViewModel.listing`): every preview fetch for the
     /// grid on screen carries it, and a new listing cancels it.
     pub listing: tokio_util::sync::CancellationToken,
@@ -378,6 +381,8 @@ impl Default for Media {
             avatar: Avatar::default(),
             preview: None,
             preview_generation: 0,
+            preview_fetch: tokio_util::sync::CancellationToken::new(),
+            preview_asked: f64::NEG_INFINITY,
             listing: tokio_util::sync::CancellationToken::new(),
             cache_host: String::new(),
             epoch: 0,
@@ -830,8 +835,24 @@ impl AppState {
         let api = self.api.clone();
         let id = id.to_string();
         let url = enlarge_thumbnail_url(&file.thumbnail_url);
+        // Not upstream: only for a file somebody stays at. A held arrow key goes through
+        // thirty of them a second.
+        self.media.preview_fetch.cancel();
+        let wanted = tokio_util::sync::CancellationToken::new();
+        self.media.preview_fetch = wanted.clone();
+        let passing = self.time - self.media.preview_asked < 0.3;
+        self.media.preview_asked = self.time;
         self.rt.spawn(async move {
-            let answer = api.get_thumbnail(&credential, &url).await;
+            let fetch = async {
+                if passing {
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                }
+                api.get_thumbnail(&credential, &url).await
+            };
+            let answer = tokio::select! {
+                answer = fetch => answer,
+                _ = wanted.cancelled() => Ok(None),
+            };
             let locked = match &answer {
                 Err(ApiError::Locked(locked)) => Some(locked.clone()),
                 _ => None,

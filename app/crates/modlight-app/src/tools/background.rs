@@ -137,7 +137,7 @@ impl BackgroundWindow {
         self.slider = 0.0;
     }
 
-    /// `LoadImage(filePath)`: decoded as Skia does, without turning it by EXIF.
+    /// `LoadImage(filePath)`.
     pub fn load_image(&mut self, state: &mut AppState, path: &std::path::Path) {
         if self.processing {
             return;
@@ -145,7 +145,7 @@ impl BackgroundWindow {
         match modlight_core::image_decode::open(path) {
             Ok(image) => self.set_source(image.to_rgba8(), path.to_path_buf()),
             // Not upstream, which only writes it into the log, here and below.
-            Err(error) => state.show_error(&format!("{}\n{error}", path.display())),
+            Err(error) => state.show_error(&super::files::unreadable(path, &error)),
         }
     }
 
@@ -166,7 +166,7 @@ impl BackgroundWindow {
         let decoded = match modlight_core::image_decode::open(&path) {
             Ok(decoded) => decoded,
             Err(error) => {
-                state.show_error(&format!("{}\n{error}", path.display()));
+                state.show_error(&super::files::unreadable(&path, &error));
                 return;
             }
         };

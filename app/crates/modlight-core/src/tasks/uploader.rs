@@ -25,6 +25,7 @@ use modlight_api::{ApiError, Credential};
 use tokio_util::sync::CancellationToken;
 
 use crate::l10n::{Arg, format, s, t, uploaders};
+use crate::messages;
 use crate::tasks::context::TaskContext;
 use crate::tasks::custom;
 use crate::tasks::info::{DataType, ResponseInfo, TaskInfo, UploadResult, UploaderErrors};
@@ -94,8 +95,9 @@ fn invalid_config(ctx: &TaskContext) -> UploadResult {
 /// `Uploader.ProcessError`'s text for an attempt that got no answer.
 fn transport_error(error: &str, url: &str) -> String {
     format!(
-        "{}\n{error}\n\n{}\n{url}",
+        "{}\n{}\n\n{}\n{url}",
         t(uploaders::Uploader_Error_message),
+        messages::plain(error),
         t(uploaders::Uploader_Request_URL)
     )
 }
@@ -558,7 +560,7 @@ pub async fn shorten(ctx: &TaskContext, settings: &TaskSettings, url: &str) -> U
         }
         Err(error) => result
             .errors
-            .add(&transport_error(&error.to_string(), &request_url)),
+            .add(&transport_error(&messages::reason(&error), &request_url)),
     }
     result
 }

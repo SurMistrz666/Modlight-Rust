@@ -12,6 +12,7 @@ use egui::{
 use image::RgbaImage;
 use modlight_core::icons;
 use modlight_core::l10n::{Arg, format, helpers as h, port, t};
+use modlight_core::messages;
 use modlight_tools::film;
 use modlight_tools::video::Trim;
 
@@ -159,7 +160,8 @@ impl TrimWindow {
         let Some(length) = self.length else {
             if !std::mem::replace(&mut self.asked, true) {
                 state.rt.spawn_blocking(move || {
-                    let length = film::length(&ffmpeg, &input).map_err(|e| e.to_string());
+                    let length =
+                        film::length(&ffmpeg, &input).map_err(|e| messages::plain(&e.to_string()));
                     move |state: &mut AppState, _: &egui::Context| {
                         if let Some(window) = state.tools.window_mut::<TrimWindow>(key) {
                             window.measured(length);
@@ -181,7 +183,8 @@ impl TrimWindow {
                     if let Some(window) = state.tools.window_mut::<TrimWindow>(key) {
                         window.making = false;
                         window.shown = Some(at);
-                        window.problem = picture.as_ref().err().map(|e| e.to_string());
+                        let problem = picture.as_ref().err();
+                        window.problem = problem.map(|e| messages::plain(&e.to_string()));
                         window.picture = picture
                             .ok()
                             .map(|p| kit::texture(ctx, &format!("trim-{key}"), &p, false));

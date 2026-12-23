@@ -833,4 +833,70 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="MySpaceSearchTrash" xml:space="preserve">
     <value>Szukaj w koszu</value>
   </data>
+  <data name="ProblemServerNotFound" xml:space="preserve">
+    <value>Nie znaleziono adresu serwera. Sprawdź połączenie z internetem i sam adres.</value>
+  </data>
+  <data name="ProblemServerRefused" xml:space="preserve">
+    <value>Serwer nie przyjmuje połączeń. Możliwe, że jest wyłączony.</value>
+  </data>
+  <data name="ProblemNoNetwork" xml:space="preserve">
+    <value>Nie ma połączenia z siecią.</value>
+  </data>
+  <data name="ProblemNoAnswerInTime" xml:space="preserve">
+    <value>Serwer nie odpowiedział na czas.</value>
+  </data>
+  <data name="ProblemConnectionBroke" xml:space="preserve">
+    <value>Połączenie zostało przerwane.</value>
+  </data>
+  <data name="ProblemCertificate" xml:space="preserve">
+    <value>Certyfikat bezpieczeństwa serwera nie został zaakceptowany ({0}).</value>
+  </data>
+  <data name="ProblemNotHttps" xml:space="preserve">
+    <value>Serwer pod tym adresem nie używa https.</value>
+  </data>
+  <data name="ProblemUnreadableAnswer" xml:space="preserve">
+    <value>Nie udało się odczytać odpowiedzi serwera.</value>
+  </data>
+  <data name="ProblemServerStatus" xml:space="preserve">
+    <value>Serwer odpowiedział błędem {0}.</value>
+  </data>
+  <data name="ProblemServerTooOld" xml:space="preserve">
+    <value>Serwer nie ma tej funkcji.</value>
+  </data>
+  <data name="ProblemDiskFull" xml:space="preserve">
+    <value>Na dysku nie ma już miejsca.</value>
+  </data>
+  <data name="ProblemNoAccess" xml:space="preserve">
+    <value>System nie pozwala na dostęp.</value>
+  </data>
+  <data name="ProblemNotFound" xml:space="preserve">
+    <value>Plik lub folder nie istnieje.</value>
+  </data>
+  <data name="ProblemReadOnly" xml:space="preserve">
+    <value>Dysk jest tylko do odczytu.</value>
+  </data>
+  <data name="ProblemName" xml:space="preserve">
+    <value>Nazwa jest za długa albo niedozwolona.</value>
+  </data>
+  <data name="ProblemInUse" xml:space="preserve">
+    <value>Z pliku korzysta inny program.</value>
+  </data>
+  <data name="ProblemAlreadyExists" xml:space="preserve">
+    <value>Plik o tej nazwie już istnieje.</value>
+  </data>
+  <data name="ProblemDiskFailed" xml:space="preserve">
+    <value>Dysk zgłosił błąd.</value>
+  </data>
+  <data name="ProblemNotAPicture" xml:space="preserve">
+    <value>Modlight nie potrafi otworzyć takiego pliku jako obrazu.</value>
+  </data>
+  <data name="ProblemPictureDamaged" xml:space="preserve">
+    <value>Obraz jest uszkodzony.</value>
+  </data>
+  <data name="ProblemPictureTooLarge" xml:space="preserve">
+    <value>Obraz jest za duży, żeby go otworzyć.</value>
+  </data>
+  <data name="MySpaceDownloadAll" xml:space="preserve">
+    <value>Pobierz wszystko jako ZIP</value>
+  </data>
 </root>

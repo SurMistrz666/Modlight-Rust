@@ -242,7 +242,7 @@ impl AppState {
                     }
                     Err(error) => {
                         state.space.loaded_once = true;
-                        let text = messages::unreachable(&credential.host, &error.to_string());
+                        let text = messages::unreachable(&credential.host, &error);
                         state.space.set_error(true, &text);
                         // Not upstream: the open folder was deleted elsewhere. Without it
                         // among the folders the listing starts again at the top.
@@ -461,7 +461,12 @@ impl AppState {
             .space
             .current_folder_view()
             .and_then(|f| f.parent_id.clone());
+        let left = self.space.current_folder.clone();
         self.space_navigate_to(parent);
+        // Not upstream: the folder one comes from is marked, as in the Finder.
+        if self.space.current_folder != left {
+            self.mark_folder(left.as_deref());
+        }
     }
 
     pub fn space_navigate_to(&mut self, folder_id: Option<String>) {
@@ -1513,7 +1518,9 @@ impl AppState {
             return;
         };
         let name = match &what {
-            ZipOf::Files(_) => format!("modlight-{}", chrono::Local::now().format("%Y-%m-%d")),
+            ZipOf::Files(_) | ZipOf::Library => {
+                format!("modlight-{}", chrono::Local::now().format("%Y-%m-%d"))
+            }
             ZipOf::Folder(id) => match self.space.find(id) {
                 Some(folder) => sanitize_file_name(&folder.name),
                 None => return,
@@ -1672,7 +1679,7 @@ impl AppState {
                         window.status = carried;
                     }
                     Err(ApiError::Unauthorized) => window.fail(t(s::MySpace_TokenRejected)),
-                    Err(error) => window.fail(&error.to_string()),
+                    Err(error) => window.fail(&messages::reason(&error)),
                 }
             })
         });
@@ -1772,7 +1779,7 @@ impl AppState {
                         window.failed = false;
                     }
                     Err(ApiError::Unauthorized) => window.fail(t(s::MySpace_TokenRejected)),
-                    Err(error) => window.fail(&error.to_string()),
+                    Err(error) => window.fail(&messages::reason(&error)),
                 }
             })
         });
@@ -1816,7 +1823,7 @@ impl AppState {
                 window.trashed = window.trashed.saturating_add(affected);
                 match failure {
                     Some(ApiError::Unauthorized) => window.fail(t(s::MySpace_TokenRejected)),
-                    Some(error) => window.fail(&error.to_string()),
+                    Some(error) => window.fail(&messages::reason(&error)),
                     None if affected == 0 => window.fail(t(s::MySpace_DeleteNothingHappened)),
                     None => {
                         window.status =
@@ -2001,6 +2008,36 @@ pub(crate) mod tests {
             ..UploadPage::default()
         };
         state.space.apply_page(page_rows, page);
+    }
+
+    /// A held arrow key goes through the library file by file, and the details follow: the
+    /// server was asked for the picture of every one of them.
+    #[test]
+    fn files_passed_by_are_not_asked_for() {
+        let (host, asked) = asked_server(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+        let mut state = state_on(&host);
+        let ids: Vec<String> = (0..30).map(|at| format!("f{at}")).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        listing(&mut state, 1, 30, 30, &ids);
+        for entry in &mut state.space.files {
+            entry.file.thumbnail_url = format!("{host}/t/{}", entry.file.id);
+        }
+        let ctx = egui::Context::default();
+        state.time = 50.0;
+        for id in &ids {
+            state.time += 0.033;
+            state.load_details_preview(&ctx, id);
+        }
+        settle(&mut state, |_| {
+            asked
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|line| line.contains("/t/f29"))
+        });
+        let asked = asked.lock().unwrap().clone();
+        assert!(asked.last().unwrap().contains("/t/f29"), "{asked:?}");
+        assert!(asked.len() <= 2, "{asked:?}");
     }
 
     /// Trashing the last file of the last page used to leave an empty grid under a bar
@@ -2502,6 +2539,47 @@ pub(crate) mod tests {
         assert_eq!(
             asked.lock().unwrap().last().unwrap(),
             "GET /api/uploads/zip?folder=f1 HTTP/1.1"
+        );
+    }
+
+    /// The menu of the empty part is about what is open: a folder, the files in none, and
+    /// at the top the whole library. There was no way to these from the app.
+    #[test]
+    fn what_is_open_comes_down_as_one_zip() {
+        let mut state = offline_state();
+        listing(&mut state, 1, 30, 1, &["a"]);
+        state.space.unfiled = Some(modlight_core::library::CloudFolder::unfiled("root", 1, 100));
+        let zip = |entries: Vec<crate::menus::Entry>| {
+            entries.into_iter().find_map(|entry| match entry {
+                crate::menus::Entry::Item {
+                    command: Some(Command::DownloadZip(what)),
+                    ..
+                } => Some(what),
+                _ => None,
+            })
+        };
+        let open = |state: &AppState| zip(crate::myspace::menus::background(state));
+        assert_eq!(open(&state), Some(ZipOf::Library));
+        let shelf = state.space.unfiled.clone().unwrap();
+        let loose = ZipOf::Folder("root".into());
+        assert_eq!(
+            zip(crate::myspace::menus::folder(&state, &shelf)),
+            Some(loose.clone())
+        );
+        state.space.current_folder = Some("root".into());
+        assert_eq!(open(&state), Some(loose));
+        state.space.current_folder = None;
+        // Of the pictures alone, or of the trash, there is none.
+        state.space.current_kind = Some("image");
+        assert_eq!(open(&state), None);
+        state.space.current_kind = None;
+        state.space.trashed = true;
+        assert_eq!(open(&state), None);
+
+        let credential = Credential::new("https://files.example.com", "none");
+        assert_eq!(
+            ZipOf::Library.link(&credential),
+            "https://files.example.com/api/uploads/zip"
         );
     }
 

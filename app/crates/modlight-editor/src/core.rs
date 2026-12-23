@@ -171,6 +171,11 @@ impl EditorCore {
         }
     }
 
+    /// [`History::await_edit`].
+    pub fn await_edit(&mut self, key: EditKey) {
+        self.history.await_edit(key, std::time::Instant::now());
+    }
+
     /// [`History::release_edit`].
     pub fn release_edit(&mut self) {
         self.history.release_edit();

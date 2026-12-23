@@ -163,7 +163,7 @@ impl AppState {
                             ApiError::Unauthorized => {
                                 t(s::ModlightSignIn_TokenRejected).to_string()
                             }
-                            other => messages::unreachable(&credential.host, &other.to_string()),
+                            other => messages::unreachable(&credential.host, other),
                         };
                         state.strip.show_problem(identity, reason);
                     }

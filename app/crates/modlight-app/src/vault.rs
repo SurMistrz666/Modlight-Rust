@@ -479,7 +479,10 @@ impl AppState {
                 self.vault.problem = Some(Problem::Failed(t(s::MySpace_TokenRejected).into()));
             }
             Err(UnlockFailure::Failed(error)) => {
-                let text = format(t(port::VaultUnlockFailed), &[Arg::from(error.to_string())]);
+                let text = format(
+                    t(port::VaultUnlockFailed),
+                    &[Arg::from(modlight_core::messages::reason(&error))],
+                );
                 self.vault.problem = Some(Problem::Failed(text));
             }
         }

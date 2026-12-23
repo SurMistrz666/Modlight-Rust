@@ -11,6 +11,7 @@ use std::sync::{Arc, RwLock};
 use modlight_core::custom_uploader::{CustomUploaderStore, CustomUploaders};
 use modlight_core::history::HistoryStore;
 use modlight_core::l10n::{Arg, format, port, s, t};
+use modlight_core::messages;
 use modlight_core::tasks::context::TaskContext;
 use modlight_core::tasks::host::{
     CopyChoice, MessageIcon, NotificationSound, TaskAnswer, TaskChannel, TaskEffect, TaskEvent,
@@ -1088,7 +1089,7 @@ impl AppState {
             // `IsImageFile`): a click on the notice of an uploaded PDF or zip does nothing,
             // where the editor would have said it cannot open the file.
             ToastAction::AnnotateImage => {
-                if !path.is_empty() && modlight_core::names::file_helpers::is_image_file(&path) {
+                if !path.is_empty() && modlight_core::image_decode::is_picture_file(&path) {
                     self.annotate_file(&file);
                 }
             }
@@ -1754,7 +1755,7 @@ impl AppState {
                     Err(error) => {
                         state.upload_tab.history_error = format(
                             t(s::Upload_HistoryUnreadable),
-                            &[Arg::from(error.to_string())],
+                            &[Arg::from(messages::plain(&error.to_string()))],
                         );
                     }
                 }

@@ -10,9 +10,11 @@ use modlight_core::tasks::settings::{AfterCaptureTasks, TaskSettings};
 
 use crate::state::AppState;
 
-/// The picture extensions the open panels offer (`FilePickerFileTypes.ImageAll`).
-pub const IMAGE_EXTENSIONS: [&str; 10] = [
-    "png", "jpg", "jpeg", "jpe", "jfif", "gif", "bmp", "tif", "tiff", "webp",
+/// The picture extensions the open panels offer (`FilePickerFileTypes.ImageAll`), and what
+/// the system reads for the app: an iPhone's photos.
+pub const IMAGE_EXTENSIONS: [&str; 14] = [
+    "png", "jpg", "jpeg", "jpe", "jfif", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif",
+    "avif", "jxl",
 ];
 
 impl AppState {
@@ -122,12 +124,59 @@ pub fn load_image(path: &Path) -> Option<RgbaImage> {
 
 /// The same, or the file and what is wrong with it.
 pub fn read_image(path: &Path) -> Result<RgbaImage, String> {
-    modlight_tools::images::load(path)
-        .map_err(|error| format!("{}\n{}", path.display(), error.root_cause()))
+    match modlight_core::image_decode::open(path) {
+        Ok(picture) => Ok(picture.into_rgba8()),
+        Err(error) => Err(unreadable(path, &error)),
+    }
+}
+
+pub fn unreadable(path: &Path, error: &image::ImageError) -> String {
+    let why = modlight_core::messages::picture(error);
+    format!("{}\n{why}", path.display())
 }
 
 #[cfg(test)]
 mod tests {
+    /// An iPhone's photo: the tools said it could not be read, and the open panels did not
+    /// let it be chosen.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_iphone_photo_opens_in_the_tools_and_in_the_editor() {
+        modlight_core::image_decode::set_system_reader(crate::platform::editor::load_image);
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("source.png");
+        image::RgbImage::from_pixel(64, 48, image::Rgb([200, 60, 20]))
+            .save(&source)
+            .unwrap();
+        let photo = folder.path().join("IMG_0412.HEIC");
+        let written = std::process::Command::new("/usr/bin/sips")
+            .args(["-s", "format", "heic"])
+            .arg(&source)
+            .arg("--out")
+            .arg(&photo)
+            .output()
+            .unwrap();
+        assert!(written.status.success(), "{written:?}");
+        assert_eq!(super::read_image(&photo).unwrap().dimensions(), (64, 48));
+
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let settings = state.default_task_settings();
+        state.pin_file(&photo, &settings);
+        state.open_image_effects(Some(photo.clone()), settings);
+        state.annotate_file(&photo);
+        assert!(state.uploads.windows.messages.is_empty());
+        assert_eq!(state.windows.editors.sessions.len(), 1);
+        assert!(state.windows.editors.sessions[0].editor.has_image());
+
+        // The viewer goes through the folder's pictures, that one among them.
+        let mut viewer = crate::tools::image_viewer::ImageViewerWindow::empty(
+            1,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
+        );
+        assert!(viewer.load_file(&photo));
+        assert!(viewer.can_navigate_right());
+        assert!(super::IMAGE_EXTENSIONS.contains(&"heic"));
+    }
 
     /// A tool given a picture that cannot be read says so. Nothing happened, as if the menu
     /// had not been used.

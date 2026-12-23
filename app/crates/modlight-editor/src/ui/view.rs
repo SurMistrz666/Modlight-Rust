@@ -68,6 +68,7 @@ impl EditorView {
         ui.painter()
             .rect_filled(view, 0.0, colors.background_main());
         editor.pump();
+        editor.poll_preview(ui.ctx());
         self.keyboard(ui, editor);
 
         let left = if editor.is_settings_panel_open {
@@ -160,7 +161,9 @@ impl EditorView {
                         continue;
                     }
                     if pressed {
-                        input::key_down(editor, key, modifiers);
+                        if !input::key_down(editor, key, modifiers) && modifiers.command {
+                            self.zoom_key(editor, key);
+                        }
                     } else {
                         input::key_up(editor, key, modifiers);
                     }
@@ -180,6 +183,36 @@ impl EditorView {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Not upstream, which zooms by the wheel and the drop-down alone: the keys of a Mac's
+    /// Preview and of every browser.
+    fn zoom_key(&mut self, editor: &mut Editor, key: egui::Key) {
+        use egui::Key;
+        if editor.modal.is_some() || editor.text_editing.is_some() || !editor.has_image() {
+            return;
+        }
+        let next = |up: bool| {
+            let levels = crate::editor::ZOOM_LEVELS;
+            let now = editor.zoom;
+            match up {
+                true => levels.into_iter().find(|z| *z > now + 0.001),
+                false => levels.into_iter().rev().find(|z| *z < now - 0.001),
+            }
+        };
+        let zoom = match key {
+            Key::Plus | Key::Equals => next(true),
+            Key::Minus => next(false),
+            Key::Num0 => Some(1.0),
+            Key::Num9 => {
+                editor.zoom_to_fit_requested = true;
+                None
+            }
+            _ => None,
+        };
+        if let Some(zoom) = zoom {
+            self.canvas.zoom_around_center(editor, zoom);
         }
     }
 

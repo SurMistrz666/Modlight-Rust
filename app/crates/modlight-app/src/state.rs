@@ -125,6 +125,10 @@ pub struct AppState {
     pub visible_range: Option<(usize, usize)>,
     /// A new listing: the grid scrolls back to the top.
     pub scroll_to_top: bool,
+    /// The grid as it was last laid out, for the keys.
+    pub grid_shape: crate::myspace::keys::Shape,
+    /// What the keys just marked: the grid scrolls as far as it takes to see it.
+    pub bring_into_view: Option<crate::myspace::keys::Place>,
     /// Files dragged in from Finder are over the window.
     pub drop_hover: bool,
     /// What hovers is for the custom uploaders page, not for an upload.
@@ -247,6 +251,8 @@ impl AppState {
             scanning_duplicates: false,
             visible_range: None,
             scroll_to_top: false,
+            grid_shape: Default::default(),
+            bring_into_view: None,
             drop_hover: false,
             drop_import: false,
             drawer_has_keys: false,

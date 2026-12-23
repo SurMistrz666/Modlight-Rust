@@ -576,7 +576,7 @@ pub fn strip_error_text(error: &modlight_api::ApiError) -> String {
         ApiError::Refused { detail, .. } => detail.clone(),
         ApiError::Timeout | ApiError::Transport(_) => t(port::StripMetadataUnreachable).to_string(),
         ApiError::Status(status) => format!("HTTP {status}"),
-        other => other.to_string(),
+        other => modlight_core::messages::reason(other),
     };
     format(t(port::StripMetadataFailed), &[Arg::from(detail.as_str())])
 }

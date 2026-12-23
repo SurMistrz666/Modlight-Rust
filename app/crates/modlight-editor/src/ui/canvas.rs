@@ -95,8 +95,8 @@ pub struct Canvas {
     image: Option<ImageTexture>,
     image_pixmap: Option<(usize, Arc<Pixmap>)>,
     overlay: Option<(OverlayKey, egui::TextureHandle)>,
-    /// The background, shadow and card of the last frame drawn with them.
-    base: Option<(frame::BaseKey, Pixmap)>,
+    /// The last frame with a background, without the annotations.
+    still: Option<frame::Still>,
     /// The scroll viewer's offset in points.
     pub scroll: Vec2,
     panning: Option<(Pos2, Vec2)>,
@@ -211,7 +211,8 @@ impl Canvas {
         if editor.has_image() {
             let visible = host.intersect(g.frame_rect());
             if visible.is_positive() {
-                editor.set_visible_center(Some(g.to_image(visible.center())));
+                let (from, to) = (g.to_image(visible.min), g.to_image(visible.max));
+                editor.set_visible_area(crate::geom::Rect::new(from.x, from.y, to.x, to.y));
             }
         }
 
@@ -599,7 +600,7 @@ impl Canvas {
             background || !editor.core.annotations().is_empty() || editor.input.pending.is_some();
         if !has_content {
             self.overlay = None;
-            self.base = None;
+            self.still = None;
             return;
         }
         let px = [
@@ -627,9 +628,6 @@ impl Canvas {
         if stale {
             let w = (px[2] - px[0]).max(1) as u32;
             let h = (px[3] - px[1]).max(1) as u32;
-            let Some(mut target) = Pixmap::new(w, h) else {
-                return;
-            };
             let zoom_px = g.z * g.ppp;
             let transform = Transform::from_row(
                 zoom_px,
@@ -642,46 +640,43 @@ impl Canvas {
             let state = editor.background_state();
             let layout = frame::layout(&state, editor.core.canvas_size());
             let blur = editor.spotlight_blur_source();
-            let pixmap = if background {
-                self.source_pixmap(editor)
-            } else {
-                None
-            };
-            let top_left = if background {
-                editor.display_image().and_then(|i| {
+            self.still = if background {
+                let top_left = editor.display_image().and_then(|i| {
                     i.get_pixel_checked(0, 0)
                         .map(|p| crate::color::Color::rgba(p.0[0], p.0[1], p.0[2], p.0[3]))
-                })
+                });
+                let key = frame::StillKey {
+                    size: (w, h),
+                    transform,
+                    state: state.clone(),
+                    layout,
+                    image: self.source_pixmap(editor),
+                    top_left,
+                };
+                frame::Still::of(key, self.still.take())
             } else {
                 None
             };
             let (annotations, hidden) = editor.scene_annotations();
-            if state.active {
-                let key = frame::BaseKey::new(&target, transform, &state, &layout, top_left);
-                match &self.base {
-                    Some((kept, base)) if *kept == key => target.clone_from(base),
-                    _ => {
-                        frame::draw_base(&mut target, transform, &state, &layout, top_left);
-                        self.base = Some((key, target.clone()));
-                    }
+            // A frame with a background has its picture in what is kept.
+            let content = frame::Content {
+                image: None,
+                canvas_size: editor.core.canvas_size(),
+                annotations: &annotations,
+                hidden,
+                spotlight_blur: blur.as_deref(),
+                draw_image: false,
+            };
+            let target = match &self.still {
+                Some(still) => still.draw(&content),
+                None => {
+                    let Some(mut target) = Pixmap::new(w, h) else {
+                        return;
+                    };
+                    frame::draw_content(&mut target, transform, &state, &layout, &content);
+                    target
                 }
-            } else {
-                self.base = None;
-            }
-            frame::draw_content(
-                &mut target,
-                transform,
-                &state,
-                &layout,
-                &frame::Content {
-                    image: pixmap.as_deref(),
-                    canvas_size: editor.core.canvas_size(),
-                    annotations: &annotations,
-                    hidden,
-                    spotlight_blur: blur.as_deref(),
-                    draw_image: background,
-                },
-            );
+            };
             let color =
                 egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], target.data());
             match &mut self.overlay {

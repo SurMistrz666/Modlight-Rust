@@ -41,6 +41,8 @@ struct OpenEdit {
     at: Instant,
     /// The pointer has not been let go since the last change.
     held: bool,
+    /// The first change is still to come, however long it takes.
+    awaited: bool,
 }
 
 /// `EditorMemento`.
@@ -93,10 +95,13 @@ impl History {
         match &mut self.open_edit {
             Some(open)
                 if open.key == key
-                    && (open.held || now.saturating_duration_since(open.at) < SAME_EDIT_WITHIN) =>
+                    && (open.held
+                        || open.awaited
+                        || now.saturating_duration_since(open.at) < SAME_EDIT_WITHIN) =>
             {
                 open.at = now;
                 open.held = true;
+                open.awaited = false;
                 true
             }
             _ => false,
@@ -121,6 +126,18 @@ impl History {
             key,
             at: now,
             held: true,
+            awaited: false,
+        });
+    }
+
+    /// The first change of `key` finishes the newest step (the text of a balloon that was
+    /// just drawn), unless something else is changed before it.
+    pub fn await_edit(&mut self, key: EditKey, now: Instant) {
+        self.open_edit = Some(OpenEdit {
+            key,
+            at: now,
+            held: false,
+            awaited: true,
         });
     }
 

@@ -2,15 +2,18 @@
 //! the checkered background, never enlarged; the other pictures of its folder (or of the
 //! list it was given) one key, click or wheel step away; the status line on top; any
 //! click, Escape, Enter, Space or leaving the window closes it.
+//!
+//! Not upstream: a pinch, Cmd and the wheel, + and - enlarge the picture, which a drag, the
+//! wheel or two fingers then move; 0 fits it again.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use egui::{Align2, Id, Rect, Sense, TextureHandle, Ui, pos2, vec2};
+use egui::{Align2, Id, Pos2, Rect, Sense, TextureHandle, Ui, Vec2, pos2, vec2};
 use image::RgbaImage;
 use modlight_core::icons;
+use modlight_core::image_decode::is_picture_file;
 use modlight_core::l10n::{helpers as h, s, t};
-use modlight_core::names::file_helpers::is_image_file;
 
 use super::kit;
 use super::{ToolWindow, WindowSpec};
@@ -31,6 +34,9 @@ pub struct ImageViewerWindow {
     close_on_deactivate: bool,
     was_focused: bool,
     wheel: crate::controls::Wheel,
+    /// How many times larger than fitted, and how far its middle is from the window's.
+    zoom: f32,
+    pan: Vec2,
     /// What is wrong with the picture that could not be read.
     error: Option<String>,
     /// Where the window sits (the display it covers).
@@ -43,7 +49,7 @@ impl ImageViewerWindow {
         ImageViewerWindow::empty(0, screen)
     }
 
-    fn empty(key: u64, screen: Rect) -> ImageViewerWindow {
+    pub(super) fn empty(key: u64, screen: Rect) -> ImageViewerWindow {
         ImageViewerWindow {
             key,
             images: Vec::new(),
@@ -56,6 +62,8 @@ impl ImageViewerWindow {
             close_on_deactivate: true,
             was_focused: false,
             wheel: Default::default(),
+            zoom: 1.0,
+            pan: Vec2::ZERO,
             error: None,
             screen,
         }
@@ -80,7 +88,7 @@ impl ImageViewerWindow {
     /// `LoadFile`: the file and the other pictures of its folder.
     pub fn load_file(&mut self, file: &Path) -> bool {
         let text = file.to_string_lossy();
-        if !file.is_file() || !is_image_file(&text) {
+        if !file.is_file() || !is_picture_file(&text) {
             return false;
         }
         let mut images: Vec<PathBuf> = file
@@ -89,7 +97,7 @@ impl ImageViewerWindow {
             .map(|entries| {
                 entries
                     .filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| p.is_file() && is_image_file(&p.to_string_lossy()))
+                    .filter(|p| p.is_file() && is_picture_file(&p.to_string_lossy()))
                     .collect()
             })
             .unwrap_or_default();
@@ -117,7 +125,7 @@ impl ImageViewerWindow {
         let mut images = Vec::new();
         let mut filtered = None;
         for (index, path) in files.iter().enumerate() {
-            if !path.is_file() || !is_image_file(&path.to_string_lossy()) {
+            if !path.is_file() || !is_picture_file(&path.to_string_lossy()) {
                 continue;
             }
             if index == selected {
@@ -140,6 +148,7 @@ impl ImageViewerWindow {
         }
         self.current = Some(Arc::new(image));
         self.texture = None;
+        self.fit();
         self.images.clear();
         self.index = 0;
         self.name = name.map(str::to_string);
@@ -157,8 +166,92 @@ impl ImageViewerWindow {
         self.error = read.as_ref().err().cloned();
         self.current = read.ok().map(Arc::new);
         self.texture = None;
+        self.fit();
         self.update_status();
         self.current.is_some()
+    }
+
+    fn fit(&mut self) {
+        self.zoom = 1.0;
+        self.pan = Vec2::ZERO;
+    }
+
+    /// Where a picture (or its texture) of this size is drawn: fitted, never enlarged
+    /// (`Stretch="Uniform"`), then zoomed.
+    fn place(&self, full: Rect, size: Vec2) -> Rect {
+        let fitted = size * fitting(full, size);
+        Rect::from_center_size(full.center() + self.pan, fitted * self.zoom)
+    }
+
+    /// Larger or smaller around a point of the window, which goes on showing the same place
+    /// of the picture.
+    fn zoom_at(&mut self, full: Rect, size: Vec2, pixels: f32, factor: f32, at: Pos2) {
+        // Up to eight pixels of the display for one of the picture's.
+        let most = (8.0 / pixels / fitting(full, size)).max(4.0);
+        let zoom = (self.zoom * factor).clamp(1.0, most);
+        let from = at - full.center();
+        self.pan = from - (from - self.pan) * (zoom / self.zoom);
+        self.zoom = zoom;
+    }
+
+    /// The pinch, the wheel and the keys that enlarge the picture and move it; the pictures
+    /// to go on by, when they did neither.
+    fn look_closer(&mut self, ui: &Ui, response: &egui::Response, full: Rect, size: Vec2) -> i64 {
+        let mut steps = 0;
+        ui.input(|i| {
+            let (mut factor, mut moved) = (1.0, Vec2::ZERO);
+            if response.hovered() {
+                for event in &i.raw.events {
+                    match event {
+                        egui::Event::Zoom(pinched) => factor *= pinched,
+                        egui::Event::MouseWheel { unit, delta, .. } => {
+                            moved += *delta
+                                * match unit {
+                                    egui::MouseWheelUnit::Point => 1.0,
+                                    egui::MouseWheelUnit::Line => 50.0,
+                                    egui::MouseWheelUnit::Page => full.height(),
+                                };
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if i.modifiers.command {
+                factor *= (moved.y / 250.0).exp();
+                moved = Vec2::ZERO;
+            } else if self.zoom == 1.0 {
+                moved = Vec2::ZERO;
+                steps = self.wheel.steps(&i.raw.events, 50.0);
+            } else if i.modifiers.shift && moved.x == 0.0 {
+                moved = vec2(moved.y, 0.0);
+            }
+            if i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals) {
+                factor *= 1.25;
+            }
+            if i.key_pressed(egui::Key::Minus) {
+                factor /= 1.25;
+            }
+            if i.key_pressed(egui::Key::Num0) {
+                self.fit();
+            }
+            if factor != 1.0 {
+                let at = i.pointer.hover_pos().unwrap_or(full.center());
+                self.zoom_at(full, size, i.pixels_per_point, factor, at);
+            }
+            self.pan += moved;
+        });
+        self.pan += response.drag_delta();
+        // No empty edge while there is more of the picture on the other side.
+        let over = ((self.place(full, size).size() - full.size()) / 2.0).max(Vec2::ZERO);
+        self.pan = self.pan.clamp(-over, over);
+        if self.zoom > 1.0 {
+            let held = response.is_pointer_button_down_on();
+            ui.ctx().set_cursor_icon(match held {
+                true => egui::CursorIcon::Grabbing,
+                false => egui::CursorIcon::Grab,
+            });
+        }
+        if response.hovered() { -steps } else { 0 }
     }
 
     /// `Navigate(offset)`.
@@ -207,6 +300,11 @@ impl ImageViewerWindow {
     }
 }
 
+/// What fits a picture of this size into the window, without enlarging it.
+fn fitting(full: Rect, size: Vec2) -> f32 {
+    (full.width() / size.x).min(full.height() / size.y).min(1.0)
+}
+
 impl ToolWindow for ImageViewerWindow {
     fn spec(&self) -> WindowSpec {
         WindowSpec {
@@ -228,8 +326,16 @@ impl ToolWindow for ImageViewerWindow {
         kit::paint_checkered_big(ui, &colors, full);
         let mut close = false;
 
-        // The picture, never enlarged.
-        let response = ui.interact(full, Id::new(("image-viewer", self.key)), Sense::click());
+        // The picture, never enlarged on its own.
+        let response = ui.interact(
+            full,
+            Id::new(("image-viewer", self.key)),
+            Sense::click_and_drag(),
+        );
+        let mut closer = String::new();
+        // `PointerWheelChanged`: a picture a step. However many steps come with a frame, only
+        // the last picture is read.
+        let mut on = 0;
         if let Some(image) = self.current.clone() {
             if self.texture.is_none() {
                 self.texture = Some(kit::texture(
@@ -239,23 +345,37 @@ impl ToolWindow for ImageViewerWindow {
                     false,
                 ));
             }
-            if let Some(texture) = &self.texture {
-                kit::image_uniform(ui, texture, full, false);
+            let texture = self.texture.clone();
+            // The picture's own size: the texture of a very large one is smaller.
+            let size = vec2(image.width() as f32, image.height() as f32);
+            on = self.look_closer(ui, &response, full, size);
+            let drawn = self.place(full, size);
+            if let Some(texture) = texture {
+                ui.painter().image(
+                    texture.id(),
+                    drawn,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
             }
+            if self.zoom > 1.0 {
+                let shown = drawn.width() * ui.ctx().pixels_per_point() / size.x;
+                closer = format!("  |  {:.0}%", shown * 100.0);
+            }
+        } else if response.hovered() {
+            on = -ui.input(|i| self.wheel.steps(&i.raw.events, 50.0));
+        }
+        if on != 0 {
+            self.navigate(on);
         }
         if response.clicked() || response.secondary_clicked() {
             close = true;
         }
-        // `PointerWheelChanged`: a picture a step. However many steps come with a frame,
-        // only the last picture is read.
-        let steps = ui.input(|i| self.wheel.steps(&i.raw.events, 50.0));
-        if response.hovered() && steps != 0 {
-            self.navigate(-steps);
-        }
 
         // The status line.
         if self.has_image() {
-            let text_w = kit::text_width(ui, &self.status, 13.0, Weight::Normal);
+            let status = format!("{}{closer}", self.status);
+            let text_w = kit::text_width(ui, &status, 13.0, Weight::Normal);
             let panel = Rect::from_min_size(
                 pos2(full.center().x - (text_w + 22.0) / 2.0, full.top() + 16.0),
                 vec2(text_w + 22.0, 16.0 + 16.0),
@@ -265,7 +385,7 @@ impl ToolWindow for ImageViewerWindow {
                 ui,
                 panel,
                 Align2::CENTER_CENTER,
-                &self.status,
+                &status,
                 13.0,
                 Weight::Normal,
                 colors.text_secondary(),
@@ -518,8 +638,86 @@ mod tests {
         };
         assert_eq!(wheel(egui::MouseWheelUnit::Line, -1.0, 1), 1);
         assert_eq!(wheel(egui::MouseWheelUnit::Line, 1.0, 1), 0);
+        // Past one that cannot be read, too.
+        let folder = dir.path().join("01.png");
+        std::fs::write(&folder, "not a picture").unwrap();
+        assert_eq!(wheel(egui::MouseWheelUnit::Line, -1.0, 2), 2);
+        assert_eq!(wheel(egui::MouseWheelUnit::Line, 1.0, 2), 0);
         // 90 points in half a second: two fingers moved by a finger's width.
         let shown = wheel(egui::MouseWheelUnit::Point, -3.0, 30);
         assert!((1..=2).contains(&shown), "picture {} of 40", shown + 1);
+    }
+
+    /// A large screenshot was only ever shown shrunk to the display: nothing in it could be
+    /// read. A pinch enlarges it where the fingers are, two fingers then move it.
+    #[test]
+    fn a_pinch_looks_closer_and_two_fingers_move_the_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let files: Vec<PathBuf> = ["a.png", "b.png"]
+            .map(|name| {
+                let path = dir.path().join(name);
+                modlight_tools::images::save(&RgbaImage::new(1600, 1200), &path).unwrap();
+                path
+            })
+            .to_vec();
+        let mut viewer = ImageViewerWindow::empty(1, Rect::NOTHING);
+        assert!(viewer.load_files(&files, 0));
+        let state = crate::qa::state(&crate::qa::Look::default(), false);
+        let window = std::rc::Rc::new(std::cell::Cell::new(Rect::NOTHING));
+        let shown = window.clone();
+        let mut fonts_set = false;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(816.0, 616.0))
+            .build_ui_state(
+                move |ui, (viewer, state): &mut (ImageViewerWindow, AppState)| {
+                    if !std::mem::replace(&mut fonts_set, true) {
+                        ui.ctx().set_fonts(crate::theme::fonts());
+                        return;
+                    }
+                    shown.set(ui.max_rect());
+                    assert!(!viewer.ui(ui, state), "nothing here closes it");
+                },
+                (viewer, state),
+            );
+        harness.run_steps(2);
+        let full = window.get();
+        assert_eq!(full.size(), vec2(800.0, 600.0));
+        let size = vec2(1600.0, 1200.0);
+        let fingers = full.min + vec2(200.0, 150.0);
+        harness.event(egui::Event::PointerMoved(fingers));
+        harness.run_steps(3);
+        assert_eq!(harness.state().0.place(full, size), full);
+        harness.event(egui::Event::Zoom(2.0));
+        harness.run_steps(1);
+        let drawn = harness.state().0.place(full, size);
+        // The place under the fingers, a quarter in, stays there.
+        assert_eq!(drawn.size(), size);
+        assert!((drawn.lerp_inside(vec2(0.25, 0.25)) - fingers).length() < 0.1);
+        // The wheel moves the picture now, up to its edge, and does not leave it.
+        let swipe = |x, y| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(x, y),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        };
+        harness.event(swipe(0.0, -100.0));
+        harness.run_steps(1);
+        let viewer = &harness.state().0;
+        let top = viewer.place(full, size).top() - full.top();
+        assert_eq!((viewer.index, top), (0, -250.0));
+        harness.event(swipe(-5000.0, -5000.0));
+        harness.run_steps(1);
+        assert_eq!(harness.state().0.place(full, size).max, full.max);
+        // Smaller than fitted it never gets, and the next picture starts fitted.
+        harness.event(egui::Event::Zoom(0.1));
+        harness.run_steps(1);
+        assert_eq!(harness.state().0.place(full, size), full);
+        harness.key_press(egui::Key::Plus);
+        harness.run_steps(2);
+        assert!(harness.state().0.zoom > 1.2);
+        harness.key_press(egui::Key::ArrowRight);
+        harness.run_steps(2);
+        let viewer = &harness.state().0;
+        assert_eq!((viewer.index, viewer.zoom), (1, 1.0));
     }
 }

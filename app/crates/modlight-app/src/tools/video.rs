@@ -108,7 +108,7 @@ fn run_ffmpeg(
             let result = ConversionResult {
                 succeeded: false,
                 cancelled: false,
-                error: Some(error.to_string()),
+                error: Some(modlight_core::messages::plain(&error.to_string())),
             };
             return (result, String::new());
         }

@@ -3,6 +3,10 @@
 //! the Edit operations that go through the core.
 
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
+use std::time::{Duration, Instant};
+
+use image::RgbaImage;
 
 use crate::color::Color;
 use crate::effects::{
@@ -11,6 +15,24 @@ use crate::effects::{
 use crate::ui::icons;
 
 use super::{Editor, SidePanel, toolbar};
+
+/// A preview being made on a thread of its own. Not upstream, whose window stands still
+/// with every step of a slider until the picture is ready: over a tenth of a second for a
+/// third of the effects on a full screen, a second for some.
+pub(super) struct PreviewWork {
+    made: Receiver<Result<RgbaImage, String>>,
+    /// Since when the picture does not show the values.
+    since: Instant,
+    /// When the values changed again: once more, with the newest, as soon as this is done.
+    changed: Option<Instant>,
+}
+
+const GAVE_UP: &str = "the effect gave up";
+
+/// Most effects on most pictures are ready within a frame: none is drawn without them.
+const AT_ONCE: Duration = Duration::from_millis(12);
+/// The panel says that it is at work when it takes longer than this.
+const LONG: Duration = Duration::from_millis(300);
 
 impl Editor {
     /// The effect browser's list of recent effects (newest first).
@@ -137,8 +159,107 @@ impl Editor {
                 return;
             }
         }
+        if self.config.background_previews {
+            let now = Instant::now();
+            match &mut self.preview_work {
+                Some(work) => work.changed = work.changed.or(Some(now)),
+                None => {
+                    let (original, values) = (preview.original.clone(), dialog.values.clone());
+                    self.start_preview_work(effect, original, values, now);
+                }
+            }
+            return;
+        }
         let context = EffectContext { is_preview: true };
-        match effect.apply(&preview.original, &dialog.values, &context) {
+        let made = effect.apply(&preview.original, &dialog.values, &context);
+        self.preview_made(made);
+    }
+
+    fn start_preview_work(
+        &mut self,
+        effect: Arc<dyn effects::ImageEffect>,
+        original: Arc<RgbaImage>,
+        values: effects::ParamValues,
+        since: Instant,
+    ) {
+        let (sender, made) = channel();
+        let context = self.context.clone();
+        std::thread::spawn(move || {
+            let preview = EffectContext { is_preview: true };
+            // Nobody waits for it when the dialog was closed.
+            if sender
+                .send(effect.apply(&original, &values, &preview))
+                .is_ok()
+                && let Some(context) = context
+            {
+                context.request_repaint();
+            }
+        });
+        match made.recv_timeout(AT_ONCE) {
+            Ok(made) => self.preview_made(made),
+            Err(RecvTimeoutError::Disconnected) => self.preview_made(Err(GAVE_UP.into())),
+            Err(RecvTimeoutError::Timeout) => {
+                self.preview_work = Some(PreviewWork {
+                    made,
+                    since,
+                    changed: None,
+                });
+            }
+        }
+    }
+
+    /// Takes over a preview that is ready, and starts the next one when the values changed
+    /// meanwhile. The view calls this in every frame.
+    pub fn poll_preview(&mut self, context: &egui::Context) {
+        if self.context.is_none() {
+            self.context = Some(context.clone());
+        }
+        let Some(work) = &self.preview_work else {
+            return;
+        };
+        let made = match work.made.try_recv() {
+            Ok(made) => made,
+            Err(TryRecvError::Disconnected) => Err(GAVE_UP.into()),
+            Err(TryRecvError::Empty) => {
+                context.request_repaint_after(LONG);
+                return;
+            }
+        };
+        let changed = work.changed;
+        self.preview_work = None;
+        self.preview_made(made);
+        if let Some(changed) = changed {
+            self.preview_effect_dialog();
+            if let Some(next) = &mut self.preview_work {
+                next.since = changed;
+            }
+        }
+    }
+
+    /// The preview has been behind the values for a moment.
+    pub fn preview_is_late(&self) -> bool {
+        let work = self.preview_work.as_ref();
+        work.is_some_and(|work| work.since.elapsed() >= LONG)
+    }
+
+    /// Waits for the preview of the values as they are now: what is applied, copied or saved
+    /// is what the sliders say.
+    pub(super) fn finish_preview(&mut self) {
+        let Some(work) = self.preview_work.take() else {
+            return;
+        };
+        if work.changed.is_none() {
+            let made = work.made.recv();
+            self.preview_made(made.unwrap_or_else(|_| Err(GAVE_UP.into())));
+            return;
+        }
+        let background = std::mem::replace(&mut self.config.background_previews, false);
+        self.preview_effect_dialog();
+        self.config.background_previews = background;
+    }
+
+    fn preview_made(&mut self, made: Result<RgbaImage, String>) {
+        match made {
             // An empty picture (a crop outside the image) is no preview: the canvas
             // cannot show it (a texture of nothing is a GPU validation error) and Apply
             // refuses it anyway.
@@ -188,12 +309,18 @@ impl Editor {
         self.close_effects_panel();
     }
 
+    /// Whether the picture shows what the dialog's values make of it (tests).
+    pub fn preview_is_ready(&self) -> bool {
+        self.preview_work.is_none()
+    }
+
     /// `ApplyEffect(Func)`: the latest preview, or the effect on the original, becomes
     /// the image in one undoable step.
     fn apply_effect_with(
         &mut self,
         effect: impl FnOnce(&image::RgbaImage) -> Result<image::RgbaImage, String>,
     ) -> bool {
+        self.finish_preview();
         let Some(preview) = self.end_effect_preview() else {
             return false;
         };
@@ -225,6 +352,8 @@ impl Editor {
     /// Takes the preview down. A picture saved with it is then not the one in the file any
     /// more, and closing asks about it (not upstream).
     fn end_effect_preview(&mut self) -> Option<PreviewState> {
+        // What is still at work on it finds nobody to give it to.
+        self.preview_work = None;
         let preview = self.preview.take()?;
         self.is_dirty |= preview.saved;
         Some(preview)
@@ -397,6 +526,137 @@ mod tests {
 
     /// Copy, save and upload take what the canvas shows, an effect still in its dialog
     /// included. They took the picture without it.
+    /// Sets every red to its slider's value, once the test lets it.
+    struct Slow {
+        id: &'static str,
+        open: std::sync::Mutex<bool>,
+        opened: std::sync::Condvar,
+        runs: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Slow {
+        fn new(id: &'static str) -> Arc<Slow> {
+            let slow = Arc::new(Slow {
+                id,
+                open: false.into(),
+                opened: Default::default(),
+                runs: Default::default(),
+            });
+            effects::register_effects([slow.clone() as Arc<dyn effects::ImageEffect>]);
+            slow
+        }
+
+        fn open(&self) {
+            *self.open.lock().unwrap() = true;
+            self.opened.notify_all();
+        }
+
+        fn runs(&self) -> usize {
+            self.runs.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl effects::ImageEffect for Slow {
+        fn id(&self) -> &str {
+            self.id
+        }
+        fn name(&self) -> &str {
+            self.id
+        }
+        fn category(&self) -> effects::Category {
+            effects::Category::Adjustments
+        }
+        fn icon(&self) -> char {
+            icons::PANEL_EFFECTS
+        }
+        fn parameters(&self) -> Vec<effects::ParamDef> {
+            vec![effects::ParamDef {
+                key: "red".into(),
+                label: "Red".into(),
+                description: None,
+                kind: effects::ParamKind::Slider {
+                    min: 0.0,
+                    max: 255.0,
+                    default: 1.0,
+                    tick: 1.0,
+                    snap: true,
+                    format: String::new(),
+                    integer: true,
+                },
+            }]
+        }
+        fn apply(
+            &self,
+            source: &RgbaImage,
+            values: &effects::ParamValues,
+            _: &EffectContext,
+        ) -> Result<RgbaImage, String> {
+            self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let open = self.open.lock().unwrap();
+            drop(self.opened.wait_while(open, |open| !*open).unwrap());
+            let mut out = source.clone();
+            out.pixels_mut()
+                .for_each(|p| p.0[0] = values.int("red") as u8);
+            Ok(out)
+        }
+    }
+
+    fn red(image: &RgbaImage) -> u8 {
+        image.get_pixel(5, 5).0[0]
+    }
+
+    /// The window stood still with every step of a slider until the picture was ready.
+    #[test]
+    fn a_slow_effect_does_not_hold_the_window() {
+        let slow = Slow::new("slow_window");
+        let context = egui::Context::default();
+        let mut e = editor();
+        e.config.background_previews = true;
+        let before = red(&e.display_image().unwrap());
+        e.run_effect("slow_window");
+        // It is at work: the window goes on, with the picture as it was.
+        for value in 2..=90 {
+            e.set_effect_value("red", ParamValue::Number(value as f64));
+            e.poll_preview(&context);
+        }
+        assert_eq!(red(&e.display_image().unwrap()), before);
+        assert!(!e.preview_is_ready());
+        slow.open();
+        while !e.preview_is_ready() {
+            e.poll_preview(&context);
+            std::thread::yield_now();
+        }
+        // The first and the newest; not the 88 between.
+        assert_eq!((red(&e.display_image().unwrap()), slow.runs()), (90, 2));
+        e.set_effect_value("red", ParamValue::Number(91.0));
+        e.cancel_effect_preview();
+        e.poll_preview(&context);
+        assert_eq!(red(&e.display_image().unwrap()), before);
+    }
+
+    /// What is copied, saved or applied is what the sliders say, ready or not.
+    #[test]
+    fn an_unfinished_preview_is_waited_for() {
+        let slow = Slow::new("slow_export");
+        let mut e = editor();
+        e.config.background_previews = true;
+        e.run_effect("slow_export");
+        let opens = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            slow.open();
+        });
+        assert_eq!(red(&e.snapshot().unwrap()), 1);
+        opens.join().unwrap();
+        e.set_effect_value("red", ParamValue::Number(40.0));
+        e.set_effect_value("red", ParamValue::Number(41.0));
+        assert_eq!(red(&e.snapshot().unwrap()), 41);
+        e.set_effect_value("red", ParamValue::Number(42.0));
+        e.set_effect_value("red", ParamValue::Number(43.0));
+        e.apply_effect_dialog();
+        assert_eq!(red(e.core.source().unwrap()), 43);
+        assert!(e.config.background_previews);
+    }
+
     #[test]
     fn an_export_has_the_previewed_effect() {
         let mut e = editor();

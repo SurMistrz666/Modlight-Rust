@@ -109,6 +109,10 @@ pub struct HistoryWindow {
     pub selected: Vec<i64>,
     /// The entry a Shift+click selects from (its row changes with the filter).
     anchor: Option<i64>,
+    /// The entry the keys go on from: the one clicked or reached last.
+    cursor: Option<i64>,
+    /// How many rows fit in the list.
+    page: usize,
     pub list_width: f32,
     pending_filter: Option<f64>,
     pub preview: Preview,
@@ -149,6 +153,8 @@ impl HistoryWindow {
             filtered: Vec::new(),
             selected: Vec::new(),
             anchor: None,
+            cursor: None,
+            page: 1,
             list_width,
             pending_filter: None,
             preview: Preview::NoSelection,
@@ -208,8 +214,40 @@ impl HistoryWindow {
         if let Some(item) = self.item_at(row) {
             self.selected = vec![item.id];
             self.anchor = self.selected.first().copied();
+            self.cursor = self.anchor;
             self.update_preview(state);
         }
+    }
+
+    /// The keys that move through a list (`SelectionMode="Multiple"`): the arrows, a page,
+    /// the ends; with Shift the selection stretches from where it began.
+    fn move_by_key(&mut self, ui: &Ui, state: &mut AppState) {
+        use egui::Key;
+        let Some(last) = self.filtered.len().checked_sub(1) else {
+            return;
+        };
+        let at = self.cursor.and_then(|id| self.row_of(id));
+        let at = at.or_else(|| self.selected.first().and_then(|id| self.row_of(*id)));
+        let (row, shift) = ui.input(|i| {
+            let row = [
+                (Key::ArrowUp, at.map_or(0, |at| at.saturating_sub(1))),
+                (Key::ArrowDown, at.map_or(0, |at| at + 1)),
+                (Key::PageUp, at.map_or(0, |at| at.saturating_sub(self.page))),
+                (Key::PageDown, at.map_or(0, |at| at + self.page)),
+                (Key::Home, 0),
+                (Key::End, last),
+            ]
+            .into_iter()
+            .find(|(key, _)| i.key_pressed(*key));
+            (row.map(|(_, row)| row.min(last)), i.modifiers.shift)
+        });
+        let Some(row) = row else { return };
+        if shift {
+            self.click_row(state, row, egui::Modifiers::SHIFT);
+        } else {
+            self.select_only(state, row);
+        }
+        self.scroll_to = Some(row);
     }
 
     /// `UpdatePreviewAsync` for the first selected row.
@@ -224,9 +262,8 @@ impl HistoryWindow {
             self.preview = Preview::NoSelection;
             return;
         };
-        let is_picture = |of: &str| !of.trim().is_empty() && file_helpers::is_image_file(of);
-        let local = is_picture(&item.file_path);
-        let remote = is_picture(&item.url);
+        let local = modlight_core::image_decode::is_picture_file(&item.file_path);
+        let remote = file_helpers::is_image_file(&item.url);
         if !local && !remote {
             self.preview = Preview::Unavailable;
             return;
@@ -288,6 +325,7 @@ impl HistoryWindow {
             self.selected = (a..=b)
                 .filter_map(|r| self.item_at(r).map(|i| i.id))
                 .collect();
+            self.cursor = Some(id);
         } else if modifiers.command {
             if let Some(at) = self.selected.iter().position(|s| *s == id) {
                 self.selected.remove(at);
@@ -295,6 +333,7 @@ impl HistoryWindow {
                 self.selected.push(id);
             }
             self.anchor = Some(id);
+            self.cursor = self.anchor;
         } else {
             self.select_only(state, row);
             return;
@@ -592,9 +631,18 @@ impl HistoryHost for HistoryWindow {
         {
             self.selected = vec![*first];
             self.anchor = Some(*first);
+            self.cursor = self.anchor;
         }
         self.preview_for = None;
         self.update_preview(state);
+    }
+
+    fn deleted(&mut self, state: &mut AppState, next: Option<i64>) {
+        self.selected = next.into_iter().collect();
+        self.anchor = next;
+        self.cursor = next;
+        self.refilter(state);
+        self.scroll_to = next.and_then(|id| self.row_of(id));
     }
 
     fn selected_ids(&self) -> Vec<i64> {
@@ -689,27 +737,11 @@ impl ToolWindow for HistoryWindow {
                             None => {}
                         }
                     }
+                } else if shared::pressed_once(ui, egui::Key::Space) {
+                    // As in the Finder; the viewer closes with it too.
+                    shared::run(self, state, Act::ShowImage);
                 } else {
-                    let (up, down) = ui.input(|i| {
-                        (
-                            i.key_pressed(egui::Key::ArrowUp),
-                            i.key_pressed(egui::Key::ArrowDown),
-                        )
-                    });
-                    if (up || down) && !self.filtered.is_empty() {
-                        let current = self
-                            .selected
-                            .first()
-                            .and_then(|id| self.row_of(*id))
-                            .unwrap_or(0);
-                        let next = if up {
-                            current.saturating_sub(1)
-                        } else {
-                            (current + 1).min(self.filtered.len() - 1)
-                        };
-                        self.select_only(state, next);
-                        self.scroll_to = Some(next);
-                    }
+                    self.move_by_key(ui, state);
                 }
             }
         }
@@ -983,6 +1015,7 @@ impl HistoryWindow {
             shared::state_message(ui, &colors, body, icons::HISTORY, text, false);
             return;
         }
+        self.page = ((body.height() / 34.0) as usize).max(1);
         let mut area = kit::column(ui, body);
         area.set_clip_rect(body.intersect(ui.clip_rect()));
         let mut scroll = egui::ScrollArea::vertical()
@@ -1174,6 +1207,101 @@ mod tests {
         );
         assert_eq!(short_date(date), "3/4/2026");
         modlight_core::culture::set_thread_culture(None);
+    }
+
+    /// The window with `rows` entries, in a harness. The newest entry (the highest number) is
+    /// at the top.
+    fn shown(rows: i64) -> egui_kittest::Harness<'static, (HistoryWindow, AppState)> {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let mut window = HistoryWindow::new(1, None, HistorySettings::default());
+        let item = |id| HistoryItem {
+            id,
+            file_name: format!("{id}.png"),
+            ..HistoryItem::default()
+        };
+        window.qa_load(&mut state, (1..=rows).map(item).collect());
+        let mut fonts_set = false;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(
+                move |ui, (window, state): &mut (HistoryWindow, AppState)| {
+                    if !std::mem::replace(&mut fonts_set, true) {
+                        ui.ctx().set_fonts(crate::theme::fonts());
+                        return;
+                    }
+                    window.ui(ui, state);
+                },
+                (window, state),
+            );
+        harness.run_steps(2);
+        harness
+    }
+
+    /// Only the plain up and down arrows did anything.
+    #[test]
+    fn the_keys_of_a_list_move_and_stretch_the_selection() {
+        use egui::{Key, Modifiers};
+        let mut harness = shown(100);
+        let mut press = |modifiers, key| {
+            harness.key_press_modifiers(modifiers, key);
+            harness.run_steps(2);
+            harness.state().0.selected.clone()
+        };
+        let (none, shift) = (Modifiers::NONE, Modifiers::SHIFT);
+        assert_eq!(press(none, Key::ArrowDown), [99]);
+        assert_eq!(press(shift, Key::ArrowDown), [99, 98]);
+        assert_eq!(press(shift, Key::ArrowDown), [99, 98, 97]);
+        assert_eq!(press(shift, Key::ArrowUp), [99, 98]);
+        assert_eq!(press(shift, Key::ArrowUp), [99]);
+        assert_eq!(press(shift, Key::ArrowUp), [100, 99]);
+        // Without Shift: on from the row reached last.
+        assert_eq!(press(none, Key::ArrowDown), [99]);
+        assert_eq!(press(none, Key::End), [1]);
+        assert_eq!(press(none, Key::ArrowDown), [1]);
+        assert_eq!(press(none, Key::Home), [100]);
+        let below = press(none, Key::PageDown)[0];
+        assert!((80..90).contains(&below), "a page of rows: {below}");
+        assert_eq!(press(none, Key::PageUp), [100]);
+        assert_eq!(press(shift, Key::End).len(), 100);
+        // The row reached is in view.
+        let row = 34.0 * 99.0;
+        let offset: f32 = harness
+            .ctx
+            .data(|d| d.get_temp(Id::new(("history-list-offset", 1u64))))
+            .unwrap();
+        assert!(offset < row && row + 34.0 <= offset + 700.0, "{offset}");
+    }
+
+    /// Deleting went back to the newest entry, and a second Delete took that one.
+    #[test]
+    fn a_deleted_entry_leaves_the_next_one_selected() {
+        use egui::{Key, Modifiers};
+        let mut harness = shown(100);
+        let (window, state) = harness.state_mut();
+        window.click_row(state, 50, Modifiers::NONE);
+        assert_eq!(window.selected, [50]);
+        window.click_row(state, 51, Modifiers::SHIFT);
+        // Enter answers the question, as in every message of the system.
+        let mut delete = || {
+            for key in [Key::Delete, Key::Enter] {
+                harness.key_press(key);
+                harness.run_steps(3);
+            }
+            let (window, _) = harness.state();
+            assert!(window.data.modal.is_none());
+            (window.selected.clone(), window.data.items.len())
+        };
+        assert_eq!(delete(), (vec![48], 98));
+        assert_eq!(delete(), (vec![47], 97));
+        // At the end of the list the one above.
+        let (window, state) = harness.state_mut();
+        window.click_row(state, 96, Modifiers::NONE);
+        assert_eq!(window.selected, [1]);
+        for key in [Key::Delete, Key::Enter] {
+            harness.key_press(key);
+            harness.run_steps(3);
+        }
+        assert_eq!(harness.state().0.selected, [2]);
     }
 
     /// Shift+click goes on from the row clicked last, also when a search moved that row.

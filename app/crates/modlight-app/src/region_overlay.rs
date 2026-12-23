@@ -126,6 +126,7 @@ impl RegionOverlay {
             show_bottom_toolbar: false,
             show_start_screen: false,
             open_background_panel: false,
+            background_previews: false,
         };
         let mut editor = modlight_editor::editor::Editor::new(options, config);
         editor.show_toolbars = false;

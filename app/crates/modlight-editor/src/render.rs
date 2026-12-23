@@ -534,7 +534,7 @@ fn transform_scale(t: &Transform) -> f32 {
     ((t.sx * t.sx + t.ky * t.ky).sqrt() + (t.kx * t.kx + t.sy * t.sy).sqrt()) / 2.0
 }
 
-fn map_rect(t: &Transform, r: Rect) -> Rect {
+pub(crate) fn map_rect(t: &Transform, r: Rect) -> Rect {
     let mut pts = [
         tiny_skia::Point::from_xy(r.left, r.top),
         tiny_skia::Point::from_xy(r.right, r.top),
@@ -596,15 +596,15 @@ pub fn draw_annotation(target: &mut Pixmap, a: &Annotation, transform: Transform
     // Only the part that can show: the target grown by the shadow's offset and blur on
     // every side. Zoomed in on a large annotation, its whole extent would take
     // gigabytes, and past the size limit below the shadow was dropped.
-    let (margin_x, margin_y) = (ox.abs() + reach, oy.abs() + reach);
+    let (margin_x, margin_y) = ((ox.abs() + reach).ceil(), (oy.abs() + reach).ceil());
     let left = (device.left - reach).floor().max(-margin_x);
     let top = (device.top - reach).floor().max(-margin_y);
     let right = (device.right + reach)
         .ceil()
-        .min((target.width() as f32 + margin_x).ceil());
+        .min(target.width() as f32 + margin_x);
     let bottom = (device.bottom + reach)
         .ceil()
-        .min((target.height() as f32 + margin_y).ceil());
+        .min(target.height() as f32 + margin_y);
     if right <= left || bottom <= top {
         // Wholly outside the target.
         return;
@@ -622,40 +622,27 @@ pub fn draw_annotation(target: &mut Pixmap, a: &Annotation, transform: Transform
     };
     let layer_transform = transform.post_translate(-left, -top);
     draw_content(&mut layer, a, layer_transform);
-    if alpha > 0 {
-        let mut shadow = layer.clone();
-        for p in shadow.pixels_mut() {
-            let la = p.alpha() as u32 * alpha as u32 / 255;
-            let mul = |c: u8| (c as u32 * la / 255) as u8;
-            *p = tiny_skia::PremultipliedColorU8::from_rgba(
-                mul(shadow_color.r),
-                mul(shadow_color.g),
-                mul(shadow_color.b),
-                la as u8,
-            )
-            .unwrap_or(tiny_skia::PremultipliedColorU8::TRANSPARENT);
-        }
-        crate::raster::gaussian_blur_pixmap(&mut shadow, sigma);
-        target.draw_pixmap(
-            0,
-            0,
-            shadow.as_ref(),
-            &PixmapPaint {
-                quality: FilterQuality::Bilinear,
-                ..PixmapPaint::default()
+    let shape =
+        |p: &tiny_skia::PremultipliedColorU8| (p.alpha() as u32 * alpha as u32 / 255) as f32;
+    if alpha > 0
+        && let shape = layer.pixels().iter().map(shape).collect()
+        && let Some(shadow) = crate::raster::shadow(w, h, shape, shadow_color, sigma)
+    {
+        let (x, y) = (left + ox, top + oy);
+        crate::raster::in_bands(
+            target,
+            Rect::from_xywh(x, y, w as f32, h as f32),
+            Transform::from_translate(x, y),
+            |band, transform| {
+                let paint = PixmapPaint {
+                    quality: FilterQuality::Bilinear,
+                    ..PixmapPaint::default()
+                };
+                band.draw_pixmap(0, 0, shadow.as_ref(), &paint, transform, None);
             },
-            Transform::from_translate(left + ox, top + oy),
-            None,
         );
     }
-    target.draw_pixmap(
-        0,
-        0,
-        layer.as_ref(),
-        &PixmapPaint::default(),
-        Transform::from_translate(left, top),
-        None,
-    );
+    crate::raster::lay_over(target, &layer, (left as i32, top as i32), None);
 }
 
 fn draw_content(target: &mut Pixmap, a: &Annotation, transform: Transform) {
@@ -807,10 +794,18 @@ fn draw_bitmap_part(
         anti_alias: true,
         ..Paint::default()
     };
-    if let Some(r) = SkRect::from_ltrb(rect.left, rect.top, rect.right, rect.bottom) {
-        let path = PathBuilder::from_rect(r);
+    let Some(r) = SkRect::from_ltrb(rect.left, rect.top, rect.right, rect.bottom) else {
+        return;
+    };
+    let path = PathBuilder::from_rect(r);
+    if mask.is_some() {
         target.fill_path(&path, &paint, FillRule::Winding, transform, mask);
+        return;
     }
+    let area = map_rect(&transform, rect);
+    crate::raster::in_bands(target, area, transform, |band, transform| {
+        band.fill_path(&path, &paint, FillRule::Winding, transform, None);
+    });
 }
 
 /// An `Image` control (`Stretch.Uniform`): the bitmap fitted into the bounds, centred.
@@ -1286,14 +1281,7 @@ pub fn draw_spotlight_overlay(
             layer.fill_path(&path, &clear, FillRule::Winding, transform, None);
         }
     }
-    target.draw_pixmap(
-        0,
-        0,
-        layer.as_ref(),
-        &PixmapPaint::default(),
-        Transform::identity(),
-        None,
-    );
+    crate::raster::lay_over(target, &layer, (0, 0), None);
 }
 
 /// The strongest spotlight blur (`spotlights.Max(BlurAmount)`).
@@ -1324,6 +1312,28 @@ mod tests {
     fn pixel(p: &Pixmap, x: u32, y: u32) -> [u8; 4] {
         let c = p.pixel(x, y).unwrap().demultiply();
         [c.red(), c.green(), c.blue(), c.alpha()]
+    }
+
+    /// What reaches past the view with its shadow was drawn up to a pixel beside its place,
+    /// and moved against the picture while the canvas was scrolled.
+    #[test]
+    fn an_annotation_partly_out_of_view_is_in_its_place() {
+        let mut a = Annotation::rectangle();
+        (a.start, a.end) = (Point::new(-60.3, -40.2), Point::new(40.5, 30.4));
+        a.stroke_width = 5.0;
+        a.shadow.enabled = true;
+        (a.shadow.offset_x, a.shadow.offset_y) = (3.3, 2.7);
+        let at = |x: f32, y: f32| Transform::from_row(1.37, 0.0, 0.0, 1.37, x, y);
+        let mut whole = Pixmap::new(400, 400).unwrap();
+        draw_annotation(&mut whole, &a, at(200.0, 200.0));
+        let mut part = Pixmap::new(90, 80).unwrap();
+        draw_annotation(&mut part, &a, at(0.0, 0.0));
+        assert!(part.data().iter().any(|v| *v > 200));
+        for (x, y) in (0..80).flat_map(|y| (0..90).map(move |x| (x, y))) {
+            let (seen, there) = (pixel(&part, x, y), pixel(&whole, x + 200, y + 200));
+            let near = seen.iter().zip(there).all(|(a, b)| a.abs_diff(b) <= 3);
+            assert!(near, "at {x}, {y}: {seen:?}, not {there:?}");
+        }
     }
 
     #[test]

@@ -334,12 +334,12 @@ async fn get_text(client: &reqwest::Client, url: &str, limit: usize) -> Result<S
         .header("X-GitHub-Api-Version", "2022-11-28")
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(crate::messages::web)?;
     if !response.status().is_success() {
         return Err(format!("HTTP {}", response.status().as_u16()));
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+    while let Some(chunk) = response.chunk().await.map_err(crate::messages::web)? {
         if body.len() + chunk.len() > limit {
             return Err("too large".into());
         }

@@ -9,7 +9,8 @@ use egui::{Color32, Rect, Sense, Stroke, Ui, pos2, vec2};
 use modlight_api::ApiError;
 use modlight_core::admin::{AdminState, DiskView, FileRow, Pressure, Share};
 use modlight_core::icons;
-use modlight_core::l10n::{Arg, format, s, t};
+use modlight_core::l10n::{s, t};
+use modlight_core::messages;
 
 use crate::state::AppState;
 use crate::theme::{Colors, Weight};
@@ -108,13 +109,9 @@ impl AppState {
                         }
                         _ => AdminState::Unsupported,
                     },
-                    Err(error) => AdminState::Failed(format(
-                        t(s::ModlightSignIn_Unreachable),
-                        &[
-                            Arg::from(credential.host.as_str()),
-                            Arg::from(error.to_string()),
-                        ],
-                    )),
+                    Err(error) => {
+                        AdminState::Failed(messages::unreachable(&credential.host, &error))
+                    }
                 };
                 // Checked again: the diagnosis can change the role, and the tab is then
                 // dropped or read anew (`apply_admin_role`); this verdict is not its.

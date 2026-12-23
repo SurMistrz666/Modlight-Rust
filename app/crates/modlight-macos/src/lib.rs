@@ -25,6 +25,7 @@ pub mod keys;
 pub mod menu;
 pub mod network;
 pub mod pasteboard;
+pub mod pictures;
 pub mod print;
 pub mod quit;
 pub mod sound;

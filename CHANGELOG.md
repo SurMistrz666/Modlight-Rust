@@ -5,6 +5,50 @@ own: what a version says about them is what they do when they are built from its
 The first version listed is the one after `dd8398d9` (2026-12-01), the last build that was
 published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](docs/audit/hunt-2026-12-22/README.md).
 
+## 0.10.0 (2026-12-23)
+
+### App
+
+- **New: My space with the keyboard.** The arrows go through the folders and the files, Shift
+  stretches the selection, Enter opens, Space shows the details, which then follow the arrows;
+  Cmd+C copies the links of what is selected, Cmd+R refreshes. Down leads from the search field
+  into what was found, and going up a level marks the folder one came from. The arrows and
+  Escape work in the details as they were meant to: the panel never got the keyboard.
+- **New: the whole library as one ZIP**, its folders as directories: a right click on the empty
+  part of My space. The files that are in no folder, and the folder that is open, too.
+- **New: photos from an iPhone** (HEIC, HEIF) and AVIF and JPEG XL files open in every tool, in
+  the image editor, in the history and in the notices. The open panels did not let them be
+  chosen.
+- A photo taken with the phone upright no longer opens on its side in the image editor and in
+  the background remover.
+- **New: a closer look in the image viewer.** A pinch, Cmd and the wheel, + and - enlarge the
+  picture; a drag or two fingers move it; 0 fits it again. A pinch scales a pinned picture too.
+- **History:** Shift and the arrows, Page Up, Page Down, Home and End move through the list and
+  stretch the selection, Space shows the picture, Enter answers the question about deleting.
+  After a deletion the next entry is selected and the pictures stay where they were: the list
+  went back to the top, where a second Delete took the newest entry.
+- **The image editor with the Background panel open** keeps up with the hand: a frame while
+  something is drawn or moved on a full screen takes 1.5 ms instead of 65, a step of the
+  margin, corner or shadow sliders 13 instead of 110, saving and copying 22 instead of 139.
+- **Image effects no longer hold the editor's window.** The sliders move at once and the
+  picture follows when it is ready; a third of the effects held everything for over a tenth of
+  a second on a full screen, some for a second, with every step. What is applied, copied or
+  saved is always what the sliders say.
+- **New in the editor:** Cmd+plus, Cmd+minus, Cmd+0 (100 %) and Cmd+9 (the whole picture) zoom.
+  In a narrow window the bar of tools scrolls, with an arrow at the end that has more: up to
+  half of the tools could not be reached. A pasted annotation appears where one looks, the next
+  one beside it. A new balloon and its text are undone together.
+- The start screen no longer opens the picture of an address that was cancelled for another.
+- **Errors say what is wrong, in the app's language.** "failed to lookup address information:
+  nodename nor servname provided, or not known" is now "The server's address was not found.
+  Check the internet connection and the address."; the same for a server that is off, a
+  connection that broke, a bad certificate, a full disk, a file one may not open and a damaged
+  picture.
+- An annotation with a shadow that reaches past the visible part of the picture is drawn in its
+  place; it was up to a pixel beside it and moved while the canvas was scrolled.
+- Renaming a file selects its old name, and "photo" can become "Photo". An import of a folder
+  leaves out what the Finder hides (`.DS_Store`, `._photo.png`).
+
 ## 0.9.0 (2026-12-23)
 
 ### App

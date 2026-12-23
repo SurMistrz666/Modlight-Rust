@@ -537,15 +537,12 @@ pub async fn send(client: &reqwest::Client, request: &HttpRequest) -> Result<Htt
             .body(body.clone());
     }
     // Errors without the address: it may carry the Gemini key.
-    let response = builder
-        .send()
-        .await
-        .map_err(|e| e.without_url().to_string())?;
+    let response = builder.send().await.map_err(modlight_core::messages::web)?;
     let status = response.status();
     let body = response
         .text()
         .await
-        .map_err(|e| e.without_url().to_string())?;
+        .map_err(modlight_core::messages::web)?;
     Ok(HttpResponse {
         status: status.as_u16(),
         reason: status.canonical_reason().unwrap_or_default().to_string(),

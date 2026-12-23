@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use egui::{ViewportBuilder, ViewportCommand, ViewportId, vec2};
 use image::RgbaImage;
+use modlight_core::messages;
 use modlight_core::tasks::TaskAnswer;
 use modlight_core::tasks::info::TaskMetadata;
 use modlight_core::tasks::settings::ImageFormat;
@@ -127,19 +128,13 @@ pub fn encode_for_path(
     )
 }
 
-/// The picture formats the open panels offer (`ImageFileFilter`).
-const IMAGE_EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"];
+/// The picture formats the open panels offer (`ImageFileFilter`), and what the system reads
+/// for the app: an iPhone's photos.
+const IMAGE_EXTENSIONS: [&str; 12] = [
+    "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif", "avif", "jxl",
+];
 
-fn load_image(path: &Path) -> Option<RgbaImage> {
-    let image = modlight_editor::editor::background::open_image(path);
-    if image.is_none() {
-        log::warn!(
-            "Modlight: the image editor could not open {}",
-            path.display()
-        );
-    }
-    image
-}
+use modlight_editor::editor::background::open_image as load_image;
 
 /// The desktop picture for the Wallpaper background (`IDesktopWallpaperService`).
 struct SystemWallpaper;
@@ -180,16 +175,14 @@ impl modlight_editor::editor::background::WallpaperService for SystemWallpaper {
 }
 
 /// The system's part of the editor: the system's cursors for cursor annotations, the
-/// desktop picture, and the system's decoders (`NSImage`, WIC) for formats the image
-/// crate does not read. Real app only.
+/// desktop picture, and the system's decoders (ImageIO, WIC) for formats the image crate
+/// does not read, which the tools and the tasks use too. Real app only.
 pub fn install_system_services() {
     modlight_editor::cursor::set_provider(Box::new(|cursor| {
         crate::platform::editor::cursor_image(cursor.name())
     }));
     modlight_editor::editor::background::set_wallpaper_service(Some(Box::new(SystemWallpaper)));
-    modlight_editor::editor::background::set_image_loader(Some(Box::new(|path| {
-        crate::platform::editor::load_image(path)
-    })));
+    modlight_core::image_decode::set_system_reader(crate::platform::editor::load_image);
 }
 
 impl AppState {
@@ -230,6 +223,7 @@ impl AppState {
             show_bottom_toolbar: true,
             show_start_screen: !task_mode,
             open_background_panel: background_panel,
+            background_previews: !self.env.qa && self.mode == crate::app::Mode::Normal,
         };
         let options = self.editor_options();
         let opened_options = options.to_value();
@@ -453,7 +447,8 @@ impl AppState {
                 let written = if bytes.is_empty() {
                     Err("the picture could not be encoded".to_string())
                 } else {
-                    overwrite(&path, &bytes, |p, b| std::fs::write(p, b)).map_err(|e| e.to_string())
+                    overwrite(&path, &bytes, |p, b| std::fs::write(p, b))
+                        .map_err(|e| messages::io(&e))
                 };
                 if let Err(error) = written {
                     log::warn!("Modlight: the edited image could not be saved: {error}");
@@ -600,7 +595,7 @@ impl AppState {
                 self.rt.spawn(async move {
                     let result = download_image(&url).await;
                     move |state: &mut AppState, _: &egui::Context| {
-                        state.editor_url_loaded(key, result)
+                        state.editor_url_loaded(key, &url, result)
                     }
                 });
             }
@@ -634,14 +629,16 @@ impl AppState {
     /// The end of the start screen's "Load image from URL" (`OnLoadFromUrlRequested`):
     /// the picture opens, or the start screen says what went wrong. Only while the start
     /// screen still waits for it: a person who left it meanwhile (closed it, opened or
-    /// made a picture) keeps their work, which upstream replaced without asking.
-    fn editor_url_loaded(&mut self, key: u64, result: Result<RgbaImage, String>) {
+    /// made a picture) keeps their work, which upstream replaced without asking, and one
+    /// who cancelled and gave another address gets that one's picture.
+    fn editor_url_loaded(&mut self, key: u64, url: &str, result: Result<RgbaImage, String>) {
         let Some(s) = self.session(key) else {
             return;
         };
         let waiting = matches!(
             &s.editor.modal,
-            Some(modlight_editor::editor::Modal::StartScreen(screen)) if screen.url_loading
+            Some(modlight_editor::editor::Modal::StartScreen(screen))
+                if screen.url_loading && screen.url.trim() == url
         );
         if !waiting {
             log::info!("Modlight: a picture downloaded after its start screen was left is dropped");
@@ -782,12 +779,16 @@ async fn download_image(url: &str) -> Result<RgbaImage, String> {
         .get(url)
         .send()
         .await
-        .map_err(|e| failed(e.to_string()))?;
+        .map_err(|e| failed(messages::web(e)))?;
     if !response.status().is_success() {
         return Err(failed(response.status().to_string()));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| failed(e.to_string()))? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| failed(messages::web(e)))?
+    {
         if bytes.len() + chunk.len() > MAX_URL_IMAGE_BYTES {
             log::warn!("Modlight: the editor stopped a download past {MAX_URL_IMAGE_BYTES} bytes.");
             return Err(not_an_image());
@@ -1237,14 +1238,16 @@ mod tests {
     fn a_late_url_download_leaves_the_work_alone() {
         use modlight_editor::editor::Modal;
         let (mut state, key) = editor_state(None, false);
-        let start_loading = |state: &mut AppState| {
+        let (first, second) = ("https://example.com/1.png", "https://example.com/2.png");
+        let start_loading = |state: &mut AppState, url: &str| {
             let s = state.session(key).unwrap();
             s.editor.show_start_screen();
             if let Some(Modal::StartScreen(screen)) = &mut s.editor.modal {
+                screen.url = format!("{url} ");
                 screen.url_loading = true;
             }
         };
-        start_loading(&mut state);
+        start_loading(&mut state, first);
         {
             let s = state.session(key).unwrap();
             s.editor.close_modal();
@@ -1257,16 +1260,19 @@ mod tests {
             s.editor.core.add_annotation(r);
         }
         let downloaded = RgbaImage::from_pixel(20, 10, image::Rgba([9, 9, 9, 255]));
-        state.editor_url_loaded(key, Ok(downloaded.clone()));
+        state.editor_url_loaded(key, first, Ok(downloaded.clone()));
         let s = state.session(key).unwrap();
         assert_eq!(s.editor.image_size(), (40, 30), "the work was replaced");
         assert_eq!(s.editor.core.annotations().len(), 1);
-        state.editor_url_loaded(key, Err("timed out".into()));
+        state.editor_url_loaded(key, first, Err("timed out".into()));
         assert!(state.session(key).unwrap().editor.modal.is_none());
 
-        // Still waiting on the start screen: the picture opens.
-        start_loading(&mut state);
-        state.editor_url_loaded(key, Ok(downloaded));
+        // Still waiting on the start screen: the picture opens. Not the one of an address
+        // cancelled for another, which came first and was taken for it.
+        start_loading(&mut state, second);
+        state.editor_url_loaded(key, first, Ok(RgbaImage::new(7, 7)));
+        state.editor_url_loaded(key, first, Err("timed out".into()));
+        state.editor_url_loaded(key, second, Ok(downloaded));
         let s = state.session(key).unwrap();
         assert_eq!(s.editor.image_size(), (20, 10));
         assert!(s.editor.modal.is_none());

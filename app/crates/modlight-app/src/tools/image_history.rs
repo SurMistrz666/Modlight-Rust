@@ -61,6 +61,8 @@ pub struct ImageHistoryWindow {
     /// How many of `filtered` are shown (the batches so far).
     pub loaded: usize,
     columns: usize,
+    /// How many rows of pictures fit.
+    page: usize,
     pub selected: Vec<i64>,
     anchor: Option<usize>,
     thumbs: HashMap<i64, Thumb>,
@@ -94,6 +96,7 @@ impl ImageHistoryWindow {
             filtered: Vec::new(),
             loaded: 0,
             columns: 1,
+            page: 1,
             selected: Vec::new(),
             anchor: None,
             thumbs: HashMap::new(),
@@ -509,6 +512,21 @@ impl HistoryHost for ImageHistoryWindow {
         }
     }
 
+    /// The pictures around stay where they are, with their thumbnails.
+    fn deleted(&mut self, state: &mut AppState, next: Option<i64>) {
+        let (shown, mut thumbs) = (self.loaded, std::mem::take(&mut self.thumbs));
+        self.refilter(state);
+        self.loaded = self.loaded.max(shown).min(self.filtered.len());
+        // The ones on their way are asked for again (`thumb_version`).
+        thumbs.retain(|_, thumb| !matches!(thumb, Thumb::Loading));
+        self.thumbs = thumbs;
+        self.scroll_to_row = None;
+        let at = |id| (0..self.loaded).find(|i| self.item_at(*i).is_some_and(|it| it.id == id));
+        if let Some(index) = next.and_then(at) {
+            self.select_index(index as i64, false);
+        }
+    }
+
     fn selected_ids(&self) -> Vec<i64> {
         self.selected.clone()
     }
@@ -598,13 +616,15 @@ impl ToolWindow for ImageHistoryWindow {
                         i.key_pressed(egui::Key::ArrowDown),
                         i.key_pressed(egui::Key::Home),
                         i.key_pressed(egui::Key::End),
+                        i.key_pressed(egui::Key::PageUp),
+                        i.key_pressed(egui::Key::PageDown),
                         i.modifiers.shift,
                         i.key_pressed(egui::Key::Enter)
                             && !i.modifiers.command
                             && !i.modifiers.shift,
                     )
                 });
-                let (all, left, right, up, down, home, end, shift, enter) = keys;
+                let (all, left, right, up, down, home, end, back, on, shift, enter) = keys;
                 let place = |id: Option<&i64>| {
                     let id = id?;
                     (0..self.loaded).find(|i| self.item_at(*i).is_some_and(|it| it.id == *id))
@@ -617,6 +637,7 @@ impl ToolWindow for ImageHistoryWindow {
                 }
                 let current = current as i64;
                 let columns = self.columns.max(1) as i64;
+                let page = columns * self.page as i64;
                 if all {
                     self.selected = (0..self.loaded)
                         .filter_map(|i| self.item_at(i).map(|it| it.id))
@@ -629,12 +650,19 @@ impl ToolWindow for ImageHistoryWindow {
                     self.select_index(current - columns, shift);
                 } else if down {
                     self.select_index(current + columns, shift);
+                } else if back {
+                    self.select_index(current - page, shift);
+                } else if on {
+                    self.select_index(current + page, shift);
                 } else if home {
                     self.select_index(0, shift);
                 } else if end {
                     self.select_index(self.loaded as i64 - 1, shift);
                 } else if enter {
                     shared::run(self, state, Act::OpenItem);
+                } else if shared::pressed_once(ui, egui::Key::Space) {
+                    // As in the Finder; the viewer closes with it too.
+                    shared::run(self, state, Act::ShowImage);
                 } else if let Some(act) = shared::key_act(ui) {
                     shared::run(self, state, act);
                 }
@@ -747,6 +775,7 @@ impl ImageHistoryWindow {
         self.columns = ((rect.width() - 12.0).max(1.0) / card.x.max(50.0))
             .floor()
             .max(1.0) as usize;
+        self.page = ((rect.height() / card.y) as usize).max(1);
         let columns = self.columns;
         let rows = self.loaded.div_ceil(columns);
         let mut area = kit::column(ui, rect);
@@ -1157,6 +1186,50 @@ mod tests {
             (20, 10)
         );
         assert!(thumbnail("/nope.png", 10, 10).is_none());
+    }
+
+    /// Deleting a picture scrolled back to the first one, forgot how far the window had
+    /// loaded and read every thumbnail again.
+    #[test]
+    fn a_deleted_picture_leaves_the_others_where_they_are() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let items: Vec<HistoryItem> = (1..=500)
+            .map(|id| HistoryItem {
+                id,
+                file_name: format!("{id}.png"),
+                file_path: format!("/x/{id}.png"),
+                kind: "Image".into(),
+                ..HistoryItem::default()
+            })
+            .collect();
+        let settings = ImageHistorySettings {
+            max_item_count: 100,
+            ..ImageHistorySettings::default()
+        };
+        let mut window = ImageHistoryWindow::new(1, None, settings);
+        window.qa_load(&mut state, items);
+        window.load_next_batch();
+        window.load_next_batch();
+        window.columns = 4;
+        for (id, thumb) in [
+            (301, Thumb::Failed),
+            (300, Thumb::Failed),
+            (299, Thumb::Loading),
+        ] {
+            window.thumbs.insert(id, thumb);
+        }
+        window.select_index(200, false);
+        assert_eq!(window.selected, [300]);
+        window.data.items.retain(|item| item.id != 300);
+        window.deleted(&mut state, Some(299));
+        assert_eq!((window.loaded, window.selected.clone()), (300, vec![299]));
+        assert_eq!(window.scroll_to_row, Some(50));
+        assert!(window.thumbs.contains_key(&301), "still there");
+        assert!(!window.thumbs.contains_key(&299), "asked for again");
+        // Nothing left to select.
+        window.data.items.clear();
+        window.deleted(&mut state, None);
+        assert_eq!((window.loaded, window.selected.len()), (0, 0));
     }
 
     /// Shift and an arrow, pressed again and again, takes one more picture each time.

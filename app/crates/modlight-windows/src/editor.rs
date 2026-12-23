@@ -27,9 +27,10 @@ pub fn desktop_wallpaper() -> Option<(PathBuf, WallpaperOptions)> {
     Some((path, style.options()))
 }
 
-/// A picture file read by WIC (HEIC, JPEG XR and the other codecs Windows has).
-pub fn load_image(path: &Path) -> Option<RgbaImage> {
-    match wic::load(path) {
+/// A picture file read by WIC (HEIC, JPEG XR and the other codecs Windows has), upright when
+/// `turned` is set.
+pub fn load_image(path: &Path, turned: bool) -> Option<RgbaImage> {
+    match wic::load(path, turned) {
         Ok(image) => Some(image),
         Err(error) => {
             log::warn!("Modlight: WIC could not open {}: {error}", path.display());
@@ -430,17 +431,20 @@ mod wallpaper {
 mod wic {
     use std::path::Path;
 
-    use image::RgbaImage;
+    use image::metadata::Orientation;
+    use image::{DynamicImage, RgbaImage};
     use winrt::Win32::Foundation::{GENERIC_READ, RPC_E_CHANGED_MODE};
     use winrt::Win32::Graphics::Imaging::{
-        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICImagingFactory, IWICPalette,
-        WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICBitmapFrameDecode,
+        IWICImagingFactory, IWICPalette, WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
+        WICDecodeMetadataCacheOnDemand,
     };
+    use winrt::Win32::System::Com::StructuredStorage::PROPVARIANT;
     use winrt::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
         CoUninitialize,
     };
-    use winrt::core::{HSTRING, IUnknown};
+    use winrt::core::{HSTRING, IUnknown, w};
 
     /// COM on this thread for the length of a decode: joined here when the thread had
     /// none, left as it was when it already had an apartment.
@@ -469,7 +473,24 @@ mod wic {
         }
     }
 
-    pub fn load(path: &Path) -> Result<RgbaImage, String> {
+    /// The way the picture was taken (`System.Photo.Orientation`, EXIF's numbers): WIC hands
+    /// out the pixels as they are stored.
+    fn orientation(frame: &IWICBitmapFrameDecode) -> Option<Orientation> {
+        // SAFETY: a reader of the frame's own metadata, and a value that is freed when
+        // dropped.
+        let value = unsafe {
+            let reader = frame.GetMetadataQueryReader().ok()?;
+            let mut value = PROPVARIANT::default();
+            reader
+                .GetMetadataByName(w!("System.Photo.Orientation"), &mut value)
+                .ok()?;
+            value
+        };
+        let number = u16::try_from(&value).ok()?;
+        Orientation::from_exif(u8::try_from(number).ok()?)
+    }
+
+    pub fn load(path: &Path, turned: bool) -> Result<RgbaImage, String> {
         let _apartment = Apartment::enter()?;
         let name = HSTRING::from(path.as_os_str());
         // SAFETY: WIC objects used on this thread while COM is initialised; the buffer
@@ -515,8 +536,13 @@ mod wic {
             converter
                 .CopyPixels(std::ptr::null(), stride, &mut pixels)
                 .map_err(|e| e.message())?;
-            RgbaImage::from_raw(width, height, pixels)
-                .ok_or_else(|| "the decoded picture has the wrong size".to_string())
+            let picture = RgbaImage::from_raw(width, height, pixels)
+                .ok_or_else(|| "the decoded picture has the wrong size".to_string())?;
+            let mut picture = DynamicImage::ImageRgba8(picture);
+            if let Some(orientation) = orientation(&frame).filter(|_| turned) {
+                picture.apply_orientation(orientation);
+            }
+            Ok(picture.into_rgba8())
         }
     }
 }
@@ -652,14 +678,34 @@ mod tests {
         let mut picture = RgbaImage::from_pixel(5, 3, image::Rgba([10, 200, 30, 255]));
         picture.put_pixel(4, 2, image::Rgba([250, 0, 0, 64]));
         picture.save(&path).unwrap();
-        let read = load_image(&path).expect("decoded");
+        let read = load_image(&path, true).expect("decoded");
         assert_eq!(read, picture);
         // Off a worker thread with no apartment of its own, too.
-        let again = std::thread::spawn(move || load_image(&path))
+        let again = std::thread::spawn(move || load_image(&path, true))
             .join()
             .unwrap();
         assert_eq!(again.as_ref(), Some(&picture));
-        assert!(load_image(&folder.path().join("missing.png")).is_none());
+        assert!(load_image(&folder.path().join("missing.png"), true).is_none());
+    }
+
+    /// A phone's photo came out on its side: WIC leaves turning it to whoever asked.
+    #[test]
+    fn wic_pictures_are_turned_the_way_they_were_taken() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("photo.jpg");
+        image::RgbImage::new(32, 16).save(&path).unwrap();
+        let jpeg = std::fs::read(&path).unwrap();
+        // One EXIF entry after the start marker: Orientation (0x0112), a SHORT, 6.
+        let mut body = b"Exif\0\0II*\0\x08\0\0\0\x01\0".to_vec();
+        body.extend([0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0]);
+        let mut out = jpeg[..2].to_vec();
+        out.extend([0xff, 0xe1]);
+        out.extend((body.len() as u16 + 2).to_be_bytes());
+        out.extend(body);
+        out.extend(&jpeg[2..]);
+        std::fs::write(&path, out).unwrap();
+        assert_eq!(load_image(&path, true).unwrap().dimensions(), (16, 32));
+        assert_eq!(load_image(&path, false).unwrap().dimensions(), (32, 16));
     }
 
     #[test]
@@ -679,7 +725,7 @@ mod tests {
         png.extend_from_slice(b"IEND");
         png.extend_from_slice(&crc32(b"IEND").to_be_bytes());
         std::fs::write(&path, &png).unwrap();
-        assert!(load_image(&path).is_none());
+        assert!(load_image(&path, true).is_none());
     }
 
     fn crc32(bytes: &[u8]) -> u32 {

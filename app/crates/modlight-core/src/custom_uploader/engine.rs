@@ -25,6 +25,7 @@ use super::redact::{self, Secrets};
 use super::request::{self, Payload, SentRequest};
 use super::syntax::{EvalError, Evaluator, PromptError, Prompter};
 use crate::l10n::{Arg, format, port, t, uploaders};
+use crate::messages;
 use crate::tasks::info::{ResponseInfo, UploadResult, UploaderErrors};
 
 /// How a run ended.
@@ -409,10 +410,12 @@ fn link(text: &str) -> String {
 fn send_error(error: &SendError, host: &str) -> String {
     let with = |key, detail: &str| format(t(key), &[Arg::from(host), Arg::from(detail)]);
     match error {
-        SendError::NotConnected(detail) => with(port::CustomUploaderUnreachable, detail),
+        SendError::NotConnected(detail) => {
+            with(port::CustomUploaderUnreachable, &messages::plain(detail))
+        }
         SendError::Broken { host, detail } => format(
             t(port::CustomUploaderBroken),
-            &[Arg::from(host.as_str()), Arg::from(detail.as_str())],
+            &[Arg::from(host.as_str()), Arg::from(messages::plain(detail))],
         ),
         SendError::Redirect { from, to, why } => format(
             t(match why {

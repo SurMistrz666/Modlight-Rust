@@ -281,7 +281,7 @@ impl AppState {
                         window.set_status(t(s::ModlightSignIn_TokenRejected), Tone::Error);
                         state.note_token_refused(&credential);
                     }
-                    Err(error) => window.set_status(&error.to_string(), Tone::Error),
+                    Err(error) => window.set_status(&messages::reason(&error), Tone::Error),
                 }
             })
         });

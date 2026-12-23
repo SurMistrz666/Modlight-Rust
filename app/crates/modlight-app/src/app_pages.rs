@@ -2272,7 +2272,10 @@ impl crate::state::AppState {
                     false,
                 );
             }
-            Err(error) => self.app_status(error.to_string(), false),
+            Err(error) => {
+                let text = modlight_core::messages::plain(&error.to_string());
+                self.app_status(text, false);
+            }
         }
     }
 }

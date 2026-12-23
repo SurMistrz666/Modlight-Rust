@@ -277,7 +277,7 @@ impl AppState {
             .messages
             .push_back(crate::dialogs::message::MessageBox::new(
                 &format!("Modlight - {}", t(s::Error)),
-                error,
+                &modlight_core::messages::plain(error),
                 MessageIcon::Error,
             ));
     }
@@ -378,7 +378,7 @@ pub fn apply_app_options(state: &AppState) {
         .get("RotateImageByExifOrientationData")
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
-    modlight_tools::images::set_rotate_by_exif(rotate);
+    modlight_core::image_decode::set_rotate_by_exif(rotate);
 }
 
 /// Every frame: background results the tools wait for.

@@ -4,6 +4,7 @@ pub mod actions;
 pub mod details;
 pub mod drag;
 pub mod drawer;
+pub mod keys;
 pub mod menus;
 pub mod model;
 pub mod pager;
@@ -24,6 +25,8 @@ impl AppState {
     /// * Delete (Fn+Backspace) or Cmd+Backspace: to the trash; with Shift, or in the
     ///   trash, for good (Cmd+Option+Backspace too).
     /// * Left, Right, Escape: the drawer, when it has the keyboard.
+    /// * The arrows, Enter and Space: see [`keys`]. Cmd+C: the links of the selection.
+    ///   Cmd+R or F5: Refresh.
     /// * Escape: clear the selection, then the search.
     /// * Cmd+F: the search field. Cmd+Z: back from the trash, while its notice stands.
     pub fn my_space_keys(&mut self, ctx: &egui::Context) {
@@ -35,6 +38,13 @@ impl AppState {
         }
         let events = ctx.input(|i| i.events.clone());
         for event in events {
+            // Cmd+C comes as this alone.
+            if matches!(event, egui::Event::Copy) {
+                let files = self.space.selected_ids();
+                if !files.is_empty() && !self.space.trashed {
+                    self.push(Command::CopyLinks(files));
+                }
+            }
             let egui::Event::Key {
                 key,
                 pressed: true,
@@ -69,6 +79,14 @@ impl AppState {
             if self.space.can_go_up() {
                 self.push(Command::GoUp);
             }
+            return;
+        }
+        // Not under an open menu.
+        if !egui::Popup::is_any_open(ctx) && self.grid_key(ctx, key, modifiers) {
+            return;
+        }
+        if (key == Key::R && command) || key == Key::F5 {
+            self.push(Command::Reload);
             return;
         }
         if key == Key::B && command {

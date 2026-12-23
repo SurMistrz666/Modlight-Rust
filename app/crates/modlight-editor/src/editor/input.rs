@@ -243,6 +243,7 @@ pub struct InputState {
     pub context_menu: Option<Point>,
     pub(crate) suppress_dirty: bool,
     pub(crate) visible_center: Option<Point>,
+    pub(crate) visible_area: Option<Rect>,
     pub(crate) pending_insert: Option<Arc<RgbaImage>>,
     pub file_menu_requested: bool,
     pub center_on_zoom: bool,
@@ -1057,6 +1058,7 @@ pub fn show_text_editor(e: &mut Editor, id: AnnotationId) {
         text,
         creating: false,
         balloon: false,
+        drawn: false,
     });
 }
 
@@ -1084,6 +1086,7 @@ pub fn show_balloon_text_editor(e: &mut Editor, id: AnnotationId) {
         text,
         creating: false,
         balloon: true,
+        drawn: false,
     });
     e.invalidate();
 }
@@ -1119,8 +1122,11 @@ pub fn commit_text_edit(e: &mut Editor) {
         && t.text != edit.text
     {
         t.text = edit.text;
-        e.core.close_edit();
+        if !edit.drawn {
+            e.core.close_edit();
+        }
         e.edit_annotation("text", a);
+        e.core.close_edit();
     }
     e.invalidate();
 }
@@ -1619,6 +1625,7 @@ fn begin_text(e: &mut Editor, start: Point) {
         text: String::new(),
         creating: true,
         balloon: false,
+        drawn: false,
     });
     e.invalidate();
 }
@@ -1961,6 +1968,14 @@ pub fn pointer_released(e: &mut Editor, p: Point, button: Button, _m: Modifiers)
     }
     if is_balloon && !freehand {
         show_balloon_text_editor(e, id);
+        // Not upstream, where one undo left the balloon standing empty.
+        if let Some(edit) = &mut e.text_editing {
+            edit.drawn = true;
+        }
+        e.core.await_edit(crate::history::EditKey {
+            annotation: id,
+            what: "text",
+        });
     }
     e.pump();
 }

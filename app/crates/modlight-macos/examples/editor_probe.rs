@@ -13,7 +13,7 @@ fn main() {
     match modlight_macos::editor::desktop_wallpaper() {
         Some((path, options)) => {
             println!("wallpaper: {} {:?}", path.display(), options);
-            match modlight_macos::editor::load_image(&path) {
+            match modlight_macos::editor::load_image(&path, true) {
                 Some(image) => println!("decoded: {}x{}", image.width(), image.height()),
                 None => println!("decoded: none"),
             }

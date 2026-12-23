@@ -23,8 +23,10 @@ pub enum ZipOf {
     /// These files, side by side. (A page of 120 ids is an address of 4.5 KB; proxies take
     /// 8 KB.)
     Files(Vec<String>),
-    /// A folder, the folders in it as directories.
+    /// A folder, the folders in it as directories ([`ROOT_FOLDER`]: the files in none).
     Folder(String),
+    /// Every file, the folders as directories.
+    Library,
 }
 
 impl ZipOf {
@@ -35,6 +37,7 @@ impl ZipOf {
                 format!("ids={}", ids.join(","))
             }
             ZipOf::Folder(id) => format!("folder={}", escape_data_string(id)),
+            ZipOf::Library => return credential.url("/api/uploads/zip"),
         };
         credential.url(&format!("/api/uploads/zip?{query}"))
     }

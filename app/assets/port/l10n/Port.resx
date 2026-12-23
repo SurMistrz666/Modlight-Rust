@@ -833,4 +833,70 @@ Would you like to save them before another picture takes the place of this one?<
   <data name="MySpaceSearchTrash" xml:space="preserve">
     <value>Search the trash</value>
   </data>
+  <data name="ProblemServerNotFound" xml:space="preserve">
+    <value>The server's address was not found. Check the internet connection and the address.</value>
+  </data>
+  <data name="ProblemServerRefused" xml:space="preserve">
+    <value>The server does not accept connections. It may be switched off.</value>
+  </data>
+  <data name="ProblemNoNetwork" xml:space="preserve">
+    <value>There is no connection to the network.</value>
+  </data>
+  <data name="ProblemNoAnswerInTime" xml:space="preserve">
+    <value>The server did not answer in time.</value>
+  </data>
+  <data name="ProblemConnectionBroke" xml:space="preserve">
+    <value>The connection was cut off.</value>
+  </data>
+  <data name="ProblemCertificate" xml:space="preserve">
+    <value>The server's security certificate was not accepted ({0}).</value>
+  </data>
+  <data name="ProblemNotHttps" xml:space="preserve">
+    <value>The server does not use https at this address.</value>
+  </data>
+  <data name="ProblemUnreadableAnswer" xml:space="preserve">
+    <value>The server sent an answer that could not be read.</value>
+  </data>
+  <data name="ProblemServerStatus" xml:space="preserve">
+    <value>Response status code does not indicate success: {0}.</value>
+  </data>
+  <data name="ProblemServerTooOld" xml:space="preserve">
+    <value>The server does not have this feature.</value>
+  </data>
+  <data name="ProblemDiskFull" xml:space="preserve">
+    <value>There is no room left on the disk.</value>
+  </data>
+  <data name="ProblemNoAccess" xml:space="preserve">
+    <value>The system does not allow access.</value>
+  </data>
+  <data name="ProblemNotFound" xml:space="preserve">
+    <value>The file or folder does not exist.</value>
+  </data>
+  <data name="ProblemReadOnly" xml:space="preserve">
+    <value>The disk is read-only.</value>
+  </data>
+  <data name="ProblemName" xml:space="preserve">
+    <value>The name is too long or not allowed.</value>
+  </data>
+  <data name="ProblemInUse" xml:space="preserve">
+    <value>Another program is using the file.</value>
+  </data>
+  <data name="ProblemAlreadyExists" xml:space="preserve">
+    <value>A file with this name already exists.</value>
+  </data>
+  <data name="ProblemDiskFailed" xml:space="preserve">
+    <value>The disk reported an error.</value>
+  </data>
+  <data name="ProblemNotAPicture" xml:space="preserve">
+    <value>Modlight cannot open this kind of file as a picture.</value>
+  </data>
+  <data name="ProblemPictureDamaged" xml:space="preserve">
+    <value>The picture is damaged.</value>
+  </data>
+  <data name="ProblemPictureTooLarge" xml:space="preserve">
+    <value>The picture is too large to open.</value>
+  </data>
+  <data name="MySpaceDownloadAll" xml:space="preserve">
+    <value>Download everything as ZIP</value>
+  </data>
 </root>

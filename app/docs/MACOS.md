@@ -65,12 +65,12 @@ Everything not listed behaves as upstream does. The per-screen state is in
 | Video converter: `ffmpeg.exe` with NVENC, AMF, Quick Sync | ffmpeg from Components (or the recorder's own ffmpeg path, which a backup import resets) | The Windows hardware encoders are not offered; a saved one encodes with VideoToolbox (`h264_videotoolbox`, `hevc_videotoolbox`). Arguments are passed as a vector, never through a shell. |
 | Metadata: `exiftool.exe` | ExifTool's Perl distribution from Components, run with `/usr/bin/perl` | Upstream's arguments (`-G -t -m -q`; strip `-all= -overwrite_original -q`). |
 | Analyze image keys: `[JsonEncrypt]` (DPAPI) inside the settings file | The login Keychain only: service `Modlight`, accounts `ai-openai-api-key`, `ai-gemini-api-key`, `ai-openrouter-api-key`, written through `/usr/bin/security` | The settings file never holds a key and a key found in one (an import) is not read. QA runs keep keys in memory. Requests go out only when the person runs an analysis, "Test connection" or "Load models". |
-| Background remover: ONNX Runtime with DirectML on the adapter with the most video memory | ONNX Runtime 1.31 through `ort` 2.0.0-rc.15, linked statically (the build fetches Microsoft's library from pyke's CDN and checks its pinned SHA-256); "GPU" is Core ML, "Auto" Core ML then the CPU | Same pre- and post-processing (Skia's Catmull-Rom without mipmaps, ImageNet normalisation, sigmoid for logits, `DstIn`); the picture is decoded without EXIF turning, as `SKBitmap.Decode`. WebP saves are lossless (Skia's were lossy at quality 100). The guide button (getsharex.com) is not drawn. |
+| Background remover: ONNX Runtime with DirectML on the adapter with the most video memory | ONNX Runtime 1.31 through `ort` 2.0.0-rc.15, linked statically (the build fetches Microsoft's library from pyke's CDN and checks its pinned SHA-256); "GPU" is Core ML, "Auto" Core ML then the CPU | Same pre- and post-processing (Skia's Catmull-Rom without mipmaps, ImageNet normalisation, sigmoid for logits, `DstIn`). WebP saves are lossless (Skia's were lossy at quality 100). The guide button (getsharex.com) is not drawn. |
 | Active window borderless (window styles off, `SetWindowPos` to the screen) | The frontmost app's focused window moved and sized to its screen (or the area free of the menu bar and Dock, "exclude taskbar area") through the Accessibility API; the same hotkey on that window puts it back | Another app's title bar cannot be taken off without private APIs, so the frame stays. Needs Accessibility permission (the system asks once; the hotkey then explains where to allow it). |
 | Active window top-most (`WS_EX_TOPMOST`) | Not possible: the hotkey says so and points at Pin to screen | Window levels belong to the app that owns the window; changing another app's needs private APIs (`CGSSetWindowLevel` from that app's connection) or code injection. |
 | History windows: shell thumbnails, Avalonia date pickers, dragging rows out | Thumbnails decoded from the files (no Quick Look); the date range as text in the culture's short date; no dragging out (egui has no drag source) | "Delete file and history item" deletes the file for good, as upstream (the dialog says so). The preview of an uploaded picture is fetched (30 s, 32 MB at most) and decoded under the app's limits. |
 | Printing: `PrintDocument`, `PrintDialog`, `PrintPreviewDialog` | `NSPrintOperation` (with the print panel when "Show print dialog" is on); the preview is the page as a PDF opened in Preview | Placement in .NET's hundredths of an inch, turned into points, so a picture prints at the size it printed on Windows. The printer override is a printer's name (`NSPrinter`). |
-| `ImageHelpers.LoadImage` on files, the clipboard and URLs | `modlight_core::image_decode`'s limits, EXIF orientation applied | |
+| `ImageHelpers.LoadImage` on files, the clipboard and URLs; `SKBitmap.Decode` in the image editor and the background remover | `modlight_core::image_decode` for all of them: its limits, the EXIF orientation applied while the setting asks for it | Not upstream: the editor and the background remover opened a phone's photo on its side. Files the `image` crate has no decoder for (HEIC, HEIF, AVIF, JPEG XL) are read by ImageIO, turned into sRGB; the open panels offer them, and the history, the viewer and the notices treat them as pictures (`is_picture_file`). How a file is uploaded still goes by upstream's `IsImageFile`. |
 | Unhandled exceptions window | Panics on background threads open the error window | |
 
 ## Image effects (phase 5)
@@ -214,6 +214,11 @@ own output and two Developer ID apps.
 
 ## Behaviour that differs on purpose
 
+- **Errors of the system and of the network** are said as a sentence in the app's language
+  (`modlight_core::messages`: `reason` for a call to the server, `web` for other requests,
+  `io` and `picture` for files, `plain` for a text that has the system's words in it).
+  Upstream shows .NET's English. What nobody knows a sentence for stays as it is; the log
+  keeps the original.
 - **Name previews** on the file names page are computed when an input changes, as
   upstream's `UpdatePreviews`, not on every frame.
 - **About** keeps the team and the project page; upstream's links to getsharex.com and
@@ -283,6 +288,12 @@ own output and two Developer ID apps.
   trash, a moment after the last key; the last answer stays on the grid until the next one is
   there. Escape, the cross or opening a folder ends the search; another view on the left keeps
   it. During it nothing is uploaded "here". The order is not kept after the app is closed.
+- **My space has keys** (`myspace/keys.rs`): the arrows, Page Up, Page Down, Home and End go
+  through the shelf and the cards and stretch the selection with Shift, Enter or Cmd+Down does
+  what a double click does, Space shows or closes the details, which follow the selection.
+  Cmd+C copies the links of the selection, Cmd+R or F5 refreshes, Down in the search field
+  goes to the first thing found. After a step up the folder one came from is marked. A file
+  that is only passed by is not asked for (its larger picture waits 150 ms).
 - **"Moved to the trash" can be undone** in its notice (or with Cmd+Z while it shows, 12
   seconds).
 - **Refresh keeps the page, the place on it and the selection**; upstream starts over at the
@@ -367,7 +378,7 @@ own output and two Developer ID apps.
   picture, 128 MiB per frame of a moving preview, decoded one frame at a time. A larger
   one counts as no picture (the editor says upstream's "The URL does not point to a
   valid image" or "Failed to load image file"); the editor stops a download from an
-  address past 256 MiB. Files the system decodes for the editor (`NSImage`, HEIC) are
+  address past 256 MiB. Files the system decodes (ImageIO, HEIC) are
   measured first and refused by the same limits. Upstream (SkiaSharp) decoded whatever
   size a file claimed.
 - **Pictures larger than the GPU takes** (over 16384 px a side on Apple GPUs: a long
@@ -390,7 +401,8 @@ own output and two Developer ID apps.
   never arrived. Upload from URL writes the same way (upstream read the whole answer
   before opening the file).
 - **A selection or a folder of My space comes down as one ZIP** ("Download as ZIP" in their
-  menus). Upstream's app downloads one file at a time. The archive is this port's server's
+  menus), the open folder, the files in no folder or the whole library too (a right click on
+  the empty part). Upstream's app downloads one file at a time. The archive is this port's server's
   (`GET /api/uploads/zip`, `server/docs/CONTRACT.md` section 11); the server is asked first, so
   one that is older says so before anybody chooses where to save.
 - **The loose-files shelf's count** follows files in no folder that are moved, trashed,
@@ -715,6 +727,15 @@ own output and two Developer ID apps.
 - **A picture too long for a JPEG or a GIF is saved as a PNG** (`tasks/image.rs`): both end at
   65,535 pixels a side. A long page captured by scrolling was saved and uploaded as a file
   with nothing in it, with the settings as they come: a PNG over 2 MB becomes a JPEG.
+- **The image viewer and pinned pictures follow a pinch.** In the viewer it enlarges the picture
+  around the fingers (Cmd and the wheel, + and - do too), a drag or two fingers then move it,
+  and 0 or the next picture fits it again; upstream's viewer shows a picture at most as large
+  as the display.
+- **The history windows** go by the keys of a list (Shift with the arrows, Page Up, Page Down,
+  Home, End; Space shows the picture, as in the Finder), and Enter answers their questions.
+  After a deletion the next entry is selected and nothing moves; upstream goes back to the top,
+  where a second Delete takes the newest entry. A rename selects the old name and may change
+  only its capitals. An import leaves out names that begin with a dot.
 - **Custom uploaders can send pictures without their metadata** (off by default, "Remove
   metadata from pictures before sending" on their page): where a photo was taken, with what and when, for JPEG,
   PNG, WebP, GIF, HEIC and AVIF, by the rewriters the server uses for its own uploads
@@ -737,12 +758,15 @@ own output and two Developer ID apps.
 | Upstream (Avalonia, SkiaSharp, Windows) | This port | Notes |
 |---|---|---|
 | `Ctrl` shortcuts of the editor (`Ctrl+Z`, `Ctrl+C`, `Ctrl+Shift+S`, ...) | `Cmd` | As everywhere. Delete also on Backspace (a Mac keyboard's Delete key); Shift+Backspace clears all. Cmd+H (toggle toolbars) is the system's Hide on a Mac and may never reach the window. Menus and tooltips show "Cmd". |
-| Ctrl+mouse wheel zoom, middle-button pan | Cmd+wheel and trackpad pinch (one zoom level per step, 150 ms apart), middle-button pan, two-finger scroll | |
+| Ctrl+mouse wheel zoom, middle-button pan | Cmd+wheel and trackpad pinch (one zoom level per step, 150 ms apart), middle-button pan, two-finger scroll | Not upstream: Cmd+plus and Cmd+minus, Cmd+0 for 100 %, Cmd+9 for the whole picture. |
+| The bar of tools and the options of a tool in a narrow window: cut off at the edge | They scroll (wheel, two fingers), with an arrow at the end that has more; a tool chosen with its key comes into sight | Not upstream. |
+| A pasted annotation: 20 px from the copied one, wherever that is | In the middle of what is shown when that place is out of sight; every further copy 20 px from the last | Not upstream. |
+| A new speech balloon and its first text: two steps of undo | One step | Not upstream. |
 | Cmd+V in the editor | AppKit key monitor (as the main window) | egui reports a paste only when the clipboard holds text. |
 | Avalonia's default font (Inter) and `FontWeight.Bold` | Bundled Inter Regular and SemiBold; bold Inter text uses SemiBold (Bold is not bundled), other families bold and italic from the system or simulated (Skia's fake bold, 0.2 skew) | "Segoe UI" (upstream's default family) is not on a Mac and falls back to Inter, as Avalonia does there. |
 | Emoji (`EmojiPreviewImage`, Segoe UI Emoji / Noto) | Apple Color Emoji `sbix` strikes | Those inside a text, a balloon or a step too: the font has no outlines, and an emoji typed there was an empty place. |
 | Cursor annotation (`WindowsCursorBitmapRenderer`, Windows cursors; nothing on a Mac) | `NSCursor` pictures at 2x, trimmed to the cursor | Arrow, Default, AppStarting, Help and WaitCursor are the arrow; SizeAll/NoMove2D the open hand; vertical and horizontal kinds the resize cursors; diagonals macOS 15's frame-resize cursors (crosshair before). |
-| Wallpaper background (`MacOSDesktopWallpaperService`: `osascript` to System Events, `defaults read`) | `NSWorkspace.desktopImageURL`/`desktopImageOptions` of the main screen, read through `NSImage` (HEIC) | Upstream's way needs the Automation permission; this one needs none. Scaling none = Center, axes independently = Stretch, proportionally down = Fit, up or down = Fill (Fit without clipping). |
+| Wallpaper background (`MacOSDesktopWallpaperService`: `osascript` to System Events, `defaults read`) | `NSWorkspace.desktopImageURL`/`desktopImageOptions` of the main screen, read through ImageIO (HEIC) | Upstream's way needs the Automation permission; this one needs none. Scaling none = Center, axes independently = Stretch, proportionally down = Fit, up or down = Fill (Fit without clipping). |
 | `ColorView` (Avalonia's colour picker) | Same three tabs (spectrum, palette, components), `FluentColorPalette` with `ColorPickerPanel`'s three replacements, the previewer with accent shades, "Pick colour from screen" | Drawn by the port; sizes approximate Avalonia's template. "Pick colour from screen" is the tools' screen colour picker. |
 | Font picker previews in each family | Drawn with the editor's text engine | egui renders only its own fonts. |
 | Text box over a text annotation (Avalonia `TextBox` in the family) | egui text box in Inter at the annotation's size | The annotation itself is drawn in its family once the box closes. Rotated text is edited unrotated. |

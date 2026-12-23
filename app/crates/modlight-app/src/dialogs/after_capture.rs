@@ -185,14 +185,13 @@ impl AfterCapture {
                     .file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let image =
-                    modlight_core::names::file_helpers::is_image_file(&path.to_string_lossy())
-                        .then(|| {
-                            modlight_core::image_decode::open(path)
-                                .ok()
-                                .map(|i| Arc::new(i.into_rgba8()))
-                        })
-                        .flatten();
+                let image = modlight_core::image_decode::is_picture_file(&path.to_string_lossy())
+                    .then(|| {
+                        modlight_core::image_decode::open(path)
+                            .ok()
+                            .map(|i| Arc::new(i.into_rgba8()))
+                    })
+                    .flatten();
                 (stem, image)
             }
             None => {

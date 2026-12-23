@@ -6,57 +6,20 @@
 
 use std::io::Cursor;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Context;
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
-
-/// `HelpersOptions.RotateImageByExifOrientationData` (`ApplicationConfig`, on by default):
-/// whether [`load`] and [`load_bytes`] turn a picture by its EXIF orientation. The app
-/// sets it from its settings, as upstream's main form does.
-static ROTATE_BY_EXIF: AtomicBool = AtomicBool::new(true);
-
-/// Follow the application's `RotateImageByExifOrientationData`.
-pub fn set_rotate_by_exif(rotate: bool) {
-    ROTATE_BY_EXIF.store(rotate, Ordering::Relaxed);
-}
-
-/// Whether pictures are turned by their EXIF orientation now.
-pub fn rotate_by_exif() -> bool {
-    ROTATE_BY_EXIF.load(Ordering::Relaxed)
-}
+use image::{DynamicImage, ImageFormat, RgbaImage};
+use modlight_core::image_decode;
 
 /// Load a picture, turned by its EXIF orientation when the setting asks for it.
 pub fn load(path: &Path) -> anyhow::Result<RgbaImage> {
-    load_turned(path, rotate_by_exif())
-}
-
-/// Load a picture, turned by its EXIF orientation only when `rotate` is set.
-pub fn load_turned(path: &Path, rotate: bool) -> anyhow::Result<RgbaImage> {
-    let reader = ImageReader::open(path)
-        .with_context(|| path.display().to_string())?
-        .with_guessed_format()?;
-    decode(reader, rotate)
+    let picture = image_decode::open(path).with_context(|| path.display().to_string())?;
+    Ok(picture.into_rgba8())
 }
 
 /// Load a picture from bytes (a PNG from the clipboard, a download).
 pub fn load_bytes(bytes: &[u8]) -> anyhow::Result<RgbaImage> {
-    let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
-    decode(reader, rotate_by_exif())
-}
-
-fn decode<R: std::io::BufRead + std::io::Seek>(
-    mut reader: ImageReader<R>,
-    rotate: bool,
-) -> anyhow::Result<RgbaImage> {
-    reader.limits(modlight_core::image_decode::limits());
-    let mut decoder = reader.into_decoder()?;
-    let orientation = decoder.orientation().ok().filter(|_| rotate);
-    let mut image = DynamicImage::from_decoder(decoder)?;
-    if let Some(orientation) = orientation {
-        image.apply_orientation(orientation);
-    }
-    Ok(image.to_rgba8())
+    Ok(image_decode::from_bytes(bytes)?.into_rgba8())
 }
 
 /// The format a file name asks for (`ImageHelpers.GetImageFormat`); PNG when unknown.
@@ -158,18 +121,16 @@ mod tests {
         out
     }
 
-    /// `ImageHelpers.LoadImage` turns a picture by its EXIF orientation only while
-    /// `RotateImageByExifOrientationData` is on; with it off the stored pixels come back
-    /// as they are.
+    /// `ImageHelpers.LoadImage` turns a picture by its EXIF orientation while
+    /// `RotateImageByExifOrientationData` is on, which it is unless somebody turns it off.
     #[test]
     fn exif_orientation_follows_the_setting() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("portrait.jpg");
         std::fs::write(&path, jpeg_turned_by_exif()).unwrap();
-        assert_eq!(load_turned(&path, true).unwrap().dimensions(), (2, 4));
-        assert_eq!(load_turned(&path, false).unwrap().dimensions(), (4, 2));
-        // On by default, as upstream.
-        assert!(rotate_by_exif());
+        assert!(image_decode::rotate_by_exif());
         assert_eq!(load(&path).unwrap().dimensions(), (2, 4));
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(load_bytes(&bytes).unwrap().dimensions(), (2, 4));
     }
 }

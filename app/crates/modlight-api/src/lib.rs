@@ -31,7 +31,7 @@ pub use downloads::{
     DOWNLOADS_PATH, DownloadsListing, DownloadsPlatform, PublishedBuild, parse_build,
     parse_downloads,
 };
-pub use error::{ApiError, ApiResult, FilesLocked};
+pub use error::{ApiError, ApiResult, FilesLocked, reason_phrase};
 pub use extras::{
     DISK_PATH, DISK_TIMEOUT, DUPLICATE_SCAN_TIMEOUT, SETTINGS_CLIENT, SettingsAnswer,
     THEME_TIMEOUT, UploadAnswer, is_worth_queuing, server_text,

@@ -36,35 +36,15 @@ fn current_wallpaper() -> Option<(String, ImageLayout)> {
     wallpaper_slot().read().unwrap().as_ref()?.wallpaper()
 }
 
-/// A host-provided picture reader for files the `image` crate cannot decode (a HEIC
-/// desktop picture on a Mac).
-pub type ImageLoader = Box<dyn Fn(&std::path::Path) -> Option<RgbaImage> + Send + Sync>;
-
-static LOADER: std::sync::OnceLock<std::sync::RwLock<Option<ImageLoader>>> =
-    std::sync::OnceLock::new();
-
-pub fn set_image_loader(loader: Option<ImageLoader>) {
-    *LOADER
-        .get_or_init(|| std::sync::RwLock::new(None))
-        .write()
-        .unwrap() = loader;
-}
-
-/// Opens a picture: the `image` crate first (under the app's decoding limits), then the
-/// host's reader. A picture the limits refuse is not handed to the host's reader.
+/// Opens a picture, under the app's decoding limits.
 pub fn open_image(path: &std::path::Path) -> Option<RgbaImage> {
     match modlight_core::image_decode::open(path) {
-        Ok(image) => return Some(image.into_rgba8()),
-        Err(image::ImageError::Limits(error)) => {
+        Ok(image) => Some(image.into_rgba8()),
+        Err(error) => {
             log::warn!("Modlight: {} was not opened: {error}", path.display());
-            return None;
+            None
         }
-        Err(_) => {}
     }
-    LOADER
-        .get()
-        .and_then(|l| l.read().ok())
-        .and_then(|l| l.as_ref().and_then(|f| f(path)))
 }
 
 /// The ratio buttons (`SetOutputRatioCommand` parameters).
@@ -157,7 +137,7 @@ pub struct BackgroundSettings {
     insets_valid: bool,
 }
 
-type CachedImage = (String, ImageLayout, Arc<RgbaImage>);
+type CachedImage = (String, ImageLayout, Arc<tiny_skia::Pixmap>);
 
 impl Default for BackgroundSettings {
     fn default() -> Self {
@@ -309,7 +289,7 @@ impl BackgroundSettings {
         }
         match open_image(std::path::Path::new(path)) {
             Some(img) => {
-                let image = Arc::new(img);
+                let image = Arc::new(crate::raster::to_pixmap(&img));
                 *cache = Some((path.to_string(), layout, image.clone()));
                 BackgroundBrush::Image(image, layout)
             }
@@ -419,16 +399,15 @@ mod tests {
     fn a_remembered_background_picture_is_read_once() {
         static READS: AtomicUsize = AtomicUsize::new(0);
         let dir = tempfile::tempdir().unwrap();
-        // A format the image crate does not read, so the host's reader is asked.
-        let path = dir.path().join("background.heic");
+        // A format the image crate does not read, so the system is asked.
+        let path = dir.path().join("remembered background.heic");
         std::fs::write(&path, b"not a picture the image crate reads").unwrap();
-        let wanted = path.clone();
-        set_image_loader(Some(Box::new(move |p| {
-            (p == wanted).then(|| {
+        modlight_core::image_decode::set_system_reader(|p, _| {
+            (p.file_name()? == "remembered background.heic").then(|| {
                 READS.fetch_add(1, Ordering::SeqCst);
                 RgbaImage::from_pixel(4, 4, Rgba([1, 2, 3, 255]))
             })
-        })));
+        });
         let options = ImageEditorOptions {
             background_type: "Image".into(),
             background_image_path: path.to_string_lossy().into_owned(),
@@ -447,6 +426,5 @@ mod tests {
         }
         let _ = e.snapshot();
         assert_eq!(READS.load(Ordering::SeqCst), 1);
-        set_image_loader(None);
     }
 }

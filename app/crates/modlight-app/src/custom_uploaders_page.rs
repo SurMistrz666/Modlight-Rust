@@ -16,6 +16,7 @@ use modlight_core::custom_uploader::{
 };
 use modlight_core::icons;
 use modlight_core::l10n::{Arg, Key, format, port, t};
+use modlight_core::messages;
 use modlight_core::tasks::settings::{ImageDestination, TaskSettings, TextDestination};
 use modlight_core::tasks::upload_manager::ClipboardContent;
 use modlight_core::tasks::worker::TaskData;
@@ -588,7 +589,7 @@ impl AppState {
             Ok(bytes) => import::read(&bytes),
             Err(error) => Err(format(
                 t(port::CustomUploaderPageReadFailed),
-                &[Arg::from(error.to_string())],
+                &[Arg::from(messages::plain(&error.to_string()))],
             )),
         };
         self.preview_import(outcome);
@@ -694,7 +695,7 @@ impl AppState {
         modlight_core::config::write_private_atomically(&path, &item.to_sxcu()).map_err(|error| {
             format(
                 t(port::CustomUploaderPageExportFailed),
-                &[Arg::from(error.to_string())],
+                &[Arg::from(messages::plain(&error.to_string()))],
             )
         })
     }

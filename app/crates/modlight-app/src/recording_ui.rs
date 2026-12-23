@@ -920,11 +920,9 @@ pub(crate) fn rename_recording(path: &std::path::Path, name: &str) -> Result<Pat
         )
     };
     if target.symlink_metadata().is_ok() {
-        return Err(failed(
-            std::io::Error::from(std::io::ErrorKind::AlreadyExists).to_string(),
-        ));
+        return Err(failed(t(port::ProblemAlreadyExists).to_string()));
     }
-    std::fs::rename(path, &target).map_err(|error| failed(error.to_string()))?;
+    std::fs::rename(path, &target).map_err(|error| failed(modlight_core::messages::io(&error)))?;
     Ok(target)
 }
 

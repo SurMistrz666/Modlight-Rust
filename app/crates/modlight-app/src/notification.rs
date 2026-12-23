@@ -233,7 +233,7 @@ impl Notification {
         match action {
             ToastAction::CopyImageToClipboard => self.has_image,
             ToastAction::AnnotateImage | ToastAction::PinToScreen => {
-                has_file && modlight_core::names::file_helpers::is_image_file(self.file_path.trim())
+                has_file && modlight_core::image_decode::is_picture_file(self.file_path.trim())
             }
             ToastAction::CopyFile
             | ToastAction::CopyFilePath
@@ -336,7 +336,7 @@ impl Notification {
     /// `BadgeIconFor`.
     fn badge_icon(&self) -> char {
         if !self.file_path.trim().is_empty() {
-            return if modlight_core::names::file_helpers::is_image_file(self.file_path.trim()) {
+            return if modlight_core::image_decode::is_picture_file(self.file_path.trim()) {
                 icons::IMAGE
             } else {
                 icons::FILE

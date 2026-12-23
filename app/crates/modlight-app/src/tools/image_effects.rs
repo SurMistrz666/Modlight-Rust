@@ -21,6 +21,7 @@ use egui::{Align2, Color32, Id, Rect, Sense, Stroke, StrokeKind, TextureHandle, 
 use image::RgbaImage;
 use modlight_core::icons;
 use modlight_core::l10n::{Arg, effects as fx, format, helpers as h, s, t};
+use modlight_core::messages;
 use modlight_core::tasks::host::TaskAnswer;
 use modlight_core::tasks::settings::{AfterCaptureTasks, FlagNames, TaskSettings};
 use modlight_effects::classic::model::{
@@ -761,7 +762,7 @@ impl ImageEffectsWindow {
         });
         for path in dropped {
             let text = path.to_string_lossy();
-            if self.is_tool() && modlight_core::names::file_helpers::is_image_file(&text) {
+            if self.is_tool() && modlight_core::image_decode::is_picture_file(&text) {
                 self.load_image_file(&path, now);
                 break;
             }
@@ -775,7 +776,10 @@ impl ImageEffectsWindow {
                         self.import_preset(&json, &folder, now);
                     }
                 }
-                Err(error) => self.error = format!("{}\n{error}", path.display()),
+                Err(error) => {
+                    let why = messages::plain(&error.to_string());
+                    self.error = format!("{}\n{why}", path.display());
+                }
             }
         }
     }
@@ -1790,7 +1794,7 @@ impl ImageEffectsWindow {
                 ) {
                     match modlight_tools::images::save(&result, &path) {
                         Ok(()) => self.file_path = path.to_string_lossy().into_owned(),
-                        Err(error) => self.error = error.to_string(),
+                        Err(error) => self.error = messages::plain(&error.to_string()),
                     }
                 }
             }
@@ -2396,7 +2400,7 @@ impl AppState {
             ClipboardContent::Image(image) => Some(image),
             ClipboardContent::Files(files) => files
                 .iter()
-                .find(|f| modlight_core::names::file_helpers::is_image_file(&f.to_string_lossy()))
+                .find(|f| modlight_core::image_decode::is_picture_file(&f.to_string_lossy()))
                 .and_then(|f| super::files::load_image(f)),
             ClipboardContent::Text(_) => None,
         }

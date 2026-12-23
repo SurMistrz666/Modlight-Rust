@@ -2855,7 +2855,7 @@ dependencies = [
 
 [[package]]
 name = "modlight-api"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2878,7 +2878,7 @@ dependencies = [
 
 [[package]]
 name = "modlight-app"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2913,7 +2913,7 @@ dependencies = [
 
 [[package]]
 name = "modlight-core"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -2951,7 +2951,7 @@ dependencies = [
 
 [[package]]
 name = "modlight-editor"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "dify",
  "egui",
@@ -2973,7 +2973,7 @@ dependencies = [
 
 [[package]]
 name = "modlight-effects"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "chrono",
  "image",
@@ -2989,7 +2989,7 @@ dependencies = [
 
 [[package]]
 name = "modlight-macos"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -3006,15 +3006,17 @@ dependencies = [
  "objc2-core-media",
  "objc2-core-video",
  "objc2-foundation 0.3.2",
+ "objc2-image-io",
  "objc2-screen-capture-kit",
  "objc2-service-management",
  "objc2-vision",
  "objc2-web-kit",
+ "tempfile",
 ]
 
 [[package]]
 name = "modlight-tools"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3034,7 +3036,7 @@ dependencies = [
 
 [[package]]
 name = "modlight-windows"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "flate2",
  "global-hotkey",
@@ -3561,6 +3563,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32b0446e98cf4a784cc7a0177715ff317eeaa8463841c616cfc78aa4f953c4ea"
 dependencies = [
+ "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-graphics",

@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::custom_uploader::CustomTarget;
 use crate::l10n::{Arg, format, port, s, t};
+use crate::messages;
 use crate::tasks::context::TaskContext;
 use crate::tasks::copies;
 use crate::tasks::custom;
@@ -219,20 +220,20 @@ impl WorkerTask {
                         s.info.metadata.image = Some(picture.clone());
                         s.image = Some(picture);
                     }
-                    Err(error) => failed = Some(error.to_string()),
+                    Err(error) => failed = Some(messages::picture(&error)),
                 }
             } else {
                 s.info.job = TaskJob::FileUpload;
                 match std::fs::File::open(path) {
                     Ok(_) => s.data = Some(TaskData::File(path.to_path_buf())),
-                    Err(error) => failed = Some(error.to_string()),
+                    Err(error) => failed = Some(messages::io(&error)),
                 }
             }
         });
         if let Some(error) = failed {
             // `e.ShowError()`: a message box, and no task.
             ctx.channel.effect(TaskEffect::MessageBox {
-                text: error,
+                text: format!("{}\n{error}", path.display()),
                 title: "Modlight".into(),
                 icon: MessageIcon::Error,
             });
@@ -752,9 +753,10 @@ impl WorkerTask {
                         }
                         Err(error) => ctx.channel.effect(TaskEffect::MessageBox {
                             text: format!(
-                                "{}\n\"{}\"\n\n{error}",
+                                "{}\n\"{}\"\n\n{}",
                                 t(s::ImageData_Write_Error_Message),
-                                path.display()
+                                path.display(),
+                                messages::io(&error)
                             ),
                             title: format!("Modlight - {}", t(s::Error)),
                             icon: MessageIcon::Error,

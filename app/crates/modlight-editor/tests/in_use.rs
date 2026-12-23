@@ -1015,3 +1015,123 @@ fn highlighted_text_stays_sharp() {
     }
     assert!(found.is_empty(), "{found:#?}");
 }
+
+/// The keys of Preview and of the browsers; there were none to zoom with.
+#[test]
+fn cmd_plus_minus_and_zero_zoom() {
+    let mut h = harness();
+    h.state_mut().editor.set_zoom(0.9);
+    let mut zoom = |k: egui::Key, m: Modifiers| {
+        key(&mut h, k, m);
+        h.state().editor.zoom
+    };
+    let shifted = Modifiers::COMMAND | Modifiers::SHIFT;
+    assert_eq!(zoom(egui::Key::Plus, shifted), 1.0);
+    assert_eq!(zoom(egui::Key::Equals, Modifiers::COMMAND), 1.25);
+    assert_eq!(zoom(egui::Key::Minus, Modifiers::COMMAND), 1.0);
+    assert_eq!(zoom(egui::Key::Minus, Modifiers::COMMAND), 0.75);
+    assert_eq!(zoom(egui::Key::Num0, Modifiers::COMMAND), 1.0);
+    let fitted = zoom(egui::Key::Num9, Modifiers::COMMAND);
+    assert!(fitted > 1.2 && fitted < 2.0, "{fitted}");
+    // Without Cmd they are not for the zoom, and not in a text box.
+    assert_eq!(zoom(egui::Key::Num0, Modifiers::NONE), fitted);
+    key(&mut h, egui::Key::T, Modifiers::NONE);
+    let p = at(&h, 340.0, 120.0);
+    click(&mut h, p);
+    key(&mut h, egui::Key::Num0, Modifiers::COMMAND);
+    assert_eq!(h.state().editor.zoom, fitted);
+}
+
+/// In a window of 700 points a third of the tools was beyond its edge with nothing to say
+/// so and no way to them.
+#[test]
+fn every_tool_can_be_reached_in_a_narrow_window() {
+    let mut h = harness();
+    h.set_size(egui::vec2(700.0, 500.0));
+    h.run_steps(4);
+    // The chevron is narrower than the tools; there is nothing on the left yet.
+    let mut ends = bar_buttons(&h, 0.0, 50.0);
+    ends.retain(|r| r.width() < 30.0);
+    let [right] = ends[..] else {
+        panic!("{ends:?}");
+    };
+    assert!(right.left() > 600.0 && right.right() <= 700.0, "{ends:?}");
+    // The chevron on the right, until the last of the bar is there.
+    for _ in 0..4 {
+        click(&mut h, right.center());
+    }
+    let last = right.center() - egui::vec2(46.0, 0.0);
+    assert!(!h.state().editor.is_effects_panel_open);
+    click(&mut h, last);
+    assert!(
+        h.state().editor.is_effects_panel_open,
+        "the last of the bar"
+    );
+    h.state_mut().editor.close_effects_panel();
+    h.run_steps(2);
+    // Two fingers go back to the first ones.
+    h.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(900.0, 0.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(30);
+    // The chevron there, "File", and the first tool.
+    let first = egui::pos2(5.0 + 24.0 + 54.0 + 4.0 + 20.0, right.center().y);
+    h.state_mut().editor.select_tool(EditorTool::Rectangle);
+    click(&mut h, first);
+    assert_eq!(h.state().editor.tools.active_tool, EditorTool::Select);
+}
+
+/// A balloon and what was written in it right away were two steps: one undo left it
+/// standing empty.
+#[test]
+fn a_new_balloon_and_its_first_text_are_one_step() {
+    let write = |e: &mut Editor, text: &str| {
+        e.text_editing.as_mut().expect("the balloon's box").text = text.into();
+        ei::commit_text_edit(e);
+    };
+    let texts = |e: &Editor| -> Vec<String> {
+        let list = e.core.annotations().iter();
+        list.map(|a| a.text_data().unwrap().text.clone()).collect()
+    };
+    let mut e = plain(600, 400);
+    e.select_tool(EditorTool::SpeechBalloon);
+    edrag(&mut e, pt(50.0, 50.0), pt(300.0, 200.0));
+    // The button is up long before the text is written.
+    e.settle_edit();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    write(&mut e, "Look here");
+    let id = e.core.annotations()[0].id;
+    ei::show_balloon_text_editor(&mut e, id);
+    write(&mut e, "Look there");
+    assert_eq!(texts(&e), ["Look there"]);
+    e.undo();
+    assert_eq!(texts(&e), ["Look here"], "the second text is a step");
+    e.undo();
+    assert_eq!(texts(&e), [""; 0], "the first one is not");
+    e.redo();
+    assert_eq!(texts(&e), ["Look here"]);
+}
+
+/// What was copied from a part that is out of sight, or was cropped away since, was pasted
+/// there: nothing seemed to happen. A second copy covered the first one.
+#[test]
+fn a_pasted_annotation_is_in_sight() {
+    let mut e = plain(800, 6000);
+    e.select_tool(EditorTool::Rectangle);
+    edrag(&mut e, pt(100.0, 100.0), pt(200.0, 160.0));
+    e.copy_annotation();
+    let last = |e: &Editor| e.core.annotations().last().unwrap().bounds().top_left();
+    e.set_visible_area(modlight_editor::geom::Rect::new(0.0, 0.0, 800.0, 600.0));
+    e.paste_annotation();
+    assert_eq!(last(&e), pt(120.0, 120.0));
+    e.paste_annotation();
+    assert_eq!(last(&e), pt(140.0, 140.0));
+    e.set_visible_area(modlight_editor::geom::Rect::new(0.0, 3000.0, 800.0, 3600.0));
+    e.paste_annotation();
+    assert_eq!(last(&e), pt(350.0, 3270.0));
+    e.paste_annotation();
+    assert_eq!(last(&e), pt(370.0, 3290.0));
+}

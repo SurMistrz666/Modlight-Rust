@@ -88,7 +88,7 @@ impl ApiError {
         }
     }
 
-    pub(crate) fn from_reqwest(error: reqwest::Error) -> ApiError {
+    pub fn from_reqwest(error: reqwest::Error) -> ApiError {
         if error.is_timeout() {
             return ApiError::Timeout;
         }
@@ -136,10 +136,7 @@ impl fmt::Display for ApiError {
             ApiError::Status(status) => {
                 // .NET's two sentences: with the standard reason phrase, or without one
                 // when the status has none.
-                match reqwest::StatusCode::from_u16(*status)
-                    .ok()
-                    .and_then(|code| code.canonical_reason())
-                {
+                match reason_phrase(*status) {
                     Some(reason) => write!(
                         f,
                         "Response status code does not indicate success: {status} ({reason})."
@@ -168,6 +165,13 @@ impl fmt::Display for ApiError {
 }
 
 impl std::error::Error for ApiError {}
+
+/// The standard words for an HTTP status ("Not Found").
+pub fn reason_phrase(status: u16) -> Option<&'static str> {
+    reqwest::StatusCode::from_u16(status)
+        .ok()?
+        .canonical_reason()
+}
 
 pub type ApiResult<T> = Result<T, ApiError>;
 

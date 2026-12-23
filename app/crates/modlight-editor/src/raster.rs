@@ -3,9 +3,10 @@
 //! premultiplied `Pixmap`, Skia-like resampling and Skia's Gaussian blur.
 
 use image::{Rgba, RgbaImage};
-use tiny_skia::{IntSize, Pixmap, PremultipliedColorU8};
+use tiny_skia::{IntSize, Mask, Pixmap, PixmapMut, Transform};
 
-use crate::geom::RectI;
+use crate::color::Color;
+use crate::geom::{Rect, RectI};
 
 /// The document image as a premultiplied pixmap.
 pub fn to_pixmap(image: &RgbaImage) -> Pixmap {
@@ -35,6 +36,113 @@ pub fn from_pixmap(pixmap: &Pixmap) -> RgbaImage {
 fn mul(c: u8, a: u8) -> u8 {
     let v = c as u32 * a as u32 + 128;
     ((v + (v >> 8)) >> 8) as u8
+}
+
+/// From this many pixels on, work on them is shared between threads.
+const PARALLEL_FROM: usize = 1 << 18;
+
+fn threads_for(pixels: usize) -> usize {
+    if pixels < PARALLEL_FROM {
+        return 1;
+    }
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+}
+
+/// Hands every thread its share of the rows of `data` and the number of the first one. No
+/// row may need another one's result.
+fn share_rows<T: Send>(
+    data: &mut [T],
+    height: usize,
+    threads: usize,
+    work: impl Fn(usize, &mut [T]) + Sync,
+) {
+    if threads <= 1 || height <= 1 {
+        return work(0, data);
+    }
+    let row = data.len() / height;
+    let rows = height.div_ceil(threads);
+    std::thread::scope(|scope| {
+        for (n, part) in data.chunks_mut((rows * row).max(1)).enumerate() {
+            let work = &work;
+            scope.spawn(move || work(n * rows, part));
+        }
+    });
+}
+
+/// Draws one thing in bands of rows, every thread its own; `area` is what it covers of the
+/// target. tiny-skia uses one thread, and a gradient or a picture as large as the display
+/// takes it 20 to 40 ms.
+pub fn in_bands(
+    target: &mut Pixmap,
+    area: Rect,
+    transform: Transform,
+    draw: impl Fn(&mut PixmapMut, Transform) + Sync,
+) {
+    let (width, height) = (target.width(), target.height());
+    let across = area.right.ceil().min(width as f32) - area.left.floor().max(0.0);
+    let top = area.top.floor().clamp(0.0, height as f32) as usize;
+    let bottom = area.bottom.ceil().clamp(0.0, height as f32) as usize;
+    if across <= 0.0 || top >= bottom {
+        return;
+    }
+    let row = width as usize * 4;
+    let threads = threads_for(across as usize * (bottom - top));
+    let rows = &mut target.data_mut()[top * row..bottom * row];
+    share_rows(rows, bottom - top, threads, |first, part| {
+        let rows = (part.len() / row) as u32;
+        if let Some(mut band) = PixmapMut::from_bytes(part, width, rows) {
+            draw(
+                &mut band,
+                transform.post_translate(0.0, -((top + first) as f32)),
+            );
+        }
+    });
+}
+
+/// Lays `layer` over the target with its corner at `at`, through the mask: what
+/// `Pixmap::draw_pixmap` does (its arithmetic too), the rows shared between threads and
+/// nothing calculated where the layer covers all or nothing.
+pub fn lay_over(target: &mut Pixmap, layer: &Pixmap, at: (i32, i32), mask: Option<&Mask>) {
+    let (width, height) = (target.width() as usize, target.height() as usize);
+    let across = layer.width() as usize;
+    let (x, y) = (at.0 as i64, at.1 as i64);
+    let inside = |v: i64, end: usize| v.clamp(0, end as i64) as usize;
+    let (left, right) = (inside(x, width), inside(x + across as i64, width));
+    let (top, bottom) = (inside(y, height), inside(y + layer.height() as i64, height));
+    if left >= right || top >= bottom {
+        return;
+    }
+    let shares = mask.map(Mask::data).filter(|m| m.len() == width * height);
+    let from = layer.data().as_chunks::<4>().0;
+    let threads = threads_for((right - left) * (bottom - top));
+    let rows = &mut target.data_mut()[top * width * 4..bottom * width * 4];
+    share_rows(rows, bottom - top, threads, |first, part| {
+        let part = part.as_chunks_mut::<4>().0;
+        for (n, row) in (top + first..).zip(part.chunks_exact_mut(width)) {
+            let start = (n as i64 - y) as usize * across + (left as i64 - x) as usize;
+            let pixels = row[left..right].iter_mut().zip(&from[start..]);
+            match shares {
+                Some(shares) => pixels
+                    .zip(&shares[n * width + left..])
+                    .for_each(|((to, from), share)| lay(to, from, *share)),
+                None => pixels.for_each(|(to, from)| lay(to, from, 255)),
+            }
+        }
+    });
+}
+
+#[inline(always)]
+fn lay(to: &mut [u8; 4], from: &[u8; 4], share: u8) {
+    if share == 0 || from[3] == 0 {
+        return;
+    }
+    if share & from[3] == 255 {
+        *to = *from;
+        return;
+    }
+    let share = share as f32 / 255.0;
+    let left = 1.0 - from[3] as f32 / 255.0 * share;
+    *to = std::array::from_fn(|c| (from[c] as f32 * share + to[c] as f32 * left + 0.5) as u8);
 }
 
 /// `SKBitmap.ExtractSubset` (the part of `rect` inside the image).
@@ -236,13 +344,7 @@ pub fn shrink(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
     let rows = triangle(sh, height);
     let source = image.as_raw();
     let mut out = vec![0u8; width * height * 4];
-    let threads = if sw * sh < PARALLEL_FROM {
-        1
-    } else {
-        std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
-    };
-    let band = height.div_ceil(threads);
-    let make = |first: usize, part: &mut [u8]| {
+    share_rows(&mut out, height, threads_for(sw * sh), |first, part| {
         let mut line = vec![0f32; sw * 4];
         for (row, out) in part.chunks_exact_mut(width * 4).enumerate() {
             line.fill(0.0);
@@ -265,17 +367,7 @@ pub fn shrink(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
                 }
             }
         }
-    };
-    if threads == 1 {
-        make(0, &mut out);
-    } else {
-        std::thread::scope(|scope| {
-            for (n, part) in out.chunks_mut(band * width * 4).enumerate() {
-                let make = &make;
-                scope.spawn(move || make(n * band, part));
-            }
-        });
-    }
+    });
     RgbaImage::from_raw(width as u32, height as u32, out).unwrap()
 }
 
@@ -310,33 +402,104 @@ pub fn gaussian_blur(image: &RgbaImage, sigma: f32) -> RgbaImage {
     planes.to_image()
 }
 
-/// The same blur on a premultiplied pixmap, in place (used for drop shadows).
-pub fn gaussian_blur_pixmap(pixmap: &mut Pixmap, sigma: f32) {
-    if sigma <= 0.0 {
-        return;
+/// The same blur of a shape in one colour: a shadow, of which `alpha` is each pixel's. One
+/// channel instead of four, sixteen lines at a time, takes a sixth of the time.
+pub fn shadow(
+    width: u32,
+    height: u32,
+    mut alpha: Vec<f32>,
+    color: Color,
+    sigma: f32,
+) -> Option<Pixmap> {
+    let mut pixmap = Pixmap::new(width, height)?;
+    let (w, h) = (width as usize, height as usize);
+    if sigma > 0.0 {
+        blur_alpha(&mut alpha, w, h, sigma);
     }
-    let mut planes = Planes {
-        width: pixmap.width() as usize,
-        height: pixmap.height() as usize,
-        data: pixmap
-            .pixels()
-            .iter()
-            .map(|p| {
-                [
-                    p.red() as f32,
-                    p.green() as f32,
-                    p.blue() as f32,
-                    p.alpha() as f32,
-                ]
-            })
-            .collect(),
-    };
-    blur_planes(&mut planes, sigma);
-    for (dst, src) in pixmap.pixels_mut().iter_mut().zip(&planes.data) {
-        let a = src[3].round().clamp(0.0, 255.0) as u8;
-        let c = |v: f32| (v.round().clamp(0.0, a as f32)) as u8;
-        *dst = PremultipliedColorU8::from_rgba(c(src[0]), c(src[1]), c(src[2]), a)
-            .unwrap_or(PremultipliedColorU8::TRANSPARENT);
+    let shades: Vec<[u8; 4]> = (0..=255u8)
+        .map(|a| [mul(color.r, a), mul(color.g, a), mul(color.b, a), a])
+        .collect();
+    share_rows(pixmap.data_mut(), h, threads_for(w * h), |first, part| {
+        let part = part.as_chunks_mut::<4>().0;
+        for (pixel, alpha) in part.iter_mut().zip(&alpha[first * w..]) {
+            *pixel = shades[(alpha + 0.5) as u8 as usize];
+        }
+    });
+    Some(pixmap)
+}
+
+/// [`blur_planes`] of one channel.
+fn blur_alpha(alpha: &mut [f32], w: usize, h: usize, sigma: f32) {
+    let passes = &box_passes(sigma);
+    let threads = threads_for(w * h);
+    share_rows(alpha, h, threads, |_, rows| {
+        let (mut line, mut out) = (Vec::new(), Vec::new());
+        for rows in rows.chunks_mut(w * COLUMNS) {
+            line.clear();
+            line.resize(w, [0.0; COLUMNS]);
+            for (n, row) in rows.chunks(w).enumerate() {
+                line.iter_mut().zip(row).for_each(|(line, a)| line[n] = *a);
+            }
+            blur_line(&mut line, &mut out, passes);
+            for (n, row) in rows.chunks_mut(w).enumerate() {
+                row.iter_mut().zip(&line).for_each(|(a, line)| *a = line[n]);
+            }
+        }
+    });
+    share_columns(alpha, w, h, threads, |mut share| {
+        let (mut line, mut out) = (Vec::with_capacity(h), Vec::new());
+        for x in (0..share[0].len()).step_by(COLUMNS) {
+            let end = (x + COLUMNS).min(share[0].len());
+            line.clear();
+            line.extend(share.iter().map(|piece| {
+                let mut lanes = [0.0; COLUMNS];
+                lanes[..end - x].copy_from_slice(&piece[x..end]);
+                lanes
+            }));
+            blur_line(&mut line, &mut out, passes);
+            for (piece, lanes) in share.iter_mut().zip(&line) {
+                piece[x..end].copy_from_slice(&lanes[..end - x]);
+            }
+        }
+    });
+}
+
+fn blur_line<const N: usize>(
+    line: &mut Vec<[f32; N]>,
+    out: &mut Vec<[f32; N]>,
+    passes: &[(usize, isize)],
+) {
+    for &(size, left) in passes {
+        box_line(line, out, size, left);
+        std::mem::swap(line, out);
+    }
+}
+
+/// Hands every thread its share of the columns, as its piece of every row.
+fn share_columns<T: Send>(
+    data: &mut [T],
+    w: usize,
+    h: usize,
+    threads: usize,
+    work: impl Fn(Vec<&mut [T]>) + Sync,
+) {
+    let columns = w.div_ceil(threads).next_multiple_of(COLUMNS);
+    let mut shares: Vec<Vec<&mut [T]>> = Vec::new();
+    shares.resize_with(w.div_ceil(columns), || Vec::with_capacity(h));
+    for row in data.chunks_mut(w) {
+        for (share, piece) in shares.iter_mut().zip(row.chunks_mut(columns)) {
+            share.push(piece);
+        }
+    }
+    if threads == 1 {
+        shares.into_iter().for_each(work);
+    } else {
+        std::thread::scope(|scope| {
+            for share in shares {
+                let work = &work;
+                scope.spawn(move || work(share));
+            }
+        });
     }
 }
 
@@ -358,57 +521,25 @@ fn box_passes(sigma: f32) -> Vec<(usize, isize)> {
 /// image is a cache miss.
 const COLUMNS: usize = 16;
 
-/// From this many pixels on the rows and the columns are shared between threads.
-const PARALLEL_FROM: usize = 1 << 18;
-
 /// Every line is independent of the others, so the order they are done in, and by which
 /// thread, does not show in the result.
 fn blur_planes(planes: &mut Planes, sigma: f32) {
-    let passes = box_passes(sigma);
+    let passes = &box_passes(sigma);
     let (w, h) = (planes.width, planes.height);
     if w == 0 || h == 0 {
         return;
     }
-    let threads = if w * h < PARALLEL_FROM {
-        1
-    } else {
-        std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
-    };
-    let passes = &passes;
-
-    let blur_rows = |rows: &mut [[f32; 4]]| {
+    let threads = threads_for(w * h);
+    share_rows(&mut planes.data, h, threads, |_, rows| {
         let (mut line, mut out) = (Vec::new(), Vec::new());
         for row in rows.chunks_mut(w) {
             line.clear();
             line.extend_from_slice(row);
-            for &(size, left) in passes {
-                box_line(&line, &mut out, size, left);
-                std::mem::swap(&mut line, &mut out);
-            }
+            blur_line(&mut line, &mut out, passes);
             row.copy_from_slice(&line);
         }
-    };
-    let rows = h.div_ceil(threads) * w;
-    if threads == 1 {
-        blur_rows(&mut planes.data);
-    } else {
-        std::thread::scope(|scope| {
-            for part in planes.data.chunks_mut(rows) {
-                scope.spawn(|| blur_rows(part));
-            }
-        });
-    }
-
-    // Each thread's share of the columns, as its piece of every row.
-    let columns = w.div_ceil(threads).next_multiple_of(COLUMNS);
-    let mut shares: Vec<Vec<&mut [[f32; 4]]>> = Vec::new();
-    shares.resize_with(w.div_ceil(columns), || Vec::with_capacity(h));
-    for row in planes.data.chunks_mut(w) {
-        for (share, piece) in shares.iter_mut().zip(row.chunks_mut(columns)) {
-            share.push(piece);
-        }
-    }
-    let blur_columns = |mut share: Vec<&mut [[f32; 4]]>| {
+    });
+    share_columns(&mut planes.data, w, h, threads, |mut share| {
         let width = share[0].len();
         let mut lines: [Vec<[f32; 4]>; COLUMNS] = std::array::from_fn(|_| Vec::with_capacity(h));
         let mut out = Vec::new();
@@ -422,10 +553,7 @@ fn blur_planes(planes: &mut Planes, sigma: f32) {
                 }
             }
             for line in lines.iter_mut() {
-                for &(size, left) in passes {
-                    box_line(line, &mut out, size, left);
-                    std::mem::swap(line, &mut out);
-                }
+                blur_line(line, &mut out, passes);
             }
             for (y, piece) in share.iter_mut().enumerate() {
                 for (line, pixel) in lines.iter().zip(&mut piece[x..end]) {
@@ -433,47 +561,38 @@ fn blur_planes(planes: &mut Planes, sigma: f32) {
                 }
             }
         }
-    };
-    if threads == 1 {
-        shares.into_iter().for_each(blur_columns);
-    } else {
-        std::thread::scope(|scope| {
-            for share in shares {
-                scope.spawn(|| blur_columns(share));
-            }
-        });
-    }
+    });
 }
 
 /// One box pass over a line with transparent outside: `out[i]` is the mean of
 /// `input[i - left .. i - left + size]`.
-fn box_line(input: &[[f32; 4]], out: &mut Vec<[f32; 4]>, size: usize, left: isize) {
+fn box_line<const N: usize>(input: &[[f32; N]], out: &mut Vec<[f32; N]>, size: usize, left: isize) {
     let n = input.len() as isize;
     out.clear();
-    out.resize(input.len(), [0.0; 4]);
-    let mut sum = [0.0f32; 4];
+    out.resize(input.len(), [0.0; N]);
+    let mut sum = [0.0f32; N];
     let first = -left;
     for k in first..first + size as isize {
         if (0..n).contains(&k) {
-            for c in 0..4 {
+            for c in 0..N {
                 sum[c] += input[k as usize][c];
             }
         }
     }
     let inv = 1.0 / size as f32;
     for i in 0..n {
-        for c in 0..4 {
+        for c in 0..N {
             out[i as usize][c] = sum[c] * inv;
         }
         let leaving = i - left;
         let entering = i - left + size as isize;
         if (0..n).contains(&leaving) {
-            for c in 0..4 {
+            for c in 0..N {
                 sum[c] -= input[leaving as usize][c];
             }
         }
         if (0..n).contains(&entering) {
-            for c in 0..4 {
+            for c in 0..N {
                 sum[c] += input[entering as usize][c];
             }
         }
@@ -528,6 +647,106 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn noise(seed: u32) -> impl FnMut() -> u32 {
+        let mut seed = seed;
+        move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            seed >> 8
+        }
+    }
+
+    /// A pixmap of random pixels, many of them wholly opaque or empty.
+    fn random(width: u32, height: u32, seed: u32) -> Pixmap {
+        let mut next = noise(seed);
+        to_pixmap(&RgbaImage::from_fn(width, height, |_, _| {
+            let [r, g, b, a] = next().to_le_bytes();
+            let a = [0, 255, 255, a ^ r][(next() % 4) as usize];
+            Rgba([r, g, b, a])
+        }))
+    }
+
+    fn most_apart(a: &Pixmap, b: &Pixmap) -> u8 {
+        let pairs = a.data().iter().zip(b.data());
+        pairs.map(|(a, b)| a.abs_diff(*b)).max().unwrap()
+    }
+
+    /// Its own arithmetic and its threads, but tiny-skia's pixels.
+    #[test]
+    fn laying_over_is_what_tiny_skia_draws() {
+        let paint = tiny_skia::PixmapPaint::default();
+        for (w, h, x, y) in [
+            (900, 700, 0, 0),
+            (300, 200, -70, 650),
+            (1300, 900, -200, -100),
+        ] {
+            let (under, layer) = (random(900, 700, 3), random(w, h, 5));
+            let mut mask = Mask::new(900, 700).unwrap();
+            let mut next = noise(9);
+            for share in mask.data_mut() {
+                *share = [0, 255, 255, next() as u8][(next() % 4) as usize];
+            }
+            for mask in [None, Some(&mask)] {
+                let (mut ours, mut theirs) = (under.clone(), under.clone());
+                lay_over(&mut ours, &layer, (x, y), mask);
+                let place = Transform::identity();
+                theirs.draw_pixmap(x, y, layer.as_ref(), &paint, place, mask);
+                assert!(most_apart(&ours, &theirs) <= 1, "{w} by {h} at {x}, {y}");
+                assert!(ours.data() != under.data());
+            }
+        }
+    }
+
+    /// One channel blurred for four: the same shadow, whatever its colour.
+    #[test]
+    fn a_shadow_is_the_blur_of_its_shape() {
+        for (w, h, sigma) in [(7, 5, 2.0), (701, 523, 9.7), (33, 700, 0.8)] {
+            let mut next = noise(7);
+            let alpha: Vec<f32> = (0..w * h)
+                .map(|_| [0.0, 90.0][(next() % 2) as usize])
+                .collect();
+            for color in [Color::BLACK, Color::rgb(200, 40, 250)] {
+                let mut planes = Planes {
+                    width: w,
+                    height: h,
+                    data: alpha
+                        .iter()
+                        .map(|a| [color.r, color.g, color.b, 255].map(|c| c as f32 * a / 255.0))
+                        .collect(),
+                };
+                blur_planes_plainly(&mut planes, sigma);
+                let ours = shadow(w as u32, h as u32, alpha.clone(), color, sigma).unwrap();
+                for (ours, blurred) in ours.data().as_chunks::<4>().0.iter().zip(&planes.data) {
+                    for (ours, blurred) in ours.iter().zip(blurred) {
+                        assert!((*ours as f32 - blurred).abs() < 1.01, "{w} by {h}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A picture drawn by several threads has no seams.
+    #[test]
+    fn bands_are_the_picture_drawn_at_once() {
+        let picture = random(500, 400, 11);
+        let paint = tiny_skia::PixmapPaint {
+            quality: tiny_skia::FilterQuality::Bilinear,
+            ..Default::default()
+        };
+        let transform = Transform::from_row(2.3, 0.0, 0.0, 2.3, -100.4, 77.7);
+        let (mut ours, mut theirs) = (random(900, 700, 3), random(900, 700, 3));
+        let area = Rect::from_xywh(-100.4, 77.7, 1150.0, 920.0);
+        in_bands(&mut ours, area, transform, |band, transform| {
+            band.draw_pixmap(0, 0, picture.as_ref(), &paint, transform, None);
+        });
+        theirs.draw_pixmap(0, 0, picture.as_ref(), &paint, transform, None);
+        assert!(most_apart(&ours, &theirs) <= 1);
+        // Nothing of it on the target, nothing to do.
+        let before = ours.clone();
+        let beside = Rect::from_xywh(2000.0, 0.0, 10.0, 10.0);
+        in_bands(&mut ours, beside, transform, |_, _| panic!("drawn"));
+        assert_eq!(ours, before);
     }
 
     /// The threads change no pixel, and it is the picture the canvas showed before.

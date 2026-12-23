@@ -8,6 +8,7 @@ use std::path::Path;
 
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Utc};
 use modlight_core::history::{HistoryItem, HistoryTags};
+use modlight_core::image_decode::is_picture_file;
 use modlight_core::l10n::{Arg, format, history as hl, t};
 use modlight_core::names::file_helpers;
 use modlight_core::names::helpers::composed;
@@ -134,7 +135,7 @@ pub fn image_filter(
         .filter(|(_, item)| {
             !item.file_path.trim().is_empty()
                 && (!favorites || item.favorite())
-                && (!image_only || file_helpers::is_image_file(&item.file_path))
+                && (!image_only || is_picture_file(&item.file_path))
                 && !missing.contains(&item.id)
                 && regex.as_ref().is_none_or(|r| matches_name_or_tags(r, item))
         })
@@ -472,7 +473,7 @@ impl MenuState {
             deletion_url: !item.deletion_url.trim().is_empty(),
             valid_path,
             file,
-            image_file: file && file_helpers::is_image_file(&item.file_path),
+            image_file: file && is_picture_file(&item.file_path),
             text_file: file && file_helpers::is_text_file(&item.file_path),
             image_url: has_url(item) && file_helpers::is_image_file(&item.url),
             favorite: item.favorite(),
@@ -524,7 +525,7 @@ pub fn viewer_files(items: &[&HistoryItem], current: usize) -> (Vec<String>, usi
     let mut selected = 0;
     for (i, item) in items.iter().enumerate().take(end).skip(start) {
         let path = &item.file_path;
-        if !Path::new(path).is_file() || !file_helpers::is_image_file(path) {
+        if !Path::new(path).is_file() || !is_picture_file(path) {
             continue;
         }
         if i == current {
@@ -585,6 +586,11 @@ pub fn import_folder(
             continue;
         };
         for entry in entries.flatten() {
+            // Not upstream: what the Finder hides (`.DS_Store`, `._photo.png`, `.git`) is
+            // nothing a person has in the folder.
+            if entry.file_name().as_encoded_bytes().starts_with(b".") {
+                continue;
+            }
             let path = entry.path();
             let Ok(kind) = entry.file_type() else {
                 continue;
@@ -593,7 +599,7 @@ pub fn import_folder(
                 stack.push(path);
             } else if kind.is_file() {
                 let text = path.to_string_lossy();
-                if images_only && !file_helpers::is_image_file(&text) {
+                if images_only && !is_picture_file(&text) {
                     continue;
                 }
                 let modified = entry
@@ -610,7 +616,7 @@ pub fn import_folder(
         .filter(|(_, path)| !existing.contains(&path_key(&path.to_string_lossy())))
         .map(|(modified, path)| {
             let text = path.to_string_lossy().into_owned();
-            let kind = if file_helpers::is_image_file(&text) {
+            let kind = if is_picture_file(&text) {
                 "Image"
             } else if file_helpers::is_text_file(&text) {
                 "Text"
@@ -646,15 +652,13 @@ fn path_key(path: &str) -> String {
 }
 
 /// `RenameFile`: the new name with the old extension; `None` when it is empty or the
-/// same (case ignored). Returns the new file name and path.
+/// same. Returns the new file name and path. Not upstream, which takes "Photo" for the same
+/// name as "photo" and leaves the file as it was.
 pub fn renamed(file_path: &str, new_name: &str) -> Option<(String, String)> {
     let path = Path::new(file_path);
     let old = path.file_stem()?.to_string_lossy().into_owned();
     let new_name = new_name.trim();
-    if new_name.is_empty()
-        || new_name.eq_ignore_ascii_case(&old)
-        || new_name.to_lowercase() == old.to_lowercase()
-    {
+    if new_name.is_empty() || new_name == old {
         return None;
     }
     let mut name = new_name.to_string();
@@ -891,7 +895,8 @@ mod tests {
             ("/a/old.png", "/a/New.png")
         };
         assert_eq!(renamed(old, "New"), Some(("New.png".into(), new.into())));
-        assert_eq!(renamed(old, " OLD "), None);
+        assert_eq!(renamed(old, " old "), None);
+        assert_eq!(renamed(old, "Old").unwrap().0, "Old.png");
     }
 
     /// `Path.HasExtension("shot.")` is false: renamed to "x" the file is "x" (not "x."),
@@ -989,6 +994,12 @@ mod tests {
         std::fs::write(dir.path().join("a.png"), b"x").unwrap();
         std::fs::write(dir.path().join("sub").join("b.txt"), b"x").unwrap();
         std::fs::write(dir.path().join("c.bin"), b"x").unwrap();
+        // What the Finder hides stays out: the notes it keeps of a folder and of a picture,
+        // a repository.
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        for hidden in [".DS_Store", "._a.png", ".git/config"] {
+            std::fs::write(dir.path().join(hidden), b"x").unwrap();
+        }
         let all = import_folder(dir.path(), false, &HashSet::new());
         assert_eq!(all.len(), 3);
         let kinds: HashSet<&str> = all.iter().map(|i| i.kind.as_str()).collect();

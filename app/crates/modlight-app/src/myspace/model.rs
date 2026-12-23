@@ -63,6 +63,8 @@ pub struct MySpace {
 
     pub selected_folder: Option<String>,
     pub selection_anchor: Option<String>,
+    /// The file the selection was last moved to: the keys go on from it.
+    pub moved_to: Option<String>,
     pub restored_last_folder: bool,
     pub restored_page_size: bool,
 
@@ -102,6 +104,7 @@ impl Default for MySpace {
             files: Vec::new(),
             selected_folder: None,
             selection_anchor: None,
+            moved_to: None,
             restored_last_folder: false,
             restored_page_size: false,
             flash: None,
@@ -343,6 +346,7 @@ impl MySpace {
             entry.selected = entry.file.id == id;
         }
         self.selection_anchor = Some(id.to_string());
+        self.moved_to = Some(id.to_string());
     }
 
     pub fn toggle_file(&mut self, id: &str) {
@@ -351,6 +355,7 @@ impl MySpace {
             entry.selected = !entry.selected;
         }
         self.selection_anchor = Some(id.to_string());
+        self.moved_to = Some(id.to_string());
     }
 
     pub fn select_file_range(&mut self, id: &str) {
@@ -365,6 +370,7 @@ impl MySpace {
         for (index, entry) in self.files.iter_mut().enumerate() {
             entry.selected = index >= first && index <= last;
         }
+        self.moved_to = Some(id.to_string());
     }
 
     pub fn select_all_files(&mut self) {

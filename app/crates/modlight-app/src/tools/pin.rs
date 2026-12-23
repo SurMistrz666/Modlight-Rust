@@ -61,6 +61,8 @@ pub struct Pin {
     pub size: Vec2,
     last_press: Option<f64>,
     wheel: crate::controls::Wheel,
+    /// The scale a pinch has come to, with the parts of a percent.
+    pinched: f32,
     pub closed: bool,
     /// QA renders show the toolbar as if the pointer were over the picture.
     pub show_toolbar: bool,
@@ -80,6 +82,7 @@ impl Pin {
             size: Vec2::ZERO,
             last_press: None,
             wheel: Default::default(),
+            pinched: 100.0,
             closed: false,
             show_toolbar: false,
         };
@@ -254,6 +257,26 @@ impl Pin {
                     .state
                     .change_scale(direction * self.options.scale_step.max(1))
             {
+                self.resize(self.options.keep_center_location);
+            }
+        }
+
+        // Not upstream: a pinch, percent by percent.
+        let pinch = ui.input(|i| {
+            let zooms = i.raw.events.iter().filter_map(|event| match event {
+                egui::Event::Zoom(factor) => Some(*factor),
+                _ => None,
+            });
+            zooms.product::<f32>()
+        });
+        if inside && pinch != 1.0 {
+            if self.pinched.round() as i64 != self.state.scale {
+                self.pinched = self.state.scale as f32;
+            }
+            let (least, most) = (geometry::SCALE_MIN as f32, geometry::SCALE_MAX as f32);
+            self.pinched = (self.pinched * pinch).clamp(least, most);
+            let change = self.pinched.round() as i64 - self.state.scale;
+            if self.state.change_scale(change) {
                 self.resize(self.options.keep_center_location);
             }
         }
@@ -1284,7 +1307,7 @@ impl AppState {
             ClipboardContent::Image(image) => image,
             ClipboardContent::Files(files) => files
                 .iter()
-                .find(|f| modlight_core::names::file_helpers::is_image_file(&f.to_string_lossy()))
+                .find(|f| modlight_core::image_decode::is_picture_file(&f.to_string_lossy()))
                 .and_then(|f| super::files::load_image(f))?,
             ClipboardContent::Text(_) => return None,
         };
@@ -1506,6 +1529,39 @@ mod tests {
         assert_eq!(pin.state.opacity, 50);
         frame(&mut pin, vec![wheel(0.0, 40.0)], egui::Modifiers::COMMAND);
         assert_eq!(pin.state.opacity, 60);
+    }
+
+    /// Fingers spread on the trackpad enlarge the picture, however little each event says.
+    #[test]
+    fn a_pinch_scales() {
+        let mut pin = pin();
+        for _ in 0..100 {
+            let spread = vec![egui::Event::Zoom(1.004)];
+            frame(&mut pin, spread, egui::Modifiers::NONE);
+        }
+        assert_eq!(pin.state.scale, 149);
+        assert_eq!(pin.size, pin.window_size());
+        // On from the scale somebody chose meanwhile, and not past the limits.
+        pin.state.scale = 100;
+        frame(
+            &mut pin,
+            vec![egui::Event::Zoom(1.1)],
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(pin.state.scale, 110);
+        frame(
+            &mut pin,
+            vec![egui::Event::Zoom(0.01)],
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(pin.state.scale, geometry::SCALE_MIN);
+        pin.state.minimized = true;
+        frame(
+            &mut pin,
+            vec![egui::Event::Zoom(2.0)],
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(pin.state.scale, geometry::SCALE_MIN);
     }
 
     /// `Ctrl+C` copies the picture (Cmd+C here), which egui-winit hands to the window

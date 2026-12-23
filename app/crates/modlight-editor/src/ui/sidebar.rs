@@ -623,6 +623,14 @@ fn effect_dialog(
         effect.icon(),
         &crate::effects::display_name(effect.as_ref()),
     );
+    if editor.preview_is_late() {
+        let at = ui.cursor().min - vec2(0.0, 14.0);
+        style::working_bar(
+            ui,
+            colors,
+            Rect::from_min_size(at, vec2(CONTENT_WIDTH, 4.0)),
+        );
+    }
     // The heading's own spacing is 8 below (`Margin 0,0,0,8`) plus the 16 padding.
     for (place, p) in dialog.params.iter().enumerate() {
         let id = Id::new(("effect-param", &dialog.effect_id, &p.key));

@@ -857,15 +857,7 @@ impl Dialogs {
                         resp.lost_focus() && left.input(|i| i.key_pressed(egui::Key::Enter));
                     if state.url_loading {
                         let (bar, _) = left.allocate_exact_size(vec2(inner, 4.0), Sense::hover());
-                        left.painter()
-                            .rect_filled(bar, 2.0, colors.control_background_disabled());
-                        let t = (left.input(|i| i.time) as f32 * 0.8).fract();
-                        let seg = Rect::from_min_size(
-                            pos2(bar.left() + (bar.width() - 60.0) * t, bar.top()),
-                            vec2(60.0, 4.0),
-                        );
-                        left.painter().rect_filled(seg, 2.0, colors.accent_start());
-                        left.ctx().request_repaint();
+                        style::working_bar(&left, colors, bar);
                     }
                     let (row, _) = left.allocate_exact_size(vec2(inner, 40.0), Sense::hover());
                     let cancel_label = t(s::StartScreenDialogView_Cancel);

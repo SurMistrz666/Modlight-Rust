@@ -496,7 +496,7 @@ pub enum SignInFailure {
     /// The answer carried no usable token.
     NoToken,
     /// The server could not be reached to check the token.
-    Unreachable { origin: String, message: String },
+    Unreachable { origin: String, error: ApiError },
     /// The server did not recognise the token.
     TokenRejected,
 }
@@ -614,10 +614,7 @@ pub async fn use_token(
         }),
         Ok(None) => Err(SignInFailure::TokenRejected),
         Err(ApiError::Cancelled) => Err(SignInFailure::Canceled),
-        Err(error) => Err(SignInFailure::Unreachable {
-            origin,
-            message: error.to_string(),
-        }),
+        Err(error) => Err(SignInFailure::Unreachable { origin, error }),
     }
 }
 

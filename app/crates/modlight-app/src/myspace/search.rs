@@ -192,6 +192,13 @@ pub fn field(ui: &mut Ui, state: &mut AppState, colors: &Colors, rect: Rect) {
     if state.space.search.text != before {
         state.space.search.due = Some(state.time + PAUSE);
     }
+    // Down into what was found.
+    if response.has_focus() && ui.input(|i| i.key_pressed(Key::ArrowDown)) {
+        response.surrender_focus();
+        state.space.search.typing = false;
+        state.space_search();
+        state.mark_first();
+    }
     if response.lost_focus() {
         if ui.input(|i| i.key_pressed(Key::Escape)) {
             state.push(Command::ClearSearch);
@@ -270,7 +277,7 @@ pub fn sort_entries(now: SortBy) -> Vec<Entry> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::myspace::actions::tests::{listing, offline_state};
 
@@ -284,7 +291,7 @@ mod tests {
     }
 
     /// My space in a window, with the keyboard.
-    fn window(state: AppState) -> egui_kittest::Harness<'static, AppState> {
+    pub(crate) fn window(state: AppState) -> egui_kittest::Harness<'static, AppState> {
         let fonts_in = std::rc::Rc::new(std::cell::Cell::new(false));
         let ready = fonts_in.clone();
         let mut harness = egui_kittest::Harness::builder()
@@ -293,6 +300,7 @@ mod tests {
                 move |ui, state: &mut AppState| {
                     if ready.get() {
                         state.my_space_keys(ui.ctx());
+                        state.details_tick(ui.ctx());
                         crate::myspace::view::ui(ui, state);
                     }
                 },

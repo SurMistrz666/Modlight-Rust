@@ -16,7 +16,9 @@ use std::sync::Arc;
 use egui::{Align2, Id, Rect, Sense, Ui, pos2, vec2};
 use modlight_core::history::{HistoryItem, HistoryStore};
 use modlight_core::icons;
+use modlight_core::image_decode::is_picture_file;
 use modlight_core::l10n::{Arg, format, helpers as hp, history as hl, t};
+use modlight_core::messages;
 use modlight_core::names::file_helpers;
 use modlight_tools::history::{self as logic, CopyFormat, MenuState};
 
@@ -124,6 +126,8 @@ pub struct Prompt {
     pub message: String,
     pub confirm: String,
     pub input: Option<String>,
+    /// Whether the text was selected, once, for a new one to be typed over it.
+    pub chosen: bool,
     pub action: PromptAction,
 }
 
@@ -224,6 +228,9 @@ pub trait HistoryHost: super::ToolWindow {
         let _ = favorite;
         self.refilter(state);
     }
+    /// Entries went, and `next` is the one after them. Not upstream, which filters again
+    /// and goes back to the top: a second Delete then hit the newest entry.
+    fn deleted(&mut self, state: &mut AppState, next: Option<i64>);
     /// The selected rows, in the window's order.
     fn selected_ids(&self) -> Vec<i64>;
     /// The rows as the window lists them now (for the viewer's neighbours).
@@ -264,7 +271,7 @@ pub fn refresh<W: HistoryHost>(window: &mut W, state: &mut AppState) {
                     }
                     Err(error) => {
                         log::warn!("The history could not be read: {error}");
-                        data.load_error = Some(error.to_string());
+                        data.load_error = Some(messages::plain(&error.to_string()));
                     }
                 }
                 data.loaded = true;
@@ -320,7 +327,7 @@ pub fn run<W: HistoryHost>(window: &mut W, state: &mut AppState, act: Act) {
             }
         }
         Act::CopyImage => {
-            if file_helpers::is_image_file(&path) {
+            if is_picture_file(&path) {
                 state.rt.spawn_blocking(move || {
                     let image = super::files::load_image(Path::new(&path));
                     move |state: &mut AppState, _ctx: &egui::Context| {
@@ -365,6 +372,7 @@ pub fn run<W: HistoryHost>(window: &mut W, state: &mut AppState, act: Act) {
                 message: t(message).into(),
                 confirm: t(hl::HistoryWindows_Save).into(),
                 input: Some(primary.tag().unwrap_or("").to_string()),
+                chosen: false,
                 action: PromptAction::Tag(primary.id),
             }));
         }
@@ -409,6 +417,7 @@ pub fn run<W: HistoryHost>(window: &mut W, state: &mut AppState, act: Act) {
                 message: t(message).into(),
                 confirm: t(confirm).into(),
                 input: Some(old),
+                chosen: false,
                 action: PromptAction::Rename(primary.id),
             }));
         }
@@ -425,6 +434,7 @@ pub fn run<W: HistoryHost>(window: &mut W, state: &mut AppState, act: Act) {
                 })
                 .into(),
                 input: None,
+                chosen: false,
                 action: PromptAction::Delete { ids, files },
             }));
         }
@@ -433,7 +443,7 @@ pub fn run<W: HistoryHost>(window: &mut W, state: &mut AppState, act: Act) {
             if !exists(&path) {
                 return;
             }
-            if file_helpers::is_image_file(&path) {
+            if is_picture_file(&path) {
                 show_image(window, state, &primary);
             } else if file_helpers::is_text_file(&path) || file_helpers::is_video_file(&path) {
                 state.effects.push(Effect::OpenFile(PathBuf::from(&path)));
@@ -446,6 +456,7 @@ pub fn run<W: HistoryHost>(window: &mut W, state: &mut AppState, act: Act) {
                     ),
                     confirm: t(hl::HistoryWindows_Open).into(),
                     input: None,
+                    chosen: false,
                     action: PromptAction::OpenFile(path.clone()),
                 }));
             }
@@ -456,7 +467,7 @@ pub fn run<W: HistoryHost>(window: &mut W, state: &mut AppState, act: Act) {
             }
         }
         Act::EditImage | Act::Pin | Act::Analyze => {
-            if !exists(&path) || !file_helpers::is_image_file(&path) {
+            if !exists(&path) || !is_picture_file(&path) {
                 return;
             }
             let file = PathBuf::from(&path);
@@ -471,7 +482,7 @@ pub fn run<W: HistoryHost>(window: &mut W, state: &mut AppState, act: Act) {
 
 /// `ShowSelectedImage`: the picture and up to 100 neighbours each side in the viewer.
 fn show_image<W: HistoryHost>(window: &mut W, state: &mut AppState, item: &HistoryItem) {
-    if !exists(&item.file_path) || !file_helpers::is_image_file(&item.file_path) {
+    if !exists(&item.file_path) || !is_picture_file(&item.file_path) {
         return;
     }
     let listed = window.listed_ids();
@@ -483,6 +494,25 @@ fn show_image<W: HistoryHost>(window: &mut W, state: &mut AppState, item: &Histo
         return;
     }
     state.open_image_viewer_files(&files, selected);
+}
+
+/// The entry that takes the selection when `gone` go: the one below the last of them, or the
+/// nearest above.
+fn neighbour(listed: &[i64], gone: &HashSet<i64>) -> Option<i64> {
+    let last = listed.iter().rposition(|id| gone.contains(id))?;
+    let (above, below) = listed.split_at(last);
+    let mut nearest = below.iter().chain(above.iter().rev());
+    nearest.find(|id| !gone.contains(id)).copied()
+}
+
+/// Whether both names are one file's, on a disk that does not tell capitals from small
+/// letters.
+fn same_but_for_case(one: &str, other: &str) -> bool {
+    one.to_lowercase() == other.to_lowercase()
+        && match (std::fs::canonicalize(one), std::fs::canonicalize(other)) {
+            (Ok(one), Ok(other)) => one == other,
+            _ => false,
+        }
 }
 
 /// The prompt's confirm button.
@@ -509,7 +539,9 @@ fn confirm<W: HistoryHost>(window: &mut W, state: &mut AppState, prompt: Prompt)
             // `File.Move` refuses a name another file has; `rename` would replace that
             // file, so a taken name is refused here first. A failure is said, as upstream.
             let moved = Path::new(&item.file_path).is_file() && {
-                let result = if std::fs::symlink_metadata(&new_path).is_ok() {
+                let taken = std::fs::symlink_metadata(&new_path).is_ok()
+                    && !same_but_for_case(&item.file_path, &new_path);
+                let result = if taken {
                     Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
                 } else {
                     std::fs::rename(&item.file_path, &new_path)
@@ -518,7 +550,11 @@ fn confirm<W: HistoryHost>(window: &mut W, state: &mut AppState, prompt: Prompt)
                     state.uploads.windows.messages.push_back(
                         crate::dialogs::message::MessageBox::new(
                             &format!("Modlight - {}", t(hp::Error)),
-                            &format!("{}\n{error}", t(hp::FileHelpers_Rename_file_error)),
+                            &format!(
+                                "{}\n{}",
+                                t(hp::FileHelpers_Rename_file_error),
+                                messages::io(error)
+                            ),
                             modlight_core::tasks::host::MessageIcon::Error,
                         ),
                     );
@@ -564,9 +600,10 @@ fn confirm<W: HistoryHost>(window: &mut W, state: &mut AppState, prompt: Prompt)
                 state.show_error(&error.to_string());
             }
             let gone: HashSet<i64> = ids.into_iter().collect();
+            let next = neighbour(&window.listed_ids(), &gone);
             window.data().items.retain(|i| !gone.contains(&i.id));
             state.refresh_upload_history();
-            window.refilter(state);
+            window.deleted(state, next);
         }
         PromptAction::OpenFile(path) => state.effects.push(Effect::OpenFile(PathBuf::from(path))),
     }
@@ -632,7 +669,7 @@ fn import<W: HistoryHost>(window: &mut W, state: &mut AppState) {
                 _ => Ok(items.len()),
             }
         };
-        let result = import().map_err(|e| e.to_string());
+        let result = import().map_err(|e| messages::plain(&e.to_string()));
         let count = result.clone().unwrap_or(0);
         move |state: &mut AppState, _ctx: &egui::Context| {
             super::with_window::<W, _>(state, key, |window, state| {
@@ -1122,6 +1159,16 @@ pub fn key_act(ui: &Ui) -> Option<Act> {
     })
 }
 
+/// A key that went down in this frame, not one held since.
+pub fn pressed_once(ui: &Ui, wanted: egui::Key) -> bool {
+    ui.input(|i| {
+        i.events.iter().any(|event| {
+            matches!(event, egui::Event::Key { key, pressed: true, repeat: false, .. }
+                if *key == wanted)
+        })
+    })
+}
+
 /// Whether a text field has the keyboard (the window's keys stay out of its way).
 pub fn typing(ui: &Ui) -> bool {
     ui.ctx().memory(|m| m.focused().is_some())
@@ -1553,7 +1600,7 @@ pub fn modals<W: HistoryHost>(
             ui.painter()
                 .galley(pos2(inner.left(), y), message.clone(), colors.text());
             y += message.size().y + 12.0;
-            let mut submit = false;
+            let submit;
             if let Some(input) = prompt.input.as_mut() {
                 let id = Id::new(("history-prompt", key));
                 let response = kit::text_box_at(
@@ -1570,9 +1617,16 @@ pub fn modals<W: HistoryHost>(
                     response.request_focus();
                 }
                 submit = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if response.changed() {
+                if !prompt.chosen {
+                    crate::dialogs::url_upload::select_all(ui, id, input);
+                }
+                if response.changed() || !prompt.chosen {
+                    prompt.chosen = true;
                     window.data().modal = Some(Modal::Prompt(prompt.clone()));
                 }
+            } else {
+                // Not upstream, where these questions wait for the mouse.
+                submit = !typing(ui) && pressed_once(ui, egui::Key::Enter);
             }
             let items = [
                 (None, Some(prompt.confirm.as_str())),
@@ -1803,6 +1857,7 @@ mod tests {
             message: String::new(),
             confirm: String::new(),
             input: Some(name.into()),
+            chosen: true,
             action: PromptAction::Rename(id),
         }
     }
@@ -1849,6 +1904,63 @@ mod tests {
         let item = window.data.find(7).unwrap();
         assert_eq!(item.file_path, c.to_string_lossy().into_owned());
         assert_eq!(item.file_name, "c.png");
+    }
+
+    /// "photo" to "Photo" was no change at all, and on a disk that does not tell the two
+    /// apart it looked like a name that is taken.
+    #[test]
+    fn a_name_can_change_only_its_capitals() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let folder = tempfile::tempdir().unwrap();
+        let (mut window, id) = one_entry(&mut state, folder.path(), "photo.png");
+        let messages = state.uploads.windows.messages.len();
+        confirm(&mut window, &mut state, rename_prompt(id, "Photo"));
+        assert_eq!(state.uploads.windows.messages.len(), messages);
+        assert_eq!(window.data.find(id).unwrap().file_name, "Photo.png");
+        let names: Vec<_> = std::fs::read_dir(folder.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().ends_with(".png"))
+            .collect();
+        assert_eq!(names, ["Photo.png"]);
+        // The very same name is still nothing to do.
+        confirm(&mut window, &mut state, rename_prompt(id, "Photo"));
+        assert_eq!(state.uploads.windows.messages.len(), messages);
+    }
+
+    /// The old name waits to be typed over: it had to be deleted letter by letter.
+    #[test]
+    fn typing_replaces_the_old_name() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let folder = tempfile::tempdir().unwrap();
+        let (mut window, id) = one_entry(&mut state, folder.path(), "Screenshot 12.png");
+        window.selected = vec![id];
+        run(&mut window, &mut state, Act::Rename);
+        let mut fonts_set = false;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(
+                move |ui, (window, state): &mut (super::super::history_list::HistoryWindow, _)| {
+                    if !std::mem::replace(&mut fonts_set, true) {
+                        ui.ctx().set_fonts(crate::theme::fonts());
+                        return;
+                    }
+                    super::super::ToolWindow::ui(window, ui, state);
+                },
+                (window, state),
+            );
+        harness.run_steps(4);
+        for letter in ["c", "a", "t"] {
+            harness.event(egui::Event::Text(letter.into()));
+            harness.run_steps(1);
+        }
+        let Some(Modal::Prompt(prompt)) = harness.state().0.data.modal.clone() else {
+            panic!("the prompt");
+        };
+        assert_eq!(prompt.input.as_deref(), Some("cat"));
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(2);
+        assert!(folder.path().join("cat.png").is_file());
     }
 
     /// What `key_act` makes of one frame's events.
@@ -1966,6 +2078,7 @@ mod tests {
             message: String::new(),
             confirm: String::new(),
             input: None,
+            chosen: true,
             action: PromptAction::Delete {
                 ids: vec![id],
                 files: true,

@@ -879,7 +879,7 @@ pub fn prepare(screen: &str, state: &mut AppState, ctx: &egui::Context) -> Vec2 
                 true,
                 &modlight_core::messages::unreachable(
                     "https://files.example.com",
-                    "Connection refused (os error 61)",
+                    &modlight_api::ApiError::Transport("Connection refused (os error 61)".into()),
                 ),
             );
         }

@@ -44,12 +44,93 @@ enum Opt {
     Shadow,
 }
 
+/// How far a bar too long for its window is scrolled.
+#[derive(Clone, Copy, Default)]
+struct Strip {
+    at: f32,
+    room: f32,
+    /// The active tool's place, to notice another one.
+    active: Option<(f32, f32)>,
+}
+
+impl Strip {
+    fn reveal(&mut self, (from, to): (f32, f32)) {
+        self.at = self.at.clamp((to - self.room).min(from), from);
+    }
+}
+
+/// The inside of a bar: where to draw, and how far to the left of its first item's place that
+/// item is. What does not fit into a narrow window scrolls with the wheel or two fingers, as
+/// in upstream's `ScrollViewer`; not upstream are the chevrons, without which nothing says
+/// there is more, and that a tool chosen with its key comes into sight.
+fn strip(
+    ui: &mut Ui,
+    colors: &Colors,
+    id: Id,
+    bar: Rect,
+    inner: f32,
+    active: Option<(f32, f32)>,
+) -> (Ui, f32) {
+    const END: f32 = 24.0;
+    let inside = bar.shrink2(vec2(5.0, 0.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar));
+    if inner <= inside.width() + 0.5 {
+        ui.data_mut(|d| d.remove::<Strip>(id));
+        return (child, inside.left());
+    }
+    let seen = inside.shrink2(vec2(END, 0.0));
+    let mut strip: Strip = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    strip.room = seen.width();
+    let most = inner - strip.room;
+    if strip.active != active
+        && let Some(place) = active
+    {
+        strip.reveal(place);
+    }
+    strip.active = active;
+    if ui.rect_contains_pointer(bar) {
+        let moved = ui.input(|i| i.smooth_scroll_delta);
+        strip.at -= moved.x + moved.y;
+    }
+    strip.at = strip.at.clamp(0.0, most);
+    let end = |x: f32| Rect::from_min_size(pos2(x, bar.top() + 4.0), vec2(END - 2.0, ITEM));
+    let ends = [
+        (icons::CHEVRON_LEFT, inside.left(), -1.0, strip.at > 0.5),
+        (
+            icons::CHEVRON_RIGHT,
+            seen.right() + 2.0,
+            1.0,
+            strip.at < most - 0.5,
+        ),
+    ];
+    for (icon, x, way, more) in ends {
+        if style::toolbar_button(&mut child, colors, end(x), icon, false, more).clicked() {
+            strip.at = (strip.at + way * strip.room * 0.7).clamp(0.0, most);
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(id, strip));
+    child.set_clip_rect(seen.intersect(ui.clip_rect()));
+    (child, seen.left() - strip.at)
+}
+
+/// Tab went to an item: it comes into sight.
+fn follow_focus(ui: &Ui, id: Id, response: &egui::Response, place: (f32, f32)) {
+    if response.gained_focus()
+        && let Some(mut strip) = ui.data(|d| d.get_temp::<Strip>(id))
+    {
+        strip.reveal(place);
+        ui.data_mut(|d| d.insert_temp(id, strip));
+        ui.ctx().request_repaint();
+    }
+}
+
 fn hex_color(hex: &str) -> Color {
     Color::parse(hex).unwrap_or(Color::TRANSPARENT)
 }
 
 /// The top toolbar; returns the rectangle it covers.
-pub fn top_toolbar(ui: &mut Ui, colors: &Colors, editor: &mut Editor, view: Rect) -> Rect {
+pub fn top_toolbar(outer: &mut Ui, colors: &Colors, editor: &mut Editor, view: Rect) -> Rect {
+    let ui = &mut *outer;
     let items: Vec<_> = editor.visible_toolbar_items().cloned().collect();
     // Widths: a separator (1 + spacing) before group starts, the file menu at least 54.
     let mut widths = Vec::new();
@@ -93,7 +174,19 @@ pub fn top_toolbar(ui: &mut Ui, colors: &Colors, editor: &mut Editor, view: Rect
         egui::Stroke::new(1.0, colors.border()),
         egui::StrokeKind::Inside,
     );
-    let mut x = bar.left() + 5.0;
+    let id = Id::new("editor-top-toolbar-strip");
+    let mut active = None;
+    let mut from = 0.0;
+    for (item, (sep, w)) in items.iter().zip(&widths) {
+        if item.is_active && item.tool.is_some() {
+            active = Some((from + sep, from + sep + w));
+        }
+        from += sep + w + SPACING;
+    }
+    let (mut inside, start) = strip(ui, colors, id, bar, inner, active);
+    let ui = &mut inside;
+    let painter = ui.painter().clone();
+    let mut x = start;
     let top = bar.top() + 4.0;
     let mut file_menu_response = None;
     for (item, (sep, w)) in items.iter().zip(widths) {
@@ -134,6 +227,7 @@ pub fn top_toolbar(ui: &mut Ui, colors: &Colors, editor: &mut Editor, view: Rect
         } else {
             let resp = style::toolbar_button(ui, colors, rect, item.icon, item.is_active, true)
                 .on_hover_text(item.tooltip());
+            follow_focus(ui, id, &resp, (x - start, x - start + w));
             if resp.clicked() {
                 editor.execute_toolbar_item(item);
             }
@@ -148,6 +242,7 @@ pub fn top_toolbar(ui: &mut Ui, colors: &Colors, editor: &mut Editor, view: Rect
     }
 
     let mut covered = bar;
+    let ui = outer;
     if editor.visibility().any() {
         let row = options_row(ui, colors, editor, view, bar.bottom() - 1.0);
         covered = covered.union(row);
@@ -389,7 +484,9 @@ pub fn options_row(
         0.0,
         colors.background_toolbar(),
     );
-    let mut x = row.left() + 5.0;
+    let id = Id::new("editor-options-strip");
+    let (mut inside, mut x) = strip(ui, colors, id, row, inner, None);
+    let ui = &mut inside;
     let y = row.top();
     for (opt, w) in opts.into_iter().zip(widths) {
         let rect = Rect::from_min_size(pos2(x, y), vec2(w, ITEM));

@@ -140,7 +140,7 @@ pub fn icon_for(path: &str) -> char {
         icons::FILE
     } else if file_helpers::is_video_file(path) {
         icons::FILE_VIDEO
-    } else if file_helpers::is_image_file(path) {
+    } else if modlight_core::image_decode::is_picture_file(path) {
         icons::FILE_IMAGE
     } else if file_helpers::is_text_file(path) {
         icons::FILE_TEXT

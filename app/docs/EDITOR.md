@@ -92,6 +92,11 @@ dialogs use it to keep the aspect ratio from the box the person typed in).
   editor operation (`operation_for`: crop, resize image or canvas, rotations, flips,
   auto crop) goes through `EditorCore` so annotations follow the image; an `Immediate`
   effect is applied as one undo step; otherwise the dialog opens with a preview.
+- **Previews in the background** (`EditorConfig::background_previews`, on in the app's windows,
+  not upstream): `apply` runs on a thread of its own, one at a time, and once more with the
+  newest values when they changed meanwhile. An effect ready within 12 ms shows in the same
+  frame. Snapshot and Apply wait for the values as they are. So `apply` must not touch the
+  window or anything kept per thread.
 - **Preview and apply**: the preview replaces the displayed image only; Apply puts the
   result into the document as one history step (`ApplyEffect`) and shows the
   "applied" notification; Cancel, Escape or closing the panel restores the original.
@@ -132,8 +137,8 @@ platform without the service):
 - `cursor::set_provider` — the picture of a `CursorType` (cursor annotations).
 - `editor::background::set_wallpaper_service` — the desktop picture and its layout
   (the Wallpaper background mode exists only with a service).
-- `editor::background::set_image_loader` — a reader for formats the `image` crate
-  lacks (HEIC).
+- `modlight_core::image_decode::set_system_reader` — a reader for formats the `image` crate
+  lacks (HEIC), shared with the tools and the tasks.
 
 Options: `ImageEditorOptions::from_value` / `to_value` on
 `DefaultTaskSettings.ToolsSettings.ImageEditorOptions`; the app writes back the members

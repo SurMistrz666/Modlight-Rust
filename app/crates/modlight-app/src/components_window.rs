@@ -17,6 +17,7 @@ use modlight_core::components::updates::{self, UpdateOutcome, UpdateResult};
 use modlight_core::components::{self, Component, settings as component_settings, tool_release};
 use modlight_core::format::local_size;
 use modlight_core::l10n::{Arg, format, s, t};
+use modlight_core::messages;
 use tokio_util::sync::CancellationToken;
 
 use crate::state::AppState;
@@ -294,7 +295,7 @@ fn status(row: &Row, installed: bool, wanted: bool) -> String {
 }
 
 fn describe_install(result: &InstallResult) -> String {
-    let with = |key, message: &str| format(t(key), &[Arg::from(message)]);
+    let with = |key, message: &str| format(t(key), &[Arg::from(messages::plain(message))]);
     match result.outcome {
         InstallOutcome::Installed | InstallOutcome::AlreadyInstalled => String::new(),
         InstallOutcome::Cancelled => t(s::Components_Cancelled).to_string(),
@@ -308,7 +309,7 @@ fn describe_install(result: &InstallResult) -> String {
 }
 
 fn describe_update(result: &UpdateResult) -> String {
-    let with = |key, message: &str| format(t(key), &[Arg::from(message)]);
+    let with = |key, message: &str| format(t(key), &[Arg::from(messages::plain(message))]);
     match result.outcome {
         UpdateOutcome::Updated => with(s::Components_Updated, &result.version),
         UpdateOutcome::AlreadyCurrent => t(s::Components_UpToDate).to_string(),

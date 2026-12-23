@@ -186,6 +186,8 @@ pub struct EditorConfig {
     pub show_bottom_toolbar: bool,
     pub show_start_screen: bool,
     pub open_background_panel: bool,
+    /// The preview of an effect is made on a thread of its own (not upstream).
+    pub background_previews: bool,
 }
 
 impl Default for EditorConfig {
@@ -198,6 +200,7 @@ impl Default for EditorConfig {
             show_bottom_toolbar: true,
             show_start_screen: true,
             open_background_panel: false,
+            background_previews: false,
         }
     }
 }
@@ -211,6 +214,8 @@ pub struct TextEditing {
     /// A new text annotation (its box has a white border and is dropped when empty).
     pub creating: bool,
     pub balloon: bool,
+    /// The balloon was just drawn: what is written belongs to that step.
+    pub drawn: bool,
 }
 
 pub const ZOOM_LEVELS: [f64; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
@@ -260,6 +265,9 @@ pub struct Editor {
     /// Set when the view should fit the image (zoom to fit, on open).
     pub zoom_to_fit_requested: bool,
     pub preview: Option<crate::effects::PreviewState>,
+    preview_work: Option<effects_flow::PreviewWork>,
+    /// The window's, to be woken by a preview that is ready.
+    context: Option<egui::Context>,
     /// Bumped on every visual change, for the view's texture caches.
     pub revision: u64,
 }
@@ -306,6 +314,8 @@ impl Editor {
             zoom_to_fit_on_next_load: false,
             zoom_to_fit_requested: false,
             preview: None,
+            preview_work: None,
+            context: None,
             revision: 1,
         };
         editor.toolbar_items = toolbar::items_from_options(&editor.options.toolbar_items);
@@ -682,6 +692,7 @@ impl Editor {
     /// `GetSnapshot`: the image as the frame shows it, annotations flattened, and with an
     /// effect that is only previewed so far (upstream renders the view itself).
     pub fn snapshot(&mut self) -> Option<RgbaImage> {
+        self.finish_preview();
         let shown = self.display_image()?;
         Some(self.flattened(&shown))
     }
@@ -886,6 +897,15 @@ impl Editor {
         };
         clone.id = crate::model::new_id();
         offset_clone(&mut clone, 20.0);
+        // Not upstream: where one looks, when its place is not in sight or was cut away; and
+        // the next copy goes beside this one, not on top of it.
+        let seen = self.input.visible_area.unwrap_or(self.canvas_rect());
+        let bounds = clone.bounds();
+        if !bounds.intersects(&seen) {
+            let (from, to) = (bounds.center(), seen.center());
+            clone.translate((to.x - from.x).round(), (to.y - from.y).round());
+        }
+        self.clipboard_annotation = Some(clone.clone_for_history());
         let id = clone.id;
         self.core.add_annotation(clone);
         self.refresh_effect(id);
@@ -1441,6 +1461,12 @@ impl Editor {
             title.push_str(&format!(" - {name}"));
         }
         title
+    }
+
+    /// The part of the image in the view.
+    pub fn set_visible_area(&mut self, area: Rect) {
+        self.input.visible_area = Some(area);
+        self.set_visible_center(Some(area.center()));
     }
 
     /// The visible region of the image in the view, for inserts (`GetVisibleCanvasCenter`).

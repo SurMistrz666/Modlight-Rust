@@ -90,6 +90,7 @@ impl AppState {
         }
         let target = self.space.files[next as usize].file.id.clone();
         self.space.select_file(&target);
+        self.bring_into_view = Some(super::keys::Place::File(next as usize));
         self.details.file = Some(target.clone());
         self.details.primary_copied_until = 0.0;
         self.details.row_copied = None;
@@ -110,6 +111,7 @@ enum Ask {
 /// Draw the drawer over `list` when it is out.
 pub fn ui(ui: &mut Ui, state: &mut AppState, list: Rect) {
     if !state.details.present {
+        state.drawer_has_keys = false;
         return;
     }
     let Some(file) = state
@@ -126,6 +128,10 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, list: Rect) {
     let left = list.right() - WIDTH * progress;
     let rect = Rect::from_min_size(pos2(left, list.top()), vec2(WIDTH, list.height()));
     let ctx = ui.ctx().clone();
+    let pressed = ctx.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()));
+    if let Some(Some(at)) = pressed {
+        state.drawer_has_keys = rect.contains(at);
+    }
     let mut asked: Vec<Ask> = Vec::new();
     let folder_anchor = std::cell::Cell::new(None::<egui::Response>);
 
