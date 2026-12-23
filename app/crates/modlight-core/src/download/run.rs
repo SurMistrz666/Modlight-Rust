@@ -8,6 +8,7 @@
 //! stopping: the process group is ended and the identical command resumes from
 //! yt-dlp's own `.part` file.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -31,7 +32,8 @@ pub const PREDICTED_PATH_MARKER: &str = "@MP|";
 pub const RESOLUTION_MARKER: &str = "@MR|";
 /// What yt-dlp prints for a field it has no value for.
 const NOT_AVAILABLE: &str = "NA";
-/// Diagnosis lines kept: a fragmented download can warn once per fragment.
+/// Diagnosis lines kept, the last ones: a fragmented download can warn once per fragment.
+/// (Upstream keeps the first ones, and what ended such a download was not among them.)
 const MAX_ERROR_LINES: usize = 200;
 /// How long a stopped yt-dlp may take to clear up before it is killed.
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
@@ -99,6 +101,8 @@ pub struct RunSpec {
     pub tool: PathBuf,
     pub link: DownloadLink,
     pub folder: PathBuf,
+    /// What the names of the files begin with (`FromList::prefix`).
+    pub prefix: String,
     pub format: DownloadFormat,
     /// The merger this run uses, read once at the start.
     pub ffmpeg: Option<PathBuf>,
@@ -144,7 +148,8 @@ pub fn build_arguments(spec: &RunSpec) -> Vec<String> {
     out.push("-P".into());
     out.push(spec.folder.to_string_lossy().into_owned());
     out.push("-o".into());
-    out.push("%(title).200B [%(id)s].%(ext)s".into());
+    let prefix = spec.prefix.replace('%', "%%");
+    out.push(format!("{prefix}%(title).200B [%(id)s].%(ext)s"));
     let ffmpeg = spec
         .ffmpeg
         .as_ref()
@@ -204,7 +209,34 @@ pub struct LineReader {
     pub title: Option<String>,
     pub final_paths: Vec<PathBuf>,
     pub predicted_path: Option<PathBuf>,
-    pub errors: Vec<String>,
+    pub rest: Diagnosis,
+}
+
+/// What yt-dlp said besides the marked lines.
+#[derive(Clone, Debug, Default)]
+pub struct Diagnosis(VecDeque<String>);
+
+impl Diagnosis {
+    pub fn add(&mut self, line: &str) {
+        if self.0.len() == MAX_ERROR_LINES {
+            self.0.pop_front();
+        }
+        self.0.push_back(line.to_string());
+    }
+
+    /// The line worth showing: an ERROR line first, wherever it appeared; else the last
+    /// line that is not a warning.
+    pub fn last_error(&self) -> String {
+        let is_error = |line: &&String| starts_with_ignore_case(line, "ERROR:");
+        if let Some(line) = self.0.iter().rev().find(is_error) {
+            return line.clone();
+        }
+        let said = self.0.iter().rev().map(|line| line.trim());
+        said.filter(|line| !line.is_empty() && !starts_with_ignore_case(line, "WARNING:"))
+            .map(str::to_string)
+            .next()
+            .unwrap_or_default()
+    }
 }
 
 impl LineReader {
@@ -217,7 +249,7 @@ impl LineReader {
             title: None,
             final_paths: Vec::new(),
             predicted_path: None,
-            errors: Vec::new(),
+            rest: Diagnosis::default(),
         }
     }
 
@@ -261,9 +293,7 @@ impl LineReader {
                 self.verdict(resolution_from(width, height)),
             ));
         }
-        if self.errors.len() < MAX_ERROR_LINES {
-            self.errors.push(line.to_string());
-        }
+        self.rest.add(line);
         None
     }
 
@@ -345,26 +375,6 @@ impl LineReader {
             resolution,
             note: format(t(key), &[Arg::from(asked), Arg::from(resolution)]),
         }
-    }
-
-    /// The line worth showing: an ERROR line first, wherever it appeared; else the last
-    /// line that is not a warning.
-    pub fn last_error(&self) -> String {
-        if let Some(line) = self
-            .errors
-            .iter()
-            .rev()
-            .find(|l| starts_with_ignore_case(l, "ERROR:"))
-        {
-            return line.clone();
-        }
-        self.errors
-            .iter()
-            .rev()
-            .map(|l| l.trim())
-            .find(|l| !l.is_empty() && !starts_with_ignore_case(l, "WARNING:"))
-            .map(str::to_string)
-            .unwrap_or_default()
     }
 
     /// The files yt-dlp says it finished, in its order.
@@ -517,66 +527,33 @@ pub async fn run(
     let started = SystemTime::now();
     // The run's own copy of the jar. One that could not be made is no reason to go
     // without the sign-in: the jar itself then, as upstream.
-    let lent = spec.cookies.as_deref().and_then(|jar| {
-        LentJar::lend(jar)
-            .inspect_err(|error| log::warn!("YouTube sign-in: the cookies were not lent: {error}"))
-            .ok()
-    });
+    let lent = spec.cookies.as_deref().and_then(lend);
     let mut asked = spec.clone();
     if let Some(lent) = &lent {
         asked.cookies = Some(lent.path().to_path_buf());
     }
-    let arguments = build_arguments(&asked);
-    let mut command = process::command(&spec.tool, &arguments);
-    command
-        .current_dir(&spec.folder)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            return Outcome {
-                error: format(
-                    t(s::Download_ErrorStartFailed),
-                    &[Arg::from(error.to_string())],
-                ),
-                ..Outcome::default()
-            };
-        }
-    };
-    let guard = child.id().map(process::GroupGuard::register);
+    let mut command = process::command(&spec.tool, &build_arguments(&asked));
+    command.current_dir(&spec.folder);
     let reader = Arc::new(Mutex::new(LineReader::new(
         spec.format,
         spec.ffmpeg.is_some(),
     )));
-    let mut readers = Vec::new();
-    if let Some(stdout) = child.stdout.take() {
-        readers.push(tokio::spawn(pump(stdout, reader.clone(), events.clone())));
-    }
-    if let Some(stderr) = child.stderr.take() {
-        readers.push(tokio::spawn(pump(stderr, reader.clone(), events.clone())));
-    }
-    let status = tokio::select! {
-        status = child.wait() => status.ok(),
-        _ = cancel.cancelled() => {
-            if let Some(guard) = &guard {
-                // Not upstream: asked first, killed after a moment. yt-dlp unpacks itself
-                // into the temporary folder at every start and takes that away only when
-                // it ends by itself, so every pause left tens of MB there.
-                if guard.ask_to_end() {
-                    let _ = tokio::time::timeout(STOP_GRACE, child.wait()).await;
-                }
-                guard.kill();
-            }
-            // Only once the process is gone: a resume must not race its own leftovers.
-            let _ = child.wait().await;
-            None
+    let read = reader.clone();
+    let on_line = Arc::new(move |line: &str| {
+        let event = read.lock().ok().and_then(|mut reader| reader.read(line));
+        if let Some(event) = event {
+            events(event);
+        }
+    });
+    let status = match listen(command, on_line, cancel).await {
+        Ok(status) => status,
+        Err(error) => {
+            return Outcome {
+                error: start_failed(&error),
+                ..Outcome::default()
+            };
         }
     };
-    for handle in readers {
-        let _ = handle.await;
-    }
-    drop(guard);
     let reader = std::mem::replace(
         &mut *reader.lock().unwrap(),
         LineReader::new(spec.format, false),
@@ -597,7 +574,7 @@ pub async fn run(
     }
     let success = status.is_some_and(|s| s.success());
     if !success {
-        let raw = reader.last_error();
+        let raw = reader.rest.last_error();
         log::info!(
             "Download: yt-dlp exited {} for {}{}",
             status
@@ -611,15 +588,7 @@ pub async fn run(
                 format!(": {raw}")
             }
         );
-        let kind = error::classify(&raw);
-        let version = if error::wants_version_check(kind) {
-            super::version_check::facts(profile, &spec.tool).await
-        } else {
-            VersionFacts::unchecked()
-        };
-        // Read now: the jar can be written or thrown away while a download runs.
-        let signed_in = YouTubeCookies::new(profile).is_signed_in();
-        let failure = error::describe(kind, &raw, spec.link.is_youtube, signed_in, &version);
+        let failure = failure(&raw, &spec.tool, &spec.link, profile).await;
         return Outcome {
             file_path: files.pop(),
             more_files: files,
@@ -651,11 +620,83 @@ pub async fn run(
     }
 }
 
-async fn pump<R: tokio::io::AsyncRead + Unpin>(
-    stream: R,
-    reader: Arc<Mutex<LineReader>>,
-    events: Arc<dyn Fn(RunEvent) + Send + Sync>,
-) {
+pub(super) fn lend(jar: &Path) -> Option<LentJar> {
+    LentJar::lend(jar)
+        .inspect_err(|error| log::warn!("YouTube sign-in: the cookies were not lent: {error}"))
+        .ok()
+}
+
+pub(super) fn start_failed(error: &std::io::Error) -> String {
+    format(
+        t(s::Download_ErrorStartFailed),
+        &[Arg::from(error.to_string())],
+    )
+}
+
+/// What went wrong with `tool`, whose line worth showing is `raw`.
+pub(super) async fn failure(
+    raw: &str,
+    tool: &Path,
+    link: &DownloadLink,
+    profile: &Path,
+) -> error::Failure {
+    let kind = error::classify(raw);
+    let version = if error::wants_version_check(kind) {
+        super::version_check::facts(profile, tool).await
+    } else {
+        VersionFacts::unchecked()
+    };
+    // Read now: the jar can be written or thrown away while a download runs.
+    let signed_in = YouTubeCookies::new(profile).is_signed_in();
+    error::describe(kind, raw, link.is_youtube, signed_in, &version)
+}
+
+type OnLine = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Start yt-dlp and hand on what it says, line by line from both streams, until it has
+/// ended; `None` when that was `cancel`'s doing.
+pub(super) async fn listen(
+    mut command: tokio::process::Command,
+    on_line: OnLine,
+    cancel: &CancellationToken,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command.spawn()?;
+    let guard = child.id().map(process::GroupGuard::register);
+    let mut readers = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        readers.push(tokio::spawn(pump(stdout, on_line.clone())));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        readers.push(tokio::spawn(pump(stderr, on_line)));
+    }
+    let status = tokio::select! {
+        status = child.wait() => status.ok(),
+        _ = cancel.cancelled() => {
+            if let Some(guard) = &guard {
+                // Not upstream: asked first, killed after a moment. yt-dlp unpacks itself
+                // into the temporary folder at every start and takes that away only when
+                // it ends by itself, so every pause left tens of MB there.
+                if guard.ask_to_end() {
+                    let _ = tokio::time::timeout(STOP_GRACE, child.wait()).await;
+                }
+                guard.kill();
+            }
+            // Only once the process is gone: a resume must not race its own leftovers.
+            let _ = child.wait().await;
+            None
+        }
+    };
+    for handle in readers {
+        let _ = handle.await;
+    }
+    drop(guard);
+    Ok(status)
+}
+
+async fn pump<R: tokio::io::AsyncRead + Unpin>(stream: R, on_line: OnLine) {
     let mut lines = BufReader::new(stream).lines();
     loop {
         let line = match lines.next_line().await {
@@ -665,10 +706,7 @@ async fn pump<R: tokio::io::AsyncRead + Unpin>(
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => continue,
             Err(_) => break,
         };
-        let event = reader.lock().ok().and_then(|mut r| r.read(&line));
-        if let Some(event) = event {
-            events(event);
-        }
+        on_line(&line);
     }
 }
 
@@ -682,6 +720,7 @@ mod tests {
             tool: PathBuf::from("/x/yt-dlp"),
             link: DownloadLink::parse(link).unwrap(),
             folder: PathBuf::from("/Users/alex/Downloads"),
+            prefix: "07 - ".into(),
             format: DownloadFormat::new(MediaKind::Video, Quality::H1080, AudioFormat::M4a),
             ffmpeg: ffmpeg.map(PathBuf::from),
             quickjs: None,
@@ -705,7 +744,7 @@ mod tests {
         assert_eq!(args[at("--cookies") + 1], "/p/YouTubeSignIn/cookies.txt");
         assert_eq!(args[at("--ffmpeg-location") + 1], "/p/Tools/ffmpeg");
         assert_eq!(args[at("-P") + 1], "/Users/alex/Downloads");
-        assert_eq!(args[at("-o") + 1], "%(title).200B [%(id)s].%(ext)s");
+        assert_eq!(args[at("-o") + 1], "07 - %(title).200B [%(id)s].%(ext)s");
         assert_eq!(args[at("-S") + 1], "res:1080,ext:mp4:m4a");
         assert_eq!(
             args[..5],
@@ -887,11 +926,23 @@ mod tests {
         reader.read("[youtube] Extracting URL");
         reader.read("ERROR: [youtube] x: Private video");
         reader.read("WARNING: your yt-dlp is more than 90 days old");
-        assert_eq!(reader.last_error(), "ERROR: [youtube] x: Private video");
+        assert_eq!(
+            reader.rest.last_error(),
+            "ERROR: [youtube] x: Private video"
+        );
         let mut quiet = LineReader::new(format, true);
         quiet.read("something broke");
         quiet.read("WARNING: old");
-        assert_eq!(quiet.last_error(), "something broke");
+        assert_eq!(quiet.rest.last_error(), "something broke");
+        // Of a download in fragments that warns about each only the warnings were kept.
+        for fragment in 0..MAX_ERROR_LINES {
+            quiet.read(&format!("WARNING: fragment {fragment} not found"));
+        }
+        quiet.read("ERROR: The downloaded file is empty");
+        assert_eq!(
+            quiet.rest.last_error(),
+            "ERROR: The downloaded file is empty"
+        );
     }
 
     #[test]

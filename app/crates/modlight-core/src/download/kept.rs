@@ -17,6 +17,24 @@ pub enum Stand {
     Failed,
 }
 
+/// What a row has from the list its video was chosen from.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct FromList {
+    /// The list, by its name, when others were chosen with it.
+    pub name: String,
+    /// What the names of its files begin with: "07 - ".
+    pub prefix: String,
+    /// The folder on Modlight it is for, by its name.
+    pub folder: String,
+}
+
+impl FromList {
+    fn is_none(&self) -> bool {
+        *self == FromList::default()
+    }
+}
+
 /// One row (`DownloadItem::kept`), its choices by the names they have in the settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -30,6 +48,11 @@ pub struct KeptRow {
     pub folder: PathBuf,
     pub scratch: bool,
     pub title: String,
+    #[serde(default, skip_serializing_if = "FromList::is_none")]
+    pub list: FromList,
+    /// Its place among those that wait: the lowest runs first.
+    #[serde(default)]
+    pub turn: u64,
     /// Of a paused one.
     pub percent: f64,
     /// Why it failed, and what would help.
@@ -105,6 +128,11 @@ mod tests {
             folder: "/d".into(),
             scratch: false,
             title: "Żółw \"1\"".into(),
+            list: FromList {
+                name: "Lista".into(),
+                ..FromList::default()
+            },
+            turn: 3,
             percent: 41.5,
             reason: String::new(),
             needs_sign_in: false,

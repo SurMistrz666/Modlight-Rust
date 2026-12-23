@@ -139,6 +139,7 @@ fn spec(tool: &Path, link: &str, folder: &Path, cookies: Option<PathBuf>) -> Run
         tool: tool.to_path_buf(),
         link: DownloadLink::parse(link).unwrap(),
         folder: folder.to_path_buf(),
+        prefix: String::new(),
         format: DownloadFormat::new(MediaKind::Video, Quality::H1080, AudioFormat::M4a),
         ffmpeg: Some(PathBuf::from("/opt/fake/ffmpeg")),
         quickjs: None,

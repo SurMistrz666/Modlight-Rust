@@ -4,7 +4,7 @@
 //! lives in `modlight_core::download::item`, the run in `modlight_core::download::run`.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use egui::{Align2, Color32, Id, Order, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -12,15 +12,20 @@ use modlight_core::components;
 use modlight_core::download::cookies::YouTubeCookies;
 use modlight_core::download::item::{Delivery, DownloadItem, DownloadQueue, State};
 use modlight_core::download::kept::{self, KeptRow};
+use modlight_core::download::listing::{Listed, listed};
 use modlight_core::download::run::{self, FormatResult, Progress, RunEvent, RunSpec};
 use modlight_core::download::tool::{SearchPlaces, ToolPaths};
 use modlight_core::download::{
     AudioFormat, Destination, DownloadFormat, DownloadLink, MediaKind, Quality, settings,
 };
 use modlight_core::icons;
-use modlight_core::l10n::{Arg, format, port, s, t};
+use modlight_core::l10n::{Arg, Key, format, port, s, t};
+use modlight_core::tasks::settings::{NotificationActionButton, TaskSettings, ToastClickAction};
+use modlight_core::upload::folders;
 
 use crate::components_window::AfterClose;
+use crate::dialogs::confirm::{Confirm, ConfirmAction};
+use crate::download_list::ListWindow;
 use crate::state::AppState;
 use crate::theme::{Colors, Weight};
 use crate::widgets::{
@@ -61,8 +66,11 @@ pub struct DownloadTab {
     /// A download waits for the components window to close (ffmpeg was offered).
     waiting_for_components: bool,
     scratch_swept: bool,
-    /// The list as `Downloads.json` has it; None until that was read.
-    kept: Option<Vec<KeptRow>>,
+    /// The list as `Downloads.json` has it, and `DownloadQueue::changes` when it was looked at;
+    /// None until that was read.
+    kept: Option<(Vec<KeptRow>, u64)>,
+    /// The window with the videos of a list.
+    pub list: Option<ListWindow>,
     /// Rows from the last time wait for a network: when to look for one again.
     look_for_network: Option<f64>,
     /// The address field should take the focus.
@@ -78,7 +86,7 @@ impl DownloadTab {
 // ------------------------------------------------------------------ the model's verbs
 
 impl AppState {
-    fn cookies(&self) -> YouTubeCookies {
+    pub(crate) fn cookies(&self) -> YouTubeCookies {
         YouTubeCookies::new(&self.env.profile)
     }
 
@@ -139,7 +147,7 @@ impl AppState {
         let rows = kept::read(&self.env.profile);
         let queue = &mut self.downloads.queue;
         queue.bring_back(rows, format_label);
-        self.downloads.kept = Some(queue.kept());
+        self.downloads.kept = Some((queue.kept(), queue.changes()));
         if queue.next_to_start().is_some() {
             self.downloads_refresh_tools();
             self.downloads.look_for_network = Some(self.time);
@@ -169,7 +177,7 @@ impl AppState {
 
     fn downloads_go_on(&mut self) {
         self.downloads_pump();
-        let items = &self.downloads.queue.items;
+        let items = self.downloads.queue.items();
         // None without yt-dlp: they wait for it, as new ones do.
         let Some(first) = items.iter().find(|item| item.is_active()) else {
             return;
@@ -185,10 +193,13 @@ impl AppState {
     }
 
     fn downloads_keep(&mut self) {
-        let Some(kept) = &mut self.downloads.kept else {
+        let queue = &self.downloads.queue;
+        let kept = self.downloads.kept.as_mut();
+        let Some((kept, changes)) = kept.filter(|(_, changes)| *changes != queue.changes()) else {
             return;
         };
-        let rows = self.downloads.queue.kept();
+        *changes = queue.changes();
+        let rows = queue.kept();
         if *kept != rows {
             kept::write(&self.env.profile, &rows);
             *kept = rows;
@@ -217,17 +228,31 @@ impl AppState {
     }
 
     fn downloads_continue_start(&mut self) {
-        let destination = settings::destination(&self.config);
-        let fixed = settings::folder(&self.config);
-        let mut chosen = None;
-        if destination != Destination::Modlight && fixed.is_empty() {
-            match self.pick_download_folder() {
-                Some(folder) => chosen = Some(folder),
-                // Closed the chooser: the address stays, nothing else happens.
-                None => return,
-            }
+        let Some(link) = DownloadLink::parse(&self.downloads.url_text) else {
+            self.downloads.url_error = t(s::Download_BadUrl).to_string();
+            return;
+        };
+        // Not upstream, which fetches the first video of a list.
+        if listed(&link) == Some(Listed::Whole) {
+            self.downloads_open_list(link);
+        } else if let Some(folder) = self.downloads_folder() {
+            self.downloads_add(link, &folder);
+            self.downloads_asked();
         }
-        self.downloads_enqueue(chosen);
+    }
+
+    /// Where what is asked for now goes: the fixed folder, or one asked for; `None` when that
+    /// was closed (the address stays, nothing else happens). What is for Modlight only has a
+    /// folder of its own (`downloads_add`).
+    pub(crate) fn downloads_folder(&mut self) -> Option<PathBuf> {
+        let fixed = settings::folder(&self.config);
+        if settings::destination(&self.config) == Destination::Modlight {
+            Some(PathBuf::new())
+        } else if fixed.is_empty() {
+            self.pick_download_folder()
+        } else {
+            Some(fixed.into())
+        }
     }
 
     /// The folder chooser; in QA modes `<profile>/Downloads` without a panel.
@@ -240,54 +265,45 @@ impl AppState {
             .pick_folder()
     }
 
-    /// `Enqueue`.
-    pub fn downloads_enqueue(&mut self, chosen: Option<PathBuf>) -> bool {
-        let Some(link) = DownloadLink::parse(&self.downloads.url_text) else {
-            self.downloads.url_error = t(s::Download_BadUrl).to_string();
-            return false;
-        };
+    /// `Enqueue`: a row for `link`, as things are chosen now.
+    pub(crate) fn downloads_add(&mut self, link: DownloadLink, folder: &Path) -> u64 {
         let destination = settings::destination(&self.config);
         let scratch = destination == Destination::Modlight;
         let folder = if scratch {
             modlight_core::download::scratch_folder_for_row()
         } else {
-            match chosen.or_else(|| {
-                let fixed = settings::folder(&self.config);
-                (!fixed.is_empty()).then(|| PathBuf::from(fixed))
-            }) {
-                Some(folder) => folder,
-                None => {
-                    self.downloads.url_error = t(s::Download_FolderMissing).to_string();
-                    return false;
-                }
-            }
+            folder.to_path_buf()
         };
         let format = self.current_format();
         let label = format_label(&format);
-        self.downloads
-            .queue
-            .enqueue(link, folder, scratch, destination, format, &label);
+        let queue = &mut self.downloads.queue;
+        queue.enqueue(link, folder, scratch, destination, format, &label)
+    }
+
+    /// The address became rows: the box is for the next one.
+    pub(crate) fn downloads_asked(&mut self) {
         self.downloads.url_text.clear();
         self.downloads.url_error.clear();
         self.downloads_pump();
-        true
     }
 
-    /// `Pump`: start the next waiting row if nothing is running.
-    pub fn downloads_pump(&mut self) {
-        // Gone since it was found: looked for again (`YtDlpTool.Rescan`) before a row is
-        // blamed for it, and without one the rows wait for it as they do without any.
+    /// yt-dlp. Gone since it was found, it is looked for again (`YtDlpTool.Rescan`) before a
+    /// row is blamed for it, and without one the rows wait for it as they do without any.
+    pub(crate) fn downloads_tool(&mut self) -> Option<PathBuf> {
         let found = self.downloads.tools.yt_dlp.as_ref();
         if found.is_some_and(|tool| !tool.is_file()) {
             self.downloads_refresh_tools();
         }
-        if self.mode == crate::app::Mode::Shot || !self.downloads.tool_ready() {
+        self.downloads.tools.yt_dlp.clone()
+    }
+
+    /// `Pump`: start the next waiting row if nothing is running.
+    pub fn downloads_pump(&mut self) {
+        let tool = self.downloads_tool();
+        if self.mode == crate::app::Mode::Shot {
             return;
         }
-        let Some(id) = self.downloads.queue.next_to_start() else {
-            return;
-        };
-        let Some(tool) = self.downloads.tools.yt_dlp.clone() else {
+        let Some((tool, id)) = tool.zip(self.downloads.queue.next_to_start()) else {
             return;
         };
         let cookies = self.cookies();
@@ -306,6 +322,7 @@ impl AppState {
             cookies: cookies.file_for(&item.link),
             link: item.link.clone(),
             folder: item.folder.clone(),
+            prefix: item.list.prefix.clone(),
             format: item.format,
             ffmpeg: tools.ffmpeg,
             quickjs: tools.quickjs,
@@ -365,24 +382,26 @@ impl AppState {
             .map(|item| item.finish(&outcome, binary))
             .unwrap_or_default();
         self.downloads.queue.discard_canceled();
+        let item = self.downloads.queue.get(id);
+        let of_a_list = item.is_some_and(|item| !item.list.name.is_empty());
         for delivery in deliveries {
             match delivery {
+                // One notice for all of them.
+                Delivery::Saved(_) if of_a_list => {}
                 Delivery::Saved(path) => self.download_saved_notice(&path),
                 Delivery::Upload(path) => self.download_upload(id, &path),
             }
         }
+        self.downloads_list_done(id);
         self.downloads_pump();
     }
 
     /// `Deliver`: through the same upload flow a capture takes, with the finished
     /// notice's buttons rebuilt around a file that is already on the server.
-    fn download_upload(&mut self, id: u64, path: &std::path::Path) {
-        use modlight_core::tasks::settings::{NotificationActionButton, ToastClickAction};
-        let both = self
-            .downloads
-            .queue
-            .get(id)
-            .is_some_and(|i| i.destination == Destination::Both);
+    pub(crate) fn download_upload(&mut self, id: u64, path: &Path) {
+        let item = self.downloads.queue.get(id);
+        let both = item.is_some_and(|i| i.destination == Destination::Both);
+        let into = item.map(|item| item.list.folder.clone());
         let mut settings = self.default_task_settings();
         // "Send to Modlight" means Modlight, whatever the custom uploaders say.
         settings.modlight_only = true;
@@ -408,20 +427,75 @@ impl AppState {
             }
             return;
         }
-        let ctx = self.uploads.ctx.clone();
-        modlight_core::tasks::upload_manager::upload_file(
-            &mut self.uploads.tasks,
-            path,
-            &settings,
-            &ctx,
+        let into = into.filter(|folder| !folder.is_empty());
+        let Some((into, credential)) = into.zip(self.credential()) else {
+            self.upload_one(path, &settings);
+            return;
+        };
+        // The folder with the name of its list is made with the first video that arrives.
+        let (api, path, below) = (
+            self.api.clone(),
+            path.to_path_buf(),
+            settings.names_folder(),
         );
+        self.rt.spawn(async move {
+            let place = vec![into];
+            let places = std::slice::from_ref(&place);
+            let made = folders::make(&api, &credential, below, places).await;
+            move |state: &mut AppState, _: &egui::Context| {
+                match made {
+                    Ok(made) if state.credential().as_ref() == Some(&credential) => {
+                        settings.modlight_folder_id = made.get(&place).cloned();
+                        state.load_folders(credential);
+                    }
+                    // It goes where any other does.
+                    Ok(_) => {}
+                    Err(error) => log::warn!("Download: no folder for the list: {error}"),
+                }
+                state.upload_one(&path, &settings);
+            }
+        });
+    }
+
+    fn upload_one(&mut self, path: &Path, settings: &TaskSettings) {
+        let ctx = self.uploads.ctx.clone();
+        let tasks = &mut self.uploads.tasks;
+        modlight_core::tasks::upload_manager::upload_file(tasks, path, settings, &ctx);
+    }
+
+    /// The question before it was answered with Yes.
+    pub fn downloads_cancel_all(&mut self) {
+        self.downloads.queue.cancel_all();
+        self.downloads.queue.discard_canceled();
     }
 
     /// `ShowSavedToast`: a local-only download never becomes a task, so it raises the
     /// desktop notice itself - with Upload on it, because the file is not on the server.
-    fn download_saved_notice(&mut self, path: &std::path::Path) {
+    fn download_saved_notice(&mut self, path: &Path) {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let buttons = [
+            (ToastClickAction::OpenFile, s::Download_ToastOpen),
+            (ToastClickAction::OpenFolder, s::Download_ToastOpenFolder),
+            (ToastClickAction::Upload, s::Download_ToastUpload),
+        ];
+        let title = t(s::Download_ToastSavedTitle);
+        self.download_notice(path, title, name.unwrap_or_default(), &buttons);
+    }
+
+    /// The videos of a list are in `folder`.
+    pub(crate) fn download_list_notice(&mut self, folder: &Path, text: String) {
+        let buttons = [(ToastClickAction::OpenFile, s::Download_ToastOpenFolder)];
+        self.download_notice(folder, t(port::DownloadListSaved), text, &buttons);
+    }
+
+    fn download_notice(
+        &mut self,
+        path: &Path,
+        title: &str,
+        text: String,
+        buttons: &[(ToastClickAction, Key)],
+    ) {
         use modlight_core::tasks::host::NotificationConfig;
-        use modlight_core::tasks::settings::{NotificationActionButton, ToastClickAction};
         let general = self.default_task_settings().general_settings;
         if !general.show_toast_notification_after_task_completed {
             return;
@@ -432,9 +506,9 @@ impl AppState {
         {
             return;
         }
-        let button = |action, key| NotificationActionButton {
-            label: Some(t(key).to_string()),
-            ..NotificationActionButton::new(action)
+        let button = |(action, key): &(ToastClickAction, Key)| NotificationActionButton {
+            label: Some(t(*key).to_string()),
+            ..NotificationActionButton::new(*action)
         };
         let config = NotificationConfig {
             duration_ms: general.toast_window_duration * 1000.0,
@@ -445,20 +519,13 @@ impl AppState {
             right_click: ToastClickAction::CloseNotification,
             middle_click: ToastClickAction::OpenFolder,
             button_size: general.toast_window_button_size,
-            buttons: vec![
-                button(ToastClickAction::OpenFile, s::Download_ToastOpen),
-                button(ToastClickAction::OpenFolder, s::Download_ToastOpenFolder),
-                button(ToastClickAction::Upload, s::Download_ToastUpload),
-            ],
+            buttons: buttons.iter().map(button).collect(),
             auto_hide: general.toast_window_auto_hide,
             file_path: path.display().to_string(),
             image: None,
             scale: None,
-            title: t(s::Download_ToastSavedTitle).to_string(),
-            text: path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            title: title.to_string(),
+            text,
             url: String::new(),
         };
         self.show_task_notification(config);
@@ -531,6 +598,7 @@ impl AppState {
         if captured {
             self.downloads.queue.retry_sign_in_failures();
             self.downloads_pump();
+            self.downloads_list_signed_in();
         }
     }
 
@@ -622,7 +690,8 @@ impl AppState {
     pub fn downloads_shutdown(&mut self) {
         self.downloads_keep();
         self.downloads.kept = None;
-        let active = self.downloads.queue.items.iter().any(|i| i.is_active());
+        let active = self.downloads.queue.items().iter().any(|i| i.is_active());
+        let active = self.downloads.list.take().is_some_and(|l| l.reading) || active;
         self.downloads.queue.shutdown();
         if active {
             // yt-dlp clears up what it unpacked only when it ends by itself.
@@ -886,6 +955,7 @@ enum Ask {
     SignIn,
     SignOut,
     Start,
+    ChooseFromList,
     InstallTool,
     InstallFFmpeg,
     Recheck,
@@ -896,6 +966,9 @@ enum Ask {
     ChooseFolder,
     ForgetFolder,
     ClearFinished,
+    PauseAll,
+    ResumeAll,
+    CancelAll,
     Pause(u64),
     Resume(u64),
     RowSignIn,
@@ -1076,6 +1149,29 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, rect: Rect) {
         y += h;
     }
 
+    // --- the video is on a list
+    let link = DownloadLink::parse(&state.downloads.url_text).filter(|_| ready);
+    if link.as_ref().and_then(listed) == Some(Listed::Within) {
+        y += 6.0;
+        let quiet = quiet_look(&colors);
+        let choose = Content::both(icons::LIST_VIDEO, t(port::DownloadListChoose));
+        let button = vec2(button_width(ui, &quiet, choose), 30.0);
+        let color = colors.text_secondary();
+        let room = width - button.x - 8.0;
+        let text = t(port::DownloadListWithin);
+        let text = galley(ui, text, 13.0, Weight::Normal, color, room);
+        let size = text.size();
+        let height = size.y.max(button.y);
+        painter.galley(pos2(left, y + (height - size.y) / 2.0), text, color);
+        let at = pos2(left + size.x + 8.0, y + (height - button.y) / 2.0);
+        let at = Rect::from_min_size(at, button);
+        let choose = Content::both(icons::LIST_VIDEO, t(port::DownloadListChoose));
+        if button_here(ui, &colors, &quiet, choose, true, at).clicked() {
+            asks.push(Ask::ChooseFromList);
+        }
+        y += height;
+    }
+
     // --- yt-dlp missing, ffmpeg missing
     if !ready {
         y += 12.0;
@@ -1097,10 +1193,9 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, rect: Rect) {
             &mut asks,
         );
     }
-    let format = state.current_format();
     if state.downloads.tools.ffmpeg.is_none() {
         y += 12.0;
-        let body = if format.is_audio() {
+        let body = if state.current_format().is_audio() {
             t(s::Download_FFmpegMissingAudio)
         } else {
             t(s::Download_FFmpegMissingVideo)
@@ -1129,7 +1224,7 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, rect: Rect) {
     y = settings_bar(ui, state, &colors, pos2(left, y), width, &mut asks);
 
     // --- the queue, or the empty card
-    let has_items = !state.downloads.queue.items.is_empty();
+    let has_items = !state.downloads.queue.items().is_empty();
     if has_items {
         y += 16.0;
         let label = one_line(
@@ -1140,16 +1235,29 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, rect: Rect) {
             colors.text(),
             width,
         );
+        let label_w = label.size().x;
         let lh = label.size().y;
         painter.galley(pos2(left, y + (30.0 - lh) / 2.0), label, colors.text());
-        if state.downloads.queue.has_finished() {
+        let mut right = left + width;
+        for (key, ask) in for_all(&state.downloads.queue) {
             let quiet = quiet_look(&colors);
-            let clear = t(s::Download_ClearFinished);
-            let w = button_width(ui, &quiet, Content::label(clear));
-            let r = Rect::from_min_size(pos2(left + width - w, y), vec2(w, 30.0));
-            if button_here(ui, &colors, &quiet, Content::label(clear), true, r).clicked() {
-                asks.push(Ask::ClearFinished);
+            let w = button_width(ui, &quiet, Content::label(t(key)));
+            right -= w;
+            let r = Rect::from_min_size(pos2(right, y), vec2(w, 30.0));
+            if button_here(ui, &colors, &quiet, Content::label(t(key)), true, r).clicked() {
+                asks.push(ask);
             }
+        }
+        // Not upstream: how many are still to come, of those that do not fit on the screen.
+        let rows = state.downloads.queue.items().iter();
+        let waiting = rows.filter(|item| item.state == State::Queued).count();
+        if waiting > 1 {
+            let text = format(t(port::DownloadsWaiting), &[Arg::from(waiting)]);
+            let color = colors.text_secondary();
+            let at = left + label_w + 10.0;
+            let text = one_line(ui, &text, 13.0, Weight::Normal, color, right - 8.0 - at);
+            let height = text.size().y;
+            painter.galley(pos2(at, y + (30.0 - height) / 2.0), text, color);
         }
         y += 30.0 + 8.0;
         let area = Rect::from_min_max(pos2(rect.left(), y), rect.max);
@@ -1165,7 +1273,7 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, rect: Rect) {
     if state
         .downloads
         .queue
-        .items
+        .items()
         .iter()
         .any(DownloadItem::is_active)
     {
@@ -1517,7 +1625,64 @@ fn settings_bar(
     bar.bottom()
 }
 
-/// The queue's rows, newest first, in a scroller.
+/// What can be done to all the rows at once, the rightmost first. Not upstream but for the
+/// first: the videos of a list are many rows.
+fn for_all(queue: &DownloadQueue) -> Vec<(Key, Ask)> {
+    let rows = |of: fn(&DownloadItem) -> bool| queue.items().iter().filter(|i| of(i)).count();
+    let mut buttons = Vec::new();
+    if queue.has_finished() {
+        buttons.push((s::Download_ClearFinished, Ask::ClearFinished));
+    }
+    if rows(DownloadItem::can_cancel) > 1 {
+        buttons.push((port::DownloadsCancelAll, Ask::CancelAll));
+        if rows(DownloadItem::can_pause) > 0 {
+            buttons.push((port::DownloadsPauseAll, Ask::PauseAll));
+        } else if rows(DownloadItem::can_resume) > 0 {
+            buttons.push((port::DownloadsResumeAll, Ask::ResumeAll));
+        }
+    }
+    buttons
+}
+
+/// How high the lines of a row are.
+struct RowLines {
+    name: f32,
+    note: f32,
+    detail: f32,
+}
+
+impl RowLines {
+    fn of(ui: &Ui) -> RowLines {
+        let height = |size, weight| {
+            let line = one_line(ui, "0", size, weight, Color32::WHITE, 100.0);
+            line.size().y
+        };
+        RowLines {
+            name: height(15.0, Weight::Normal).max(height(11.0, Weight::SemiBold) + 4.0),
+            note: height(12.0, Weight::Normal),
+            detail: height(13.0, Weight::Normal).max(height(12.0, Weight::Normal)),
+        }
+    }
+
+    /// The column in the middle: the name, a note, the progress and what it says.
+    fn middle(&self, item: &DownloadItem) -> f32 {
+        let mut height = self.name;
+        if !item.note.is_empty() {
+            height += 6.0 + self.note;
+        }
+        if item.show_progress() {
+            height += 6.0 + 4.0;
+        }
+        height + 6.0 + self.detail
+    }
+
+    fn row(&self, item: &DownloadItem) -> f32 {
+        2.0 + 24.0 + self.middle(item).max(36.0)
+    }
+}
+
+/// The queue's rows, newest first, in a scroller. Only those in sight are drawn: the videos of
+/// a list can be a thousand.
 fn queue_rows(ui: &mut Ui, state: &mut AppState, colors: &Colors, area: Rect, asks: &mut Vec<Ask>) {
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -1528,21 +1693,34 @@ fn queue_rows(ui: &mut Ui, state: &mut AppState, colors: &Colors, area: Rect, as
     egui::ScrollArea::vertical()
         .id_salt("download-queue")
         .auto_shrink([false, false])
-        .show(&mut child, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
+        .show_viewport(&mut child, |ui, seen| {
+            let lines = RowLines::of(ui);
+            let start = ui.max_rect().min;
             let width = area.width() - 18.0 - 10.0;
-            for item in &state.downloads.queue.items {
-                ui.horizontal(|ui| {
-                    ui.add_space(18.0);
-                    row(ui, colors, item, width, asks);
-                });
-                ui.add_space(8.0);
+            let mut y = 0.0;
+            for item in state.downloads.queue.items() {
+                let height = lines.row(item);
+                if y < seen.bottom() && y + height > seen.top() {
+                    let at = Rect::from_min_size(start + vec2(18.0, y), vec2(width, height));
+                    // A name of its own, whichever rows are in sight.
+                    let id = Id::new(("download-row", item.id));
+                    let mut ui = ui.new_child(egui::UiBuilder::new().id(id).max_rect(at));
+                    row(&mut ui, colors, item, &lines, at, asks);
+                }
+                y += height + 8.0;
             }
-            ui.add_space(10.0);
+            ui.set_height(y + 10.0);
         });
 }
 
-fn row(ui: &mut Ui, colors: &Colors, item: &DownloadItem, width: f32, asks: &mut Vec<Ask>) {
+fn row(
+    ui: &mut Ui,
+    colors: &Colors,
+    item: &DownloadItem,
+    lines: &RowLines,
+    card: Rect,
+    asks: &mut Vec<Ask>,
+) {
     // The buttons on the right, in upstream's order.
     let buttons: Vec<(char, f32, &str, Ask)> = [
         (
@@ -1607,7 +1785,7 @@ fn row(ui: &mut Ui, colors: &Colors, item: &DownloadItem, width: f32, asks: &mut
     .map(|(_, glyph, size, tip, ask)| (glyph, size, tip, ask))
     .collect();
     let actions_w = buttons.len() as f32 * 32.0 + (buttons.len().max(1) as f32 - 1.0) * 2.0;
-    let inner_w = width - 26.0;
+    let inner_w = card.width() - 26.0;
     let center_w = (inner_w - 36.0 - 12.0 - 12.0 - actions_w).max(80.0);
 
     // Middle column: name + chip + site, note, progress, detail + numbers.
@@ -1696,27 +1874,11 @@ fn row(ui: &mut Ui, colors: &Colors, item: &DownloadItem, width: f32, asks: &mut
         detail_color,
         detail_w,
     );
-    let line1 = name_g.size().y.max(chip_g.size().y + 4.0);
-    let mut center_h = line1;
-    if let Some(g) = &note_g {
-        center_h += 6.0 + g.size().y;
-    }
-    if item.show_progress() {
-        center_h += 6.0 + 4.0;
-    }
-    let detail_line = detail_g.size().y.max(
-        number_gs
-            .iter()
-            .map(|(g, _)| g.size().y)
-            .fold(0.0, f32::max),
-    );
-    center_h += 6.0 + detail_line;
-    let height = 2.0 + 24.0 + center_h.max(36.0).max(32.0);
+    let (line1, detail_line) = (lines.name, lines.detail);
 
-    let (card, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let painter = ui.painter().clone();
     painter.rect_filled(card, 10.0, colors.control_background());
-    let hovered = response.hovered() || ui.rect_contains_pointer(card);
+    let hovered = ui.rect_contains_pointer(card);
     painter.rect_stroke(
         card,
         10.0,
@@ -1744,7 +1906,7 @@ fn row(ui: &mut Ui, colors: &Colors, item: &DownloadItem, width: f32, asks: &mut
     paint_icon(ui, &painter, badge.center(), item.icon(), 18.0, glyph_color);
 
     let cx = badge.right() + 12.0;
-    let mut y = inner.center().y - center_h / 2.0;
+    let mut y = inner.center().y - lines.middle(item) / 2.0;
     let name_h = name_g.size().y;
     let name_rect = Rect::from_min_size(pos2(cx, y + (line1 - name_h) / 2.0), name_g.size());
     painter.galley(name_rect.min, name_g, colors.text());
@@ -1842,7 +2004,7 @@ fn empty_card(ui: &mut Ui, state: &AppState, colors: &Colors, area: Rect) {
     );
     let body = galley(
         ui,
-        t(s::Download_EmptyBody),
+        t(port::DownloadEmptyBody),
         14.0,
         Weight::Normal,
         colors.text_secondary(),
@@ -2109,6 +2271,11 @@ fn handle(state: &mut AppState, asks: Vec<Ask>) {
                 state.downloads.popup_open = true;
             }
             Ask::Start => state.downloads_start(),
+            Ask::ChooseFromList => {
+                if let Some(link) = DownloadLink::parse(&state.downloads.url_text) {
+                    state.downloads_open_list(link);
+                }
+            }
             Ask::InstallTool => {
                 if crate::components_window::require(
                     state,
@@ -2160,6 +2327,20 @@ fn handle(state: &mut AppState, asks: Vec<Ask>) {
                 state.save_config();
             }
             Ask::ClearFinished => state.downloads.queue.clear_finished(),
+            Ask::PauseAll => state.downloads.queue.pause_all(),
+            Ask::ResumeAll => {
+                state.downloads.queue.resume_all();
+                state.downloads_pump();
+            }
+            Ask::CancelAll => {
+                let rows = state.downloads.queue.items().iter();
+                let open = rows.filter(|item| !item.is_finished()).count();
+                state.ask_confirm(Confirm::new(
+                    t(port::DownloadsCancelAll),
+                    &format(t(port::DownloadsCancelAllAsk), &[Arg::from(open)]),
+                    ConfirmAction::CancelDownloads,
+                ));
+            }
             Ask::Pause(id) => {
                 if let Some(item) = state.downloads.queue.get_mut(id) {
                     item.pause();
@@ -2253,10 +2434,10 @@ fn button_here(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn app(profile: &std::path::Path) -> AppState {
+    pub(crate) fn app(profile: &std::path::Path) -> AppState {
         let mut app = crate::qa::state(&crate::qa::Look::default(), false);
         app.env.profile = profile.to_path_buf();
         // The queue stands still in a picture.
@@ -2277,7 +2458,7 @@ mod tests {
 
     /// A yt-dlp in the profile that does `work` in `$folder`.
     #[cfg(unix)]
-    fn stand_in(profile: &std::path::Path, work: &str) -> PathBuf {
+    pub(crate) fn stand_in(profile: &std::path::Path, work: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let tools = profile.join(components::TOOLS_FOLDER);
         std::fs::create_dir_all(&tools).unwrap();
@@ -2296,7 +2477,7 @@ mod tests {
 
     /// Frames of the app until `done`.
     #[cfg(unix)]
-    fn until(app: &mut AppState, done: impl Fn(&mut AppState) -> bool) {
+    pub(crate) fn until(app: &mut AppState, done: impl Fn(&mut AppState) -> bool) {
         let ctx = egui::Context::default();
         let start = std::time::Instant::now();
         while !done(app) {
@@ -2317,7 +2498,7 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let folder = profile.path().join("Downloads");
         let states = |app: &AppState| -> Vec<(State, String)> {
-            let rows = app.downloads.queue.items.iter();
+            let rows = app.downloads.queue.items().iter();
             rows.map(|row| (row.state, row.title.clone())).collect()
         };
         let opened = || {
@@ -2374,12 +2555,12 @@ mod tests {
         assert!(second.toasts.is_empty());
         second.time += LOOK_FOR_NETWORK;
         second.downloads_follow(&ctx, || true);
-        assert!(second.downloads.queue.items[2].is_active());
+        assert!(second.downloads.queue.items()[2].is_active());
         let notice = &second.toasts.first().unwrap();
         assert_eq!(notice.title, t(port::DownloadsGoOn));
         assert_eq!(notice.detail, "Half a film (+1)");
         until(&mut second, |app| {
-            let rows = &app.downloads.queue.items;
+            let rows = app.downloads.queue.items();
             rows[0].is_finished() && rows[2].is_finished()
         });
         let done = (State::Completed, "half.mp4".to_string());
@@ -2394,7 +2575,7 @@ mod tests {
         assert_eq!(states(&third), [(State::Paused, link)]);
         third.downloads_follow(&ctx, || true);
         assert!(third.toasts.is_empty() && third.downloads.queue.next_to_start().is_none());
-        let paused = third.downloads.queue.items[0].id;
+        let paused = third.downloads.queue.items()[0].id;
         third.downloads.queue.get_mut(paused).unwrap().cancel();
         third.downloads_follow(&ctx, || true);
         assert!(!profile.path().join(kept::FILE_NAME).exists());

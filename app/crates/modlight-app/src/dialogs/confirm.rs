@@ -25,6 +25,8 @@ pub enum ConfirmAction {
     DeleteLocalFile(std::path::PathBuf),
     /// A component we fetched, deleted from its folder (Settings -> Components, Remove).
     RemoveComponent(String),
+    /// Every row of the Download tab that is not done.
+    CancelDownloads,
     /// Settings -> Custom uploaders, Delete: its place and its name.
     DeleteCustomUploader(usize, String),
     /// Custom uploaders' files dropped on the window, off their page: up as ordinary

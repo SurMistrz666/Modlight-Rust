@@ -102,6 +102,9 @@ pub const SCREENS: &[&str] = &[
     "tab-download-busy",
     "tab-download-missing",
     "download-youtube",
+    "download-list",
+    "download-list-channel",
+    "download-list-failed",
     "components",
     "settings-components",
     "update-available",
@@ -1284,6 +1287,10 @@ impl Words {
             "components" => (
                 crate::components_window::MIN_WIDTH,
                 crate::components_window::MIN_HEIGHT,
+            ),
+            _ if screen.starts_with("download-list") => (
+                crate::download_list::MIN_WIDTH,
+                crate::download_list::MIN_HEIGHT,
             ),
             "paste" | "paste-languages" => (d::paste::MIN_WIDTH, d::paste::MIN_HEIGHT),
             "quick-task-editor" => (

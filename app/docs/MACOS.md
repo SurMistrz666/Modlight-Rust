@@ -635,8 +635,18 @@ own output and two Developer ID apps.
   (`modlight-core/src/download/`):
   - an address with several files (a post with three videos, an album) sends all of them, and
     after a failure those that did come down; upstream sent the last one, or none;
-  - the address of a YouTube playlist or channel is its first video, as the tab says ("one
-    link is one file"); it fetched everything there is into one row;
+  - the address of a YouTube playlist or channel opens a window with its videos
+    (`download_list.rs`), read by yt-dlp without fetching any (`download/listing.rs`,
+    `--flat-playlist`): they come in while it reads, up to 1000 of a list. All of a playlist are
+    chosen at first; none of a channel, of a mix that never ends, or of streams that go on.
+    Each chosen one is a row of its own, in the order of the list, and they go to a folder with
+    the list's name, on the disk and on Modlight (a check in the window, `DownloadListInFolder`);
+    the files of a playlist can begin with their places in it ("07 - ", `DownloadListNumbered`,
+    off at first). Upstream says "one link is one file" and fetched everything there is into one
+    row. A video whose address names a list
+    too is one video, as upstream; a line under the address offers the list;
+  - all rows can be paused, resumed or cancelled at once (upstream has no more than "Clear
+    finished"), and the videos of a list that stay on the disk end with one notice;
   - a file that was in the folder already is called that (yt-dlp leaves a file with the right
     name alone, whatever quality was asked for); every download that is only uploaded has a
     temporary folder of its own;
@@ -769,6 +779,9 @@ own output and two Developer ID apps.
   time the app runs. A capture that waits for its turn is saved and queued. A custom uploader
   resumes nothing: what it was sending is kept in the screenshots folder if it has no file.
   A task that waits for an answer is not waited for (`tasks/worker.rs leave`, `quit.rs`).
+- **Text recognition without a window says what came of it** ("Process OCR silently"): a notice
+  with the first words that were copied, or that there is no text on the picture, with the sound
+  of an error. Upstream empties the clipboard then, to the sound of a success.
 - **Quitting over a video conversion is asked for twice** (`quit.rs` `puts_off`). The first
   time a notice says that it is not done, and the app goes on; a second time within a minute
   stops ffmpeg, which still finishes the file it is in, and closes. Upstream closes its windows

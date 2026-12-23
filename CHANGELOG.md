@@ -19,6 +19,17 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
 - **New: downloads go on after the app was closed.** The list of the Download tab is kept: what ran
   or waited goes on by itself at the next start, from where it stopped, also after a crash; what was
   paused stays paused, and what failed can be tried again. The list was empty every time.
+- **New: a whole playlist or channel can be downloaded.** The address of a YouTube list opens a window
+  with its videos, which come in while the list is read: tick the ones you want (Shift takes a range),
+  search among them, and each gets a row of its own in the queue, in the order of the list and in a
+  folder with its name, on the disk or on Modlight. The files can be numbered as the list is. All of
+  a playlist are ticked at first, of a channel none. Until now only the
+  first video came. Of a video that is on a list "Download" takes only that one, and "Choose from the
+  list" beside it opens the rest.
+- **All downloads can be paused, resumed or cancelled at once**, the queue says how many wait, and the
+  videos of a list end with one notice instead of one each.
+- **A failed download says why** also when yt-dlp gave more than 200 warnings before.
+- **Reading text off the screen without a window says what it copied**, or that there was no text.
 - **"Copy > Text" in the menu of a picture** copies what is written on it. It did nothing. Text
   files of an older Windows are copied too, and what cannot be read is said to be.
 - **Two open history windows no longer undo each other's edits.** A tag given in one was gone after

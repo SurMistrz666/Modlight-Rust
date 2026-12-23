@@ -1160,4 +1160,94 @@ Would you like to save them before another picture takes the place of this one?<
   <data name="DownloadsGoOn" xml:space="preserve">
     <value>Downloads go on where they stopped</value>
   </data>
+  <data name="DownloadListTitle" xml:space="preserve">
+    <value>Choose videos</value>
+  </data>
+  <data name="DownloadListReading" xml:space="preserve">
+    <value>Reading the list…</value>
+  </data>
+  <data name="DownloadListCount" xml:space="preserve">
+    <value>Videos: {0}</value>
+  </data>
+  <data name="DownloadListChosen" xml:space="preserve">
+    <value>chosen: {0}</value>
+  </data>
+  <data name="DownloadListGone" xml:space="preserve">
+    <value>not available: {0}</value>
+  </data>
+  <data name="DownloadListCut" xml:space="preserve">
+    <value>only the first {0} of a list are shown</value>
+  </data>
+  <data name="DownloadListAll" xml:space="preserve">
+    <value>All ({0})</value>
+  </data>
+  <data name="DownloadListAllFound" xml:space="preserve">
+    <value>All that were found ({0})</value>
+  </data>
+  <data name="DownloadListSearch" xml:space="preserve">
+    <value>Search the list</value>
+  </data>
+  <data name="DownloadListNothing" xml:space="preserve">
+    <value>There are no videos at this address.</value>
+  </data>
+  <data name="DownloadListNoMatch" xml:space="preserve">
+    <value>No video has this in its title.</value>
+  </data>
+  <data name="DownloadListBroken" xml:space="preserve">
+    <value>The list may not be whole: {0}</value>
+  </data>
+  <data name="DownloadListFolder" xml:space="preserve">
+    <value>Into a folder of its own: “{0}”</value>
+  </data>
+  <data name="DownloadListTake" xml:space="preserve">
+    <value>Download {0}</value>
+  </data>
+  <data name="DownloadListLive" xml:space="preserve">
+    <value>live</value>
+  </data>
+  <data name="DownloadListLater" xml:space="preserve">
+    <value>not yet out</value>
+  </data>
+  <data name="DownloadListVideos" xml:space="preserve">
+    <value>Videos</value>
+  </data>
+  <data name="DownloadListStreams" xml:space="preserve">
+    <value>Live streams</value>
+  </data>
+  <data name="DownloadListShorts" xml:space="preserve">
+    <value>Shorts</value>
+  </data>
+  <data name="DownloadListWithin" xml:space="preserve">
+    <value>This video is on a list. “Download” takes only the video.</value>
+  </data>
+  <data name="DownloadListChoose" xml:space="preserve">
+    <value>Choose from the list</value>
+  </data>
+  <data name="DownloadListSaved" xml:space="preserve">
+    <value>Saved the videos of a list</value>
+  </data>
+  <data name="DownloadListSavedSome" xml:space="preserve">
+    <value>{0} (failed: {1})</value>
+  </data>
+  <data name="DownloadsPauseAll" xml:space="preserve">
+    <value>Pause all</value>
+  </data>
+  <data name="DownloadsResumeAll" xml:space="preserve">
+    <value>Resume all</value>
+  </data>
+  <data name="DownloadsCancelAll" xml:space="preserve">
+    <value>Cancel all</value>
+  </data>
+  <data name="DownloadsCancelAllAsk" xml:space="preserve">
+    <value>Cancel every download that is not done? There are {0} of them.</value>
+  </data>
+  <data name="DownloadsWaiting" xml:space="preserve">
+    <value>waiting: {0}</value>
+  </data>
+  <data name="DownloadEmptyBody" xml:space="preserve">
+    <value>Paste a link above and press Download. One link is one file, and of a YouTube playlist or channel you choose the videos first.</value>
+  </data>
+  <data name="DownloadListNumbers" xml:space="preserve">
+    <value>Number the files in the order of the list</value>
+  </data>
 </root>

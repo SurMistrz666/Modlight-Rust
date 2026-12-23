@@ -550,7 +550,7 @@ impl ModlightApp {
                 || !state.queue_snapshot.is_empty()
                 || state.captures.auto_capture.running
                 || !state.captures.scheduled.is_empty()
-                || state.downloads.queue.items.iter().any(|d| d.is_active());
+                || state.downloads.queue.items().iter().any(|d| d.is_active());
             crate::platform::system::set_working(working, state.captures.recording.is_some());
         }
     }

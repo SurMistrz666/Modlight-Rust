@@ -1218,6 +1218,7 @@ impl AppState {
             ConfirmAction::RemoveComponent(id) => {
                 crate::components_window::remove_confirmed(self, &id)
             }
+            ConfirmAction::CancelDownloads => self.downloads_cancel_all(),
             ConfirmAction::UploadSxcu(paths, on) => self.upload_dropped(paths, on),
             ConfirmAction::DeleteCustomUploader(index, name) => {
                 self.remove_custom_uploader(index, &name)

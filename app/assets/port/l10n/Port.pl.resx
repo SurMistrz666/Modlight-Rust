@@ -1160,4 +1160,94 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="DownloadsGoOn" xml:space="preserve">
     <value>Pobieranie rusza od miejsca, w którym stanęło</value>
   </data>
+  <data name="DownloadListTitle" xml:space="preserve">
+    <value>Wybierz filmy</value>
+  </data>
+  <data name="DownloadListReading" xml:space="preserve">
+    <value>Czytam listę…</value>
+  </data>
+  <data name="DownloadListCount" xml:space="preserve">
+    <value>Filmów: {0}</value>
+  </data>
+  <data name="DownloadListChosen" xml:space="preserve">
+    <value>wybrane: {0}</value>
+  </data>
+  <data name="DownloadListGone" xml:space="preserve">
+    <value>niedostępne: {0}</value>
+  </data>
+  <data name="DownloadListCut" xml:space="preserve">
+    <value>widać tylko pierwsze {0} z listy</value>
+  </data>
+  <data name="DownloadListAll" xml:space="preserve">
+    <value>Wszystkie ({0})</value>
+  </data>
+  <data name="DownloadListAllFound" xml:space="preserve">
+    <value>Wszystkie znalezione ({0})</value>
+  </data>
+  <data name="DownloadListSearch" xml:space="preserve">
+    <value>Szukaj na liście</value>
+  </data>
+  <data name="DownloadListNothing" xml:space="preserve">
+    <value>Pod tym adresem nie ma filmów.</value>
+  </data>
+  <data name="DownloadListNoMatch" xml:space="preserve">
+    <value>Żaden film nie ma tego w tytule.</value>
+  </data>
+  <data name="DownloadListBroken" xml:space="preserve">
+    <value>Lista może nie być cała: {0}</value>
+  </data>
+  <data name="DownloadListFolder" xml:space="preserve">
+    <value>Do osobnego folderu: „{0}”</value>
+  </data>
+  <data name="DownloadListTake" xml:space="preserve">
+    <value>Pobierz {0}</value>
+  </data>
+  <data name="DownloadListLive" xml:space="preserve">
+    <value>na żywo</value>
+  </data>
+  <data name="DownloadListLater" xml:space="preserve">
+    <value>jeszcze nie wyszedł</value>
+  </data>
+  <data name="DownloadListVideos" xml:space="preserve">
+    <value>Filmy</value>
+  </data>
+  <data name="DownloadListStreams" xml:space="preserve">
+    <value>Transmisje</value>
+  </data>
+  <data name="DownloadListShorts" xml:space="preserve">
+    <value>Shorts</value>
+  </data>
+  <data name="DownloadListWithin" xml:space="preserve">
+    <value>Ten film jest na liście. „Pobierz” weźmie tylko ten jeden.</value>
+  </data>
+  <data name="DownloadListChoose" xml:space="preserve">
+    <value>Wybierz z listy</value>
+  </data>
+  <data name="DownloadListSaved" xml:space="preserve">
+    <value>Zapisano filmy z listy</value>
+  </data>
+  <data name="DownloadListSavedSome" xml:space="preserve">
+    <value>{0} (nie udało się: {1})</value>
+  </data>
+  <data name="DownloadsPauseAll" xml:space="preserve">
+    <value>Wstrzymaj wszystkie</value>
+  </data>
+  <data name="DownloadsResumeAll" xml:space="preserve">
+    <value>Wznów wszystkie</value>
+  </data>
+  <data name="DownloadsCancelAll" xml:space="preserve">
+    <value>Anuluj wszystkie</value>
+  </data>
+  <data name="DownloadsCancelAllAsk" xml:space="preserve">
+    <value>Anulować wszystkie pobierania, które się nie skończyły? Jest ich {0}.</value>
+  </data>
+  <data name="DownloadsWaiting" xml:space="preserve">
+    <value>czeka: {0}</value>
+  </data>
+  <data name="DownloadEmptyBody" xml:space="preserve">
+    <value>Wklej link powyżej i naciśnij Pobierz. Jeden link to jeden plik, a z playlisty lub kanału YouTube najpierw wybierzesz filmy.</value>
+  </data>
+  <data name="DownloadListNumbers" xml:space="preserve">
+    <value>Numeruj pliki w kolejności listy</value>
+  </data>
 </root>

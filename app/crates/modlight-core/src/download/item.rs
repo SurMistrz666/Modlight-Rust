@@ -3,13 +3,14 @@
 //! and which row runs next. No process and no window here - the tab starts runs and
 //! feeds their events back in.
 
-use std::path::PathBuf;
+use std::cmp::Reverse;
+use std::path::{Path, PathBuf};
 
 use tokio_util::sync::CancellationToken;
 
 use super::Destination;
 use super::format::{AudioFormat, DownloadFormat, MediaKind, Quality};
-use super::kept::{KeptRow, Stand};
+use super::kept::{FromList, KeptRow, Stand};
 use super::link::DownloadLink;
 use super::run::{self, FormatResult, Outcome, Progress};
 use crate::format::local_size;
@@ -52,6 +53,8 @@ pub struct DownloadItem {
     pub folder_is_scratch: bool,
     pub state: State,
     pub title: String,
+    /// What it has from a list; nothing for an address of its own.
+    pub list: FromList,
     pub detail: String,
     pub percent: f64,
     pub size_text: String,
@@ -111,6 +114,7 @@ impl DownloadItem {
         DownloadItem {
             id,
             title: link.url.clone(),
+            list: FromList::default(),
             link,
             destination,
             format,
@@ -161,6 +165,8 @@ impl DownloadItem {
             folder: self.folder.clone(),
             scratch: self.folder_is_scratch,
             title: self.title.clone(),
+            list: self.list.clone(),
+            turn: self.id,
             // Not of one that runs: it would be written several times in a second.
             percent: if self.state == State::Paused {
                 self.percent
@@ -206,6 +212,7 @@ impl DownloadItem {
             &label(&format),
         );
         item.named(&row.title);
+        item.list = row.list;
         match row.state {
             Stand::Waiting => {}
             Stand::Paused => {
@@ -577,11 +584,27 @@ impl DownloadItem {
 /// The queue: newest first on screen, oldest waiting row first to run, one at a time.
 #[derive(Clone, Debug, Default)]
 pub struct DownloadQueue {
-    pub items: Vec<DownloadItem>,
+    items: Vec<DownloadItem>,
     next_id: u64,
+    changes: u64,
 }
 
 impl DownloadQueue {
+    pub fn items(&self) -> &[DownloadItem] {
+        &self.items
+    }
+
+    /// Another number than the last time when a row may have changed since. (A list can bring
+    /// a thousand of them, and what is kept of them is asked for in every frame.)
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    fn items_mut(&mut self) -> &mut Vec<DownloadItem> {
+        self.changes += 1;
+        &mut self.items
+    }
+
     /// Put a row at the top. Returns its id.
     pub fn enqueue(
         &mut self,
@@ -602,8 +625,15 @@ impl DownloadQueue {
             format,
             format_label,
         );
-        self.items.insert(0, item);
+        self.items_mut().insert(0, item);
         self.next_id
+    }
+
+    /// The `count` rows that came last are the videos of one list: they stand in its order,
+    /// the one that runs first on top.
+    pub fn stand_as_a_list(&mut self, count: usize) {
+        let count = count.min(self.items.len());
+        self.items_mut()[..count].reverse();
     }
 
     /// What is kept of the list for the next time the app runs.
@@ -611,17 +641,23 @@ impl DownloadQueue {
         self.items.iter().filter_map(DownloadItem::kept).collect()
     }
 
-    /// The rows of the last time, below those that came since.
+    /// The rows of the last time, before any other is asked for.
     pub fn bring_back(&mut self, rows: Vec<KeptRow>, label: impl Fn(&DownloadFormat) -> String) {
-        for row in rows {
+        let mut order: Vec<usize> = (0..rows.len()).collect();
+        order.sort_by_key(|at| (rows[*at].turn, Reverse(*at)));
+        let mut ids = vec![0; rows.len()];
+        for at in order {
             self.next_id += 1;
-            let item = DownloadItem::brought_back(self.next_id, row, &label);
-            self.items.extend(item);
+            ids[at] = self.next_id;
+        }
+        for (row, id) in rows.into_iter().zip(ids) {
+            let item = DownloadItem::brought_back(id, row, &label);
+            self.items_mut().extend(item);
         }
     }
 
     pub fn get_mut(&mut self, id: u64) -> Option<&mut DownloadItem> {
-        self.items.iter_mut().find(|i| i.id == id)
+        self.items_mut().iter_mut().find(|i| i.id == id)
     }
 
     pub fn get(&self, id: u64) -> Option<&DownloadItem> {
@@ -630,13 +666,59 @@ impl DownloadQueue {
 
     pub fn remove(&mut self, id: u64) {
         if let Some(at) = self.items.iter().position(|i| i.id == id) {
-            let mut item = self.items.remove(at);
+            let mut item = self.items_mut().remove(at);
             item.dispose();
         }
     }
 
     pub fn clear_finished(&mut self) {
-        self.items.retain(|i| !i.is_finished());
+        self.items_mut().retain(|i| !i.is_finished());
+    }
+
+    /// Whether this is waiting for its turn already, or being fetched.
+    pub fn has(
+        &self,
+        link: &DownloadLink,
+        folder: &Path,
+        destination: Destination,
+        format: DownloadFormat,
+    ) -> bool {
+        // Each that only goes to Modlight has a folder of its own.
+        let place = |item: &DownloadItem| {
+            item.destination == destination
+                && (destination == Destination::Modlight || item.folder == folder)
+        };
+        let mut waiting = self.items.iter().filter(|item| !item.is_finished());
+        waiting.any(|item| item.link.url == link.url && item.format == format && place(item))
+    }
+
+    /// The other rows of the list that the row `id` was chosen from.
+    pub fn others_of_its_list(&self, id: u64) -> impl Iterator<Item = &DownloadItem> {
+        let one = self.get(id).filter(|item| !item.list.name.is_empty());
+        self.items.iter().filter(move |item| {
+            one.is_some_and(|one| {
+                item.id != id && item.list.name == one.list.name && item.folder == one.folder
+            })
+        })
+    }
+
+    /// Stop everything that runs or waits, to be asked again.
+    pub fn pause_all(&mut self) {
+        for item in self.items_mut().iter_mut().filter(|item| item.can_pause()) {
+            item.pause();
+        }
+    }
+
+    pub fn resume_all(&mut self) {
+        for item in self.items_mut() {
+            item.resume();
+        }
+    }
+
+    pub fn cancel_all(&mut self) {
+        for item in self.items_mut() {
+            item.cancel();
+        }
     }
 
     pub fn has_finished(&self) -> bool {
@@ -648,17 +730,14 @@ impl DownloadQueue {
         if self.items.iter().any(DownloadItem::is_active) {
             return None;
         }
-        self.items
-            .iter()
-            .rev()
-            .find(|i| i.state == State::Queued)
-            .map(|i| i.id)
+        let waiting = self.items.iter().filter(|i| i.state == State::Queued);
+        waiting.map(|i| i.id).min()
     }
 
     /// Every row that failed for want of a session goes back in the queue, after a
     /// session was actually captured.
     pub fn retry_sign_in_failures(&mut self) {
-        for item in &mut self.items {
+        for item in self.items_mut() {
             if item.can_sign_in() {
                 item.retry();
             }
@@ -673,7 +752,7 @@ impl DownloadQueue {
             if self.items[at].state != State::Canceled {
                 continue;
             }
-            let Some(announced) = self.items[at].unfinished.take() else {
+            let Some(announced) = self.items_mut()[at].unfinished.take() else {
                 continue;
             };
             let item = &self.items[at];
@@ -690,7 +769,7 @@ impl DownloadQueue {
 
     /// Stop everything: the window is going away for good.
     pub fn shutdown(&mut self) {
-        for item in &mut self.items {
+        for item in self.items_mut() {
             item.dispose();
         }
     }
@@ -787,6 +866,8 @@ mod tests {
         crate::download::kept::write(profile.path(), &queue.kept());
 
         let mut back = DownloadQueue::default();
+        let rows = crate::download::kept::read(profile.path());
+        back.bring_back(rows, |format| format!("{:?}", format.quality));
         back.enqueue(
             DownloadLink::parse("https://youtu.be/new").unwrap(),
             "/d".into(),
@@ -795,8 +876,6 @@ mod tests {
             queue.items[0].format,
             "1080p",
         );
-        let rows = crate::download::kept::read(profile.path());
-        back.bring_back(rows, |format| format!("{:?}", format.quality));
         let is = |item: &DownloadItem| (item.link.url.clone(), item.state, item.title.clone());
         let film = |id: u64| format!("https://youtu.be/{}", id - 1);
         assert_eq!(
@@ -857,6 +936,84 @@ mod tests {
         assert_eq!(queue.next_to_start(), Some(2));
         queue.get_mut(1).unwrap().resume();
         assert_eq!(queue.next_to_start(), Some(1));
+    }
+
+    /// The videos of a list are many rows, and had to be stopped one by one.
+    #[test]
+    fn all_the_rows_can_be_stopped_together() {
+        let mut queue = queue_with(4);
+        for id in [1, 2, 4] {
+            queue.get_mut(id).unwrap().list.name = "A list".into();
+        }
+        let states = |queue: &DownloadQueue| -> Vec<State> {
+            queue.items().iter().rev().map(|item| item.state).collect()
+        };
+        let run = queue.get_mut(1).unwrap().start().unwrap();
+        let changes = queue.changes();
+        queue.pause_all();
+        assert!(run.is_cancelled() && queue.changes() != changes);
+        queue.get_mut(1).unwrap().finish(
+            &Outcome {
+                canceled: true,
+                ..Outcome::default()
+            },
+            false,
+        );
+        assert_eq!(states(&queue), [State::Paused; 4]);
+        queue.resume_all();
+        assert_eq!(states(&queue), [State::Queued; 4]);
+        assert_eq!(queue.next_to_start(), Some(1));
+
+        let link = queue.get(2).unwrap().link.clone();
+        let format = queue.get(2).unwrap().format;
+        let has = |queue: &DownloadQueue, folder: &str, destination| {
+            queue.has(&link, Path::new(folder), destination, format)
+        };
+        assert!(has(&queue, "/d", Destination::Disk));
+        assert!(!has(&queue, "/e", Destination::Disk));
+        assert!(!has(&queue, "/d", Destination::Both));
+        let others: Vec<u64> = queue.others_of_its_list(2).map(|item| item.id).collect();
+        assert_eq!(others, [4, 1]);
+        assert_eq!(queue.others_of_its_list(3).count(), 0);
+        queue.cancel_all();
+        assert_eq!(states(&queue), [State::Canceled; 4]);
+        assert!(!has(&queue, "/d", Destination::Disk));
+    }
+
+    /// Rows run from the lowest up. Of a list that would be its last video first, and its
+    /// first one under all the others.
+    #[test]
+    fn a_list_stands_and_runs_in_its_order() {
+        let mut queue = queue_with(5);
+        queue.stand_as_a_list(3);
+        let ids = |queue: &DownloadQueue| -> Vec<u64> {
+            queue.items().iter().map(|item| item.id).collect()
+        };
+        assert_eq!(ids(&queue), [3, 4, 5, 2, 1]);
+        for id in 1..=5 {
+            queue.get_mut(id).unwrap().named(&format!("video {id}"));
+        }
+        let run = |queue: &mut DownloadQueue| -> Vec<String> {
+            let mut titles = Vec::new();
+            while let Some(id) = queue.next_to_start() {
+                let item = queue.get_mut(id).unwrap();
+                titles.push(item.title.clone());
+                item.cancel();
+            }
+            titles
+        };
+        let kept = queue.kept();
+        let first_to_last = ["video 1", "video 2", "video 3", "video 4", "video 5"];
+        assert_eq!(run(&mut queue), first_to_last);
+        // After a restart too.
+        let mut back = DownloadQueue::default();
+        back.bring_back(kept, |_| String::new());
+        let titles: Vec<&str> = back.items().iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["video 3", "video 4", "video 5", "video 2", "video 1"]
+        );
+        assert_eq!(run(&mut back), first_to_last);
     }
 
     #[test]

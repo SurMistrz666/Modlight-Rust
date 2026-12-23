@@ -377,7 +377,7 @@ impl AppState {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A tool window, the state it is drawn with, and whether it asked to be closed.

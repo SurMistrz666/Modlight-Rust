@@ -69,6 +69,7 @@ pub mod widgets;
 pub mod win32;
 // Phase 3, media: components, the Download tab, the app update.
 pub mod components_window;
+pub mod download_list;
 pub mod download_tab;
 pub mod media_windows;
 pub mod qa_media;

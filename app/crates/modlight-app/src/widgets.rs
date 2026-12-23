@@ -858,38 +858,7 @@ pub fn checkbox_weighted(
         Vec2::splat(box_size),
     );
     let painter = ui.painter();
-    if *checked {
-        gradient_rect(
-            painter,
-            box_rect,
-            4.0,
-            colors.accent_start(),
-            colors.accent_end(),
-        );
-        paint_icon(
-            ui,
-            painter,
-            box_rect.center(),
-            modlight_core::icons::CHECK,
-            14.0,
-            colors.accent_foreground(),
-        );
-    } else {
-        let fill = if !enabled {
-            colors.control_background_disabled()
-        } else if response.hovered() {
-            colors.control_background_hover()
-        } else {
-            colors.control_background()
-        };
-        painter.rect_filled(box_rect, 4.0, fill);
-        painter.rect_stroke(
-            box_rect,
-            4.0,
-            Stroke::new(1.0, colors.border()),
-            StrokeKind::Inside,
-        );
-    }
+    paint_checkbox(ui, colors, box_rect, *checked, response.hovered(), enabled);
     if let Some(galley) = label_galley {
         let color = if enabled {
             colors.text()
@@ -905,6 +874,36 @@ pub fn checkbox_weighted(
         );
     }
     response
+}
+
+/// The box of a checkbox, 20 by 20.
+pub fn paint_checkbox(
+    ui: &Ui,
+    colors: &Colors,
+    rect: Rect,
+    checked: bool,
+    hovered: bool,
+    enabled: bool,
+) {
+    let painter = ui.painter();
+    if checked {
+        let (start, end) = (colors.accent_start(), colors.accent_end());
+        gradient_rect(painter, rect, 4.0, start, end);
+        let color = colors.accent_foreground();
+        let icon = modlight_core::icons::CHECK;
+        paint_icon(ui, painter, rect.center(), icon, 14.0, color);
+        return;
+    }
+    let fill = if !enabled {
+        colors.control_background_disabled()
+    } else if hovered {
+        colors.control_background_hover()
+    } else {
+        colors.control_background()
+    };
+    painter.rect_filled(rect, 4.0, fill);
+    let border = Stroke::new(1.0, colors.border());
+    painter.rect_stroke(rect, 4.0, border, StrokeKind::Inside);
 }
 
 /// The text box (`ControlStyles` TextBox): control fill, 1 px border, 8 px corners,

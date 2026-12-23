@@ -7,7 +7,9 @@ use std::path::PathBuf;
 
 use egui::{Ui, Vec2, vec2};
 use modlight_core::components::install::{InstallProgress, Stage};
+use modlight_core::download::error::Failure;
 use modlight_core::download::item::State;
+use modlight_core::download::listing::{Found, ListedVideo, Live};
 use modlight_core::download::run::{FormatResult, Outcome, Progress};
 use modlight_core::download::tool::ToolPaths;
 use modlight_core::download::{
@@ -24,11 +26,16 @@ pub const SCREENS: &[&str] = &[
     "tab-download-busy",
     "tab-download-missing",
     "download-youtube",
+    "download-list",
+    "download-list-channel",
+    "download-list-failed",
     "components",
     "settings-components",
     "update-available",
     "update-download",
 ];
+
+const LIST: &str = "https://www.youtube.com/playlist?list=PLphotography26";
 
 const TOOLS: &str = "/Users/alex/Library/Application Support/Modlight/Tools";
 
@@ -272,6 +279,80 @@ fn busy_queue(state: &mut AppState) {
     }
 }
 
+/// A list of 26 lessons, two of them gone.
+fn lessons() -> Vec<Found> {
+    let mut found: Vec<Found> = (1..=26)
+        .map(|number| {
+            let topic = match number % 6 {
+                0 => "What to do when nothing works",
+                1 => "Light, and where it comes from",
+                2 => "Lenses",
+                3 => {
+                    "A long talk about colour, with every question that was asked after it and \
+                      an answer to most of them"
+                }
+                4 => "Żółte światło, ćmy i świt",
+                _ => "Exercises",
+            };
+            Found::Video(ListedVideo {
+                link: link(&format!(
+                    "https://www.youtube.com/watch?v=lesson{number:05}"
+                )),
+                title: format!("{number}. {topic}"),
+                seconds: Some(number * 211 % 4000 + 95),
+                live: Live::No,
+                list: "Photography from the beginning: 2026".into(),
+                tab: None,
+            })
+        })
+        .collect();
+    found.extend([Found::Gone, Found::Gone]);
+    found
+}
+
+/// The three lists of a channel.
+fn channel() -> Vec<Found> {
+    use modlight_core::download::listing::Tab;
+    let video = |tab, live, number: usize, title: &str, seconds| {
+        Found::Video(ListedVideo {
+            link: link(&format!(
+                "https://www.youtube.com/watch?v={tab:?}{number:05}"
+            )),
+            title: title.into(),
+            seconds,
+            live,
+            list: "Night Sky Observatory".into(),
+            tab: Some(tab),
+        })
+    };
+    let videos = [
+        "Saturn in one evening",
+        "The comet of the year",
+        "Our new dome",
+    ];
+    let videos = (0..).zip(videos).map(|(at, title)| {
+        let seconds = Some(1_260 + 74 * at);
+        video(Tab::Videos, Live::No, at as usize, title, seconds)
+    });
+    let streams = [
+        ("Tonight: the eclipse", Live::Later, None),
+        (
+            "The sky now, from the roof of the observatory",
+            Live::Now,
+            None,
+        ),
+        ("Perseids 2026, the whole night", Live::No, Some(28_934)),
+    ];
+    let streams = (0..)
+        .zip(streams)
+        .map(|(at, (title, live, seconds))| video(Tab::Streams, live, at, title, seconds));
+    let shorts = ["Moon in 40 seconds", "How a mirror is washed"];
+    let shorts = (0..)
+        .zip(shorts)
+        .map(|(at, title)| video(Tab::Shorts, Live::No, at, title, None));
+    videos.chain(streams).chain(shorts).collect()
+}
+
 /// Set up `screen`; `None` when it is not one of these. Returns the window size.
 pub fn prepare(screen: &str, state: &mut AppState) -> Option<Vec2> {
     if !SCREENS.contains(&screen) {
@@ -295,6 +376,7 @@ pub fn prepare(screen: &str, state: &mut AppState) -> Option<Vec2> {
             );
             settings::set_video_quality(&mut state.config, Quality::H1080);
             busy_queue(state);
+            state.downloads.url_text = format!("{LIST}&v=aqz-KE-bpKQ");
             crate::app::MAIN_SIZE
         }
         "tab-download-missing" => {
@@ -316,6 +398,29 @@ pub fn prepare(screen: &str, state: &mut AppState) -> Option<Vec2> {
             crate::download_tab::qa_fill(&mut state.downloads, tools(true, true), true);
             crate::download_tab::qa_open_panel(&mut state.downloads, t(s::Download_SignInDone));
             crate::app::MAIN_SIZE
+        }
+        "download-list" | "download-list-channel" | "download-list-failed" => {
+            use crate::download_list::{HEIGHT, WIDTH, qa_window};
+            let mut window = match screen {
+                "download-list" => qa_window(LIST, lessons(), false),
+                "download-list-failed" => qa_window(LIST, Vec::new(), false),
+                _ => {
+                    let channel = "https://www.youtube.com/@nightsky";
+                    let mut window = qa_window(channel, self::channel(), true);
+                    window.rows[1].wanted = true;
+                    window
+                }
+            };
+            for at in [3, 4, 9].iter().filter(|_| screen == "download-list") {
+                window.rows[*at].wanted = false;
+            }
+            window.failure = (screen == "download-list-failed").then(|| Failure {
+                message: t(s::Download_ErrorSignIn).to_string(),
+                needs_sign_in: true,
+                needs_update: false,
+            });
+            state.downloads.list = Some(window);
+            vec2(WIDTH, HEIGHT)
         }
         "components" | "settings-components" => {
             state.components.started = true;
@@ -404,12 +509,16 @@ pub fn is_dialog(screen: &str) -> bool {
     matches!(
         screen,
         "components" | "settings-components" | "update-available" | "update-download"
-    )
+    ) || screen.starts_with("download-list")
 }
 
 /// Draw a dialog screen alone into `ui`; `Some(height)` when the dialog sizes itself.
 pub fn draw(screen: &str, ui: &mut Ui, state: &mut AppState) -> Option<Option<f32>> {
     let height = match screen {
+        _ if screen.starts_with("download-list") => {
+            let _ = crate::download_list::window_ui(ui, state);
+            None
+        }
         "components" => {
             let _ = crate::components_window::window_ui(ui, state);
             None

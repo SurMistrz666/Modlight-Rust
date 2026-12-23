@@ -5,7 +5,7 @@
 //! `update_window`.
 
 use egui::{Rect, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2};
-use modlight_core::l10n::{helpers, s, t};
+use modlight_core::l10n::{helpers, port, s, t};
 
 use crate::state::AppState;
 
@@ -74,6 +74,25 @@ pub fn viewports(ctx: &egui::Context, state: &mut AppState) {
         });
         if asked || closed {
             crate::components_window::window_closed(state);
+        }
+    }
+
+    if let Some(window) = state.downloads.list.as_mut() {
+        use crate::download_list::{Answer, HEIGHT, MIN_HEIGHT, MIN_WIDTH, WIDTH, window_ui};
+        let viewport = ViewportId::from_hash_of("download-list");
+        if std::mem::take(&mut window.come_forward) {
+            ctx.send_viewport_cmd_to(viewport, ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd_to(viewport, ViewportCommand::Focus);
+        }
+        let title = t(port::DownloadListTitle);
+        let builder = builder(ctx, viewport, title, vec2(WIDTH, HEIGHT), true)
+            .with_min_inner_size(vec2(MIN_WIDTH, MIN_HEIGHT));
+        let answer = ctx.show_viewport_immediate(viewport, builder, |ui, _| {
+            let close = ui.ctx().input(|i| i.viewport().close_requested());
+            window_ui(ui, state).or(close.then_some(Answer::Close))
+        });
+        if let Some(answer) = answer {
+            state.downloads_list_answered(answer);
         }
     }
 

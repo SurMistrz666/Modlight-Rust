@@ -18,7 +18,7 @@ use std::sync::Arc;
 use egui::{Align2, Id, Rect, Sense, Ui, pos2, vec2};
 use image::RgbaImage;
 use modlight_core::icons;
-use modlight_core::l10n::{s, t, tools as tl};
+use modlight_core::l10n::{Arg, format, helpers, port, s, t, tools as tl};
 use modlight_core::tasks::host::NotificationSound;
 use modlight_core::tasks::settings::TaskSettings;
 use modlight_tools::ocr::{self, LanguageOption};
@@ -926,11 +926,22 @@ impl AppState {
                     log::warn!("The recognised text could not be saved: {error}");
                 }
                 move |state: &mut AppState, _ctx: &egui::Context| {
-                    match result {
+                    // Not upstream, which said nothing: with no text on the picture the
+                    // clipboard was emptied, to the same sound as when there was one.
+                    let (said, sound) = match result {
                         Ok(text) if !text.is_empty() => {
+                            let copied = t(
+                                s::TaskHelpers_OpenQuickScreenColorPicker_Copied_to_clipboard___0_,
+                            );
+                            let said = format(copied, &[Arg::from(beginning(&text))]);
                             state.effects.push(Effect::CopyText(text));
+                            (said, NotificationSound::ActionCompleted)
                         }
-                        Ok(_) => state.effects.push(Effect::ClearClipboard),
+                        Ok(_) => {
+                            state.effects.push(Effect::ClearClipboard);
+                            let said = t(port::HistoryNoTextOnPicture).to_string();
+                            (said, NotificationSound::Error)
+                        }
                         Err(error) => {
                             state.uploads.windows.messages.push_back(
                                 crate::dialogs::message::MessageBox::new(
@@ -941,8 +952,13 @@ impl AppState {
                             );
                             return;
                         }
+                    };
+                    let general = &settings.general_settings;
+                    if general.show_toast_notification_after_task_completed {
+                        let title = format!("Modlight - {}", t(helpers::HotkeyType_OCR));
+                        state.show_notification_tip(&said, &title, None);
                     }
-                    state.play_task_sound(NotificationSound::ActionCompleted, &settings);
+                    state.play_task_sound(sound, &settings);
                 }
             });
             return;
@@ -989,9 +1005,52 @@ impl AppState {
     }
 }
 
+/// The first words of a text, in one line, for a notice.
+fn beginning(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let line = words.join(" ");
+    match line.char_indices().nth(120) {
+        Some((at, _)) => format!("{}…", line[..at].trim_end()),
+        None => line,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without a window nothing said whether there had been any text: the clipboard was
+    /// empty afterwards, and the sound was that of a success.
+    #[test]
+    fn a_silent_reading_says_what_came_of_it() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let mut settings = state.default_task_settings();
+        settings.capture_settings.ocr_options = serde_json::json!({ "Silent": true });
+        let mut read = |text: &str| {
+            state.tools.qa_ocr_text = Some(text.to_string());
+            state.windows.set_notice(None);
+            state.ocr_image(RgbaImage::new(1, 1), None, settings.clone());
+            let start = std::time::Instant::now();
+            loop {
+                assert!(start.elapsed().as_secs() < 60);
+                for done in state.rt.drain() {
+                    done(&mut state, &egui::Context::default());
+                }
+                if let Some(notice) = &state.windows.notification {
+                    return notice.text.clone();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let said = read("Ala ma\nkota  i psa");
+        assert!(said.ends_with(": Ala ma kota i psa"), "{said}");
+        let long = read(&"słowo ".repeat(100));
+        assert!(
+            long.ends_with("słowo…") && long.chars().count() < 160,
+            "{long}"
+        );
+        assert_eq!(read(""), t(port::HistoryNoTextOnPicture));
+    }
 
     /// Two OCR windows, or one and the settings: a switch touched in a window wrote all of
     /// its options, and the service added in the other one and "Process OCR silently" set in

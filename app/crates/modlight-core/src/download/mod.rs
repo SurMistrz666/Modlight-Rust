@@ -8,6 +8,7 @@ pub mod format;
 pub mod item;
 pub mod kept;
 pub mod link;
+pub mod listing;
 pub mod run;
 pub mod tool;
 pub mod version_check;
@@ -124,6 +125,26 @@ pub mod settings {
 
     pub fn set_folder(config: &mut AppConfig, value: &str) {
         config.set("DownloadFolder", json!(value.trim()));
+    }
+
+    /// Not upstream: whether the videos of a list go to a folder of their own.
+    pub fn list_in_folder(config: &AppConfig) -> bool {
+        let member = config.get("DownloadListInFolder");
+        member.and_then(Value::as_bool).unwrap_or(true)
+    }
+
+    pub fn set_list_in_folder(config: &mut AppConfig, value: bool) {
+        config.set("DownloadListInFolder", json!(value));
+    }
+
+    /// Not upstream: whether the names of their files begin with their places in the list.
+    pub fn list_numbered(config: &AppConfig) -> bool {
+        let member = config.get("DownloadListNumbered");
+        member.and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    pub fn set_list_numbered(config: &mut AppConfig, value: bool) {
+        config.set("DownloadListNumbered", json!(value));
     }
 
     /// `BinaryUnits`: local sizes in KiB and MiB.
