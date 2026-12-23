@@ -113,7 +113,7 @@ pub fn first_run_ui(ui: &mut Ui, window: &FirstRunWindow, colors: &Colors) -> Ve
         pos2(inner.left() + 14.0, inner.top() + head_h / 2.0),
         icons::SETTINGS_2,
         28.0,
-        colors.accent_start(),
+        colors.accent_ink(),
     );
     let title_h = title.size().y;
     painter.galley(

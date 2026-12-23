@@ -643,7 +643,7 @@ fn row(
         pos2(selector.left() + 8.0 + 9.0, selector.center().y),
         job.icon(),
         16.0,
-        colors.accent_start(),
+        colors.accent_ink(),
     );
     let customized = !hotkey.is_using_default_settings();
     let right_icons = if customized { 14.0 + 7.0 + 14.0 } else { 14.0 };
@@ -659,6 +659,7 @@ fn row(
             1,
         ),
     );
+    let cut = name.elided;
     painter.galley(
         pos2(
             selector.left() + 8.0 + 18.0 + 7.0,
@@ -686,7 +687,7 @@ fn row(
             pencil,
             icons::PENCIL,
             14.0,
-            colors.accent_start(),
+            colors.accent_ink(),
         );
         let tip = ui.interact(
             Rect::from_center_size(pencil, vec2(16.0, 16.0)),
@@ -694,6 +695,9 @@ fn row(
             Sense::hover(),
         );
         tip.on_hover_text(t(s::HotkeySettingsWindow_ThisTaskHasCustomSettings));
+    }
+    if cut {
+        selector_response.clone().on_hover_text(job.text());
     }
     if selector_response.clicked() {
         asks.push(Ask::Select(index));
@@ -837,7 +841,7 @@ fn reset_question(ui: &mut Ui, colors: &Colors, area: Rect, asks: &mut Vec<Ask>)
                 pos2(inner.left() + 10.0, inner.top() + head_h / 2.0),
                 icons::ROTATE_CCW,
                 20.0,
-                colors.accent_start(),
+                colors.accent_ink(),
             );
             ui.painter().galley(
                 pos2(

@@ -6,6 +6,36 @@ use egui::{Align2, FontFamily, FontId, Rect, Response, Sense, Stroke, StrokeKind
 use crate::theme::{Colors, Weight};
 use crate::widgets::{layout, paint_icon, trimmed};
 
+/// The steps a wheel was turned: one a notch of a mouse (upstream's one an event), and one
+/// every so many points of a trackpad, which sends a short swipe as dozens of small events.
+/// What is left over counts with the next ones.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Wheel(f32);
+
+impl Wheel {
+    /// Up is positive.
+    pub fn steps(&mut self, events: &[egui::Event], points: f32) -> i64 {
+        let mut notches = 0;
+        for event in events {
+            match event {
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta,
+                    ..
+                } => self.0 += delta.y,
+                // A sideways swipe is no step.
+                egui::Event::MouseWheel { delta, .. } if delta.y != 0.0 => {
+                    notches += delta.y.signum() as i64;
+                }
+                _ => {}
+            }
+        }
+        let swiped = (self.0 / points) as i64;
+        self.0 %= points;
+        notches + swiped
+    }
+}
+
 /// `NumericUpDown`: a text box with up and down spinners on the right. The value is kept
 /// between `min` and `max`, shown with `decimals` places in the current culture. Returns
 /// whether the value changed.
@@ -206,14 +236,19 @@ fn number_box_impl(
             }
         }
     }
-    if response.hovered() && enabled {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-        if scroll.abs() > 0.5 {
-            let v = clamp(*value + step * scroll.signum() as f64);
-            if (v - *value).abs() > f64::EPSILON {
-                *value = v;
-                changed = true;
-            }
+    // The wheel turns the number only while the box has the keyboard (as Avalonia's
+    // spinner), one step a notch or 50 points of a trackpad, and scrolls nothing then.
+    if focused && enabled && response.hovered() {
+        let kept = id.with("wheel");
+        let mut wheel: Wheel = ui.data(|d| d.get_temp(kept)).unwrap_or_default();
+        let turned = ui.input(|i| wheel.steps(&i.events, 50.0));
+        ui.data_mut(|d| d.insert_temp(kept, wheel));
+        ui.input_mut(|i| i.smooth_scroll_delta.y = 0.0);
+        let v = clamp(*value + step * turned as f64);
+        if (v - *value).abs() > f64::EPSILON {
+            *value = v;
+            changed = true;
+            ui.data_mut(|d| d.insert_temp(id, format(v)));
         }
     }
     changed
@@ -294,4 +329,101 @@ pub fn label_at(ui: &Ui, rect: Rect, text: &str, weight: Weight, color: egui::Co
         weight,
         color,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    /// A number box (50, one a step) in a panel that scrolls: the value and how far the
+    /// panel was scrolled.
+    fn panel() -> egui_kittest::Harness<'static, (f64, f32)> {
+        let colors = crate::media::test_colors();
+        let mut fonts_set = false;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(300.0, 200.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(
+                move |ui, (value, scrolled): &mut (f64, f32)| {
+                    if !std::mem::replace(&mut fonts_set, true) {
+                        ui.ctx().set_fonts(crate::theme::fonts());
+                        return;
+                    }
+                    let out = egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.add_space(80.0);
+                        number_box(
+                            ui, &colors, "n", 120.0, 32.0, value, 0.0, 100.0, 1.0, 0, true,
+                        );
+                        ui.add_space(2000.0);
+                    });
+                    *scrolled = out.state.offset.y;
+                },
+                (50.0, 0.0),
+            );
+        harness.run_steps(3);
+        let over = harness
+            .get_by(|n| n.role() == egui::accesskit::Role::TextInput)
+            .rect()
+            .center();
+        harness.event(egui::Event::PointerMoved(over));
+        harness.run_steps(2);
+        harness
+    }
+
+    fn wheel(
+        harness: &mut egui_kittest::Harness<'static, (f64, f32)>,
+        unit: egui::MouseWheelUnit,
+        y: f32,
+        times: usize,
+    ) {
+        for _ in 0..times {
+            harness.event(egui::Event::MouseWheel {
+                unit,
+                delta: vec2(0.0, y),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run_steps(1);
+        }
+        harness.run_steps(60);
+    }
+
+    /// Scrolling a settings page moves the page, not the numbers that pass under the
+    /// pointer.
+    #[test]
+    fn the_wheel_over_a_number_scrolls_the_page() {
+        let mut harness = panel();
+        wheel(&mut harness, egui::MouseWheelUnit::Line, -1.0, 1);
+        let (value, scrolled) = *harness.state();
+        assert_eq!(
+            (value, scrolled > 10.0),
+            (50.0, true),
+            "a notch: {scrolled}"
+        );
+        let mut harness = panel();
+        wheel(&mut harness, egui::MouseWheelUnit::Point, -6.0, 10);
+        let (value, scrolled) = *harness.state();
+        assert_eq!(
+            (value, scrolled > 10.0),
+            (50.0, true),
+            "a swipe: {scrolled}"
+        );
+    }
+
+    /// With the keyboard in the box the wheel turns the number: one step a notch.
+    #[test]
+    fn the_wheel_turns_a_number_being_edited_one_step_a_notch() {
+        let mut harness = panel();
+        harness
+            .get_by(|n| n.role() == egui::accesskit::Role::TextInput)
+            .focus();
+        harness.run_steps(2);
+        wheel(&mut harness, egui::MouseWheelUnit::Line, 1.0, 1);
+        assert_eq!(*harness.state(), (51.0, 0.0));
+        wheel(&mut harness, egui::MouseWheelUnit::Line, -1.0, 3);
+        assert_eq!(*harness.state(), (48.0, 0.0));
+        wheel(&mut harness, egui::MouseWheelUnit::Point, 5.0, 20);
+        assert_eq!(*harness.state(), (50.0, 0.0));
+    }
 }

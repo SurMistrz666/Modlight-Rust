@@ -361,7 +361,7 @@ fn header(
         pos2(inner.left() + 10.5, inner.top() + height / 2.0),
         glyph,
         21.0,
-        colors.accent_start(),
+        colors.accent_ink(),
     );
     painter.galley(
         pos2(text_left, inner.top()),
@@ -920,7 +920,7 @@ fn buttons_ui(
                                 pos2(r.left() + 8.0 + 13.0, r.center().y),
                                 glyph,
                                 16.0,
-                                colors.accent_start(),
+                                colors.accent_ink(),
                             );
                             crate::controls::label_at(
                                 ui,

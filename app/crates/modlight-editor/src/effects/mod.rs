@@ -423,6 +423,29 @@ pub fn display_name(effect: &dyn ImageEffect) -> String {
         .unwrap_or_else(|| effect.name().to_string())
 }
 
+/// A setting of an effect, or one of its choices, in the app's language. Not upstream,
+/// which shows them in English under the translated name of the effect. The table is
+/// `assets/port/l10n/EffectSettings.pl.tsv`; what it lacks stays as it is.
+pub fn setting_label(text: &str) -> &str {
+    static POLISH: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    if modlight_core::l10n::language() != modlight_core::l10n::Language::Polish {
+        return text;
+    }
+    POLISH
+        .get_or_init(|| setting_labels().collect())
+        .get(text)
+        .copied()
+        .unwrap_or(text)
+}
+
+/// Every line of the table: the English label and the Polish one.
+pub fn setting_labels() -> impl Iterator<Item = (&'static str, &'static str)> {
+    include_str!("../../../../assets/port/l10n/EffectSettings.pl.tsv")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split_once('\t'))
+}
+
 /// The effects the editor knows (`DiscoveredEffectRegistry`): the built-in ones plus
 /// whatever the effect library registers.
 #[derive(Default, Clone)]

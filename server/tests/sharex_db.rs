@@ -637,14 +637,63 @@ async fn a_refusal_reaches_a_client_that_is_still_sending() {
         let next = tokio::time::timeout(Duration::from_secs(10), read_answer(&mut s)).await.unwrap().unwrap();
         assert_ne!(next.status, 400, "{status}");
     }
-    // A stranger's larger body is not read: the connection ends instead.
+    // A stranger's larger body is not read to its end: the connection ends instead.
     let body = clip(80);
     let (_s, answer) = send_all(addr, &webrequest_head(Some("revoked-token"), body.len(), CLIENT), &body).await;
     assert!(answer.is_err(), "{answer:?}");
+
+    // tus, the panel's way and the desktop app's for large files: a browser sends its
+    // whole chunk before it reads, and said "network error" for an upload that was gone.
+    let chunk = vec![0x5au8; 14 * 1024 * 1024];
+    let head = format!(
+        "PATCH /api/files/0123456789abcdef0123456789abcdef HTTP/1.1\r\nHost: host.example.com\r\n\
+         Tus-Resumable: 1.0.0\r\nUpload-Offset: 0\r\nContent-Type: application/offset+octet-stream\r\n\
+         Content-Length: {}\r\n{CLIENT}x-api-key: {key}\r\n\r\n",
+        chunk.len()
+    );
+    let (_s, answer) = send_all(addr, &head, &chunk).await;
+    assert_eq!(answer.expect("the answer to a chunk nobody waits for").status, 404);
     // Nothing was stored and nothing is left behind.
     let stored: i64 = sqlx::query_scalar(r#"select count(*) from "uploads""#).fetch_one(&db.pool).await.unwrap();
     assert_eq!(stored, 0);
     assert_eq!(std::fs::read_dir(root.path().join("tmp")).unwrap().count(), 0);
+    db.drop().await;
+}
+
+/// The desktop app and curl listen while they send, and stop when the answer is there. A
+/// file too large to be heard out (3 GB to an account with no room) had its connection
+/// closed at once, and the app's next write failed before it had read the answer: "Broken
+/// pipe" instead of the reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_of_a_huge_file_reaches_a_client_that_listens_while_it_sends() {
+    let db = db_or_skip!(true);
+    let root = tempfile::tempdir().unwrap();
+    let app = app_on(&db, root.path());
+    user(&db.pool, "huge", "user").await;
+    sqlx::query(r#"update "user" set "max_quota" = 1048576 where "id" = 'huge'"#).execute(&db.pool).await.unwrap();
+    let key = token(&db.pool, "huge", TokenScope::Upload).await;
+    let addr = listen(&app).await;
+    let start = multipart(BOUNDARY, &[], "film.mp4", "video/mp4", &[0x5au8; 1024], false);
+    let chunk = vec![0x5au8; 256 * 1024];
+    for round in 0..20 {
+        let client = format!("X-Real-IP: 203.0.113.{}\r\n", 100 + round);
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(webrequest_head(Some(&key), 3 << 30, &client).as_bytes()).await.unwrap();
+        s.write_all(&start[..start.len() / 2]).await.unwrap();
+        // As hyper's client: look for an answer, then write on.
+        let mut answer = vec![0u8; 4096];
+        let got = loop {
+            match s.try_read(&mut answer) {
+                Ok(n) => break n,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => panic!("round {round}: {e}"),
+            }
+            if let Err(e) = s.write_all(&chunk).await {
+                panic!("round {round}: the write failed before the answer was there: {e}");
+            }
+        };
+        assert!(answer[..got].starts_with(b"HTTP/1.1 507"), "{}", String::from_utf8_lossy(&answer[..got]));
+    }
     db.drop().await;
 }
 

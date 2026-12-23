@@ -267,7 +267,7 @@ impl ClipboardUpload {
             upload_rect,
         )
         .clicked()
-            || (can_upload && ui.input(|i| i.key_pressed(egui::Key::Enter))))
+            || (can_upload && super::chrome::enter_is_for_the_default(ui)))
             && can_upload
         {
             outcome = Some(ClipboardOutcome::Upload);

@@ -683,6 +683,18 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="MySpaceDownloadZipMany" xml:space="preserve">
     <value>Pobierz jako ZIP ({0})</value>
   </data>
+  <data name="MySpaceDuplicatesBlind" xml:space="preserve">
+    <value>Plików, których nie dało się porównać: {0}. Zapisano je, zanim liczono sumy kontrolne, więc nic o nich nie wiadomo.</value>
+  </data>
+  <data name="MySpaceDuplicatesConfirm" xml:space="preserve">
+    <value>Przenieść zaznaczone kopie do kosza? Kopii: {0}, zajmują {1}. Przez trzydzieści dni można je przywrócić.</value>
+  </data>
+  <data name="MySpaceDuplicatesGroup" xml:space="preserve">
+    <value>Kopii: {0}, każda po {1} - do odzyskania {2}</value>
+  </data>
+  <data name="MySpaceLinkViewLimit" xml:space="preserve">
+    <value>Limit wyświetleń: {0}.</value>
+  </data>
   <data name="MySpaceZipNone" xml:space="preserve">
     <value>Nie ma pliku ZIP do pobrania</value>
   </data>
@@ -709,5 +721,68 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   </data>
   <data name="BrowserPathHint" xml:space="preserve">
     <value>Nazwa albo ścieżka aplikacji, która ma otwierać linki, na przykład Firefox. Puste pole: przeglądarka domyślna.</value>
+  </data>
+  <data name="CopyFoundTitle" xml:space="preserve">
+    <value>Już jest na serwerze</value>
+  </data>
+  <data name="CopyFoundHeading" xml:space="preserve">
+    <value>Ten plik już jest na serwerze</value>
+  </data>
+  <data name="CopyFoundInstruction" xml:space="preserve">
+    <value>W Mojej przestrzeni jest plik z dokładnie taką samą zawartością.</value>
+  </data>
+  <data name="CopyFoundUse" xml:space="preserve">
+    <value>Użyj tego, który już tam jest</value>
+  </data>
+  <data name="CopyFoundUpload" xml:space="preserve">
+    <value>Wyślij jeszcze raz</value>
+  </data>
+  <data name="CopyFoundUploadHint" xml:space="preserve">
+    <value>Powstanie druga kopia z własnym linkiem</value>
+  </data>
+  <data name="CopyFoundSkip" xml:space="preserve">
+    <value>Nie wysyłaj</value>
+  </data>
+  <data name="CopyFoundForAll" xml:space="preserve">
+    <value>Zrób tak samo z plikami, które jeszcze czekają</value>
+  </data>
+  <data name="CopyFoundChecking" xml:space="preserve">
+    <value>Sprawdzanie, czy już jest na serwerze</value>
+  </data>
+  <data name="AskAboutCopies" xml:space="preserve">
+    <value>Pytaj przed wysłaniem pliku, który już jest na serwerze</value>
+  </data>
+  <data name="NoImageSelected" xml:space="preserve">
+    <value>Nie wybrano obrazu</value>
+  </data>
+  <data name="QuickTask_SaveUploadCopyUrl" xml:space="preserve">
+    <value>Zapisz, wyślij, skopiuj adres URL</value>
+  </data>
+  <data name="QuickTask_SaveCopyImage" xml:space="preserve">
+    <value>Zapisz, skopiuj obraz</value>
+  </data>
+  <data name="QuickTask_SaveCopyFile" xml:space="preserve">
+    <value>Zapisz, skopiuj plik obrazu</value>
+  </data>
+  <data name="QuickTask_AnnotateSaveUploadCopyUrl" xml:space="preserve">
+    <value>Dodaj adnotacje, zapisz, wyślij, skopiuj adres URL</value>
+  </data>
+  <data name="QuickTask_UploadCopyUrl" xml:space="preserve">
+    <value>Wyślij, skopiuj adres URL</value>
+  </data>
+  <data name="QuickTask_Save" xml:space="preserve">
+    <value>Zapisz</value>
+  </data>
+  <data name="QuickTask_CopyImage" xml:space="preserve">
+    <value>Kopiuj obraz</value>
+  </data>
+  <data name="QuickTask_Annotate" xml:space="preserve">
+    <value>Dodaj adnotacje</value>
+  </data>
+  <data name="NoSource" xml:space="preserve">
+    <value>Brak</value>
+  </data>
+  <data name="CombineTooLarge" xml:space="preserve">
+    <value>Połączony obraz byłby za duży.</value>
   </data>
 </root>

@@ -170,8 +170,11 @@ impl MetadataWindow {
                         Ok(()) => window.load(state),
                         Err(error) => {
                             log::warn!("Failed to strip file metadata: {error}");
-                            window.empty_message =
-                                format(t(tl::MetadataViewModel_Unable_strip), &[Arg::from(error)]);
+                            // Not upstream, whose text shows only where there are no tags.
+                            state.show_error(&format(
+                                t(tl::MetadataViewModel_Unable_strip),
+                                &[Arg::from(error)],
+                            ));
                         }
                     }
                 });
@@ -182,7 +185,7 @@ impl MetadataWindow {
 
 impl ToolWindow for MetadataWindow {
     fn spec(&self) -> WindowSpec {
-        WindowSpec::resizable(&self.title(), vec2(900.0, 650.0), vec2(700.0, 500.0))
+        WindowSpec::resizable(&self.title(), vec2(900.0, 650.0), vec2(800.0, 500.0))
     }
 
     fn ui(&mut self, ui: &mut Ui, state: &mut AppState) -> bool {
@@ -421,7 +424,11 @@ impl ToolWindow for MetadataWindow {
                             ui,
                             header.shrink2(vec2(10.0, 0.0)),
                             Align2::RIGHT_CENTER,
-                            &format!("{} tags", group.entries.len()),
+                            // Not upstream, which says "tags" in every language.
+                            &format(
+                                t(tl::MetadataViewModel_Tag_count),
+                                &[Arg::from(group.entries.len())],
+                            ),
                             13.0,
                             Weight::Normal,
                             colors.text_secondary(),
@@ -430,7 +437,7 @@ impl ToolWindow for MetadataWindow {
                         for (index, entry) in group.entries.iter().enumerate() {
                             let value_w = width - 20.0 - 190.0 - 12.0;
                             let value_color = if entry.url.is_some() {
-                                colors.accent_start()
+                                colors.accent_ink()
                             } else {
                                 colors.text()
                             };
@@ -670,5 +677,42 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         assert_eq!(window.file_name(), "a.jpg");
         assert!(window.can_strip());
+    }
+
+    /// "Strip metadata" that did not work is said: the text that tells it is drawn only
+    /// where there are no tags, and the tags are all still there.
+    #[test]
+    fn a_strip_that_failed_is_said() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let folder = tempfile::tempdir().unwrap();
+        let photo = folder.path().join("photo.jpg");
+        std::fs::write(&photo, b"x").unwrap();
+        // No ExifTool to do it.
+        let key = state.tools.open_keyed(|key| {
+            let mut window =
+                MetadataWindow::new(key, Some(photo.to_string_lossy().into_owned()), None);
+            window.loaded(Ok(vec![Entry {
+                group: "GPS".into(),
+                tag: "GPS Latitude".into(),
+                value: "52.2297".into(),
+                url: None,
+            }]));
+            Box::new(window)
+        });
+        super::super::with_window::<MetadataWindow, _>(&mut state, key, |window, state| {
+            window.strip(state);
+        })
+        .unwrap();
+        let ctx = egui::Context::default();
+        for _ in 0..200 {
+            for done in state.rt.drain() {
+                done(&mut state, &ctx);
+            }
+            if !state.tools.window_mut::<MetadataWindow>(key).unwrap().busy {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(state.uploads.windows.messages.len(), 1);
     }
 }

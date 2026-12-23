@@ -16,7 +16,7 @@ use egui::{Align2, Id, Rect, Sense, TextureHandle, Ui, pos2, vec2};
 use image::RgbaImage;
 use modlight_core::account::CredentialStore;
 use modlight_core::icons;
-use modlight_core::l10n::{Arg, format, t, tools as tl};
+use modlight_core::l10n::{Arg, format, s, t, tools as tl};
 use modlight_core::tasks::host::NotificationSound;
 use modlight_core::tasks::settings::TaskSettings;
 use modlight_tools::analyze::{self, Endpoints, Picture};
@@ -202,7 +202,7 @@ impl AnalyzeWindow {
                 true
             }
             Err(error) => {
-                self.error = error.to_string();
+                self.error = format!("{error:#}");
                 false
             }
         }
@@ -450,7 +450,7 @@ impl ToolWindow for AnalyzeWindow {
         if kit::button_at(ui, &colors, rects[1], items[1].0, items[1].1, idle).clicked()
             && let Some(path) = state.tool_open_file(
                 t(tl::AnalyzeImageWindow_Select_image_dialog),
-                &[("Images", &super::files::IMAGE_EXTENSIONS)],
+                &[(t(s::MySpace_KindImage), &super::files::IMAGE_EXTENSIONS)],
             )
             && self.load_file(&path)
         {
@@ -863,10 +863,11 @@ impl AnalyzeOptionsWindow {
         ui: &mut Ui,
         colors: &crate::theme::Colors,
         rect: Rect,
+        labels: f32,
         id: Id,
         key: &mut Option<String>,
     ) {
-        let c = kit::columns(rect, &[Track::Px(120.0), Track::Star(1.0)], 10.0);
+        let c = kit::columns(rect, &[Track::Px(labels), Track::Star(1.0)], 10.0);
         kit::label(ui, colors, c[0], t(tl::AnalyzeImageOptionsWindow_API_key));
         let mut text = key.clone().unwrap_or_default();
         if kit::password_box_at(ui, colors, c[1], id, &mut text, true).changed() {
@@ -905,7 +906,8 @@ impl ToolWindow for AnalyzeOptionsWindow {
         WindowSpec::resizable(
             t(tl::AnalyzeImageOptionsWindow_ShareX_Analyze_image_options),
             vec2(650.0, 590.0),
-            vec2(580.0, 540.0),
+            // Upstream's 580 are too few for the Polish choices.
+            vec2(650.0, 540.0),
         )
     }
 
@@ -991,9 +993,19 @@ impl ToolWindow for AnalyzeOptionsWindow {
                     heading,
                 );
                 y += kit::HEADING_HEIGHT + 10.0;
+                let labels = kit::label_width(
+                    ui,
+                    120.0,
+                    &[
+                        t(tl::AnalyzeImageOptionsWindow_API_key),
+                        t(tl::AnalyzeImageOptionsWindow_Model),
+                        t(tl::AnalyzeImageOptionsWindow_Custom_base_URL),
+                        t(tl::AnalyzeImageOptionsWindow_Reasoning),
+                    ],
+                );
                 match self.draft.provider {
                     AiProvider::OpenAI | AiProvider::OpenAILegacy => {
-                        Self::key_row(ui, &colors, line(y), id("openai-key"), &mut self.draft.openai_api_key);
+                        Self::key_row(ui, &colors, line(y), labels, id("openai-key"), &mut self.draft.openai_api_key);
                         y += 50.0;
                         let load_item = [(
                             Some(icons::REFRESH_CW),
@@ -1002,7 +1014,7 @@ impl ToolWindow for AnalyzeOptionsWindow {
                         let load_w = kit::button_width(ui, &colors, load_item[0].0, load_item[0].1);
                         let c = kit::columns(
                             line(y),
-                            &[Track::Px(120.0), Track::Star(1.0), Track::Px(load_w)],
+                            &[Track::Px(labels), Track::Star(1.0), Track::Px(load_w)],
                             10.0,
                         );
                         kit::label(ui, &colors, c[0], t(tl::AnalyzeImageOptionsWindow_Model));
@@ -1021,7 +1033,7 @@ impl ToolWindow for AnalyzeOptionsWindow {
                             load_models = true;
                         }
                         y += 50.0;
-                        let c = kit::columns(line(y), &[Track::Px(120.0), Track::Star(1.0)], 10.0);
+                        let c = kit::columns(line(y), &[Track::Px(labels), Track::Star(1.0)], 10.0);
                         kit::label(ui, &colors, c[0], t(tl::AnalyzeImageOptionsWindow_Custom_base_URL));
                         let mut url = self.draft.openai_custom_url.clone().unwrap_or_default();
                         if kit::text_box_at(
@@ -1039,12 +1051,14 @@ impl ToolWindow for AnalyzeOptionsWindow {
                             self.draft.openai_custom_url = Some(url);
                         }
                         y += 50.0;
+                        let verbosity = t(tl::AnalyzeImageOptionsWindow_Verbosity);
+                        let verbosity = kit::label_width(ui, 80.0, &[verbosity]);
                         let c = kit::columns(
                             line(y),
                             &[
-                                Track::Px(120.0),
+                                Track::Px(labels),
                                 Track::Star(1.0),
-                                Track::Px(120.0),
+                                Track::Px(verbosity),
                                 Track::Star(1.0),
                             ],
                             10.0,
@@ -1098,9 +1112,9 @@ impl ToolWindow for AnalyzeOptionsWindow {
                             )
                         };
                         let name = if gemini { "gemini" } else { "openrouter" };
-                        Self::key_row(ui, &colors, line(y), id(&format!("{name}-key")), key_field);
+                        Self::key_row(ui, &colors, line(y), labels, id(&format!("{name}-key")), key_field);
                         y += 50.0;
-                        let c = kit::columns(line(y), &[Track::Px(120.0), Track::Star(1.0)], 10.0);
+                        let c = kit::columns(line(y), &[Track::Px(labels), Track::Star(1.0)], 10.0);
                         kit::label(ui, &colors, c[0], t(tl::AnalyzeImageOptionsWindow_Model));
                         kit::editable_combo_at(
                             ui,

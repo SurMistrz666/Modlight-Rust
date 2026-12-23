@@ -1,25 +1,16 @@
 //! Synthetic input for the scrolling capture (`InputHelpers.SendMouseWheel`,
 //! `SendKeyPress`): CoreGraphics events posted to the session. macOS delivers posted
-//! events only for apps the person trusted under Privacy & Security, Accessibility; the
-//! first scrolling capture is where that is asked. Never used by automated runs.
+//! events only for apps the person trusted under Privacy & Security, Accessibility, and
+//! drops those of any other without a word; the first scrolling capture is where that is
+//! asked. Never used by automated runs.
 
 use modlight_core::capture::options::ScrollMethod;
 use modlight_core::capture::scrolling::Scroller;
 use modlight_core::capture::source::WindowInfo;
 
-/// Whether this app may post input (`AXIsProcessTrusted`), without asking.
-pub fn input_trusted() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        #[link(name = "ApplicationServices", kind = "framework")]
-        unsafe extern "C" {
-            fn AXIsProcessTrusted() -> bool;
-        }
-        // SAFETY: a plain query of this process's trust.
-        unsafe { AXIsProcessTrusted() }
-    }
-    #[cfg(not(target_os = "macos"))]
-    false
+/// Whether this app may post input; the system asks the person when it may not.
+pub fn may_post_input() -> bool {
+    crate::ax::trusted()
 }
 
 /// The name the app uses on every system (`platform::input::SystemScroller`). A

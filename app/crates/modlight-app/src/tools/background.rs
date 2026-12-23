@@ -14,7 +14,7 @@ use std::sync::Arc;
 use egui::{Align2, Color32, Id, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, pos2, vec2};
 use image::RgbaImage;
 use modlight_core::icons;
-use modlight_core::l10n::{Arg, format, s, t, tools as tl};
+use modlight_core::l10n::{Arg, format, port, s, t, tools as tl};
 use modlight_core::tasks::settings::TaskSettings;
 use modlight_tools::background::{self, ModelFile};
 use modlight_tools::settings::{BackgroundRemovalDevice, BackgroundRemoverOptions};
@@ -138,13 +138,14 @@ impl BackgroundWindow {
     }
 
     /// `LoadImage(filePath)`: decoded as Skia does, without turning it by EXIF.
-    pub fn load_image(&mut self, path: &std::path::Path) {
+    pub fn load_image(&mut self, state: &mut AppState, path: &std::path::Path) {
         if self.processing {
             return;
         }
         match modlight_core::image_decode::open(path) {
             Ok(image) => self.set_source(image.to_rgba8(), path.to_path_buf()),
-            Err(error) => log::warn!("Failed to load image '{}': {error}", path.display()),
+            // Not upstream, which only writes it into the log, here and below.
+            Err(error) => state.show_error(&format!("{}\n{error}", path.display())),
         }
     }
 
@@ -162,8 +163,12 @@ impl BackgroundWindow {
         let (Some(path), Some(index)) = (self.image_path.clone(), self.selected) else {
             return;
         };
-        let Ok(decoded) = modlight_core::image_decode::open(&path) else {
-            return;
+        let decoded = match modlight_core::image_decode::open(&path) {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                state.show_error(&format!("{}\n{error}", path.display()));
+                return;
+            }
         };
         let source = decoded.to_rgba8();
         self.set_source(source.clone(), path);
@@ -183,7 +188,7 @@ impl BackgroundWindow {
             let total = started.elapsed().as_millis();
             move |state: &mut AppState, _ctx: &egui::Context| {
                 let now = state.time;
-                super::with_window::<BackgroundWindow, _>(state, key, |window, _| {
+                super::with_window::<BackgroundWindow, _>(state, key, |window, state| {
                     if window.version != version {
                         return;
                     }
@@ -210,7 +215,7 @@ impl BackgroundWindow {
                                 now,
                             );
                         }
-                        Err(error) => log::warn!("Background removal failed: {error:#}"),
+                        Err(error) => state.show_error(&format!("{error:#}")),
                     }
                 });
             }
@@ -243,7 +248,7 @@ impl BackgroundWindow {
                 if ask { icons::SAVE_ALL } else { icons::SAVE },
                 now,
             ),
-            Err(error) => log::warn!("Failed to save background removal result: {error}"),
+            Err(error) => state.show_error(&format!("{}\n{error}", target.display())),
         }
     }
 
@@ -408,7 +413,7 @@ impl ToolWindow for BackgroundWindow {
                 .find(|p| p.is_file())
         });
         if let Some(path) = dropped {
-            self.load_image(&path);
+            self.load_image(state, &path);
         }
 
         let full = kit::inset(ui.max_rect(), 16.0);
@@ -452,17 +457,17 @@ impl ToolWindow for BackgroundWindow {
         let shown = match (&self.qa_display, &self.image_path) {
             (Some(name), _) => name.clone(),
             (None, Some(path)) => path.to_string_lossy().into_owned(),
-            // `TargetNullValue='No image selected'` (not translated upstream either).
-            (None, None) => "No image selected".to_string(),
+            // `TargetNullValue='No image selected'`, English whatever the language there.
+            (None, None) => t(port::NoImageSelected).to_string(),
         };
         kit::path_text(ui, &colors, c[1], &shown);
         if kit::button_at(ui, &colors, c[2], None, Some(browse), idle).clicked()
             && let Some(path) = state.tool_open_file(
                 t(tl::BackgroundRemoverViewModel_Select_image_dialog),
-                &[("Images", &super::files::IMAGE_EXTENSIONS)],
+                &[(t(s::MySpace_KindImage), &super::files::IMAGE_EXTENSIONS)],
             )
         {
-            self.load_image(&path);
+            self.load_image(state, &path);
         }
 
         let models_label = t(tl::BackgroundRemoverWindow_Models);
@@ -737,5 +742,59 @@ impl AppState {
         let models = background::list_models(&folder);
         self.tools
             .open_keyed(|key| Box::new(BackgroundWindow::new(key, &settings, folder, models)));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A result that could not be saved and a model that does not work are said. The window
+    /// looked as if the button had not been pressed.
+    #[test]
+    fn a_failure_is_said() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("broken.onnx"), b"not a model").unwrap();
+        let picture = folder.path().join("a.png");
+        modlight_tools::images::save(&RgbaImage::new(8, 8), &picture).unwrap();
+        std::fs::set_permissions(&picture, PermissionsExt::from_mode(0o444)).unwrap();
+        let key = state.tools.open_keyed(|key| {
+            Box::new(BackgroundWindow::new(
+                key,
+                &TaskSettings::default(),
+                folder.path().to_path_buf(),
+                background::list_models(folder.path()),
+            ))
+        });
+        // "Save" over a picture that is read-only.
+        super::super::with_window::<BackgroundWindow, _>(&mut state, key, |window, state| {
+            window.load_image(state, &picture);
+            window.set_result(RgbaImage::new(8, 8));
+            window.save(state, false, 0.0);
+            assert_eq!(window.notice, None, "not saved");
+        })
+        .unwrap();
+        assert_eq!(state.uploads.windows.messages.len(), 1, "saving");
+
+        // "Remove background" with a file that is no model.
+        super::super::with_window::<BackgroundWindow, _>(&mut state, key, |window, state| {
+            assert!(window.can_remove());
+            window.remove_background(state);
+        })
+        .unwrap();
+        let ctx = egui::Context::default();
+        for _ in 0..1000 {
+            for done in state.rt.drain() {
+                done(&mut state, &ctx);
+            }
+            let window = state.tools.window_mut::<BackgroundWindow>(key).unwrap();
+            if !window.processing {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(state.uploads.windows.messages.len(), 2, "removing");
     }
 }

@@ -16,6 +16,14 @@ pub const IMAGE_EXTENSIONS: [&str; 10] = [
 ];
 
 impl AppState {
+    /// The picture a tool was given. Not upstream, where a file that cannot be read opens
+    /// nothing and nothing is said.
+    pub fn picture_for_tool(&mut self, path: &Path) -> Option<RgbaImage> {
+        read_image(path)
+            .map_err(|error| self.show_error(&error))
+            .ok()
+    }
+
     fn panels_allowed(&self) -> bool {
         !self.env.qa && self.mode == crate::app::Mode::Normal
     }
@@ -110,4 +118,38 @@ impl AppState {
 /// the setting to the tools every frame, `jobs::apply_app_options`).
 pub fn load_image(path: &Path) -> Option<RgbaImage> {
     modlight_tools::images::load(path).ok()
+}
+
+/// The same, or the file and what is wrong with it.
+pub fn read_image(path: &Path) -> Result<RgbaImage, String> {
+    modlight_tools::images::load(path)
+        .map_err(|error| format!("{}\n{}", path.display(), error.root_cause()))
+}
+
+#[cfg(test)]
+mod tests {
+
+    /// A tool given a picture that cannot be read says so. Nothing happened, as if the menu
+    /// had not been used.
+    #[test]
+    fn a_picture_that_cannot_be_read_is_said() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let folder = tempfile::tempdir().unwrap();
+        let broken = folder.path().join("a.png");
+        std::fs::write(&broken, "not a picture").unwrap();
+        let settings = state.default_task_settings();
+        let opened = state.tools.windows.len();
+        state.open_image_viewer_file(&broken);
+        state.pin_file(&broken, &settings);
+        state.ocr_file(broken.clone(), settings.clone());
+        state.open_image_effects(Some(broken.clone()), settings);
+        assert_eq!(state.tools.windows.len(), opened);
+        let messages = &state.uploads.windows.messages;
+        assert_eq!(messages.len(), 4);
+        for message in messages {
+            let text = &message.text;
+            assert!(text.starts_with(&*broken.to_string_lossy()), "{text}");
+            assert!(text.lines().count() > 1, "and why: {text}");
+        }
+    }
 }

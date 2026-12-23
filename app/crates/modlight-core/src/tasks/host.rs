@@ -9,6 +9,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use modlight_api::ExistingFile;
 use tokio::sync::oneshot;
 
 use crate::tasks::info::TaskInfo;
@@ -165,6 +166,12 @@ pub enum TaskQuestion {
     SignIn,
     /// `BeforeUploadWindow`: confirm (and possibly redirect) this upload.
     BeforeUpload(Box<TaskInfo>),
+    /// Not in upstream's app (its web panel asks the same): the account has files with
+    /// exactly the content of this one already. This is the oldest of them.
+    AlreadyThere {
+        file_name: String,
+        existing: Box<ExistingFile>,
+    },
     /// `FileExistWindow`: the file to write already exists.
     FileExists { path: PathBuf },
     /// `SaveImageToFileWithDialog`: where to save the picture (a save panel).
@@ -197,6 +204,15 @@ pub enum TaskQuestion {
     },
 }
 
+/// What becomes of a file the account has already ([`TaskQuestion::AlreadyThere`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyChoice {
+    /// The link of the one that is there, as if this one had been uploaded.
+    UseIt,
+    UploadAgain,
+    Skip,
+}
+
 /// The answer to a [`TaskQuestion`].
 #[derive(Clone, Debug)]
 pub enum TaskAnswer {
@@ -205,6 +221,7 @@ pub enum TaskAnswer {
         dont_show_again: bool,
     },
     SignIn(bool),
+    AlreadyThere(CopyChoice),
     BeforeUpload {
         accepted: bool,
         settings: Box<TaskSettings>,

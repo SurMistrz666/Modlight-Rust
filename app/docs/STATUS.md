@@ -107,7 +107,7 @@ checks and the permissions they need are in `docs/handoff/app-5-tools.md`.
 | Active window borderless | done (closest macOS behaviour) | Fills the screen through Accessibility; see `MACOS.md`. |
 | Active window top-most | not possible | macOS gives no public way; the hotkey says so (`MACOS.md`). |
 | History, image history | done | On `History.db`. Snapshots `history*`, `image-history*`. |
-| Toggle tray menu (`HotkeyType.ToggleTrayMenu`) | not done | Says "later". |
+| Toggle tray menu (`HotkeyType.ToggleTrayMenu`) | done | The app's menu opens at the pointer; not seen on a real screen yet. |
 
 ## Image effects (phase 5: crate `modlight-effects`, window in `modlight-app/src/tools/image_effects.rs`)
 
@@ -150,7 +150,7 @@ The map of the crate and the effect registry contract are in `EDITOR.md`. Snapsh
 |---|---|
 | Name patterns (`NameParser`), after-upload formats (`UploadInfoParser`), `FileHelpers` / `URLHelpers` pieces | done |
 | Live upload (`Modlight.Upload`: one streamed multipart `POST /upload`) and its refusal sentences | done; files over 50 MiB go over tus in 50 MiB chunks (Cloudflare's 100 MB request limit, see MACOS.md) |
-| Duplicate check before uploading (`POST /api/uploads/check`) | not in upstream's desktop app (only the web panel calls it), so not ported |
+| Duplicate check before uploading (`POST /api/uploads/check`) | done, though upstream's desktop app has none (only its web panel asks): `modlight-core/src/tasks/copies.rs`, `dialogs/already_there.rs`, see MACOS.md |
 | API client: every endpoint the desktop app uses, refusal handling, timeouts | done |
 | Task flow (`TaskManager`, `WorkerTask`, `UploadManager`, `UploadInfoManager`) | done for uploads (file, folder, clipboard, text, paste, URL download, shorten, share); capture jobs phase 3. Tested against the reference server (`modlight-core/tests/task_flow.rs`). |
 | Offline queue (`ModlightUploadQueue`, `ModlightQueueStore`, `Queue.json`) and resumable uploads (tus) | done; resume after a cut and after a restart tested against the reference server; `PATCH`es of at most 50 MiB, each confirmed chunk saved at once |

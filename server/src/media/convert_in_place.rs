@@ -33,11 +33,11 @@
 use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
-use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
 use crate::db::models::{Columns, Upload, User};
 use crate::db::types::JsDate;
+use crate::file_hash::FileHash;
 use crate::ids::secure_token;
 use crate::media::abort::AbortSignal;
 use crate::media::av_action::source_kind_of;
@@ -287,7 +287,7 @@ async fn produce_image(
         if converted.mime.starts_with("image/") { Some(image_meta_from_buffer(buffer.clone()).await) } else { None };
     Ok(Ok(Produced {
         size: buffer.len() as u64,
-        checksum: hex::encode(Sha256::digest(&buffer)),
+        checksum: FileHash::of(&buffer),
         mime: converted.mime.to_string(),
         ext: converted.ext.to_string(),
         width: to_i32(meta.as_ref().and_then(|m| m.width)),
@@ -805,7 +805,7 @@ async fn has_headroom(state: &AppState, bytes: f64) -> bool {
 
 async fn hash_file(path: &Path) -> anyhow::Result<String> {
     let mut file = tokio::fs::File::open(path).await?;
-    let mut hash = Sha256::new();
+    let mut hash = FileHash::new();
     let mut buf = vec![0u8; 256 * 1024];
     loop {
         let n = file.read(&mut buf).await?;
@@ -814,7 +814,7 @@ async fn hash_file(path: &Path) -> anyhow::Result<String> {
         }
         hash.update(&buf[..n]);
     }
-    Ok(hex::encode(hash.finalize()))
+    Ok(hash.finish())
 }
 
 /// `limiterFailure(err)`: a limiter refusal as a reason; anything else is a

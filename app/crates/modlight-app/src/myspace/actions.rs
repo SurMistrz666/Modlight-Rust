@@ -38,13 +38,16 @@ enum EditDone {
     Moved {
         ids: Vec<String>,
         target: Option<String>,
+        /// The name of the folder that was made for them just now.
+        made: Option<String>,
     },
     Published {
         published: bool,
-        count: usize,
     },
     CustomUrl {
         id: String,
+        /// The address its links had until now.
+        old: String,
     },
     LinkSettings,
 }
@@ -136,18 +139,28 @@ impl AppState {
         self.space.merge_queued = false;
         let generation = self.space.generation;
         if reload_folders {
-            self.load_folders(credential.clone(), generation);
+            self.load_folders(credential.clone());
         }
         let page = self.space.page;
         self.load_page(credential, page, generation);
     }
 
-    fn load_folders(&mut self, credential: Credential, generation: u64) {
+    /// Read the folders and their tallies. Not upstream: the answer is dropped for a later
+    /// reading or another account, not because another folder or page was opened meanwhile
+    /// (that listing does not read the folders, so a folder just made never showed).
+    fn load_folders(&mut self, credential: Credential) {
+        if self.credential().as_ref() != Some(&credential) {
+            return;
+        }
+        self.space.folders_asked += 1;
+        let asked = self.space.folders_asked;
         let api = self.api.clone();
         self.rt.spawn(async move {
             let answer = api.get_folders(&credential).await;
             Box::new(move |state: &mut AppState, _ctx: &egui::Context| {
-                if state.space.generation != generation {
+                if state.space.folders_asked != asked
+                    || state.credential().as_ref() != Some(&credential)
+                {
                     return;
                 }
                 match answer {
@@ -179,6 +192,13 @@ impl AppState {
                     Ok(page) => {
                         let arrived = state.space.apply_page(page, target);
                         state.load_thumbnails(&arrived);
+                        // Not upstream: files were deleted elsewhere and this page went with
+                        // them (the server answers with no files): the last one there is.
+                        let last = state.space.refill_page();
+                        if let Some(last) = last.filter(|last| *last != state.space.page) {
+                            state.start_listing(credential, false, last);
+                            return;
+                        }
                     }
                     Err(ApiError::Unauthorized) => {
                         state.space.loaded_once = true;
@@ -188,6 +208,11 @@ impl AppState {
                         state.space.loaded_once = true;
                         let text = messages::unreachable(&credential.host, &error.to_string());
                         state.space.set_error(true, &text);
+                        // Not upstream: the open folder was deleted elsewhere. Without it
+                        // among the folders the listing starts again at the top.
+                        if error.status() == Some(404) && state.space.current_folder.is_some() {
+                            state.load_folders(credential);
+                        }
                     }
                 }
                 state.space.is_busy = false;
@@ -214,8 +239,20 @@ impl AppState {
         if !self.space.has_account || !self.space.loaded_once {
             return;
         }
-        let generation = self.space.generation;
-        self.load_folders(credential, generation);
+        self.load_folders(credential);
+    }
+
+    /// The tallies are corrected from the cards on the grid. What cannot be is asked of the
+    /// server: when some of `ids` are not on the grid any more (another folder or page was
+    /// opened before the answer came), when files came loose and there was no shelf for
+    /// loose ones yet, and for a folder just made.
+    fn recount(&mut self, ids: &[String], loose: bool, made: bool) {
+        let gone = ids.iter().any(|id| self.space.file(id).is_none());
+        if (gone || made || loose && self.space.unfiled.is_none())
+            && let Some(credential) = self.credential()
+        {
+            self.load_folders(credential);
+        }
     }
 
     fn remember_folder(&mut self) {
@@ -477,11 +514,9 @@ impl AppState {
         let Some(credential) = self.credential_or_sign_in() else {
             return;
         };
-        let ids: Vec<String> = ids
-            .iter()
-            .filter(|id| self.space.file(id).is_some_and(|f| f.can_trash()))
-            .cloned()
-            .collect();
+        // Not looked for on the grid, as deleting does not: a window or a new folder may have
+        // taken its time, and the grid may show something else by now.
+        let ids: Vec<String> = ids.iter().filter(|id| !id.is_empty()).cloned().collect();
         if ids.is_empty() || edit.is_empty() {
             return;
         }
@@ -490,6 +525,15 @@ impl AppState {
             let answer = api.edit_uploads(&credential, &ids, &edit).await;
             Box::new(
                 move |state: &mut AppState, _ctx: &egui::Context| match answer {
+                    // Not upstream, which says "done": none of the files is there any more.
+                    Ok(result) if result.affected == 0 => {
+                        state.notice(
+                            icons::TRIANGLE_ALERT,
+                            t(s::MySpace_DeleteNothingHappened),
+                            "",
+                            true,
+                        );
+                    }
                     Ok(result) => {
                         let rows = result.items.unwrap_or_default();
                         state.edit_done(done, &rows);
@@ -515,42 +559,45 @@ impl AppState {
             }
         }
         match done {
-            EditDone::Moved { ids, target } => {
-                let count = ids.len();
+            EditDone::Moved { ids, target, made } => {
+                self.recount(&ids, target.is_none(), made.is_some());
                 let now = self.time;
                 self.space
                     .note_files_moved(&ids, target.as_deref(), rows, now);
                 self.forget_cards_gone(&ids);
-                let place = match &target {
-                    None => t(s::MySpace_Unfiled).to_string(),
-                    Some(id) => self.space.folder_name_for(Some(id)),
+                let place = match (&target, made) {
+                    (_, Some(name)) => name,
+                    (None, None) => t(s::MySpace_Unfiled).to_string(),
+                    (Some(id), None) => self.space.folder_name_for(Some(id)),
                 };
                 let text = format(
                     t(s::MySpace_MovedToast),
-                    &[Arg::from(count), Arg::from(place)],
+                    &[Arg::from(rows.len()), Arg::from(place)],
                 );
                 self.notice(icons::FOLDER_INPUT, &text, "", false);
                 self.refill_emptied_page();
             }
-            EditDone::Published { published, count } => {
+            EditDone::Published { published } => {
                 self.space.apply_rows(rows);
                 let (icon, key) = if published {
                     (icons::GLOBE, s::MySpace_PublishedToast)
                 } else {
                     (icons::GLOBE_LOCK, s::MySpace_HiddenToast)
                 };
-                let text = format(t(key), &[Arg::from(count)]);
+                let text = format(t(key), &[Arg::from(rows.len())]);
                 self.notice(icon, &text, "", false);
             }
-            EditDone::CustomUrl { id } => {
+            EditDone::CustomUrl { id, old } => {
                 self.space.apply_rows(rows);
-                let code = self
-                    .space
-                    .file(&id)
-                    .map(|f| f.code.clone())
-                    .unwrap_or_default();
-                let text = format(t(s::MySpace_CustomUrlToast), &[Arg::from(code)]);
-                self.notice(icons::SQUARE_PEN, &text, "", false);
+                // Not upstream, which names the new address as the one that stops working.
+                // The server may also have made the old one of what was typed.
+                let row = rows
+                    .iter()
+                    .find(|row| row.id.as_deref() == Some(id.as_str()));
+                if row.is_some_and(|row| row.code.as_deref() != Some(old.as_str())) {
+                    let text = format(t(s::MySpace_CustomUrlToast), &[Arg::from(old)]);
+                    self.notice(icons::SQUARE_PEN, &text, "", false);
+                }
             }
             EditDone::LinkSettings => {
                 self.space.apply_rows(rows);
@@ -580,20 +627,14 @@ impl AppState {
             EditDone::Moved {
                 ids: targets,
                 target: folder,
+                made: None,
             },
         );
     }
 
     pub fn set_published(&mut self, ids: &[String], published: bool) {
         let edit = UploadEdit::new().set_published(published);
-        self.edit_files(
-            ids,
-            edit,
-            EditDone::Published {
-                published,
-                count: ids.len(),
-            },
-        );
+        self.edit_files(ids, edit, EditDone::Published { published });
     }
 
     pub fn ask_custom_url(&mut self, id: &str) {
@@ -715,6 +756,7 @@ impl AppState {
     /// The server trashed, restored or deleted `ids` for good: off the grid, the folder
     /// tallies corrected, said in the corner.
     pub(crate) fn files_removed(&mut self, ids: &[String], mode: &str, affected: i64) {
+        self.recount(ids, mode == "restore", false);
         for id in ids {
             if mode == "restore" {
                 self.space.note_file_restored(id);
@@ -723,7 +765,11 @@ impl AppState {
             }
             self.media.forget(id);
         }
-        self.refresh_account_strip();
+        if mode == "permanent" {
+            self.storage_changed();
+        } else {
+            self.refresh_account_strip();
+        }
         let (icon, key) = match mode {
             "restore" => (icons::UNDO_2, s::MySpace_RestoredToast),
             "permanent" => (icons::TRASH_2, s::MySpace_DeletedForeverToast),
@@ -737,11 +783,37 @@ impl AppState {
     /// Files left the page on screen and took all of it with them while the listing
     /// still has others: list the page that holds them now (`MySpace::refill_page`).
     fn refill_emptied_page(&mut self) {
-        if let Some(page) = self.space.refill_page()
-            && let Some(credential) = self.credential()
-        {
+        let Some(credential) = self.credential() else {
+            return;
+        };
+        if let Some(page) = self.space.refill_page() {
             self.start_listing(credential, false, page);
+        } else if self.space.is_short() {
+            self.top_up_page(credential);
         }
+    }
+
+    /// Not upstream: files left the page on screen and others follow it. The server counts
+    /// pages by position, so as many moved up into this page: they are fetched and put
+    /// below, or nobody would see them (the next page begins behind them).
+    fn top_up_page(&mut self, credential: Credential) {
+        self.space.top_up += 1;
+        let (generation, asked) = (self.space.generation, self.space.top_up);
+        let query = self.query(self.space.page);
+        let api = self.api.clone();
+        self.rt.spawn(async move {
+            let answer = api.get_uploads(&credential, &query).await;
+            Box::new(move |state: &mut AppState, _ctx: &egui::Context| {
+                // More files left since: their own request brings what is right now.
+                if (state.space.generation, state.space.top_up) != (generation, asked) {
+                    return;
+                }
+                if let Ok(page) = answer {
+                    let arrived = state.space.append_following(page);
+                    state.load_thumbnails(&arrived);
+                }
+            })
+        });
     }
 
     pub fn restore_files(&mut self, ids: &[String]) {
@@ -799,7 +871,7 @@ impl AppState {
         match confirm.action {
             ConfirmAction::Trash(ids) => self.remove_files(ids, "trash"),
             ConfirmAction::DeleteForever(ids) => self.remove_files(ids, "permanent"),
-            ConfirmAction::EmptyTrash { ids, bytes } => self.delete_trash(ids, bytes),
+            ConfirmAction::EmptyTrash { ids, .. } => self.delete_trash(ids),
             ConfirmAction::DuplicatesTrash => self.trash_duplicates(),
             ConfirmAction::DeleteLocalFile(path) => {
                 if let Err(error) = crate::platform::system::move_to_trash(&path) {
@@ -837,56 +909,14 @@ impl AppState {
         self.notice(icons::TRASH_2, t(s::MySpace_EmptyTrashCounting), "", false);
         let api = self.api.clone();
         self.rt.spawn(async move {
-            let mut ids: Vec<String> = Vec::new();
-            let mut seen = std::collections::HashSet::new();
-            let mut bytes: i64 = 0;
-            let mut failure = None;
-            let mut page = 1;
-            while ids.len() < TRASH_SCAN_LIMIT {
-                let query = UploadQuery {
-                    page,
-                    per_page: TRASH_SCAN_PAGE,
-                    folder_id: None,
-                    search: None,
-                    kind: None,
-                    trashed: true,
-                };
-                let listing = match api.get_uploads(&credential, &query).await {
-                    Ok(listing) => listing,
-                    Err(error) => {
-                        failure = Some(error);
-                        break;
-                    }
-                };
-                let items = listing.items.clone().unwrap_or_default();
-                if items.is_empty() {
-                    break;
+            let (ids, bytes, failure) = match trash_contents(&api, &credential).await {
+                Ok(files) => {
+                    let bytes = files.iter().fold(0i64, |sum, f| sum.saturating_add(f.1));
+                    let ids: Vec<String> = files.into_iter().map(|f| f.0).collect();
+                    (ids, bytes, None)
                 }
-                let mut added = 0;
-                for row in &items {
-                    let Some(id) = row.id.clone().filter(|id| !id.is_empty()) else {
-                        continue;
-                    };
-                    if !seen.insert(id.clone()) {
-                        continue;
-                    }
-                    ids.push(id);
-                    bytes = bytes.saturating_add(row.size.max(0));
-                    added += 1;
-                }
-                if added == 0 {
-                    break;
-                }
-                let per_page = if listing.per_page > 0 {
-                    listing.per_page
-                } else {
-                    TRASH_SCAN_PAGE
-                };
-                if (items.len() as i64) < per_page {
-                    break;
-                }
-                page += 1;
-            }
+                Err(error) => (Vec::new(), 0, Some(error)),
+            };
             Box::new(move |state: &mut AppState, _ctx: &egui::Context| {
                 if let Some(error) = failure {
                     state.emptying_trash = false;
@@ -914,7 +944,7 @@ impl AppState {
         });
     }
 
-    fn delete_trash(&mut self, ids: Vec<String>, bytes: i64) {
+    fn delete_trash(&mut self, ids: Vec<String>) {
         let Some(credential) = self.credential() else {
             self.emptying_trash = false;
             return;
@@ -924,6 +954,22 @@ impl AppState {
         self.rt.spawn(async move {
             let mut affected: i64 = 0;
             let mut failure = None;
+            let mut bytes: i64 = 0;
+            // Not upstream: deleting for good reaches files outside the trash too. What
+            // was put back since the count, here, in the panel or on another computer,
+            // stays.
+            let mut ids = ids;
+            match trash_contents(&api, &credential).await {
+                Ok(files) => {
+                    let still: std::collections::HashMap<String, i64> = files.into_iter().collect();
+                    ids.retain(|id| still.contains_key(id));
+                    bytes = ids.iter().fold(0, |sum, id| sum.saturating_add(still[id]));
+                }
+                Err(error) => {
+                    ids.clear();
+                    failure = Some(error);
+                }
+            }
             for batch in ids.chunks(TRASH_DELETE_BATCH) {
                 match api.delete_uploads(&credential, batch, "permanent").await {
                     // The server's count: summed saturating, as the sizes are.
@@ -950,7 +996,7 @@ impl AppState {
                     return;
                 }
                 state.space_reload();
-                state.refresh_account_strip();
+                state.storage_changed();
                 let text = format(
                     t(s::MySpace_EmptyTrashDone),
                     &[Arg::Int(affected), Arg::from(cloud_size(bytes))],
@@ -1051,7 +1097,10 @@ impl AppState {
                     self.edit_files(
                         std::slice::from_ref(&file),
                         edit,
-                        EditDone::CustomUrl { id: file.clone() },
+                        EditDone::CustomUrl {
+                            id: file.clone(),
+                            old,
+                        },
                     );
                 }
             }
@@ -1075,14 +1124,21 @@ impl AppState {
             Box::new(
                 move |state: &mut AppState, _ctx: &egui::Context| match answer {
                     Ok(folder) => {
-                        state.refresh_folders();
+                        state.load_folders(credential.clone());
                         let text = format(
                             t(s::MySpace_FolderCreatedToast),
                             &[Arg::from(name.as_str())],
                         );
                         state.notice(icons::FOLDER_PLUS, &text, "", false);
                         if let (Some(files), Some(id)) = (then_move, folder.and_then(|f| f.id)) {
-                            state.move_files(&files, Some(id));
+                            // The files that were chosen, whatever the grid shows by now.
+                            let edit = UploadEdit::new().move_to(Some(&id));
+                            let done = EditDone::Moved {
+                                ids: files.clone(),
+                                target: Some(id),
+                                made: Some(name),
+                            };
+                            state.edit_files(&files, edit, done);
                         }
                     }
                     Err(error) => state.report_failure(&error, &credential.host),
@@ -1101,7 +1157,7 @@ impl AppState {
             Box::new(
                 move |state: &mut AppState, _ctx: &egui::Context| match answer {
                     Ok(_) => {
-                        state.refresh_folders();
+                        state.load_folders(credential);
                         let text = format(
                             t(s::MySpace_FolderRenamedToast),
                             &[Arg::from(name.as_str())],
@@ -1125,7 +1181,7 @@ impl AppState {
             Box::new(
                 move |state: &mut AppState, _ctx: &egui::Context| match answer {
                     Ok(_) => {
-                        state.refresh_folders();
+                        state.load_folders(credential);
                         let (icon, key) = if public {
                             (icons::GLOBE, s::MySpace_FolderMadePublic)
                         } else {
@@ -1171,6 +1227,7 @@ impl AppState {
         let with_contents = choice == FolderDeleteChoice::WithContents;
         let api = self.api.clone();
         let id = window.folder_id.clone();
+        let held_files = window.file_count > 0;
         self.rt.spawn(async move {
             let answer = api.delete_folder(&credential, &id, with_contents).await;
             Box::new(
@@ -1182,8 +1239,15 @@ impl AppState {
                         if state.space.current_folder.as_deref() == Some(id.as_str()) {
                             state.space_navigate_to(None);
                             state.space_reload();
+                        } else if (held_files || result.trashed > 0)
+                            && let Some(credential) = state.credential()
+                        {
+                            // Not upstream: what was in it is in the trash now, or in no
+                            // folder, and the cards on the grid have to say so.
+                            let page = state.space.page;
+                            state.start_listing(credential, true, page);
                         } else {
-                            state.refresh_folders();
+                            state.load_folders(credential);
                         }
                         state.refresh_account_strip();
                         let text = if result.trashed > 0 {
@@ -1476,7 +1540,7 @@ impl AppState {
                     return;
                 }
                 let question = format(
-                    t(s::MySpace_DuplicatesConfirm),
+                    t(port::MySpaceDuplicatesConfirm),
                     &[
                         Arg::from(window.selected_count()),
                         Arg::from(cloud_size(window.selected_bytes())),
@@ -1614,6 +1678,46 @@ impl AppState {
             })
         });
     }
+}
+
+/// What is in the trash: the ids and the sizes (`EmptyTrashAsync`'s count).
+async fn trash_contents(
+    api: &modlight_api::Api,
+    credential: &Credential,
+) -> modlight_api::ApiResult<Vec<(String, i64)>> {
+    let mut files: Vec<(String, i64)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut page = 1;
+    while files.len() < TRASH_SCAN_LIMIT {
+        let query = UploadQuery {
+            page,
+            per_page: TRASH_SCAN_PAGE,
+            folder_id: None,
+            search: None,
+            kind: None,
+            trashed: true,
+        };
+        let listing = api.get_uploads(credential, &query).await?;
+        let items = listing.items.unwrap_or_default();
+        let before = files.len();
+        for row in &items {
+            if let Some(id) = row.id.clone().filter(|id| !id.is_empty())
+                && seen.insert(id.clone())
+            {
+                files.push((id, row.size.max(0)));
+            }
+        }
+        let per_page = if listing.per_page > 0 {
+            listing.per_page
+        } else {
+            TRASH_SCAN_PAGE
+        };
+        if files.len() == before || (items.len() as i64) < per_page {
+            break;
+        }
+        page += 1;
+    }
+    Ok(files)
 }
 
 /// A file name the file system will take: path separators and colons replaced.
@@ -1795,6 +1899,7 @@ pub(crate) mod tests {
             EditDone::Moved {
                 ids: vec!["moved".into()],
                 target: None,
+                made: None,
             },
             &[row("moved", None)],
         );
@@ -1924,9 +2029,13 @@ pub(crate) mod tests {
     /// number of files.
     #[test]
     fn absurd_counts_do_not_stop_emptying_the_trash() {
+        let ids: Vec<String> = (0..TRASH_DELETE_BATCH + 1).map(|i| i.to_string()).collect();
+        // One answer for both requests: what is in the trash, and what was deleted.
+        let items: Vec<String> = ids.iter().map(|id| format!(r#"{{"id":"{id}"}}"#)).collect();
         let body = format!(
-            r#"{{"mode":"permanent","requested":500,"affected":{}}}"#,
-            i64::MAX
+            r#"{{"mode":"permanent","requested":500,"affected":{},"items":[{}]}}"#,
+            i64::MAX,
+            items.join(",")
         );
         let reply = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1934,8 +2043,7 @@ pub(crate) mod tests {
         );
         let host = server(Box::leak(reply.into_bytes().into_boxed_slice()));
         let mut state = state_on(&host);
-        let ids: Vec<String> = (0..TRASH_DELETE_BATCH + 1).map(|i| i.to_string()).collect();
-        state.delete_trash(ids, 1);
+        state.delete_trash(ids);
         assert!(state.emptying_trash);
         settle(&mut state, |s| !s.emptying_trash);
         assert!(!state.emptying_trash, "the deletion finished");
@@ -2029,7 +2137,11 @@ pub(crate) mod tests {
 
         let mut renamed = row("a", None);
         renamed.code = Some("logo".into());
-        state.edit_done(EditDone::CustomUrl { id: "a".into() }, &[renamed]);
+        let done = |id: &str, old: &str| EditDone::CustomUrl {
+            id: id.into(),
+            old: old.into(),
+        };
+        state.edit_done(done("a", "ca"), &[renamed]);
         assert_eq!(state.space.file("a").unwrap().code, "logo");
         assert!(
             state.media.bytes.get("ca").is_none(),
@@ -2043,7 +2155,7 @@ pub(crate) mod tests {
         // goes with b.
         let mut taken = row("b", None);
         taken.code = Some("ca".into());
-        state.edit_done(EditDone::CustomUrl { id: "b".into() }, &[taken]);
+        state.edit_done(done("b", "cb"), &[taken]);
         assert!(state.media.bytes.get("ca").is_none());
         assert!(!state.media.motion_bytes.is_refused("cb"));
         assert!(state.media.motion_bytes.is_refused("ca"));
@@ -2150,6 +2262,7 @@ pub(crate) mod tests {
             EditDone::Moved {
                 ids: vec!["go".into()],
                 target: None,
+                made: None,
             },
             &[row("go", None)],
         );
@@ -2280,6 +2393,500 @@ pub(crate) mod tests {
         assert_eq!(
             std::fs::read(profile.path().join("Downloads").join("a.jpg")).unwrap(),
             b"converted"
+        );
+    }
+
+    // ------------------------------------------------------------------ hunt
+
+    /// A small library on 127.0.0.1 that answers as the server does: offset paging, an
+    /// empty page past the end, `permanent` for live files too.
+    #[derive(Default)]
+    struct Shelf {
+        /// Newest first: the id, the folder, whether it is in the trash.
+        files: Vec<(String, Option<String>, bool)>,
+        folders: Vec<String>,
+        /// Every request: method, path and body.
+        asked: Vec<String>,
+        /// Requests that start like this are answered a third of a second late.
+        slow: Option<&'static str>,
+    }
+
+    impl Shelf {
+        fn new(files: &[(&str, Option<&str>, bool)], folders: &[&str]) -> Shelf {
+            Shelf {
+                files: files
+                    .iter()
+                    .map(|(id, folder, gone)| (id.to_string(), folder.map(str::to_string), *gone))
+                    .collect(),
+                folders: folders.iter().map(|f| f.to_string()).collect(),
+                ..Shelf::default()
+            }
+        }
+
+        fn row(&self, id: &str) -> serde_json::Value {
+            let (id, folder, gone) = self.files.iter().find(|f| f.0 == id).unwrap();
+            let url = (!gone).then(|| format!("http://127.0.0.1:1/alex/c{id}.png"));
+            serde_json::json!({
+                "id": id, "code": format!("c{id}"), "filename": format!("{id}.png"),
+                "ext": "png", "kind": "image", "size": 100, "folderId": folder, "url": url,
+            })
+        }
+
+        fn answer(&mut self, method: &str, path: &str, body: &str) -> serde_json::Value {
+            use serde_json::{Value, json};
+            self.asked.push(format!("{method} {path} {body}"));
+            let url = url::Url::parse(&format!("http://h{path}")).unwrap();
+            let get = |name: &str| {
+                let mut pairs = url.query_pairs();
+                pairs.find(|(n, _)| n == name).map(|(_, v)| v.into_owned())
+            };
+            let body: Value = serde_json::from_str(body).unwrap_or_default();
+            let ids: Vec<String> = serde_json::from_value(body["ids"].clone()).unwrap_or_default();
+            match (method, url.path()) {
+                ("GET", "/api/uploads") => {
+                    let number = |name| get(name).unwrap().parse::<usize>().unwrap();
+                    let (page, per_page) = (number("page"), number("perPage"));
+                    let folder = get("folderId");
+                    let known = |f: &String| f == "root" || self.folders.contains(f);
+                    if !folder.as_ref().is_none_or(known) {
+                        return json!({"error": "Folder not found."});
+                    }
+                    let all: Vec<String> = self
+                        .files
+                        .iter()
+                        .filter(|f| f.2 == get("trashed").is_some())
+                        .filter(|f| match folder.as_deref() {
+                            None => true,
+                            Some("root") => f.1.is_none(),
+                            some => f.1.as_deref() == some,
+                        })
+                        .map(|f| f.0.clone())
+                        .collect();
+                    let items = all.iter().skip((page - 1) * per_page).take(per_page);
+                    let items: Vec<Value> = items.map(|id| self.row(id)).collect();
+                    json!({"page": page, "perPage": per_page, "total": all.len(), "items": items})
+                }
+                ("PATCH", "/api/uploads") => {
+                    for file in self.files.iter_mut().filter(|f| ids.contains(&f.0)) {
+                        if let Some(folder) = body.get("folderId") {
+                            file.1 = folder.as_str().map(str::to_string);
+                        }
+                    }
+                    let there = self.files.iter().filter(|f| ids.contains(&f.0));
+                    let items: Vec<Value> = there.map(|f| self.row(&f.0)).collect();
+                    json!({"requested": ids.len(), "affected": items.len(), "items": items})
+                }
+                ("DELETE", "/api/uploads") => {
+                    let mode = body["mode"].as_str().unwrap().to_string();
+                    let hit = |f: &(String, Option<String>, bool)| {
+                        ids.contains(&f.0)
+                            && match mode.as_str() {
+                                "trash" => !f.2,
+                                "restore" => f.2,
+                                _ => true,
+                            }
+                    };
+                    let affected = self.files.iter().filter(|f| hit(f)).count();
+                    if mode == "permanent" {
+                        self.files.retain(|f| !hit(f));
+                    } else {
+                        for file in &mut self.files {
+                            if hit(file) {
+                                file.2 = mode == "trash";
+                            }
+                        }
+                    }
+                    json!({"mode": mode, "requested": ids.len(), "affected": affected})
+                }
+                ("POST", "/api/folders") => {
+                    let name = body["name"].as_str().unwrap().to_string();
+                    self.folders.push(name.clone());
+                    json!({"folder": {"id": name, "name": name, "slug": name}})
+                }
+                ("DELETE", "/api/folders") => {
+                    let id = body["id"].as_str().unwrap().to_string();
+                    let trash = body["withContents"] == Value::Bool(true);
+                    let mut trashed = 0;
+                    for file in self.files.iter_mut().filter(|f| f.1.as_ref() == Some(&id)) {
+                        file.1 = None;
+                        file.2 |= trash;
+                        trashed += i64::from(trash);
+                    }
+                    self.folders.retain(|f| *f != id);
+                    json!({"folders": 1, "trashed": trashed})
+                }
+                ("GET", "/api/folders") => {
+                    let count = |folder: Option<&str>| {
+                        let live = self.files.iter().filter(|f| !f.2);
+                        live.filter(|f| f.1.as_deref() == folder).count()
+                    };
+                    let loose = count(None);
+                    let folders: Vec<Value> = self
+                        .folders
+                        .iter()
+                        .map(|f| {
+                            let files = count(Some(f.as_str()));
+                            json!({"id": f, "name": f, "slug": f, "fileCount": files, "size": files * 100})
+                        })
+                        .collect();
+                    json!({"rootValue": "root", "folders": folders,
+                           "unfiled": {"fileCount": loose, "size": loose * 100}})
+                }
+                // Files in the trash count until they are deleted for good.
+                ("GET", "/api/me") => json!({"tag": "alex", "name": "Alex",
+                    "quota": {"used": self.files.len() * 100, "max": 1000, "unlimited": false}}),
+                _ => Value::Null,
+            }
+        }
+
+        /// Serve it; the state is signed in to it.
+        fn serve(self) -> (AppState, Arc<Mutex<Shelf>>) {
+            use std::io::{Read, Write};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let host = format!("http://{}", listener.local_addr().unwrap());
+            let shelf = Arc::new(Mutex::new(self));
+            let served = shelf.clone();
+            let one = move |mut stream: std::net::TcpStream, served: &Mutex<Shelf>| {
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                let (head, body) = loop {
+                    let text = String::from_utf8_lossy(&request).into_owned();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let length = head.lines().find_map(|l| {
+                            let (name, value) = l.split_once(':')?;
+                            let is = name.eq_ignore_ascii_case("content-length");
+                            is.then(|| value.trim().parse::<usize>().unwrap())
+                        });
+                        if body.len() >= length.unwrap_or(0) {
+                            break (head.to_string(), body.to_string());
+                        }
+                    }
+                    match stream.read(&mut buffer) {
+                        Ok(0) | Err(_) => break (text, String::new()),
+                        Ok(n) => request.extend_from_slice(&buffer[..n]),
+                    }
+                };
+                let mut words = head.split_whitespace();
+                let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or("/"));
+                let answer = served.lock().unwrap().answer(method, path, &body);
+                let slow = served.lock().unwrap().slow;
+                if slow.is_some_and(|slow| format!("{method} {path}").starts_with(slow)) {
+                    std::thread::sleep(std::time::Duration::from_millis(333));
+                }
+                let gone = answer.get("error").is_some();
+                let status = if gone { "404 Not Found" } else { "200 OK" };
+                let answer = answer.to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+            };
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let served = served.clone();
+                    std::thread::spawn(move || one(stream, &served));
+                }
+            });
+            (state_on(&host), shelf)
+        }
+    }
+
+    fn shown(state: &AppState) -> Vec<&str> {
+        let files = state.space.files.iter();
+        files.map(|f| f.file.id.as_str()).collect()
+    }
+
+    /// Open the library as the app does, at `per_page` files a page.
+    fn open_library(state: &mut AppState, per_page: i64) {
+        state.space.restored_page_size = true;
+        state.space.restored_last_folder = true;
+        state.space.page_size = per_page;
+        state.space_reload();
+        settle(state, |s| {
+            s.space.loaded_once && !s.space.folders.is_empty()
+        });
+        assert!(state.space.loaded_once && !state.space.has_error);
+    }
+
+    /// Links to the OLD address stop working; the notice named the new one, the only one
+    /// that works from now on.
+    #[test]
+    fn a_new_address_names_the_one_that_stops_working() {
+        let body = r#"{"requested":1,"affected":1,"items":[{"id":"a","code":"wakacje","filename":"a.png","ext":"png","kind":"image","size":100}]}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let host = server(Box::leak(reply.into_bytes().into_boxed_slice()));
+        let mut state = state_on(&host);
+        listing(&mut state, 1, 30, 1, &["a"]);
+        state.ask_custom_url("a");
+        state.prompt_finished(PromptOutcome::Confirmed("wakacje".into()));
+        settle(&mut state, |s| !s.toasts.is_empty());
+        assert_eq!(state.space.file("a").unwrap().code, "wakacje");
+        assert_eq!(
+            state.toasts[0].title,
+            format(t(s::MySpace_CustomUrlToast), &[Arg::from("ca")])
+        );
+    }
+
+    /// Cleaning up page by page: what moved up from the next page when files of this one
+    /// were trashed has to be seen on one of the two pages.
+    #[test]
+    fn no_file_is_skipped_on_the_way_to_the_next_page() {
+        let ids: Vec<String> = (0..70).map(|i| format!("f{i:02}")).collect();
+        let files: Vec<(&str, Option<&str>, bool)> =
+            ids.iter().map(|id| (id.as_str(), None, false)).collect();
+        let (mut state, _) = Shelf::new(&files, &["folder"]).serve();
+        open_library(&mut state, 30);
+        assert_eq!(shown(&state).len(), 30);
+
+        // Ten files of page 1 go to the trash...
+        state.remove_files(ids[..10].to_vec(), "trash");
+        settle(&mut state, |s| s.space.total == 60);
+        settle(&mut state, |s| s.space.files.len() == 30);
+        let mut seen: Vec<String> = shown(&state).iter().map(|id| id.to_string()).collect();
+        // ...and the person goes on to page 2.
+        state.space_go_to_page(2);
+        settle(&mut state, |s| s.space.loaded_once);
+        seen.extend(shown(&state).iter().map(|id| id.to_string()));
+        let missed: Vec<&String> = ids[10..60].iter().filter(|id| !seen.contains(id)).collect();
+        assert!(missed.is_empty(), "never shown: {missed:?}");
+    }
+
+    /// "Empty trash" deletes what it counted, and deleting for good reaches files outside
+    /// the trash too: one put back since (here while it was counting, or in the panel while
+    /// the question was up) must stay.
+    #[test]
+    fn a_file_put_back_before_the_answer_is_not_deleted_for_good() {
+        let (mut state, shelf) =
+            Shelf::new(&[("keep", None, true), ("gone", None, true)], &["folder"]).serve();
+        open_library(&mut state, 30);
+        state.empty_trash();
+        settle(&mut state, |s| s.windows.confirm.is_some());
+        shelf.lock().unwrap().files[0].2 = false;
+        state.confirm_finished(ConfirmOutcome::Yes);
+        settle(&mut state, |s| !s.emptying_trash);
+        let left = shelf.lock().unwrap().files.clone();
+        assert_eq!(left, [("keep".to_string(), None, false)]);
+    }
+
+    /// Trashing files and going on to another page before the server has answered: the
+    /// folder's count has to follow all the same.
+    #[test]
+    fn folder_counts_follow_files_that_left_the_grid_meanwhile() {
+        let (mut state, _) = Shelf::new(
+            &[
+                ("a", Some("one"), false),
+                ("b", Some("one"), false),
+                ("c", None, false),
+            ],
+            &["one", "two"],
+        )
+        .serve();
+        open_library(&mut state, 30);
+        assert_eq!(state.space.find("one").unwrap().file_count, 2);
+
+        state.remove_files(vec!["a".into()], "trash");
+        state.space_navigate_to(Some("two".into()));
+        settle(&mut state, |s| s.space.loaded_once && !s.toasts.is_empty());
+        settle(&mut state, |s| s.space.find("one").unwrap().file_count == 1);
+        assert_eq!(state.space.find("one").unwrap().file_count, 1);
+    }
+
+    /// What is deleted for good gives its room back, and the account strip says so, also
+    /// when it was read a moment ago (the file went to the trash first).
+    #[test]
+    fn the_storage_figure_follows_a_deletion_for_good() {
+        let (mut state, _) =
+            Shelf::new(&[("a", None, false), ("b", None, false)], &["one"]).serve();
+        open_library(&mut state, 30);
+        state.remove_files(vec!["a".into()], "trash");
+        settle(&mut state, |s| {
+            s.strip.has_storage && s.strip.in_flight.is_none()
+        });
+        assert_eq!(
+            state.strip.storage_percent, 20.0,
+            "the trash still takes its room"
+        );
+
+        state.empty_trash();
+        settle(&mut state, |s| s.windows.confirm.is_some());
+        state.confirm_finished(ConfirmOutcome::Yes);
+        settle(&mut state, |s| !s.emptying_trash);
+        settle(&mut state, |s| s.strip.storage_percent == 10.0);
+        assert_eq!(state.strip.storage_percent, 10.0, "half of it is gone");
+    }
+
+    /// A folder deleted with what is in it, while "All files" is shown: its files are in
+    /// the trash and leave the grid.
+    #[test]
+    fn files_of_a_folder_deleted_with_its_contents_leave_the_grid() {
+        let (mut state, _) = Shelf::new(
+            &[("a", Some("one"), false), ("b", None, false)],
+            &["one", "two"],
+        )
+        .serve();
+        open_library(&mut state, 30);
+        assert_eq!(shown(&state), ["a", "b"]);
+        state.ask_delete_folder("one");
+        state.folder_delete_finished(FolderDeleteChoice::WithContents);
+        settle(&mut state, |s| s.space.find("one").is_none());
+        settle(&mut state, |s| shown(s) == ["b"]);
+        assert_eq!(shown(&state), ["b"]);
+    }
+
+    /// Files were deleted elsewhere and the page asked for does not exist any more: the
+    /// last one that does is shown, not "Nothing here yet" over a library with files.
+    #[test]
+    fn a_page_past_the_end_shows_the_last_one_there_is() {
+        let ids: Vec<String> = (0..70).map(|i| format!("f{i:02}")).collect();
+        let files: Vec<(&str, Option<&str>, bool)> =
+            ids.iter().map(|id| (id.as_str(), None, false)).collect();
+        let (mut state, shelf) = Shelf::new(&files, &["folder"]).serve();
+        open_library(&mut state, 30);
+        shelf.lock().unwrap().files.truncate(40);
+        state.space_go_to_page(3);
+        settle(&mut state, |s| s.space.loaded_once);
+        settle(&mut state, |s| !s.space.files.is_empty());
+        assert_eq!((state.space.page, state.space.files.len()), (2, 10));
+    }
+
+    /// A folder made, and another one opened before the server has answered: the new one
+    /// is on the shelf all the same.
+    #[test]
+    fn a_new_folder_shows_when_another_was_opened_meanwhile() {
+        let (mut state, shelf) = Shelf::new(&[("a", None, false)], &["one", "two"]).serve();
+        open_library(&mut state, 30);
+        state.create_folder("new".into(), None, None);
+        let made = |shelf: &Shelf| shelf.folders.iter().any(|f| f == "new");
+        while !made(&shelf.lock().unwrap()) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        state.space_navigate_to(Some("two".into()));
+        settle(&mut state, |s| s.space.loaded_once && !s.toasts.is_empty());
+        settle(&mut state, |s| s.space.find("new").is_some());
+        assert!(
+            state.space.find("new").is_some(),
+            "{:?}",
+            state.toasts[0].title
+        );
+    }
+
+    /// A folder deleted on another computer, opened here: its tile goes and all files are
+    /// shown, instead of "Could not reach" the server that just answered.
+    #[test]
+    fn opening_a_folder_deleted_elsewhere_leads_back_to_all_files() {
+        let (mut state, shelf) = Shelf::new(&[("a", None, false)], &["one", "two"]).serve();
+        open_library(&mut state, 30);
+        shelf.lock().unwrap().folders.retain(|f| f != "one");
+        state.space_navigate_to(Some("one".into()));
+        settle(&mut state, |s| s.space.loaded_once);
+        settle(&mut state, |s| !s.space.has_error && s.space.loaded_once);
+        assert_eq!(state.space.error_text, "");
+        assert_eq!(state.space.current_folder, None);
+        assert_eq!(shown(&state), ["a"]);
+        assert!(state.space.find("one").is_none());
+    }
+
+    /// A file deleted for good elsewhere, still on the grid here: the server changes
+    /// nothing, and the app does not say that it did.
+    #[test]
+    fn an_edit_that_reached_no_file_is_not_called_done() {
+        let (mut state, shelf) =
+            Shelf::new(&[("a", None, false), ("b", None, false)], &["one"]).serve();
+        open_library(&mut state, 30);
+        shelf.lock().unwrap().files.retain(|f| f.0 != "a");
+        state.move_files(&["a".into()], Some("one".into()));
+        settle(&mut state, |s| !s.toasts.is_empty());
+        assert_eq!(state.toasts[0].title, t(s::MySpace_DeleteNothingHappened));
+        assert_eq!(state.space.find("one").unwrap().file_count, 0);
+
+        // One of two: the count is of what was changed.
+        state.toasts.clear();
+        state.set_published(&["a".into(), "b".into()], true);
+        settle(&mut state, |s| !s.toasts.is_empty());
+        let one = format(t(s::MySpace_PublishedToast), &[Arg::Int(1)]);
+        assert_eq!(state.toasts[0].title, one);
+    }
+
+    /// "Move to new folder" with another folder opened before the server had made it: the
+    /// files go there all the same.
+    #[test]
+    fn files_reach_the_new_folder_when_another_was_opened_meanwhile() {
+        let (mut state, shelf) = Shelf::new(&[("a", None, false)], &["one", "two"]).serve();
+        open_library(&mut state, 30);
+        state.ask_move_to_new_folder(vec!["a".into()]);
+        state.prompt_finished(PromptOutcome::Confirmed("new".into()));
+        while !shelf.lock().unwrap().folders.contains(&"new".to_string()) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        state.space_navigate_to(Some("two".into()));
+        let moved = |shelf: &Mutex<Shelf>| shelf.lock().unwrap().files[0].1.clone();
+        settle(&mut state, |_| moved(&shelf).is_some());
+        assert_eq!(moved(&shelf).as_deref(), Some("new"));
+    }
+
+    /// The notice names the folder that was just made, also when the folder list takes
+    /// longer to come than the files take to move; its tile counts them once.
+    #[test]
+    fn moving_to_a_new_folder_names_it() {
+        let (mut state, shelf) = Shelf::new(&[("a", None, false)], &["one"]).serve();
+        open_library(&mut state, 30);
+        shelf.lock().unwrap().slow = Some("GET /api/folders");
+        state.ask_move_to_new_folder(vec!["a".into()]);
+        state.prompt_finished(PromptOutcome::Confirmed("new".into()));
+        settle(&mut state, |s| {
+            s.toasts.len() == 2 && s.space.find("new").is_some()
+        });
+        let titles: Vec<&str> = state.toasts.iter().map(|t| t.title.as_str()).collect();
+        assert!(titles.contains(&"Files moved: 1 - new"), "{titles:?}");
+        assert_eq!(state.space.find("new").unwrap().file_count, 1);
+    }
+
+    /// The last file taken out of the folders: there was no "Outside any folder" shelf
+    /// for it to be counted on, so now there is one.
+    #[test]
+    fn a_first_loose_file_brings_its_shelf() {
+        let (mut state, _) = Shelf::new(&[("a", Some("one"), false)], &["one"]).serve();
+        open_library(&mut state, 30);
+        assert!(state.space.unfiled.is_none());
+        state.move_files(&["a".into()], None);
+        settle(&mut state, |s| s.space.unfiled.is_some());
+        assert_eq!(state.space.unfiled.as_ref().map(|u| u.file_count), Some(1));
+    }
+
+    /// An upload lands while the window with a file's address is open and pushes that file
+    /// off the page: what was typed is saved all the same.
+    #[test]
+    fn a_window_saves_for_a_file_that_left_the_page_meanwhile() {
+        let (mut state, shelf) =
+            Shelf::new(&[("a", None, false), ("b", None, false)], &["one"]).serve();
+        open_library(&mut state, 30);
+        state.space.page_size = 2;
+        state.ask_custom_url("b");
+        shelf
+            .lock()
+            .unwrap()
+            .files
+            .insert(0, ("new".into(), None, false));
+        state.note_upload_landed(None, 100);
+        settle(&mut state, |s| shown(s) == ["new", "a"]);
+        assert_eq!(shown(&state), ["new", "a"]);
+        state.prompt_finished(PromptOutcome::Confirmed("holidays".into()));
+        let asked = |shelf: &Mutex<Shelf>| {
+            let shelf = shelf.lock().unwrap();
+            shelf
+                .asked
+                .iter()
+                .any(|r| r.starts_with("PATCH") && r.contains("holidays"))
+        };
+        settle(&mut state, |_| asked(&shelf));
+        assert!(
+            asked(&shelf),
+            "nothing was sent: {:?}",
+            shelf.lock().unwrap().asked
         );
     }
 }

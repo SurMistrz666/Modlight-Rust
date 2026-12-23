@@ -5,6 +5,64 @@ own: what a version says about them is what they do when they are built from its
 The first version listed is the one after `dd8398d9` (2026-12-01), the last build that was
 published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](docs/audit/hunt-2026-12-22/README.md).
 
+## 0.8.0 (2026-12-23)
+
+### App
+
+- **New: a file that is on the server already is not sent a second time unasked.** The app
+  asks before it uploads a file you chose, dropped or pasted, shows the one that is there and
+  offers its link at once, a second copy, or neither; the same for all that still wait, if you
+  like. The switch is under Advanced, App options.
+- **Polish everywhere:** the settings of all 230 effects of the image editor, the buttons of
+  the history windows and the quick tasks were English in the Polish app.
+- **Every word can be read.** In the light Deco and Riso skins the tabs were black on navy
+  blue, in others the chosen tab or a warning was nearly as pale as the page. Labels that did
+  not fit in Polish have the room they need, and a list opens as wide as its longest entry.
+- **Small windows:** made as small as they go, the image combiner, both history windows, the
+  editor's start screen, the window after an upload and the download page hid or cut a part
+  of their controls. Everything has its place now.
+- **The wheel and the trackpad:** scrolling a settings page changed the numbers that passed
+  under the pointer, and saved them. A short swipe turned thirty pictures in the image viewer
+  and blew a pinned picture up to 500 %; it is a step or two now.
+- **Fixed, uploading and My space:** a folder with links in it (every Mac app has them) was
+  uploaded with each file up to three times. "Empty trash" deleted a file somebody had put
+  back in the meantime. Several chosen files could not be dragged onto a folder. "Move to a
+  new folder" did nothing when the list had changed while the name was typed. Deleting page
+  by page left files out. Files with very long names could not be downloaded, and a download
+  that waited for the server was thrown away after a day.
+- **Fixed, the keyboard:** Enter with the focus on "Cancel" uploaded, deleted or overwrote.
+  It presses the button that has the focus, and that button is marked.
+- **Fixed, history:** a rename or a deletion that had failed was shown as done; Shift+click
+  after a search chose the wrong rows and "Delete" took them; an import could double entries.
+- **Fixed, tools:** a scrolling capture ended at a blank part of the page, and without the
+  system's permission it took the first view and said that all was well. A preset made in one
+  window of the image effects was lost when another saved, and "Save" could write another
+  picture than the one shown. The colour picker ended in another colour than was typed.
+  Names with Polish letters are found and sorted as they should be, however the Finder wrote
+  them. Tools that could not read or write a file say so.
+- **Fixed:** the menu of quick tasks opened beyond the edge of the screen when the pointer
+  was near it.
+- **Faster:** marking 500 entries of the history as favourites takes a hundredth of a second
+  instead of three; saving from the image effects waits for nothing.
+
+### Server and panel
+
+- **Fixed:** a refusal decided before the whole file had arrived (no room, an upload that is
+  gone) reached the browser or the app as a broken connection when the file was sent in
+  parts or was larger than 256 MB. The reason arrives now.
+- Checksums of whole files are taken six times faster on ARM machines (a Mac with Docker, an
+  ARM server).
+- Administration: a storage limit switched on and left empty was saved as "no limit". The
+  field now says how much the entry is, so that "5" is not taken for 5 GB.
+
+### Tests
+
+- The suites that need a running server can use this repository's own
+  (`MODLIGHT_QA_SERVER`, `app/docs/PORT.md`).
+- Every screen is read in all 15 skins, light and dark, in both languages, and in windows as
+  small as they go: no word cut short or too faint, no English left on a Polish screen
+  (`modlight-app/tests/words.rs`).
+
 ## 0.7.9 (2026-12-23)
 
 Every setting does what it says, or is not there. Some thirty of them were stored and read by

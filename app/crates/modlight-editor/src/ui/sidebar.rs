@@ -10,7 +10,7 @@ use super::style::{self, ButtonKind, Colors, Weight};
 use crate::color::Color;
 use crate::editor::background::{BackgroundSettings, GRADIENT_PRESETS, OUTPUT_RATIOS};
 use crate::editor::{ColorTarget, Editor, Request, SidePanel};
-use crate::effects::{ParamKind, ParamValue};
+use crate::effects::{ParamKind, ParamValue, setting_label};
 use crate::frame::BackgroundMode;
 use crate::ui::icons;
 use modlight_core::l10n::{editor as s, t};
@@ -39,7 +39,7 @@ fn heading(ui: &mut Ui, colors: &Colors, icon: char, title: &str) {
         pos2(r.left() + 10.0, r.center().y + 1.0),
         icon,
         20.0,
-        colors.accent_start(),
+        colors.accent_ink(),
     );
     style::paint_text(
         ui,
@@ -49,7 +49,7 @@ fn heading(ui: &mut Ui, colors: &Colors, icon: char, title: &str) {
         title,
         20.0,
         Weight::Normal,
-        colors.accent_start(),
+        colors.accent_ink(),
     );
     ui.add_space(16.0 + 8.0);
 }
@@ -511,7 +511,7 @@ fn options_panel(ui: &mut Ui, colors: &Colors, editor: &mut Editor) {
         pos2(head.left() + 10.0, head.center().y + 1.0),
         icons::SETTINGS,
         20.0,
-        colors.accent_start(),
+        colors.accent_ink(),
     );
     style::paint_text(
         ui,
@@ -524,7 +524,7 @@ fn options_panel(ui: &mut Ui, colors: &Colors, editor: &mut Editor) {
         t(s::EditorOptionsPanel_Options),
         20.0,
         Weight::Normal,
-        colors.accent_start(),
+        colors.accent_ink(),
     );
     let close = Rect::from_min_size(pos2(head.right() - 32.0, head.top()), vec2(32.0, 32.0));
     let (resp, paint) =
@@ -626,6 +626,7 @@ fn effect_dialog(
     // The heading's own spacing is 8 below (`Margin 0,0,0,8`) plus the 16 padding.
     for p in &dialog.params {
         let id = Id::new(("effect-param", &dialog.effect_id, &p.key));
+        let name = setting_label(&p.label);
         let value = dialog.values.get(&p.key).cloned();
         match &p.kind {
             ParamKind::Slider {
@@ -657,7 +658,7 @@ fn effect_dialog(
                     colors,
                     id,
                     CONTENT_WIDTH,
-                    &p.label,
+                    name,
                     &text,
                     v,
                     *min,
@@ -670,17 +671,18 @@ fn effect_dialog(
             }
             ParamKind::Checkbox { .. } => {
                 let v = matches!(value, Some(ParamValue::Bool(true)));
-                if let Some(nv) =
-                    style::labeled_toggle(ui, colors, CONTENT_WIDTH, &p.label, v, true)
-                {
+                if let Some(nv) = style::labeled_toggle(ui, colors, CONTENT_WIDTH, name, v, true) {
                     editor.set_effect_value(&p.key, ParamValue::Bool(nv));
                 }
                 ui.add_space(10.0);
             }
             ParamKind::Enum { options, .. } => {
-                label(ui, colors, &p.label);
+                label(ui, colors, name);
                 ui.add_space(4.0);
-                let labels: Vec<String> = options.iter().map(|(l, _)| l.clone()).collect();
+                let labels: Vec<String> = options
+                    .iter()
+                    .map(|(l, _)| setting_label(l).to_string())
+                    .collect();
                 let current = match &value {
                     Some(ParamValue::Choice(c)) => {
                         options.iter().position(|(_, v)| v == c).unwrap_or(0)
@@ -694,7 +696,7 @@ fn effect_dialog(
                 ui.add_space(10.0);
             }
             ParamKind::Color { default } => {
-                label(ui, colors, &p.label);
+                label(ui, colors, name);
                 ui.add_space(4.0);
                 let c = match value {
                     Some(ParamValue::Color(c)) => c,
@@ -716,7 +718,7 @@ fn effect_dialog(
                 format,
                 ..
             } => {
-                label(ui, colors, &p.label);
+                label(ui, colors, name);
                 ui.add_space(4.0);
                 let v = match value {
                     Some(ParamValue::Number(n)) => Some(n),
@@ -735,7 +737,7 @@ fn effect_dialog(
                 ui.add_space(10.0);
             }
             ParamKind::Text { .. } => {
-                label(ui, colors, &p.label);
+                label(ui, colors, name);
                 ui.add_space(4.0);
                 let mut text = match value {
                     Some(ParamValue::Text(t)) => t,
@@ -748,7 +750,7 @@ fn effect_dialog(
                 ui.add_space(10.0);
             }
             ParamKind::FilePath { .. } => {
-                label(ui, colors, &p.label);
+                label(ui, colors, name);
                 ui.add_space(4.0);
                 let mut text = match value {
                     Some(ParamValue::Text(t)) => t,

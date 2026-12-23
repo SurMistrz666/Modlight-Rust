@@ -66,6 +66,16 @@ pub fn columns(rect: Rect, tracks: &[Track], spacing: f32) -> Vec<Rect> {
         .collect()
 }
 
+/// The width of a column with these labels before their fields: `at_least`, which is
+/// upstream's whatever the language, or as much as the longest of them needs. In Polish
+/// some were cut short.
+pub fn label_width(ui: &Ui, at_least: f32, labels: &[&str]) -> f32 {
+    labels
+        .iter()
+        .map(|label| text_width(ui, label, 13.0, Weight::Normal))
+        .fold(at_least, f32::max)
+}
+
 /// The rows of `rect`.
 pub fn rows(rect: Rect, tracks: &[Track], spacing: f32) -> Vec<Rect> {
     let heights = split(rect.height(), tracks, spacing);
@@ -105,6 +115,18 @@ pub fn panel(ui: &Ui, colors: &Colors, rect: Rect) {
 
 /// `TextBlock.section-heading`: 15 px SemiBold in Text, centred on `rect`'s height.
 pub fn heading(ui: &Ui, colors: &Colors, rect: Rect, text: &str) -> Rect {
+    // Not upstream: one that does not fit takes two lines where there is room for them.
+    if rect.height() >= 32.0 && text_width(ui, text, 15.0, Weight::SemiBold) > rect.width() {
+        let lines = widgets::trimmed(text, 13.0, Weight::SemiBold, colors.text(), rect.width(), 2);
+        let lines = layout(ui, lines);
+        return widgets::paint_text_left(
+            ui.painter(),
+            rect.left(),
+            rect.center().y,
+            lines,
+            colors.text(),
+        );
+    }
     widgets::paint_text(
         ui,
         ui.painter(),

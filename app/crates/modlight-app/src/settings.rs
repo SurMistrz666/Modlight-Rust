@@ -943,6 +943,7 @@ fn page_view(ui: &mut Ui, state: &mut AppState, colors: &Colors, right: Rect) ->
 }
 
 fn navigation(ui: &mut Ui, state: &mut AppState, colors: &Colors, rect: Rect) {
+    let colors = &colors.chrome();
     let painter = ui.painter().clone();
     painter.rect_filled(rect, 0.0, colors.background_toolbar());
     painter.vline(
@@ -1171,7 +1172,7 @@ fn header(ui: &mut Ui, colors: &Colors, rect: Rect, section_id: &str) -> f32 {
             job(group_title, 12.0, Weight::Normal, colors.text_secondary()),
         )
     });
-    let icon = icon_galley(ui, section.icon, 22.0, colors.accent_start());
+    let icon = icon_galley(ui, section.icon, 22.0, colors.accent_ink());
     let title = layout(
         ui,
         trimmed(
@@ -1216,7 +1217,7 @@ fn header(ui: &mut Ui, colors: &Colors, rect: Rect, section_id: &str) -> f32 {
     painter.galley(
         pos2(left, y + (title_row - icon.size().y) / 2.0),
         icon,
-        colors.accent_start(),
+        colors.accent_ink(),
     );
     painter.galley(
         pos2(left + icon_w + 10.0, y + (title_row - title.size().y) / 2.0),
@@ -1587,7 +1588,7 @@ fn signed_out_card(ui: &mut Ui, colors: &Colors, asks: &mut Vec<SettingsAsk>, ta
             ui.vertical_centered(|ui| {
                 ui.set_max_width(440.0);
                 ui.add_space(((380.0 - 28.0 - 300.0) / 2.0_f32).max(0.0));
-                crate::widgets::icon(ui, icons::CIRCLE_USER_ROUND, 44.0, colors.accent_start());
+                crate::widgets::icon(ui, icons::CIRCLE_USER_ROUND, 44.0, colors.accent_ink());
                 ui.add_space(10.0);
                 section_title(ui, colors, t(s::SettingsWindow_AccountSignedOut));
                 ui.add_space(10.0);
@@ -1927,7 +1928,7 @@ fn links_page(ui: &mut Ui, state: &mut AppState, colors: &Colors, asks: &mut Vec
         hint(ui, colors, t(s::SettingsWindow_AccountFilePasswordHint));
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            crate::widgets::icon(ui, icons::TRIANGLE_ALERT, 16.0, colors.accent_start());
+            crate::widgets::icon(ui, icons::TRIANGLE_ALERT, 16.0, colors.accent_ink());
             ui.add_space(8.0);
             ui.vertical(|ui| hint(ui, colors, t(s::SettingsWindow_AccountFilePasswordWarning)));
         });

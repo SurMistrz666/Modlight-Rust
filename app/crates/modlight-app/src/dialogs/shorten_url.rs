@@ -9,7 +9,7 @@ use modlight_core::icons;
 use modlight_core::l10n::{Arg, format, port, s, t};
 
 use super::background;
-use super::chrome::{header_band, input_card};
+use super::chrome::{enter_is_for_the_default, header_band, input_card};
 use super::url_upload::{compact_looks, select_all};
 use crate::theme::{Colors, Weight};
 use crate::widgets::{
@@ -291,14 +291,14 @@ impl ShortenUrl {
                         kind.not_set_text(),
                         12.0,
                         Weight::SemiBold,
-                        super::ERROR_COLOR,
+                        super::error_text(colors),
                         inner_width,
                     ),
                 );
                 let top = card.bottom() + 10.0;
                 let height = said.size().y;
                 ui.painter()
-                    .galley(pos2(inner_left, top), said, super::ERROR_COLOR);
+                    .galley(pos2(inner_left, top), said, super::error_text(colors));
                 top + height
             }
             Some(target) => {
@@ -372,7 +372,7 @@ impl ShortenUrl {
             shorten_rect,
         )
         .clicked()
-            || (can_submit && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            || (can_submit && enter_is_for_the_default(ui));
         if submit && can_submit {
             let code = self.custom_code.trim().to_string();
             outcome = Some(Some(ShortenRequest {

@@ -15,9 +15,10 @@ use modlight_core::capture::options::{ScrollMethod, ScrollingCaptureOptions};
 use modlight_core::capture::region::{RegionKind, RegionSession};
 use modlight_core::capture::scrolling::{Scroller, ScrollingStatus};
 use modlight_core::capture::source::WindowInfo;
+use modlight_core::hotkeys::HotkeyType;
 use modlight_core::icons;
-use modlight_core::l10n::{capture as c, t};
-use modlight_core::tasks::host::NotificationSound;
+use modlight_core::l10n::{capture as c, mac, t};
+use modlight_core::tasks::host::{MessageIcon, NotificationSound};
 use modlight_core::tasks::info::TaskMetadata;
 use modlight_core::tasks::settings::TaskSettings;
 
@@ -347,7 +348,7 @@ impl ScrollingWindow {
             pos2(inner.left() + 10.0, inner.top() + 12.0),
             icons::SETTINGS_2,
             20.0,
-            colors.accent_start(),
+            colors.accent_ink(),
         );
         let heading = layout(
             ui,
@@ -560,6 +561,16 @@ pub fn open(state: &mut AppState, settings: TaskSettings) {
     // Another selection now would take a picture of that overlay and put itself in its
     // place, dropping what it was choosing.
     if state.captures.overlay.is_some() || state.captures.busy {
+        return;
+    }
+    // Without the permission the system drops the scrolling: the capture was the first view
+    // alone, and called successful.
+    if !state.env.qa && !crate::platform::input::may_post_input() {
+        state.window_tool_message(
+            HotkeyType::ScrollingCapture,
+            t(mac::ScrollingNeedsAccessibility),
+            MessageIcon::Information,
+        );
         return;
     }
     select_area(state);

@@ -252,6 +252,9 @@ pub struct TaskInfo {
     pub modlight_folder_id: Option<String>,
     /// The folder the server says it landed in.
     pub modlight_landed_folder_id: Option<String>,
+    /// Nothing was sent: the link is that of a file with the same content the account had
+    /// already.
+    pub found_on_server: bool,
     /// The custom uploaders as they were when the task started, when it may go to one
     /// (decided once, as the folder is). `None`: everything goes to Modlight.
     pub custom_uploaders: Option<Arc<CustomUploaders>>,
@@ -275,6 +278,7 @@ impl TaskInfo {
             result: UploadResult::default(),
             modlight_folder_id: None,
             modlight_landed_folder_id: None,
+            found_on_server: false,
             custom_uploaders: None,
         }
     }

@@ -190,11 +190,24 @@ impl HistoryData {
 
     /// `_historyManager.Edit(item)`, the Upload tab told.
     pub fn save_item(&mut self, state: &mut AppState, id: i64) {
-        let (Some(store), Some(item)) = (self.store.clone(), self.find(id).cloned()) else {
+        self.save_items(state, &[id]);
+    }
+
+    /// The same for many rows, in one go.
+    pub fn save_items(&mut self, state: &mut AppState, ids: &[i64]) {
+        let Some(store) = self.store.clone() else {
             return;
         };
-        if let Err(error) = store.edit(&item) {
-            log::warn!("The history item could not be saved: {error}");
+        let items: Vec<HistoryItem> = ids
+            .iter()
+            .filter_map(|id| self.find(*id))
+            .cloned()
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        if let Err(error) = store.edit_all(&items) {
+            state.show_error(&error.to_string());
         }
         state.refresh_upload_history();
     }
@@ -331,8 +344,8 @@ pub fn run<W: HistoryHost>(window: &mut W, state: &mut AppState, act: Act) {
                     let value = !item.favorite();
                     item.set_favorite(value);
                 }
-                window.data().save_item(state, *id);
             }
+            window.data().save_items(state, &ids);
             window.edited(state, true);
         }
         Act::EditTag => {
@@ -512,31 +525,43 @@ fn confirm<W: HistoryHost>(window: &mut W, state: &mut AppState, prompt: Prompt)
                 }
                 result.is_ok()
             };
+            if !moved {
+                return;
+            }
             if let Some(entry) = window.data().find_mut(id) {
                 entry.file_name = name;
-                if moved {
-                    entry.file_path = new_path;
-                }
+                entry.file_path = new_path;
             }
             window.data().save_item(state, id);
             window.edited(state, false);
         }
-        PromptAction::Delete { ids, files } => {
-            let items: Vec<HistoryItem> =
+        PromptAction::Delete { mut ids, files } => {
+            let mut items: Vec<HistoryItem> =
                 window.data().find_all(&ids).into_iter().cloned().collect();
             if files {
-                for item in &items {
-                    if exists(&item.file_path)
-                        && let Err(error) = std::fs::remove_file(&item.file_path)
-                    {
-                        log::warn!("The file could not be deleted: {error}");
+                // A file that stays keeps its entry, and it is said.
+                let mut failed = Vec::new();
+                items.retain(|item| {
+                    let result = if exists(&item.file_path) {
+                        std::fs::remove_file(&item.file_path)
+                    } else {
+                        Ok(())
+                    };
+                    if let Err(error) = &result {
+                        failed.push(format!("{}\n{error}", item.file_path));
                     }
+                    result.is_ok()
+                });
+                if !failed.is_empty() {
+                    ids = items.iter().map(|i| i.id).collect();
+                    failed.truncate(10);
+                    state.show_error(&failed.join("\n\n"));
                 }
             }
             if let Some(store) = window.data().store.clone()
                 && let Err(error) = store.delete(&items)
             {
-                log::warn!("The history items could not be deleted: {error}");
+                state.show_error(&error.to_string());
             }
             let gone: HashSet<i64> = ids.into_iter().collect();
             window.data().items.retain(|i| !gone.contains(&i.id));
@@ -588,20 +613,27 @@ fn import<W: HistoryHost>(window: &mut W, state: &mut AppState) {
     })
     .into();
     let images_only = form.images_only;
-    let existing = if form.skip_duplicates {
-        logic::existing_paths(&window.data().items)
-    } else {
-        Default::default()
-    };
+    let skip_duplicates = form.skip_duplicates;
     let store = window.data().store.clone();
     let key = window.key();
     state.rt.spawn_blocking(move || {
-        let mut items = logic::import_folder(&folder, images_only, &existing);
-        let result = match &store {
-            Some(store) if !items.is_empty() => store.append(&mut items).map_err(|e| e.to_string()),
-            _ => Ok(items.len()),
+        // One import after another, each compared with what the history has by then: the
+        // window's rows are as old as its last refresh, and Cancel only closes the dialog.
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let import = || {
+            let existing = match &store {
+                Some(store) if skip_duplicates => logic::existing_paths(&store.load()?),
+                _ => HashSet::new(),
+            };
+            let mut items = logic::import_folder(&folder, images_only, &existing);
+            match &store {
+                Some(store) if !items.is_empty() => store.append(&mut items),
+                _ => Ok(items.len()),
+            }
         };
-        let count = items.len();
+        let result = import().map_err(|e| e.to_string());
+        let count = result.clone().unwrap_or(0);
         move |state: &mut AppState, _ctx: &egui::Context| {
             super::with_window::<W, _>(state, key, |window, state| {
                 if let Some(Modal::Import(form)) = window.data().modal.as_mut() {
@@ -1095,6 +1127,27 @@ pub fn typing(ui: &Ui) -> bool {
     ui.ctx().memory(|m| m.focused().is_some())
 }
 
+/// Where the toolbar's search box and the buttons after it go. The box gives way when the
+/// window is too narrow for both: upstream's stays, and "Settings" goes out of the window
+/// in Polish.
+pub fn toolbar(
+    ui: &Ui,
+    colors: &Colors,
+    inner: Rect,
+    search_width: f32,
+    items: &[(Option<char>, Option<&str>)],
+) -> (Rect, Vec<Rect>) {
+    let buttons = |search_width: f32| {
+        let left = inner.left() + search_width + 8.0;
+        let row = Rect::from_min_max(pos2(left, inner.top()), inner.max);
+        kit::left_aligned(ui, colors, row, items, 8.0)
+    };
+    let right = buttons(search_width).last().map_or(0.0, |r| r.right());
+    let search_width = (search_width - (right - inner.right()).max(0.0)).max(120.0);
+    let search = Rect::from_min_size(inner.min, vec2(search_width, 40.0));
+    (search, buttons(search_width))
+}
+
 /// The toolbar's search box with its magnifier.
 pub fn search_box(ui: &mut Ui, colors: &Colors, rect: Rect, id: Id, text: &mut String) -> bool {
     let changed = kit::text_box_at(
@@ -1150,7 +1203,7 @@ pub fn state_message(ui: &Ui, colors: &Colors, rect: Rect, icon: char, text: &st
         icon,
         44.0,
         if accent {
-            colors.accent_start()
+            colors.accent_ink()
         } else {
             colors.text_secondary()
         },
@@ -1849,5 +1902,187 @@ mod tests {
         let (_, acts) = list_menu(&[&item], true);
         assert!(acts.contains(&Act::Analyze));
         assert!(list_menu(&[], true).0.is_empty());
+    }
+
+    /// A window with one entry, its file and History.db.
+    fn one_entry(
+        state: &mut AppState,
+        folder: &Path,
+        name: &str,
+    ) -> (super::super::history_list::HistoryWindow, i64) {
+        let file = folder.join(name);
+        std::fs::write(&file, "first").unwrap();
+        let store = Arc::new(HistoryStore::open(folder.join("History.db")).unwrap());
+        store
+            .append(&mut [HistoryItem {
+                file_name: name.into(),
+                file_path: file.to_string_lossy().into_owned(),
+                date_time: Some(chrono::Utc::now()),
+                ..HistoryItem::default()
+            }])
+            .unwrap();
+        let items = store.load().unwrap();
+        let id = items[0].id;
+        let mut window = super::super::history_list::HistoryWindow::new(
+            1,
+            Some(store),
+            modlight_tools::settings::HistorySettings::default(),
+        );
+        window.qa_load(state, items);
+        (window, id)
+    }
+
+    /// A rename that is refused, or that finds no file, leaves the entry's name alone.
+    #[test]
+    fn a_refused_rename_keeps_the_name() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("b.png"), "second").unwrap();
+        let (mut window, id) = one_entry(&mut state, folder.path(), "a.png");
+        confirm(&mut window, &mut state, rename_prompt(id, "b"));
+        assert_eq!(window.data.find(id).unwrap().file_name, "a.png", "taken");
+        std::fs::remove_file(folder.path().join("a.png")).unwrap();
+        confirm(&mut window, &mut state, rename_prompt(id, "c"));
+        assert_eq!(window.data.find(id).unwrap().file_name, "a.png", "gone");
+        let stored = window.data.store.as_ref().unwrap().load().unwrap();
+        assert_eq!(stored[0].file_name, "a.png");
+    }
+
+    /// "Delete file": a file that cannot be deleted keeps its entry, and it is said.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_deleted_keeps_its_entry() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let folder = tempfile::tempdir().unwrap();
+        let locked = folder.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        let (mut window, id) = one_entry(&mut state, &locked, "a.png");
+        let mode = |mode| std::fs::set_permissions(&locked, PermissionsExt::from_mode(mode));
+        mode(0o555).unwrap();
+        let messages = state.uploads.windows.messages.len();
+        let delete = Prompt {
+            title: String::new(),
+            message: String::new(),
+            confirm: String::new(),
+            input: None,
+            action: PromptAction::Delete {
+                ids: vec![id],
+                files: true,
+            },
+        };
+        confirm(&mut window, &mut state, delete);
+        mode(0o755).unwrap();
+        assert!(locked.join("a.png").is_file());
+        assert!(
+            window.data.find(id).is_some(),
+            "the entry of a file still there"
+        );
+        assert_eq!(state.uploads.windows.messages.len(), messages + 1);
+    }
+
+    /// Start the import dialog's import of `folder` ("Skip duplicate files" on).
+    fn start_import(
+        window: &mut super::super::history_list::HistoryWindow,
+        state: &mut AppState,
+        folder: &Path,
+    ) {
+        open_import(window, false);
+        let Some(Modal::Import(form)) = window.data.modal.as_mut() else {
+            panic!("the import dialog");
+        };
+        form.folder = folder.to_string_lossy().into_owned();
+        import(window, state);
+    }
+
+    /// Run the background work to its end.
+    fn settle(state: &mut AppState) {
+        let ctx = egui::Context::default();
+        for _ in 0..200 {
+            for done in state.rt.drain() {
+                done(state, &ctx);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// "Skip duplicate files" knows the files that came into the history since the window
+    /// read it, and the ones an import that was closed is still bringing in.
+    #[test]
+    fn an_import_skips_what_the_history_has_by_now() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let folder = tempfile::tempdir().unwrap();
+        let shots = folder.path().join("Screenshots");
+        std::fs::create_dir(&shots).unwrap();
+        let (mut window, _) = one_entry(&mut state, folder.path(), "old.png");
+        let store = window.data.store.clone().unwrap();
+        let count = |name: &str| {
+            let items = store.load().unwrap();
+            items.iter().filter(|i| i.file_name == name).count()
+        };
+        // A screenshot taken while the window is open.
+        let shot = shots.join("new.png");
+        std::fs::write(&shot, "x").unwrap();
+        store
+            .append_item(&mut HistoryItem {
+                file_name: "new.png".into(),
+                file_path: shot.to_string_lossy().into_owned(),
+                date_time: Some(chrono::Utc::now()),
+                ..HistoryItem::default()
+            })
+            .unwrap();
+        start_import(&mut window, &mut state, &shots);
+        settle(&mut state);
+        assert_eq!(
+            count("new.png"),
+            1,
+            "taken since the window read the history"
+        );
+
+        // Import, Cancel, and the same import once more.
+        std::fs::write(shots.join("other.png"), "x").unwrap();
+        start_import(&mut window, &mut state, &shots);
+        window.data.modal = None;
+        start_import(&mut window, &mut state, &shots);
+        settle(&mut state);
+        assert_eq!(
+            count("other.png"),
+            1,
+            "imported by the import that was closed"
+        );
+    }
+
+    /// Marking many rows at once is one change of History.db, not one for each row on the
+    /// UI thread.
+    #[test]
+    fn marking_many_entries_as_favourite_is_quick() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let folder = tempfile::tempdir().unwrap();
+        let store = Arc::new(HistoryStore::open(folder.path().join("History.db")).unwrap());
+        state.uploads.tasks.history = Some(store.clone());
+        let mut items: Vec<HistoryItem> = (0..5000)
+            .map(|n| HistoryItem {
+                file_name: format!("{n}.png"),
+                file_path: format!("/Users/me/Pictures/Modlight/2026-12/{n}.png"),
+                url: format!("https://img.example/{n}.png"),
+                date_time: Some(chrono::Utc::now()),
+                ..HistoryItem::default()
+            })
+            .collect();
+        store.append(&mut items).unwrap();
+        let mut window = super::super::history_list::HistoryWindow::new(
+            1,
+            Some(store.clone()),
+            modlight_tools::settings::HistorySettings::default(),
+        );
+        window.qa_load(&mut state, store.load().unwrap());
+        window.selected = window.listed_ids()[..500].to_vec();
+        let began = std::time::Instant::now();
+        run(&mut window, &mut state, Act::Favorite);
+        let took = began.elapsed();
+        let stored = store.load().unwrap();
+        assert_eq!(stored.iter().filter(|i| i.favorite()).count(), 500);
+        eprintln!("500 of 5000 marked in {took:?}");
+        assert!(took < std::time::Duration::from_millis(250), "{took:?}");
     }
 }

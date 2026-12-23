@@ -346,7 +346,7 @@ pub async fn serve(
                     let app = app.clone();
                     let at_work = at_work.clone();
                     async move {
-                        let mut req = if linger::applies(req.method(), &whatwg_pathname(req.uri())) {
+                        let mut req = if linger::applies(req.method()) {
                             let (mut parts, body) = req.into_parts();
                             let client = linger::client_key(&parts.headers, peer, app.state.config.trust_proxy);
                             let accepted = linger::TokenAccepted::default();

@@ -117,10 +117,18 @@ impl ModlightApp {
             // `placementWindow.Activate()`: the menu takes the focus when it opens, also
             // over another app (a hotkey capture), so that a click elsewhere closes it.
             let first_frame = menu.at.is_none();
-            let at = *menu.at.get_or_insert_with(|| {
-                let (x, y) = state.captures.source.cursor_position();
-                pos2(x as f32 - 10.0, y as f32 - 10.0)
-            });
+            if first_frame {
+                let source = &state.captures.source;
+                let (x, y) = source.cursor_position();
+                menu.at = Some(pos2(x as f32, y as f32));
+                menu.screen = source.active_screen().map(|screen| {
+                    let area = screen.working_area;
+                    Rect::from_min_size(
+                        pos2(area.x as f32, area.y as f32),
+                        vec2(area.width as f32, area.height as f32),
+                    )
+                });
+            }
             let size = ctx
                 .data(|d| d.get_temp::<egui::Vec2>(egui::Id::new("quick-task-menu-size")))
                 .unwrap_or(vec2(260.0, 360.0));
@@ -131,7 +139,7 @@ impl ModlightApp {
                 .with_resizable(false)
                 .with_always_on_top()
                 .with_taskbar(false)
-                .with_position(at)
+                .with_position(menu.position(size))
                 .with_inner_size(size);
             let picked = ctx.show_viewport_immediate(
                 ViewportId::from_hash_of("quick-task-menu"),

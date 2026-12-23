@@ -19,7 +19,7 @@ use super::upload_file::Seen;
 use crate::media::Preview;
 use crate::theme::{Colors, Weight};
 use crate::widgets::{
-    Content, Look, button_at, button_width, layout, paint_icon, paint_text, trimmed,
+    Content, Look, button_at, button_width, job, layout, paint_icon, paint_text, trimmed,
 };
 
 pub const WIDTH: f32 = 940.0;
@@ -290,8 +290,10 @@ impl AfterUpload {
             pos2(full.right() - 18.0, full.bottom() - 18.0),
         );
         let buttons_top = body.bottom() - 40.0;
+        // The picture gives way first in a small window: the names of the formats were cut.
+        let preview_width = (body.width() - 14.0 - 410.0).clamp(240.0, 380.0);
         let preview = Rect::from_min_max(
-            pos2(body.right() - 380.0, body.top()),
+            pos2(body.right() - preview_width, body.top()),
             pos2(body.right(), buttons_top - 10.0),
         );
         let list = Rect::from_min_max(body.min, pos2(preview.left() - 14.0, buttons_top - 10.0));
@@ -315,7 +317,7 @@ impl AfterUpload {
             pos2(head.left() + 10.0 + 8.0, head.center().y),
             icons::LINK,
             16.0,
-            colors.accent_start(),
+            colors.accent_ink(),
         );
         paint_text(
             ui,
@@ -328,6 +330,16 @@ impl AfterUpload {
             colors.text_secondary(),
         );
         let rows_rect = Rect::from_min_max(pos2(inner.left(), head.bottom() + 6.0), inner.max);
+        // Not upstream, whose names have 130 and most of them are cut short.
+        let names_width = self
+            .formats
+            .iter()
+            .map(|format| {
+                let name = job(&format.description, 13.0, Weight::SemiBold, colors.text());
+                layout(ui, name).size().x.ceil()
+            })
+            .fold(130.0, f32::max)
+            .min(rows_rect.width() * 0.5);
         let mut rows_ui = ui.new_child(egui::UiBuilder::new().max_rect(rows_rect));
         egui::ScrollArea::vertical()
             .id_salt(("after-upload-formats", self.key))
@@ -341,9 +353,13 @@ impl AfterUpload {
                     );
                     ui.add_space(1.0);
                     let selected = index == self.selected;
-                    // Unstyled TextBlocks in the item template: the global style
-                    // (SemiBold, Text.Secondary) beats the selected item's Foreground.
-                    let text_color = colors.text_secondary();
+                    // Not upstream: its item template's own colour (Text.Secondary) beats the
+                    // selected item's, grey on the accent, which nobody can read.
+                    let text_color = if selected {
+                        colors.selected_text()
+                    } else {
+                        colors.text_secondary()
+                    };
                     if selected {
                         crate::widgets::paint_selected_segment(ui.painter(), colors, row, 4.0);
                     } else if response.hovered() {
@@ -352,7 +368,14 @@ impl AfterUpload {
                     }
                     let group = layout(
                         ui,
-                        trimmed(&format.group, 11.0, Weight::SemiBold, text_color, 130.0, 1),
+                        trimmed(
+                            &format.group,
+                            11.0,
+                            Weight::SemiBold,
+                            text_color,
+                            names_width,
+                            1,
+                        ),
                     );
                     let description = layout(
                         ui,
@@ -361,7 +384,7 @@ impl AfterUpload {
                             13.0,
                             Weight::SemiBold,
                             text_color,
-                            130.0,
+                            names_width,
                             1,
                         ),
                     );
@@ -376,7 +399,7 @@ impl AfterUpload {
                         description,
                         text_color,
                     );
-                    let text_left = row.left() + 8.0 + 130.0 + 10.0;
+                    let text_left = row.left() + 8.0 + names_width + 10.0;
                     let text = ui.fonts_mut(|f| {
                         let mut job = egui::text::LayoutJob::simple_singleline(
                             format.text.clone(),
@@ -385,7 +408,8 @@ impl AfterUpload {
                         );
                         job.wrap = egui::text::TextWrapping {
                             max_width: (row.right() - 8.0 - text_left).max(10.0),
-                            max_rows: 1,
+                            // Not upstream, which shows one line of it.
+                            max_rows: 2,
                             break_anywhere: true,
                             overflow_character: Some('…'),
                         };

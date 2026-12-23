@@ -23,7 +23,7 @@ use crate::components_window::AfterClose;
 use crate::state::AppState;
 use crate::theme::{Colors, Weight};
 use crate::widgets::{
-    Content, Field, Fill, Look, button_at, button_width, combo_rounded, icon_galley, layout,
+    Content, Field, Fill, Look, button_at, button_width, combo_rounded, icon_galley, job, layout,
     paint_icon, paint_progress, trimmed, wrapped,
 };
 
@@ -98,8 +98,14 @@ impl AppState {
         self.downloads.focus_url = true;
         if !self.downloads.scratch_swept && self.mode != crate::app::Mode::Shot {
             self.downloads.scratch_swept = true;
-            self.rt.spawn_blocking(|| {
-                modlight_core::download::sweep_scratch(&modlight_core::download::scratch_folder());
+            let waiting = self.uploads.ctx.queue.snapshot();
+            let waiting: Vec<PathBuf> = waiting
+                .into_iter()
+                .map(|item| item.source_path.into())
+                .collect();
+            self.rt.spawn_blocking(move || {
+                let folder = modlight_core::download::scratch_folder();
+                modlight_core::download::sweep_scratch(&folder, &waiting);
                 |_: &mut AppState, _: &egui::Context| {}
             });
         }
@@ -731,7 +737,7 @@ fn segments(
         let opacity = if *selected { 1.0 } else { 0.8 };
         let text_color = colors.text().gamma_multiply(opacity);
         let icon_color = if *selected {
-            colors.accent_start()
+            colors.accent_ink()
         } else {
             text_color
         };
@@ -1133,6 +1139,27 @@ fn notice(
     rect.bottom()
 }
 
+/// What a choice means: beside it, in one line or two, or below it when there is no room
+/// there for all of it (upstream cuts it). Returns the height it takes below.
+fn note(ui: &Ui, text: &str, colors: &Colors, row: Rect, beside: f32) -> f32 {
+    let color = colors.text_secondary();
+    let lay = |width: f32| layout(ui, wrapped(text, 13.0, Weight::Normal, color, width));
+    let room = row.right() - beside;
+    if room > 60.0 {
+        let galley = lay(room);
+        if galley.rows.len() <= 2 {
+            let at = pos2(beside, row.center().y - galley.size().y / 2.0);
+            ui.painter().galley(at, galley, color);
+            return 0.0;
+        }
+    }
+    let galley = lay(row.width());
+    let height = galley.size().y + 4.0;
+    ui.painter()
+        .galley(pos2(row.left(), row.bottom() + 4.0), galley, color);
+    height
+}
+
 /// `Border.dl-bar`: what to fetch, where it goes, and (when a copy stays) which folder.
 fn settings_bar(
     ui: &mut Ui,
@@ -1146,26 +1173,12 @@ fn settings_bar(
     let format = state.current_format();
     let show_folder = destination != Destination::Modlight;
     let row_h = 34.0;
-    let height = 1.0
-        + 12.0
-        + row_h
-        + 10.0
-        + row_h
-        + if show_folder { 10.0 + 32.0 } else { 0.0 }
-        + 12.0
-        + 1.0;
-    let bar = Rect::from_min_size(at, vec2(width, height));
     let painter = ui.painter().clone();
-    painter.rect_filled(bar, 10.0, colors.background_panel());
-    painter.rect_stroke(
-        bar,
-        10.0,
-        Stroke::new(1.0, colors.border()),
-        StrokeKind::Inside,
-    );
-    let left = bar.left() + 15.0;
-    let right = bar.right() - 15.0;
-    let mut y = bar.top() + 13.0;
+    // The card is as high as what comes on it.
+    let card = painter.add(egui::Shape::Noop);
+    let left = at.x + 15.0;
+    let right = at.x + width - 15.0;
+    let mut y = at.y + 13.0;
 
     let label =
         |ui: &Ui, text: &str| one_line(ui, text, 13.0, Weight::SemiBold, colors.text(), 300.0);
@@ -1209,7 +1222,14 @@ fn settings_bar(
         colors.text(),
     );
     let combo_x = qx + qw + 12.0;
-    let combo_w = 150.0;
+    // Not upstream, whose 150 are too few for "Best available" in Polish.
+    let quality = if video {
+        video_label(format.quality)
+    } else {
+        audio_label(format.audio_format).to_string()
+    };
+    let quality = job(&quality, 13.0, Weight::Normal, colors.text());
+    let combo_w = (layout(ui, quality).size().x.ceil() + 41.0).clamp(150.0, 220.0);
     let mut combo_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(Rect::from_min_size(
@@ -1258,24 +1278,15 @@ fn settings_bar(
         Sense::hover(),
     )
     .on_hover_text(hint);
-    let note_x = combo_x + combo_w + 12.0;
-    if right - note_x > 30.0 {
-        let note_text = format_note(&format);
-        let note = one_line(
-            ui,
-            &note_text,
-            13.0,
-            Weight::Normal,
-            colors.text_secondary(),
-            right - note_x,
-        );
-        let nh = note.size().y;
-        let note_rect = Rect::from_min_size(pos2(note_x, y + (row_h - nh) / 2.0), note.size());
-        painter.galley(note_rect.min, note, colors.text_secondary());
-        ui.interact(note_rect, Id::new("download-format-note"), Sense::hover())
-            .on_hover_text(note_text);
-    }
-    y += row_h + 10.0;
+    let row = Rect::from_min_max(pos2(left, y), pos2(right, y + row_h));
+    let below = note(
+        ui,
+        &format_note(&format),
+        colors,
+        row,
+        combo_x + combo_w + 12.0,
+    );
+    y += row_h + below + 10.0;
 
     // Destination: this Mac, Modlight, or both.
     let dest_label = label(ui, t(s::Download_DestinationLabel));
@@ -1310,29 +1321,13 @@ fn settings_bar(
     if let Some(index) = clicked {
         asks.push(Ask::Destination(Destination::ALL[index]));
     }
-    let note_x = seg.right() + 12.0;
-    if right - note_x > 30.0 {
-        let text = match destination {
-            Destination::Modlight => t(s::Download_NoteModlight),
-            Destination::Both => t(s::Download_NoteBoth),
-            Destination::Disk => t(s::Download_NoteDisk),
-        };
-        let note = one_line(
-            ui,
-            text,
-            13.0,
-            Weight::Normal,
-            colors.text_secondary(),
-            right - note_x,
-        );
-        let nh = note.size().y;
-        painter.galley(
-            pos2(note_x, y + (row_h - nh) / 2.0),
-            note,
-            colors.text_secondary(),
-        );
-    }
-    y += row_h;
+    let text = match destination {
+        Destination::Modlight => t(s::Download_NoteModlight),
+        Destination::Both => t(s::Download_NoteBoth),
+        Destination::Disk => t(s::Download_NoteDisk),
+    };
+    let row = Rect::from_min_max(pos2(left, y), pos2(right, y + row_h));
+    y += row_h + note(ui, text, colors, row, seg.right() + 12.0);
 
     // The folder: only when a copy is kept.
     if show_folder {
@@ -1395,7 +1390,19 @@ fn settings_bar(
                 asks.push(Ask::ForgetFolder);
             }
         }
+        y += 32.0;
     }
+    let bar = Rect::from_min_max(at, pos2(at.x + width, y + 13.0));
+    painter.set(
+        card,
+        egui::epaint::RectShape::new(
+            bar,
+            10.0,
+            colors.background_panel(),
+            Stroke::new(1.0, colors.border()),
+            StrokeKind::Inside,
+        ),
+    );
     bar.bottom()
 }
 
@@ -1621,7 +1628,7 @@ fn row(ui: &mut Ui, colors: &Colors, item: &DownloadItem, width: f32, asks: &mut
     } else if item.is_failed() {
         colors.cancel_border()
     } else {
-        colors.accent_start()
+        colors.accent_ink()
     };
     paint_icon(ui, &painter, badge.center(), item.icon(), 18.0, glyph_color);
 
@@ -1775,7 +1782,7 @@ fn empty_card(ui: &mut Ui, state: &AppState, colors: &Colors, area: Rect) {
         badge.center(),
         icons::DOWNLOAD,
         20.0,
-        colors.accent_start(),
+        colors.accent_ink(),
     );
     let left = badge.right() + 13.0;
     let top = rect.top() + 23.0 + (head_h - text_h) / 2.0;
@@ -1856,7 +1863,7 @@ fn youtube_panel(
                         badge.center(),
                         icons::CIRCLE_USER_ROUND,
                         18.0,
-                        colors.accent_start(),
+                        colors.accent_ink(),
                     );
                     let tx = badge.right() + 12.0;
                     let ty = head.center().y - (title.size().y + 5.0 + state_g.size().y) / 2.0;

@@ -20,7 +20,11 @@ use crate::theme::{Colors, Weight, icon_family};
 ///
 /// Inter's Latin subsets have no "→" (upstream's hints use it for menu paths, "After
 /// capture tasks → Perform actions"); it is drawn with Lucide's arrow instead.
+///
+/// The accents of a decomposed text (a file named in the Finder) are put on their letters:
+/// Inter's subsets have no ogonek and no dot to draw alone, "ż" was drawn as "z".
 pub fn job(text: &str, size: f32, weight: Weight, color: Color32) -> LayoutJob {
+    let text = &*modlight_core::names::helpers::composed(text);
     let format = TextFormat {
         font_id: FontId::new(size, weight.family()),
         color,
@@ -619,6 +623,16 @@ pub fn paint_button(
     let mut layer = painter.clone();
     layer.set_opacity(opacity);
     paint_surface(&layer, colors, rect, look.radius, fill, border);
+    // Only the Tab key gives a button the focus, and Enter presses the one that has it.
+    if response.has_focus() {
+        let ring = Stroke::new(2.0, colors.focus());
+        painter.rect_stroke(
+            rect.expand(1.0),
+            look.radius + 1.0,
+            ring,
+            StrokeKind::Outside,
+        );
+    }
 
     let icon = content.icon.map(|glyph| {
         icon_galley(
@@ -976,6 +990,7 @@ impl<'a> Field<'a> {
                 .max_rect(inner)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
+        child.visuals_mut().text_cursor.stroke.color = colors.text();
         child.add_enabled(self.enabled, edit)
     }
 }
@@ -1080,6 +1095,7 @@ pub fn combo_rounded<T: Clone + PartialEq>(
         ui,
         trimmed(&label, 13.0, Weight::Normal, colors.text(), width - 40.0, 1),
     );
+    let cut = text.elided;
     painter.galley(
         pos2(rect.left() + 8.0, rect.center().y - text.size().y / 2.0),
         text,
@@ -1094,18 +1110,33 @@ pub fn combo_rounded<T: Clone + PartialEq>(
         colors.text_secondary(),
     );
     let mut picked = None;
+    let response = if cut {
+        response.on_hover_text(&label)
+    } else {
+        response
+    };
     egui::Popup::menu(&response)
         .id(egui::Id::new(("settings-combo", id)))
         .frame(crate::menus::frame(colors))
         .align(egui::RectAlign::BOTTOM_START)
         .gap(2.0)
         .show(|ui| {
-            ui.set_min_width(width - 12.0);
+            // Not upstream, whose list is as wide as its box: an entry cut short there could
+            // not be read anywhere.
+            let widest = options
+                .iter()
+                .map(|(_, label)| {
+                    let label = job(label, 13.0, Weight::Normal, colors.text());
+                    layout(ui, label).size().x.ceil() + 16.0
+                })
+                .fold(width - 12.0, f32::max)
+                .min((width - 12.0).max(480.0));
+            ui.set_min_width(widest);
             // A list longer than the window scrolls.
             let rows = |ui: &mut Ui, picked: &mut Option<T>| {
                 for (value, label) in options {
                     let selected = value == current;
-                    let (r, row) = ui.allocate_exact_size(vec2(width - 12.0, 30.0), Sense::click());
+                    let (r, row) = ui.allocate_exact_size(vec2(widest, 30.0), Sense::click());
                     if selected || row.hovered() {
                         ui.painter()
                             .rect_filled(r, 4.0, colors.control_background_hover());

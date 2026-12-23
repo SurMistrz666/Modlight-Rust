@@ -36,7 +36,8 @@ use modlight_core::upload::store::QueueStore;
 use modlight_core::upload::transport::ApiTransport;
 use tokio_util::sync::CancellationToken;
 
-const SERVER: &str = "http://127.0.0.1:8420";
+#[path = "../../modlight-api/tests/common/mod.rs"]
+mod common;
 
 fn qa_env() -> Option<HashMap<String, String>> {
     let path = std::env::var_os("MODLIGHT_QA_ENV")
@@ -68,17 +69,16 @@ fn qa(what: &str) -> Option<Credential> {
         eprintln!("{what}: upload half skipped, no _wzorzec/qa-accounts.env");
         return None;
     };
-    if std::net::TcpStream::connect_timeout(
-        &"127.0.0.1:8420".parse().unwrap(),
-        Duration::from_millis(500),
-    )
-    .is_err()
+    if std::net::TcpStream::connect_timeout(&common::address(), Duration::from_millis(500)).is_err()
     {
-        eprintln!("{what}: upload half skipped, nothing answers on {SERVER}");
+        eprintln!(
+            "{what}: upload half skipped, nothing answers on {}",
+            common::server()
+        );
         return None;
     }
     Some(Credential::new(
-        SERVER,
+        common::server(),
         env.get("QA_APP1_TOKEN_WRITE")
             .expect("QA_APP1_TOKEN_WRITE in qa-accounts.env")
             .clone(),
@@ -345,7 +345,7 @@ fn upload_and_delete(profile: &Path, me: &Credential, file: &Path) -> String {
     let runtime = runtime();
     let api = Api::new("0.7.7").unwrap();
     let slot: AccountSlot = Arc::new(RwLock::new(Some(QueueAccount {
-        host: SERVER.to_string(),
+        host: common::server().to_string(),
         token: me.token.clone(),
         tag: String::new(),
         display_name: "QA".into(),

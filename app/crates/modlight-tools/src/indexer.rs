@@ -76,14 +76,19 @@ impl FolderInfo {
     }
 }
 
-/// `string.CompareTo` (culture-aware): letters compared without case first, then lower
-/// case before upper case.
+/// `string.CompareTo` (culture-aware): letters compared without case first, the accented
+/// ones after their base letter, then lower case before upper case.
 pub fn culture_compare(a: &str, b: &str) -> Ordering {
-    let fold = |s: &str| s.to_lowercase();
     fold(a).cmp(&fold(b)).then_with(|| {
         // On a tie, the lower-case spelling first (ICU's tertiary order).
         b.cmp(a)
     })
+}
+
+/// Lower case, the accents apart from their letters: a mark is above every letter, so "ó"
+/// stands after all of "o" and before "p", as in the Polish alphabet. "ł" has no such form.
+fn fold(name: &str) -> String {
+    modlight_core::names::helpers::decomposed(&name.to_lowercase()).replace('ł', "l\u{335}")
 }
 
 /// `FileAttributes.Hidden` on Windows: the entry's own hidden attribute.
@@ -865,5 +870,29 @@ mod tests {
         assert!(text.starts_with("docs [3,47 KiB]"), "{text}");
         set_thread_language(None);
         set_thread_culture(None);
+    }
+
+    /// Accented letters stand after their base letters, in the Polish order, not after "z".
+    #[test]
+    fn polish_names_stand_where_a_dictionary_has_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let expected = [
+            "auto", "Ćma", "dom", "las", "łódka", "nowy", "osa", "ósemka", "pies", "ślub", "wóz",
+            "źrebak", "Żaba",
+        ];
+        for name in expected {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+            std::fs::write(dir.path().join(format!("{name}.txt")), b"x").unwrap();
+        }
+        let mut info = folder_info(dir.path(), &IndexerSettings::default(), 0);
+        info.update();
+        let folders: Vec<String> = info.folders.iter().map(FolderInfo::name).collect();
+        assert_eq!(folders, expected);
+        let files: Vec<String> = info
+            .files
+            .iter()
+            .map(|f| f.name.replace(".txt", ""))
+            .collect();
+        assert_eq!(files, expected);
     }
 }

@@ -151,8 +151,9 @@ pub fn scratch_folder() -> std::path::PathBuf {
 /// How long such a copy may linger (`scratchLifetime`).
 pub const SCRATCH_LIFETIME: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
-/// Yesterday's Modlight-only downloads, whose uploads finished long ago.
-pub fn sweep_scratch(folder: &std::path::Path) {
+/// Yesterday's Modlight-only downloads, whose uploads finished long ago. Not upstream:
+/// `waiting`, the files the upload queue still has to send (for up to two weeks), stay.
+pub fn sweep_scratch(folder: &std::path::Path, waiting: &[std::path::PathBuf]) {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;
     };
@@ -164,7 +165,7 @@ pub fn sweep_scratch(folder: &std::path::Path) {
             .and_then(|m| m.modified().ok())
             .and_then(|m| std::time::SystemTime::now().duration_since(m).ok())
             .is_some_and(|age| age > SCRATCH_LIFETIME);
-        if old {
+        if old && !waiting.contains(&entry.path()) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -195,5 +196,58 @@ mod tests {
         assert_eq!(settings::folder(&config), "/Users/alex/Movies");
         config.set("DownloadMediaKind", json!("Nonsense"));
         assert_eq!(settings::media_kind(&config), MediaKind::Video);
+    }
+
+    /// "Send to Modlight" with the server away: the upload queue takes the download and
+    /// promises to send it once the connection is back, for up to two weeks. The sweep
+    /// took the file from under it after a day, and the download was gone.
+    #[test]
+    fn a_download_that_waits_in_the_queue_is_not_swept() {
+        use crate::upload::queue::{QueueAccount, TakeOver, UploadQueue};
+        use crate::upload::store::QueueStore;
+        use crate::upload::transport::ApiTransport;
+        use std::sync::Arc;
+        use std::time::{Duration, SystemTime};
+        let (folder, profile) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let two_days_old = |name: &str| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, b"a video").unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            let then = SystemTime::now() - Duration::from_secs(48 * 3600);
+            file.set_modified(then).unwrap();
+            path
+        };
+        let (waits, sent) = (two_days_old("waits.mp4"), two_days_old("sent.mp4"));
+        let queue = UploadQueue::new(
+            QueueStore::new(profile.path()),
+            Default::default(),
+            Arc::new(ApiTransport::with_tus(
+                modlight_api::Api::new("0.0.0").unwrap(),
+                modlight_api::TusClient::new("0.0.0").unwrap(),
+            )),
+            Arc::new(|| false),
+        );
+        assert!(queue.try_take_over(TakeOver {
+            file_name: "waits.mp4".into(),
+            folder_id: None,
+            file_path: Some(waits.clone()),
+            data: None,
+            answer: None,
+            session: None,
+            account: Some(QueueAccount {
+                host: "http://127.0.0.1:1".into(),
+                token: "token".into(),
+                tag: "alex".into(),
+                display_name: "Alex".into(),
+            }),
+        }));
+        let waiting: Vec<std::path::PathBuf> = queue
+            .snapshot()
+            .into_iter()
+            .map(|item| item.source_path.into())
+            .collect();
+        sweep_scratch(folder.path(), &waiting);
+        assert!(!sent.exists(), "what was sent long ago goes");
+        assert!(waits.is_file(), "what the queue still has to send stays");
     }
 }

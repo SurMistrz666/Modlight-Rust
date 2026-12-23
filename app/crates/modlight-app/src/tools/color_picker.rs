@@ -40,9 +40,14 @@ pub struct ColorPickerWindow {
     pub recent: Vec<Color>,
     /// Where the palette choice is saved (`CaptureSettingsReference`).
     pub home: super::jobs::OptionsHome,
+    /// The hue, saturation and brightness as chosen: `current` alone does not say the hue
+    /// of a grey, nor rounds back to what was typed. Not upstream.
+    hsb: color::Hsb,
+    /// The inks as typed, and the colour they made.
+    cmyk: Option<(Color, Vec<i64>)>,
     hex_text: String,
     dragging: Option<bool>,
-    textures: Option<((DrawStyle, Color), TextureHandle, TextureHandle)>,
+    textures: Option<((DrawStyle, Color, color::Hsb), TextureHandle, TextureHandle)>,
     opened: bool,
     /// The window minimises while the screen picker runs.
     pub minimized: bool,
@@ -71,6 +76,8 @@ impl ColorPickerWindow {
             screen_options,
             recent,
             home: super::jobs::OptionsHome::Defaults,
+            hsb: color::to_hsb(current),
+            cmyk: None,
             hex_text: format!("#{}", color::to_hex(current, ColorFormat::Rgb)),
             dragging: None,
             textures: None,
@@ -88,6 +95,7 @@ impl ColorPickerWindow {
     /// `SetColor`.
     pub fn set_color(&mut self, color: Color) {
         self.current = color;
+        self.hsb = picker::hsb_after(self.hsb, color);
         self.hex_text = format!("#{}", color::to_hex(color, ColorFormat::Rgb));
     }
 
@@ -106,14 +114,14 @@ impl ColorPickerWindow {
     }
 
     fn textures(&mut self, ui: &Ui, box_w: u32, h: u32) -> (TextureHandle, TextureHandle) {
-        let key = (self.style, self.current);
+        let key = (self.style, self.current, self.hsb);
         if let Some((k, a, b)) = &self.textures
             && *k == key
         {
             return (a.clone(), b.clone());
         }
         let make = |w: u32, slider: bool, name: &str| {
-            let pixels = picker::bitmap(self.style, self.current, w, h, slider);
+            let pixels = picker::bitmap(self.style, self.current, self.hsb, w, h, slider);
             let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &pixels);
             ui.ctx()
                 .load_texture(name, image, egui::TextureOptions::NEAREST)
@@ -154,9 +162,10 @@ impl ColorPickerWindow {
             && (response.dragged() || response.drag_started() || response.drag_stopped())
         {
             let local = p - rect.min;
-            let picked = picker::pick(
+            let (picked, hsb) = picker::pick(
                 self.style,
                 self.current,
+                self.hsb,
                 rect.width() as f64,
                 rect.height() as f64,
                 local.x as f64,
@@ -164,6 +173,7 @@ impl ColorPickerWindow {
                 on_slider,
             );
             self.set_color(picked);
+            self.hsb = hsb;
         }
         if response.drag_stopped() {
             self.dragging = None;
@@ -180,7 +190,7 @@ impl ColorPickerWindow {
         let border = Stroke::new(1.0, Color32::from_rgb(95, 95, 95));
         painter.rect_stroke(box_rect, 0.0, border, StrokeKind::Middle);
         painter.rect_stroke(slider_rect, 0.0, border, StrokeKind::Middle);
-        let (px, py) = picker::box_point(self.style, self.current);
+        let (px, py) = picker::box_point(self.style, self.current, self.hsb);
         let center = pos2(
             box_rect.left() + px as f32 * box_rect.width(),
             box_rect.top() + py as f32 * box_rect.height(),
@@ -188,7 +198,7 @@ impl ColorPickerWindow {
         painter.circle_stroke(center, 6.0, Stroke::new(3.0, Color32::BLACK));
         painter.circle_stroke(center, 6.0, Stroke::new(1.5, Color32::WHITE));
         let y = slider_rect.top()
-            + picker::slider_y(self.style, self.current) as f32 * slider_rect.height();
+            + picker::slider_y(self.style, self.current, self.hsb) as f32 * slider_rect.height();
         let marker = Rect::from_min_max(
             pos2(slider_rect.left() - 3.0, y - 5.0),
             pos2(slider_rect.right() + 3.0, y + 5.0),
@@ -361,7 +371,7 @@ impl ToolWindow for ColorPickerWindow {
         let field =
             |r: Rect| Rect::from_min_size(pos2(r.left(), r.top() + 20.0), vec2(r.width(), 40.0));
         let c = self.current;
-        let hsb = color::to_hsb(c);
+        let hsb = self.hsb;
         let cmyk = color::to_cmyk(c);
 
         // Name, hex, decimal.
@@ -382,6 +392,7 @@ impl ToolWindow for ColorPickerWindow {
             };
             if let Some(parsed) = color::hex_to_color(text, format) {
                 self.current = parsed;
+                self.hsb = picker::hsb_after(self.hsb, parsed);
             }
         }
         label_center(ui, r0[2], t(h::ColorPickerWindow_Decimal));
@@ -433,10 +444,13 @@ impl ToolWindow for ColorPickerWindow {
             (h::ColorPickerWindow_Yellow_percent, cmyk.yellow100()),
             (h::ColorPickerWindow_Key_percent, cmyk.key100()),
         ];
-        let rounded: Vec<i64> = cmyk_values
-            .iter()
-            .map(|(_, v)| v.round_ties_even() as i64)
-            .collect();
+        let rounded: Vec<i64> = match &self.cmyk {
+            Some((color, typed)) if *color == c => typed.clone(),
+            _ => cmyk_values
+                .iter()
+                .map(|(_, v)| v.round_ties_even() as i64)
+                .collect(),
+        };
         for (i, (key, _)) in cmyk_values.iter().enumerate() {
             label_center(ui, r2[i], t(*key));
             if let Some(nv) = kit::plain_number_at(
@@ -451,10 +465,10 @@ impl ToolWindow for ColorPickerWindow {
             ) {
                 let mut parts = rounded.clone();
                 parts[i] = nv;
-                self.set_color(
-                    color::Cmyk::from_ints(parts[0], parts[1], parts[2], parts[3], c.a as i64)
-                        .to_color(),
-                );
+                let inks =
+                    color::Cmyk::from_ints(parts[0], parts[1], parts[2], parts[3], c.a as i64);
+                self.set_color(inks.to_color());
+                self.cmyk = Some((self.current, parts));
             }
         }
         let r3 = kit::columns(rows[3], &[Track::Star(1.0); 3], 8.0);
@@ -489,9 +503,9 @@ impl ToolWindow for ColorPickerWindow {
             ) {
                 let mut parts = rounded.clone();
                 parts[i] = nv;
-                self.set_color(
-                    color::Hsb::from_ints(parts[0], parts[1], parts[2], c.a as i64).to_color(),
-                );
+                let typed = color::Hsb::from_ints(parts[0], parts[1], parts[2], c.a as i64);
+                self.set_color(typed.to_color());
+                self.hsb = typed;
             }
         }
 
@@ -856,5 +870,81 @@ mod tests {
             state.tools.pending_pick.as_ref().map(|p| &p.target),
             Some(super::super::screen_picker::PickTarget::ColorPicker(2))
         ));
+    }
+
+    type Picker = egui_kittest::Harness<'static, (ColorPickerWindow, AppState)>;
+
+    /// The colour picker, drawn, with this colour.
+    fn picker(color: Color) -> Picker {
+        let state = crate::qa::state(&crate::qa::Look::default(), false);
+        let mut window = window(1);
+        window.opened = true;
+        window.set_color(color);
+        let mut fonts_set = false;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(WIDTH, 560.0))
+            .build_ui_state(
+                move |ui, (window, state): &mut (ColorPickerWindow, AppState)| {
+                    if !std::mem::replace(&mut fonts_set, true) {
+                        ui.ctx().set_fonts(crate::theme::fonts());
+                        return;
+                    }
+                    window.ui(ui, state);
+                },
+                (window, state),
+            );
+        harness.run_steps(3);
+        harness
+    }
+
+    /// Type a number over what the `n`th of the last seven boxes holds: cyan, magenta,
+    /// yellow, key, hue, saturation, brightness.
+    fn type_into(harness: &mut Picker, n: usize, text: &str) {
+        use egui_kittest::kittest::Queryable;
+        let boxes: Vec<_> = harness
+            .get_all_by(|node| node.role() == egui::accesskit::Role::TextInput)
+            .collect();
+        boxes[boxes.len() - 7 + n].focus();
+        drop(boxes);
+        harness.run_steps(2);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(1);
+        for digit in text.chars() {
+            harness.event(egui::Event::Text(digit.to_string()));
+            harness.run_steps(1);
+        }
+    }
+
+    fn hsb(h: i64, s: i64, b: i64) -> Color {
+        color::Hsb::from_ints(h, s, b, 255).to_color()
+    }
+
+    /// Each digit typed is a colour, and a dark one says little about its hue and its
+    /// saturation: "100" typed for the brightness passes 1 % and 10 %.
+    #[test]
+    fn a_typed_brightness_keeps_the_hue_and_the_saturation() {
+        let mut harness = picker(hsb(28, 85, 90));
+        type_into(&mut harness, 6, "100");
+        assert_eq!(harness.state().0.current, hsb(28, 85, 100));
+    }
+
+    /// The same for the inks: "50" typed for cyan passes 5 %, whose magenta, yellow and key
+    /// are others.
+    #[test]
+    fn a_typed_ink_keeps_the_others() {
+        let cmyk = |c, m, y, k| color::Cmyk::from_ints(c, m, y, k, 255).to_color();
+        let mut harness = picker(cmyk(0, 45, 85, 10));
+        type_into(&mut harness, 0, "50");
+        assert_eq!(harness.state().0.current, cmyk(50, 45, 85, 10));
+    }
+
+    /// White, grey and black have no hue of their own: the one typed (or picked on the
+    /// slider) is kept until there is a colour to show it.
+    #[test]
+    fn a_hue_typed_for_white_is_there_with_the_saturation() {
+        let mut harness = picker(Color::WHITE);
+        type_into(&mut harness, 4, "200");
+        type_into(&mut harness, 5, "100");
+        assert_eq!(harness.state().0.current, hsb(200, 100, 100));
     }
 }

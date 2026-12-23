@@ -1,0 +1,603 @@
+# The settings of the image editor's effects in Polish, which upstream shows in English in
+# every language: the English label, a tab, the Polish one. Sorted by the English label.
+1-bit B&W	1-bitowa czarno-biała
+Absolute size	Rozmiar bezwzględny
+Accent color	Kolor akcentu
+Accent stripe	Pasek akcentu
+Alpha	Alfa
+Amber / Blue	Bursztyn / błękit
+Amount	Wartość
+Amount X	Wartość X
+Amount Y	Wartość Y
+Amplitude	Amplituda
+Angle	Kąt
+Angle offset	Przesunięcie kąta
+Arc density	Gęstość łuków
+Auto hide	Ukrywaj automatycznie
+Auto resize	Zmieniaj rozmiar automatycznie
+Back color	Kolor tyłu
+Background	Tło
+Background color	Kolor tła
+Background dim	Przyciemnienie tła
+Background fade	Zanikanie tła
+Background mix	Udział tła
+Background strength	Siła tła
+Balance	Balans
+Band count	Liczba pasm
+Base color	Kolor bazowy
+Base dim	Przyciemnienie bazy
+Bayer 4x4	Bayer 4x4
+Bevel strength	Siła fazowania
+Bicubic	Dwusześcienna
+Bilinear	Dwuliniowa
+Bits per channel	Bity na kanał
+Bleed amount	Rozlanie
+Blend	Mieszanie
+Blend amount	Stopień mieszania
+Blend opacity	Krycie mieszania
+Block count	Liczba bloków
+Block size	Rozmiar bloku
+Blur	Rozmycie
+Blur radius	Promień rozmycia
+Board Color	Kolor tablicy
+Board color	Kolor płytki
+Bold	Pogrubienie
+Border Width	Szerokość ramki
+Border color	Kolor obramowania
+Border opacity	Krycie obramowania
+Border size	Rozmiar ramki
+Border strength	Siła obramowania
+Border width	Szerokość obramowania
+Both	Oba
+Bottom	Dół
+Bottom center	Środek na dole
+Bottom left	Lewy dolny
+Bottom left X	Lewy dolny X
+Bottom left Y	Lewy dolny Y
+Bottom right	Prawy dolny
+Bottom right X	Prawy dolny X
+Bottom right Y	Prawy dolny Y
+Bottom size	Wysokość dołu
+Bottom → Top	Dół → góra
+Brick color	Kolor cegły
+Bright star glow	Poświata jasnych gwiazd
+Brightness	Jasność
+Brightness threshold	Próg jasności
+Caption	Podpis
+Cartesian to polar	Kartezjańskie na biegunowe
+Cell Count	Liczba komórek
+Cell Size	Rozmiar komórki
+Cell size	Rozmiar komórki
+Center	Wyśrodkuj
+Center X	Środek X
+Center X %	Środek X %
+Center X percentage	Środek X (%)
+Center Y	Środek Y
+Center Y %	Środek Y %
+Center Y percentage	Środek Y (%)
+Center protection (%)	Ochrona środka (%)
+Chalk Color	Kolor kredy
+Channel shift	Przesunięcie kanałów
+Channel split	Rozdzielenie kanałów
+Character set	Zestaw znaków
+Chroma bleed	Rozlanie barw
+Chroma shift	Przesunięcie barw
+Chunk size	Rozmiar grudek
+Classic	Klasyczny
+Clip percent	Odcięcie (%)
+Color	Kolor
+Color 1	Kolor 1
+Color 2	Kolor 2
+Color 3	Kolor 3
+Color 4	Kolor 4
+Color A	Kolor A
+Color B	Kolor B
+Color Count	Liczba kolorów
+Color bleed	Rozlanie kolorów
+Color boost	Wzmocnienie kolorów
+Color levels	Poziomy kolorów
+Color strength	Siła kolorów
+Color variation	Zmienność koloru
+Color variety	Różnorodność kolorów
+Columns	Kolumny
+Compositing mode	Tryb kompozycji
+Compression	Kompresja
+Contrast	Kontrast
+Contrast amount	Siła kontrastu
+Contrast softening	Zmiękczenie kontrastu
+Cool	Chłodny
+Copies	Liczba kopii
+Corner	Narożnik
+Corner radius	Promień narożnika
+Corrosion	Korozja
+Corruption	Uszkodzenie
+Count	Liczba
+Coverage	Pokrycie
+Crack density	Gęstość pęknięć
+Cross processed	Cross-processing
+Crystallization	Krystalizacja
+Curl depth	Głębokość zagięcia
+Curl size	Rozmiar zagięcia
+Curliness	Skręt włosów
+Curvature	Krzywizna
+Curved edges	Zakrzywione krawędzie
+Dark background	Ciemne tło
+Dark mode	Tryb ciemny
+Darkness	Przyciemnienie
+Dash	Kreski
+Dash Dot	Kreska i kropka
+Dash style	Styl kreskowania
+Density	Gęstość
+Depth	Głębokość
+Detail	Szczegółowość
+Detail blend	Udział szczegółów
+Diamond	Romb
+Direction	Kierunek
+Dirt	Brud
+Dirt color	Kolor ziemi
+Dirt rows	Rzędy ziemi
+Dispersion	Rozszczepienie światła
+Distance	Odległość
+Distortion	Zniekształcenie
+Don't resize	Nie zmieniaj rozmiaru
+Dot	Kropki
+Dot Color	Kolor kropek
+Dot Scale	Skala kropek
+Dot scale	Skala kropek
+Dot size	Rozmiar kropek
+Dot softness	Miękkość kropek
+Double tube	Podwójna rurka
+Draw Edges	Rysuj krawędzie
+Draw background	Rysuj tło
+Draw border	Rysuj obramowanie
+Draw text shadow	Rysuj cień tekstu
+Drift	Dryf
+Drip length	Długość zacieków
+Droplet amount	Liczba kropel
+Dust amount	Ilość kurzu
+Edge Color	Kolor krawędzi
+Edge Strength	Siła krawędzi
+Edge Thickness	Grubość krawędzi
+Edge boost	Wzmocnienie krawędzi
+Edge burn	Przypalenie krawędzi
+Edge feather (px)	Wtapianie krawędzi (px)
+Edge overlap	Nakładanie krawędzi
+Edge roughness	Postrzępienie krawędzi
+Edge shading	Cieniowanie krawędzi
+Edge start	Początek krawędzi
+Edge strength	Siła krawędzi
+Edge threshold	Próg krawędzi
+Edge wear	Zużycie krawędzi
+Ellipse	Elipsa
+Ember sparks	Iskry
+End X	Koniec X
+End Y	Koniec Y
+End color	Kolor końcowy
+Energy	Energia
+Engrave	Grawerowanie
+Exposure	Ekspozycja
+Fabric Color	Kolor tkaniny
+Facet size	Rozmiar ścianek
+Factor	Współczynnik
+Fade	Zanikanie
+Fade amount	Wyblaknięcie
+Faded	Wyblakły
+Falloff	Stopniowanie
+Fan rays	Promienie wachlarza
+Fan spacing	Odstęp wachlarzy
+Feather radius	Promień wtapiania
+Fiber detail	Szczegóły włókien
+Fill background	Wypełnij tło
+Fill color	Kolor wypełnienia
+Flake size	Rozmiar płatków
+Flash	Błysk
+Flash radius	Promień błysku
+Flash strength	Siła błysku
+Flip X	Odbij w poziomie
+Flip Y	Odbij w pionie
+Flow scale	Skala przepływu
+Floyd-Steinberg	Floyd-Steinberg
+Fluidity	Płynność
+Focus band %	Pas ostrości %
+Focus position %	Położenie ostrości %
+Focus position X	Położenie ostrości X
+Focus position Y	Położenie ostrości Y
+Focus radius	Promień ostrości
+Focus size	Rozmiar ostrości
+Fog amount	Ilość mgły
+Fog height	Wysokość mgły
+Fold count	Liczba zagięć
+Fold depth	Głębokość zagięć
+Foliage shift	Barwa roślinności
+Font family	Rodzina czcionek
+Font size	Rozmiar czcionki
+Frame color	Kolor ramy
+Frame width	Szerokość ramy
+Frequency	Częstotliwość
+Frost	Szron
+Gamma	Gamma
+Gap	Odstęp
+Gap Color	Kolor odstępu
+Gap width	Szerokość odstępu
+Ghost blur	Rozmycie odbicia
+Ghost reduction	Redukcja podwójnego obrazu
+Ghosting	Powidoki
+Glass brightness	Jasność szkła
+Glass glow	Poświata szkła
+Glitch amount	Siła zakłóceń
+Gloss	Połysk
+Glow	Poświata
+Glow amount	Ilość poświaty
+Glow intensity	Natężenie poświaty
+Glow radius	Promień poświaty
+Glow strength	Siła poświaty
+Grain	Ziarno
+Grain amount	Ilość ziarna
+Grain strength	Siła słojów
+Grass color	Kolor trawy
+Grass rows	Rzędy trawy
+Grayscale 4	4 odcienie szarości
+Green / Magenta	Zielony / magenta
+Green ↔ Blue	Zielony ↔ niebieski
+Grid intensity	Widoczność siatki
+Grout color	Kolor fugi
+Grout width	Szerokość fugi
+Hair Color	Kolor włosów
+Hair Count	Liczba włosów
+Height	Wysokość
+Height %	Wysokość %
+Height bias	Przesunięcie wysokości
+Hexagon	Sześciokąt
+High quality bicubic	Dwusześcienna wysokiej jakości
+High quality bilinear	Dwuliniowa wysokiej jakości
+Highlight	Rozświetlenie
+Highlight Tint	Odcień świateł
+Highlight bias	Przewaga świateł
+Highlight bloom	Rozlanie świateł
+Highlight boost	Wzmocnienie świateł
+Highlight color	Kolor świateł
+Highlight threshold	Próg świateł
+Highlights	Światła
+Highlights: Cyan-Red	Światła: cyjan-czerwony
+Highlights: Magenta-Green	Światła: magenta-zielony
+Highlights: Yellow-Blue	Światła: żółty-niebieski
+Hole size	Rozmiar otworów
+Horizontal	Poziomo
+Horizontal lines	Linie poziome
+Horizontally	Poziomo
+Hue	Barwa
+Hue offset	Przesunięcie barwy
+Hue shift	Zmiana barwy
+Ice color	Kolor lodu
+Ice sparkle	Iskrzenie lodu
+Ice strength	Siła lodu
+Image count	Liczba obrazów
+Image file path	Ścieżka pliku obrazu
+Image folder	Folder obrazów
+Image location	Położenie obrazu
+Ink Color	Kolor tuszu
+Ink amount	Ilość tuszu
+Ink color A	Kolor farby A
+Ink color B	Kolor farby B
+Ink noise	Szum farby
+Ink strength	Siła tuszu
+Inner bevel	Wewnętrzne fazowanie
+Inner border	Wewnętrzna ramka
+Inner color	Kolor wewnętrzny
+Inner glow edge	Świecąca krawędź wewnętrzna
+Inner line	Linia wewnętrzna
+Inner stepped lines	Schodkowe linie wewnętrzne
+Input black	Czerń wejściowa
+Input white	Biel wejściowa
+Inside	Wewnątrz
+Intensity	Natężenie
+Interpolation mode	Tryb interpolacji
+Invert	Odwróć
+Invert mask	Odwróć maskę
+Irregularity	Nieregularność
+Italic	Kursywa
+Jitter	Rozrzut
+Knot color	Kolor węzłów
+Lava color	Kolor lawy
+Layer count	Liczba warstw
+Lead opacity	Krycie ołowiu
+Lead thickness	Grubość ołowiu
+Lead width	Szerokość ołowiu
+Left	Lewo
+Left → Right	Lewo → prawo
+Length	Długość
+Levels	Poziomy
+Light angle	Kąt światła
+Line Color	Kolor linii
+Line Spacing	Odstęp linii
+Line color	Kolor linii
+Line spacing	Odstęp linii
+Line strength	Siła linii
+Line thickness	Grubość linii
+Line width	Szerokość linii
+Linear	Liniowy
+Luminance influence	Wpływ jasności
+Maintain aspect ratio	Zachowaj proporcje
+Map file path	Ścieżka pliku mapy
+Max Alpha	Maksymalna alfa
+Max Height	Maksymalna wysokość
+Max Line Width	Maksymalna szerokość linii
+Max Shift	Maksymalne przesunięcie
+Max block height	Maksymalna wysokość bloku
+Max block width	Maksymalna szerokość bloku
+Max displacement	Maksymalne przemieszczenie
+Max size	Maksymalny rozmiar
+Max span length	Maksymalna długość odcinka
+Method	Metoda
+Metric	Sortuj według
+Mid color	Kolor środkowy
+Mid-color position %	Położenie koloru środkowego %
+Middle center	Środek
+Middle left	Środek po lewej
+Middle right	Środek po prawej
+Midtone color	Kolor tonów średnich
+Midtones: Cyan-Red	Tony średnie: cyjan-czerwony
+Midtones: Magenta-Green	Tony średnie: magenta-zielony
+Midtones: Yellow-Blue	Tony średnie: żółty-niebieski
+Min Alpha	Minimalna alfa
+Min Height	Minimalna wysokość
+Min Shift	Minimalne przesunięcie
+Min block height	Minimalna wysokość bloku
+Min block width	Minimalna szerokość bloku
+Min size	Minimalny rozmiar
+Min span length	Minimalna długość odcinka
+Mirror alternate columns	Odbijaj co drugą kolumnę
+Mirror alternate rows	Odbijaj co drugi wiersz
+Mist amount	Ilość zaparowania
+Mode	Tryb
+Monochrome	Monochromatyczny
+Mortar color	Kolor zaprawy
+Mortar thickness	Grubość zaprawy
+Nearest neighbor	Najbliższy sąsiad
+Nebula intensity	Natężenie mgławicy
+Nebula tint	Odcień mgławicy
+Neon color	Kolor neonu
+No overlap	Bez nakładania
+No overlap offset	Odstęp bez nakładania
+Noise	Szum
+Noise amount	Ilość szumu
+None	Brak
+Octaves	Oktawy
+Offset	Przesunięcie
+Offset X	Przesunięcie X
+Offset Y	Przesunięcie Y
+Offset blue X	Przesunięcie niebieskiego X
+Offset blue Y	Przesunięcie niebieskiego Y
+Offset green X	Przesunięcie zielonego X
+Offset green Y	Przesunięcie zielonego Y
+Offset red X	Przesunięcie czerwonego X
+Offset red Y	Przesunięcie czerwonego Y
+Opacity	Krycie
+Orientation	Orientacja
+Ornament color	Kolor ornamentu
+Outer border	Zewnętrzna ramka
+Outer color	Kolor zewnętrzny
+Outer line	Linia zewnętrzna
+Outline	Kontur
+Outline color	Kolor konturu
+Outline only	Tylko kontur
+Outline size	Rozmiar konturu
+Outline strands	Kontur splotów
+Output black	Czerń wyjściowa
+Output white	Biel wyjściowa
+Outside	Na zewnątrz
+Overlap	Zachodzenie
+Padding	Dopełnienie
+Padding bottom	Dopełnienie z dołu
+Padding left	Dopełnienie z lewej
+Padding right	Dopełnienie z prawej
+Padding top	Dopełnienie z góry
+Palette	Paleta
+Panel width	Szerokość szybek
+Paper Color	Kolor papieru
+Paper brightness	Jasność papieru
+Paper fade	Wyblaknięcie papieru
+Paper texture	Faktura papieru
+Pencil darkness	Ciemność ołówka
+Percentage	Procent
+Percentage of canvas	Procent płótna
+Percentage of watermark	Procent znaku wodnego
+Persistence	Trwałość
+Phase	Faza
+Pitting	Wżery
+Placement	Umiejscowienie
+Plate stains	Plamy na płycie
+Polar to Cartesian	Biegunowe na kartezjańskie
+Position	Położenie
+Position X (%)	Położenie X (%)
+Position Y (%)	Położenie Y (%)
+Preset	Ustawienie wstępne
+RGB shift	Przesunięcie RGB
+Radial	Promienisty
+Radius	Promień
+Radius %	Promień %
+Radius percentage	Promień (%)
+Radius scale	Skala promienia
+Rain offset	Przesunięcie deszczu
+Random angle	Losowy kąt
+Random angle max	Maksymalny losowy kąt
+Random angle min	Minimalny losowy kąt
+Random opacity	Losowe krycie
+Random opacity max	Maksymalne losowe krycie
+Random opacity min	Minimalne losowe krycie
+Random size	Losowy rozmiar
+Random size max	Maksymalny losowy rozmiar
+Random size min	Minimalny losowy rozmiar
+Randomness	Losowość
+Range	Zakres
+Ray count	Liczba promieni
+Ray length	Długość promieni
+Rectangle	Prostokąt
+Red / Cyan	Czerwony / cyjan
+Red ↔ Blue	Czerwony ↔ niebieski
+Red ↔ Green	Czerwony ↔ zielony
+Reflection	Odbicie
+Reflectivity	Odblaskowość
+Refraction	Załamanie światła
+Relief	Wypukłość
+Replace color	Kolor zastępczy
+Right	Prawo
+Right → Left	Prawo → lewo
+Ringing	Echo krawędzi
+Ripple	Fale
+Rock color	Kolor skały
+Rope color	Kolor liny
+Rotate / flip	Obrót / odbicie
+Rotate 180	Obróć o 180°
+Rotate 270	Obróć o 270°
+Rotate 90	Obróć o 90°
+Rotate 90 Flip X	Obróć o 90° i odbij w poziomie
+Rotate 90 Flip Y	Obróć o 90° i odbij w pionie
+Rotate B→G→R	Zamień B→G→R
+Rotate R→G→B	Zamień R→G→B
+Rotation	Obrót
+Rotations	Liczba obrotów
+Roughness	Szorstkość
+Rounded Corners	Zaokrąglone rogi
+Rounded rectangle	Zaokrąglony prostokąt
+Rows	Wiersze
+Samples	Próbki
+Saturation	Nasycenie
+Saturation boost	Wzmocnienie nasycenia
+Scale	Skala
+Scanline strength	Siła linii skanowania
+Scanlines	Linie skanowania
+Scratch amount	Ilość rys
+Scratches	Rysy
+Segments	Segmenty
+Sensitivity (%)	Czułość (%)
+Separation X	Rozsunięcie X
+Separation Y	Rozsunięcie Y
+Sepia amount	Siła sepii
+Serpentine	Kolejność wężykowa
+Shadow	Cień
+Shadow Tint	Odcień cieni
+Shadow color	Kolor cieni
+Shadow offset X	Przesunięcie cienia X
+Shadow offset Y	Przesunięcie cienia Y
+Shadow size	Rozmiar cienia
+Shadow strength	Siła cienia
+Shadows	Cienie
+Shadows: Cyan-Red	Cienie: cyjan-czerwony
+Shadows: Magenta-Green	Cienie: magenta-zielony
+Shadows: Yellow-Blue	Cienie: żółty-niebieski
+Shape	Kształt
+Shard size	Rozmiar odłamków
+Shift	Przesunięcie barw
+Shine	Blask
+Show Grid	Pokaż siatkę
+Side strips	Paski boczne
+Silvering	Srebrzenie
+Size	Rozmiar
+Size height	Wysokość
+Size mode	Tryb rozmiaru
+Size width	Szerokość
+Skew	Pochylenie
+Skew Size	Rozmiar pochylenia
+Sky darkening	Przyciemnienie nieba
+Smear amount	Siła rozmazania
+Smoothness	Gładkość
+Smudge	Rozmazanie
+Snow amount	Ilość śniegu
+Soft knee	Miękkość progu
+Softness	Miękkość
+Solid	Ciągła
+Sort probability	Prawdopodobieństwo sortowania
+Source blend	Udział oryginału
+Source copy	Kopiuj źródło
+Source over	Nałóż źródło
+Sparkle	Iskrzenie
+Specular	Odblask
+Splash amount	Ilość rozprysków
+Spread	Rozproszenie
+Stain	Plamy
+Star density	Gęstość gwiazd
+Star size	Rozmiar gwiazd
+Start X	Początek X
+Start Y	Początek Y
+Start color	Kolor początkowy
+Stencil color	Kolor szablonu
+Sticker border	Obwódka naklejki
+Stitch Size	Rozmiar ściegu
+Strand width	Szerokość splotu
+Streak density	Gęstość smug
+Streak length	Długość smug
+Streaks	Zacieki
+Strength	Siła
+Stripe Width	Szerokość pasków
+Stripe width	Szerokość pasków
+Sunlight	Światło słoneczne
+Swap mode	Tryb zamiany
+Target color	Kolor do zamiany
+Target hue	Zachowana barwa
+Teeth height	Wysokość ząbków
+Teeth width	Szerokość ząbków
+Temperature	Temperatura
+Text	Tekst
+Text color	Kolor tekstu
+Text shadow color	Kolor cienia tekstu
+Text shadow offset X	Przesunięcie cienia tekstu X
+Text shadow offset Y	Przesunięcie cienia tekstu Y
+Texture	Faktura
+Texture grain	Ziarno faktury
+Thickness	Grubość
+Threshold	Próg
+Threshold high	Górny próg
+Threshold low	Dolny próg
+Tile	Kafelkowanie
+Tile size	Rozmiar kafelka
+Tint	Odcień
+Tint color	Kolor odcienia
+Title	Tytuł
+Tolerance	Tolerancja
+Tone strength	Siła tonów
+Top	Góra
+Top center	Środek na górze
+Top edge	Górna krawędź
+Top left	Lewy górny
+Top left X	Lewy górny X
+Top left Y	Lewy górny Y
+Top right	Prawy górny
+Top right X	Prawy górny X
+Top right Y	Prawy górny Y
+Top → Bottom	Góra → dół
+Trace color	Kolor ścieżek
+Trace density	Gęstość ścieżek
+Trace glow	Poświata ścieżek
+Tracking	Zakłócenia taśmy
+Trail length	Długość śladu
+Transparency	Przezroczystość
+Triangle	Trójkąt
+Tube width	Szerokość rurki
+Turbulence	Turbulencje
+Twinkle	Migotanie
+Twist density	Gęstość skrętu
+Type	Typ
+Use source color	Użyj kolorów oryginału
+Vein color	Kolor żył
+Vein scale	Skala żył
+Vein strength	Siła żył
+Vertical	Pionowo
+Vertically	Pionowo
+Vignette	Winieta
+Vignette strength	Siła winiety
+Warm	Ciepły
+Warmth	Ciepło
+Wash color	Kolor akwareli
+Wavelength	Długość fali
+Web safe 216	216 barw internetowych
+Wet shine	Mokry połysk
+Width	Szerokość
+Width %	Szerokość %
+Wind	Wiatr
+Wire color	Kolor drutu
+Wire highlight	Odblask drutu
+Wire width	Szerokość drutu
+Wood Grain	Słoje drewna
+Wood color	Kolor drewna
+Zoom	Powiększenie

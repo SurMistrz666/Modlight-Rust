@@ -22,7 +22,8 @@ use modlight_core::config::AppConfig;
 use modlight_core::hotkeys::HotkeyType;
 use serde_json::json;
 
-const SERVER: &str = "http://127.0.0.1:8420";
+#[path = "../../modlight-api/tests/common/mod.rs"]
+mod common;
 
 fn qa_env() -> Option<HashMap<String, String>> {
     let path = std::env::var_os("MODLIGHT_QA_ENV")
@@ -50,11 +51,7 @@ fn qa_env() -> Option<HashMap<String, String>> {
 }
 
 fn server_up() -> bool {
-    std::net::TcpStream::connect_timeout(
-        &"127.0.0.1:8420".parse().unwrap(),
-        Duration::from_millis(500),
-    )
-    .is_ok()
+    std::net::TcpStream::connect_timeout(&common::address(), Duration::from_millis(500)).is_ok()
 }
 
 type Harness<'a> = egui_kittest::Harness<'a, ModlightApp>;
@@ -207,7 +204,7 @@ fn captures_from_the_fake_desktop_reach_the_reference_server_and_come_back() {
         state.captures.source = Arc::new(modlight_app::qa_capture::qa_desktop());
         state.show_sign_in();
         let window = state.windows.sign_in.as_mut().unwrap();
-        window.host = SERVER.into();
+        window.host = common::server().into();
         window.manual_token = token.clone();
         state.sign_in_action(SignInAction::UseToken);
     }
@@ -325,7 +322,7 @@ fn remove_leftover_capture_uploads() {
     }
     let token = env.get("QA_APP1_TOKEN_WRITE").unwrap().clone();
     let api = modlight_api::Api::new(env!("CARGO_PKG_VERSION")).unwrap();
-    let me = modlight_api::Credential::new(SERVER, token);
+    let me = modlight_api::Credential::new(common::server(), token);
     let removed = block_on(async move {
         let cutoff = chrono::Utc::now() - chrono::Duration::hours(6);
         let mut ids = Vec::new();

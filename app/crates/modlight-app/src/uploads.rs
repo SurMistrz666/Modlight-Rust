@@ -13,8 +13,8 @@ use modlight_core::history::HistoryStore;
 use modlight_core::l10n::{Arg, format, port, s, t};
 use modlight_core::tasks::context::TaskContext;
 use modlight_core::tasks::host::{
-    MessageIcon, NotificationSound, TaskAnswer, TaskChannel, TaskEffect, TaskEvent, TaskMessage,
-    TaskQuestion,
+    CopyChoice, MessageIcon, NotificationSound, TaskAnswer, TaskChannel, TaskEffect, TaskEvent,
+    TaskMessage, TaskQuestion,
 };
 use modlight_core::tasks::info::{DataType, TaskStatus};
 use modlight_core::tasks::manager::TaskManager;
@@ -26,6 +26,7 @@ use modlight_core::upload::transport::ApiTransport;
 use tokio::sync::oneshot;
 
 use crate::dialogs::after_upload::{AfterUpload, AfterUploadAction, create_formats};
+use crate::dialogs::already_there::{AlreadyThere, AlreadyThereOutcome};
 use crate::dialogs::before_upload::{BeforeUpload, BeforeUploadOutcome};
 use crate::dialogs::clipboard_upload::{ClipboardOutcome, ClipboardUpload};
 use crate::dialogs::drop_window::{DropOutcome, DropWindow};
@@ -93,6 +94,7 @@ pub struct UploadWindows {
     /// time).
     pub multi_upload_waiting: VecDeque<PendingFiles>,
     pub file_exists: Option<FileExists>,
+    pub already_there: Option<AlreadyThere>,
     pub before_upload: Option<BeforeUpload>,
     pub after_uploads: Vec<AfterUpload>,
     pub paste: Option<PasteWindow>,
@@ -153,6 +155,8 @@ pub struct Uploads {
     /// `CustomUploaders.json`. Change it through [`AppState::change_custom_uploaders`], so
     /// that the tasks hear of it.
     pub custom_uploaders: CustomUploaderStore,
+    /// What was said to be done with every file of this batch the account has already.
+    same_for_copies: Option<CopyChoice>,
 }
 
 /// Where a watched file is now, and the settings it is to be uploaded with.
@@ -252,6 +256,7 @@ impl Uploads {
             moving: Default::default(),
             moved_channel: std::sync::mpsc::channel(),
             custom_uploaders: CustomUploaderStore::default(),
+            same_for_copies: None,
         }
     }
 
@@ -550,6 +555,9 @@ impl AppState {
             let state = task.snapshot();
             self.upload_tab.task_finished(id, &state);
             self.report_finished(&state);
+            if !self.uploads.tasks.is_busy() {
+                self.uploads.same_for_copies = None;
+            }
             if self
                 .app_upload_settings()
                 .save_settings_after_task_completed
@@ -575,6 +583,7 @@ impl AppState {
             .filter(|_| !custom);
         let landed = state.status != TaskStatus::Failed
             && !custom
+            && !info.found_on_server
             && !matches!(
                 info.job,
                 modlight_core::tasks::info::TaskJob::ShortenUrl
@@ -596,7 +605,9 @@ impl AppState {
             } else {
                 self.space.folder_name_for(folder.as_deref())
             };
-            let title = if place.is_empty() {
+            let title = if info.found_on_server {
+                t(port::CopyFoundTitle).to_string()
+            } else if place.is_empty() {
                 t(s::MainWindow_ToastUploaded).to_string()
             } else {
                 format(t(s::MainWindow_ToastUploadedTo), &[Arg::from(place)])
@@ -654,6 +665,14 @@ impl AppState {
                 self.image_effects_for_task(image, *settings, reply);
                 return;
             }
+            TaskQuestion::AlreadyThere { .. } if self.uploads.same_for_copies.is_some() => {
+                let choice = self
+                    .uploads
+                    .same_for_copies
+                    .unwrap_or(CopyChoice::UploadAgain);
+                let _ = reply.send(TaskAnswer::AlreadyThere(choice));
+                return;
+            }
             _ => {}
         }
         self.uploads.asks.push_back(PendingAsk {
@@ -686,6 +705,7 @@ impl AppState {
         let windows = &self.uploads.windows;
         if windows.large_file.is_some()
             || windows.file_exists.is_some()
+            || windows.already_there.is_some()
             || windows.before_upload.is_some()
             || windows.custom_question.is_some()
         {
@@ -708,6 +728,15 @@ impl AppState {
             TaskQuestion::FileExists { path } => {
                 let unique = modlight_core::tasks::naming::unique_file_path(path);
                 self.uploads.windows.file_exists = Some(FileExists::new(path.clone(), unique));
+            }
+            TaskQuestion::AlreadyThere {
+                file_name,
+                existing,
+            } => {
+                let task = ask.task;
+                let others = self.uploads.tasks.others_wait(task);
+                let window = AlreadyThere::new(task, file_name, existing, others, self.env.now());
+                self.uploads.windows.already_there = Some(window);
             }
             TaskQuestion::BeforeUpload(info) => {
                 let (task, info) = (ask.task, (**info).clone());
@@ -765,9 +794,17 @@ impl AppState {
         {
             self.uploads.windows.custom_question = None;
         }
-        self.uploads
-            .asks
-            .retain(|ask| !(is_custom_question(&ask.question) && ask.reply.is_closed()));
+        self.uploads.asks.retain(|ask| {
+            !((is_custom_question(&ask.question)
+                || matches!(ask.question, TaskQuestion::AlreadyThere { .. }))
+                && ask.reply.is_closed())
+        });
+        let asks = &self.uploads.asks;
+        self.uploads.windows.already_there.take_if(|window| {
+            !asks.iter().any(|ask| {
+                ask.task == window.task && matches!(ask.question, TaskQuestion::AlreadyThere { .. })
+            })
+        });
     }
 
     /// The oldest question of a custom uploader: the one its window is about.
@@ -883,6 +920,28 @@ impl AppState {
                 dont_show_again: outcome.dont_show_again,
             },
         );
+    }
+
+    /// The answer about a file the account has already, and with `for_all` the one for the
+    /// rest of this batch: until no upload is under way.
+    pub fn already_there_finished(&mut self, outcome: AlreadyThereOutcome) {
+        let Some(window) = self.uploads.windows.already_there.take() else {
+            return;
+        };
+        if outcome.for_all {
+            self.uploads.same_for_copies = Some(outcome.choice);
+        }
+        let mut kept = VecDeque::new();
+        while let Some(ask) = self.uploads.asks.pop_front() {
+            if matches!(ask.question, TaskQuestion::AlreadyThere { .. })
+                && (ask.task == window.task || outcome.for_all)
+            {
+                let _ = ask.reply.send(TaskAnswer::AlreadyThere(outcome.choice));
+            } else {
+                kept.push_back(ask);
+            }
+        }
+        self.uploads.asks = kept;
     }
 
     pub fn file_exists_finished(&mut self, path: Option<PathBuf>) {
@@ -2550,6 +2609,73 @@ mod tests {
             Some(&1),
             "the step after the reset is saved"
         );
+    }
+
+    /// Files the account has already, dropped with others: "Do the same with the files still
+    /// waiting" answers the questions that are waiting and the ones still to come, until
+    /// these uploads are over. A stopped upload takes its window with it.
+    #[test]
+    fn one_answer_can_serve_a_whole_batch_of_copies() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        let ask = |state: &mut AppState, task: u64| {
+            let (reply, answer) = oneshot::channel();
+            let question = TaskQuestion::AlreadyThere {
+                file_name: format!("{task}.mp4"),
+                existing: Box::default(),
+            };
+            state.task_ask(task, question, reply);
+            state.drop_stopped_questions();
+            state.open_next_ask();
+            answer
+        };
+        let window = |state: &AppState| {
+            let window = state.uploads.windows.already_there.as_ref();
+            window.map(|w| w.task)
+        };
+        let answered = |answer: &mut oneshot::Receiver<TaskAnswer>| match answer.try_recv() {
+            Ok(TaskAnswer::AlreadyThere(choice)) => Some(choice),
+            _ => None,
+        };
+        let (mut first, mut second, mut third) =
+            (ask(&mut state, 1), ask(&mut state, 2), ask(&mut state, 3));
+        assert_eq!(window(&state), Some(1));
+        state.already_there_finished(AlreadyThereOutcome {
+            choice: CopyChoice::UploadAgain,
+            for_all: false,
+        });
+        assert_eq!(answered(&mut first), Some(CopyChoice::UploadAgain));
+        assert_eq!(answered(&mut second), None);
+        state.open_next_ask();
+        assert_eq!(window(&state), Some(2));
+        state.already_there_finished(AlreadyThereOutcome {
+            choice: CopyChoice::UseIt,
+            for_all: true,
+        });
+        assert_eq!(answered(&mut second), Some(CopyChoice::UseIt));
+        assert_eq!(answered(&mut third), Some(CopyChoice::UseIt));
+        let mut later = ask(&mut state, 4);
+        assert_eq!(
+            (window(&state), answered(&mut later)),
+            (None, Some(CopyChoice::UseIt))
+        );
+
+        // The last of them ends, and the next file is asked about again.
+        let task = modlight_core::tasks::worker::WorkerTask::data_upload(
+            DataType::File,
+            vec![0],
+            "last.mp4",
+            state.default_task_settings(),
+        );
+        task.with(|s| s.status = TaskStatus::Completed);
+        let id = task.id;
+        state.uploads.tasks.tasks.push(task);
+        state.task_event(id, TaskEvent::TaskCompleted, &egui::Context::default());
+        let stopped = ask(&mut state, 5);
+        assert_eq!(window(&state), Some(5));
+        drop(stopped);
+        state.drop_stopped_questions();
+        assert_eq!(window(&state), None);
+        assert!(state.uploads.asks.is_empty());
     }
 
     /// The app has one confirmation window. A notice's "Delete file" asked while another

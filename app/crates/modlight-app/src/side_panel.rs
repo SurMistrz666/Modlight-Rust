@@ -675,7 +675,7 @@ fn row(ui: &mut Ui, colors: &Colors, width: f32, spec: Row) -> egui::Response {
     let text_left = match spec.icon {
         Some(icon) => {
             let icon_color = if spec.selected {
-                colors.accent_start()
+                colors.accent_ink()
             } else {
                 colors.text_secondary()
             };

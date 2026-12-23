@@ -64,6 +64,7 @@ pub const SCREENS: &[&str] = &[
     "large-file",
     "multi-upload",
     "file-exists",
+    "already-there",
     "message-box",
     "notification-upload",
     "tab-create-problem",
@@ -1148,7 +1149,127 @@ impl eframe::App for ShotApp {
 
 /// Draw `screen` headlessly and return the picture.
 pub fn render(screen: &str, look: &Look) -> Result<RgbaImage, String> {
-    shot_harness(screen, look, None)?.render()
+    shot_harness(screen, look, None, true)?.render()
+}
+
+/// One screen laid out for [`crate::qa_words`]. No picture is made of it and it goes from
+/// skin to skin, so checking them all takes seconds.
+pub struct Words {
+    harness: egui_kittest::Harness<'static, ShotApp>,
+    /// A main window, which has a size per skin.
+    main: bool,
+    usual: Vec2,
+}
+
+/// How large [`Words`] makes the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowSize {
+    /// As it opens.
+    Usual,
+    /// As small as it can be made.
+    Smallest,
+    /// Four times as high, so that a long page is seen to its end.
+    Tall,
+}
+
+impl Words {
+    /// `look` with Graphite for that skin, with any other skin for the rest: Graphite puts
+    /// the settings into the window itself.
+    pub fn new(screen: &str, look: &Look) -> Result<Words, String> {
+        let harness = shot_harness(screen, look, None, false)?;
+        let main = is_main_window(screen);
+        let usual = harness.ctx.content_rect().size();
+        Ok(Words {
+            harness,
+            main,
+            usual,
+        })
+    }
+
+    /// The least size of the screen's window; none when its size cannot be changed.
+    fn smallest(&self) -> Option<Vec2> {
+        use crate::dialogs as d;
+        let app = &self.harness.state().app;
+        if self.main {
+            return Some(crate::app::main_sizes(app.state.theme.skin.id).1);
+        }
+        if let Some(tool) = app.state.tools.windows.last() {
+            return tool.window.spec().min_size;
+        }
+        let screen = self.harness.state().screen.as_str();
+        let (width, height) = match screen {
+            "after-capture" | "after-capture-recording" => {
+                (d::after_capture::MIN_WIDTH, d::after_capture::MIN_HEIGHT)
+            }
+            "after-upload" => (d::after_upload::MIN_WIDTH, d::after_upload::MIN_HEIGHT),
+            "before-upload" => (d::before_upload::MIN_WIDTH, d::before_upload::MIN_HEIGHT),
+            "clipboard-upload" | "clipboard-upload-text" => (
+                d::clipboard_upload::MIN_WIDTH,
+                d::clipboard_upload::MIN_HEIGHT,
+            ),
+            "components" => (
+                crate::components_window::MIN_WIDTH,
+                crate::components_window::MIN_HEIGHT,
+            ),
+            "paste" | "paste-languages" => (d::paste::MIN_WIDTH, d::paste::MIN_HEIGHT),
+            "quick-task-editor" => (
+                d::quick_task_editor::MIN_WIDTH,
+                d::quick_task_editor::MIN_HEIGHT,
+            ),
+            "scrolling-capture" => (crate::scrolling::MIN_WIDTH, crate::scrolling::MIN_HEIGHT),
+            "text-upload" => (d::text_upload::MIN_WIDTH, d::text_upload::MIN_HEIGHT),
+            _ if screen.starts_with("ffmpeg-options") => (
+                crate::ffmpeg_window::MIN_WIDTH,
+                crate::ffmpeg_window::MIN_HEIGHT,
+            ),
+            _ if screen.starts_with("image-editor") => (640.0, 420.0),
+            _ if screen.starts_with("settings-") || screen.starts_with("hotkey-task") => {
+                (crate::settings::MIN_WIDTH, crate::settings::MIN_HEIGHT)
+            }
+            _ => return None,
+        };
+        Some(vec2(width, height))
+    }
+
+    /// Give the window that size; `false` when it cannot have it.
+    pub fn resize(&mut self, size: WindowSize) -> bool {
+        let Some(smallest) = self.smallest() else {
+            return size == WindowSize::Usual;
+        };
+        let size = match size {
+            WindowSize::Usual => self.usual,
+            WindowSize::Smallest => smallest,
+            WindowSize::Tall => vec2(self.usual.x, self.usual.y * 4.0),
+        };
+        self.harness.set_size(size);
+        self.harness.run_steps(3);
+        true
+    }
+
+    /// What is wrong with the words as the window is now.
+    pub fn problems_now(&self) -> Vec<String> {
+        crate::qa_words::problems(&self.harness.output().shapes)
+    }
+
+    /// Everything written on the screen.
+    pub fn texts(&self) -> Vec<String> {
+        crate::qa_words::texts(&self.harness.output().shapes)
+    }
+
+    /// What is wrong with the words in this skin.
+    pub fn problems(&mut self, skin: &str, dark: bool) -> Vec<String> {
+        let ctx = self.harness.ctx.clone();
+        let state = &mut self.harness.state_mut().app.state;
+        state.options.skin = skin.into();
+        state.options.theme = if dark { "Dark" } else { "Light" }.into();
+        state.refresh_theme(Some(&ctx));
+        let id = state.theme.skin.id;
+        if self.main {
+            self.harness.set_size(crate::app::main_sizes(id).0);
+        }
+        self.harness.run_steps(2);
+        self.problems_now()
+    }
 }
 
 /// Draw `screen` as `render` does, then once per frame: `step` changes the state before
@@ -1162,7 +1283,7 @@ pub fn render_frames(
     mut step: impl FnMut(&mut AppState, usize),
     mut sink: impl FnMut(usize, RgbaImage) -> Result<(), String>,
 ) -> Result<(), String> {
-    let mut harness = shot_harness(screen, look, Some(1.0 / 60.0))?;
+    let mut harness = shot_harness(screen, look, Some(1.0 / 60.0), true)?;
     for frame in 0..frames {
         step(&mut harness.state_mut().app.state, frame);
         harness.run_steps(2);
@@ -1172,11 +1293,13 @@ pub fn render_frames(
 }
 
 /// The harness `render` and `render_frames` draw with, sized for the screen; `step_dt`
-/// is the clock's step (egui_kittest's own when `None`).
+/// is the clock's step (egui_kittest's own when `None`). Without `pictures` it only lays
+/// out, which needs no graphics card.
 fn shot_harness(
     screen: &str,
     look: &Look,
     step_dt: Option<f32>,
+    pictures: bool,
 ) -> Result<egui_kittest::Harness<'static, ShotApp>, String> {
     if !SCREENS.contains(&screen) {
         return Err(format!(
@@ -1204,7 +1327,10 @@ fn shot_harness(
     if let Some(step_dt) = step_dt {
         builder = builder.with_step_dt(step_dt);
     }
-    let mut harness = builder.wgpu().build_eframe(|cc| {
+    if pictures {
+        builder = builder.wgpu();
+    }
+    let mut harness = builder.build_eframe(|cc| {
         let state = state(look, signed_in);
         let mut app = ModlightApp::new(cc, state, Mode::Shot);
         size = prepare(screen, &mut app.state, &cc.egui_ctx);

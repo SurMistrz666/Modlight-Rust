@@ -21,7 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::capture::winlist::{bring_to_front, id_hwnd, is_window};
 
 /// Kept for the macOS API: Windows lets any app send input to the desktop it runs on.
-pub fn input_trusted() -> bool {
+pub fn may_post_input() -> bool {
     true
 }
 

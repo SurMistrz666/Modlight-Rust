@@ -20,8 +20,9 @@ use modlight_core::upload::{QueueItem, QueueReason, QueueState};
 
 use crate::dialogs::uploader_question::{Asked, UploaderQuestion};
 use crate::dialogs::{
-    after_upload, before_upload, clipboard_upload, drop_window, file_exists, message, paste,
-    shorten_url, text_upload, upload_confirm, upload_file, uploader_question, url_upload,
+    after_upload, already_there, before_upload, clipboard_upload, drop_window, file_exists,
+    message, paste, shorten_url, text_upload, upload_confirm, upload_file, uploader_question,
+    url_upload,
 };
 use crate::state::AppState;
 use crate::upload_tab::HistoryRow;
@@ -268,6 +269,19 @@ pub fn prepare(screen: &str, state: &mut AppState, picture: Option<RgbaImage>) -
             ));
             vec2(file_exists::WIDTH, 360.0)
         }
+        "already-there" => {
+            let there = modlight_api::ExistingFile {
+                filename: Some("mountain-sunset.png".into()),
+                size: 4_409_131,
+                created_at: Some((state.env.now() - Span::days(9)).to_rfc3339()),
+                folder_name: Some("Tatry 2026".into()),
+                copy_url: Some(LINK.into()),
+                ..Default::default()
+            };
+            let window = already_there::AlreadyThere::new(1, "", &there, true, state.env.now());
+            windows.already_there = Some(window);
+            vec2(already_there::WIDTH, 360.0)
+        }
         "message-box" => {
             let text = format!(
                 "{}\n{}",
@@ -389,6 +403,10 @@ pub fn draw(screen: &str, ui: &mut Ui, state: &mut AppState) -> Option<Option<f3
             let _ = w.ui(ui, &colors);
             w.content_height
         }),
+        "already-there" => windows.already_there.as_mut().map(|w| {
+            let _ = w.ui(ui, &colors);
+            w.content_height
+        }),
         "message-box" => windows.messages.front_mut().map(|w| {
             let _ = w.ui(ui, &colors);
             w.content_height
@@ -424,6 +442,7 @@ pub fn is_dialog(screen: &str) -> bool {
             | "large-file"
             | "multi-upload"
             | "file-exists"
+            | "already-there"
             | "message-box"
             | "notification-upload"
     )

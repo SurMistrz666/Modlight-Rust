@@ -8,7 +8,7 @@ use std::sync::Arc;
 use egui::{Color32, Id, Rect, Sense, TextureHandle, Ui, pos2, vec2};
 use image::RgbaImage;
 use modlight_core::icons;
-use modlight_core::l10n::{Arg, format, t, tools as tl};
+use modlight_core::l10n::{Arg, format, s, t, tools as tl};
 use modlight_core::tasks::host::NotificationSound;
 use modlight_tools::qr;
 
@@ -103,8 +103,7 @@ impl QrWindow {
     }
 
     /// `ApplyScanResultsAsync`.
-    pub fn apply_results(&mut self, state: &mut AppState, results: Option<Vec<String>>) {
-        let results = results.unwrap_or_default();
+    pub fn apply_results(&mut self, state: &mut AppState, results: Vec<String>) {
         self.text = qr::join_results(&results);
         self.status = if results.is_empty() {
             t(tl::QRCodeViewModel_No_QR_code).to_string()
@@ -138,19 +137,28 @@ impl QrWindow {
         self.scanning = true;
         let key = self.key;
         state.rt.spawn_blocking(move || {
-            let results = super::files::load_image(&path).map(|image| qr::scan(&image, false));
-            move |state: &mut AppState, _ctx: &egui::Context| {
-                deliver(state, key, results);
+            let results = super::files::read_image(&path).map(|image| qr::scan(&image, false));
+            move |state: &mut AppState, _ctx: &egui::Context| match results {
+                Ok(results) => deliver(state, key, results),
+                Err(error) => {
+                    given_up(state, key);
+                    state.show_error(&error);
+                }
             }
         });
     }
 }
 
 /// Scan results reach the window.
-fn deliver(state: &mut AppState, key: u64, results: Option<Vec<String>>) {
+fn deliver(state: &mut AppState, key: u64, results: Vec<String>) {
     super::with_window::<QrWindow, _>(state, key, |window, state| {
         window.apply_results(state, results)
     });
+}
+
+/// Nothing was scanned: the text stays. Not upstream, which empties it.
+fn given_up(state: &mut AppState, key: u64) {
+    super::with_window::<QrWindow, _>(state, key, |window, _| window.scanning = false);
 }
 
 /// A picture of the screen arrived for a scan (or the capture gave up).
@@ -161,11 +169,11 @@ pub fn scanned_picture(state: &mut AppState, key: u64, picture: ScreenPicture) {
             state.rt.spawn_blocking(move || {
                 let results = qr::scan(&image, false);
                 move |state: &mut AppState, _ctx: &egui::Context| {
-                    deliver(state, key, Some(results));
+                    deliver(state, key, results);
                 }
             });
         }
-        None => deliver(state, key, None),
+        None => given_up(state, key),
     }
 }
 
@@ -243,7 +251,7 @@ impl ToolWindow for QrWindow {
         if kit::button_at(ui, &colors, rects[2], items[2].0, items[2].1, enabled).clicked()
             && let Some(path) = state.tool_open_file(
                 t(tl::QRCodeWindow_Select_image_dialog),
-                &[("Images", &super::files::IMAGE_EXTENSIONS)],
+                &[(t(s::MySpace_KindImage), &super::files::IMAGE_EXTENSIONS)],
             )
         {
             self.scan_file(state, path);
@@ -399,9 +407,11 @@ impl ToolWindow for QrWindow {
                     (t(tl::QRCodeWindow_SVG_image), &["svg"]),
                 ],
             )
-            && save_code(&self.text, size, &path)
         {
-            self.status = t(tl::QRCodeViewModel_QRCode_saved).to_string();
+            match save_code(&self.text, size, &path) {
+                Ok(()) => self.status = t(tl::QRCodeViewModel_QRCode_saved).to_string(),
+                Err(error) => state.show_error(&format!("{}\n{error}", path.display())),
+            }
         }
         if kit::button_at(ui, &colors, rects[2], items[2].0, items[2].1, has_code).clicked()
             && self.has_valid_content()
@@ -418,11 +428,11 @@ impl ToolWindow for QrWindow {
 }
 
 /// `SaveQRCodeAsync`: SVG by name, any other picture format by extension.
-pub fn save_code(text: &str, size: u32, path: &std::path::Path) -> bool {
+pub fn save_code(text: &str, size: u32, path: &std::path::Path) -> anyhow::Result<()> {
     let is_svg = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
-    let written = if is_svg {
+    if is_svg {
         qr::svg(text, size)
             .map_err(anyhow::Error::msg)
             .and_then(|svg| std::fs::write(path, svg).map_err(Into::into))
@@ -431,11 +441,7 @@ pub fn save_code(text: &str, size: u32, path: &std::path::Path) -> bool {
             Some(image) => modlight_tools::images::save(&image, path),
             None => Ok(()),
         }
-    };
-    if let Err(error) = &written {
-        log::warn!("Modlight: the QR code could not be saved: {error}");
     }
-    written.is_ok()
 }
 
 impl AppState {
@@ -465,5 +471,26 @@ impl AppState {
                 },
             ))
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "Scan region" given up with Escape leaves the text that was typed in the window.
+    #[test]
+    fn a_cancelled_scan_keeps_the_text() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let key = state
+            .tools
+            .open_keyed(|key| Box::new(QrWindow::new(key, QrOptions::default())));
+        let window = state.tools.window_mut::<QrWindow>(key).unwrap();
+        window.text = "BEGIN:VCARD\nFN:Zoë Łęcka\nEND:VCARD".into();
+        window.scanning = true;
+        scanned_picture(&mut state, key, None);
+        let window = state.tools.window_mut::<QrWindow>(key).unwrap();
+        assert!(!window.scanning);
+        assert_eq!(window.text, "BEGIN:VCARD\nFN:Zoë Łęcka\nEND:VCARD");
     }
 }

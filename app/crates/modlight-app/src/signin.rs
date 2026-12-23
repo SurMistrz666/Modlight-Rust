@@ -10,6 +10,7 @@ use modlight_core::l10n::{Arg, format, s, t};
 use modlight_core::messages;
 use tokio_util::sync::CancellationToken;
 
+use crate::dialogs::chrome::enter_is_for_the_default;
 use crate::media::initials_of;
 use crate::state::AppState;
 use crate::theme::{Colors, Weight};
@@ -519,7 +520,7 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) -> Option<SignInAction> {
         tile.center(),
         glyph,
         20.0,
-        colors.accent_start(),
+        colors.accent_ink(),
     );
     let mut y = header.top() + 14.0 + (stack.max(40.0) - stack) / 2.0;
     let h = heading_galley.size().y;
@@ -592,7 +593,7 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) -> Option<SignInAction> {
                         icon_rect.center(),
                         icons::CIRCLE_CHECK,
                         18.0,
-                        colors.accent_start(),
+                        colors.accent_ink(),
                     );
                 } else if window.tone == Tone::Error {
                     paint_icon(
@@ -623,7 +624,7 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) -> Option<SignInAction> {
                             ),
                             17.0,
                             Weight::SemiBold,
-                            colors.accent_start(),
+                            colors.accent_ink(),
                         );
                         ui.add_space(4.0);
                         crate::widgets::text_wrapped(
@@ -832,7 +833,7 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) -> Option<SignInAction> {
         }
         x -= 7.0;
     }
-    if ui.input(|i| i.key_pressed(egui::Key::Enter)) && idle {
+    if enter_is_for_the_default(ui) && idle {
         action = Some(if window.needs_sign_in() {
             if window.show_manual_token && !window.manual_token.trim().is_empty() {
                 SignInAction::UseToken
@@ -863,9 +864,9 @@ pub fn error_color(colors: &Colors) -> egui::Color32 {
 /// A `HyperlinkButton.quiet`: 12 px, accent, underlined.
 pub fn hyperlink(ui: &mut Ui, colors: &Colors, text: &str, enabled: bool) -> egui::Response {
     let color = if enabled {
-        colors.accent_start()
+        colors.accent_ink()
     } else {
-        colors.accent_start().gamma_multiply(0.5)
+        colors.accent_ink().gamma_multiply(0.5)
     };
     let galley = layout(ui, crate::widgets::job(text, 12.0, Weight::Normal, color));
     let (rect, response) = ui.allocate_exact_size(
@@ -917,7 +918,7 @@ pub fn paint_avatar(
     let (fill, mark) = if colors.graphite && texture.is_none() {
         (colors.accent_start(), colors.accent_foreground())
     } else {
-        (colors.control_background(), colors.accent_start())
+        (colors.control_background(), colors.accent_ink())
     };
     painter.circle_filled(circle.center(), radius, fill);
     if let Some(texture) = texture {

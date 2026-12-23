@@ -313,7 +313,7 @@ pub fn prepare(screen: &str, state: &mut AppState) -> Option<Vec2> {
                     skip_quick_menu: false,
                 },
             ));
-            vec2(320.0, 420.0)
+            vec2(400.0, 420.0)
         }
         "quick-task-editor" => {
             state.open_quick_task_menu_editor();

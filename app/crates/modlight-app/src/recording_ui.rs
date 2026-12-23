@@ -328,7 +328,7 @@ fn action_look(colors: &Colors) -> Look {
         .height(40.0)
         .padding(8.0)
         .radius(0.0)
-        .icon(15.0, Some(colors.accent_start()));
+        .icon(15.0, Some(colors.accent_ink()));
     look.border = None;
     look.hover_border = None;
     look.spacing = 7.0;

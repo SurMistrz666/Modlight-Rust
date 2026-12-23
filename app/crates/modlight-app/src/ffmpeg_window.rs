@@ -23,7 +23,7 @@ use egui::{Align, Color32, Layout, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilde
 use modlight_core::icons;
 #[cfg(not(windows))]
 use modlight_core::l10n::mac;
-use modlight_core::l10n::{Arg, Key, capture as c, format, t};
+use modlight_core::l10n::{Arg, Key, capture as c, format, port, t};
 use modlight_core::recording::args::{Devices, FrameFormat, ScreenRecordingOptions};
 use modlight_core::recording::options::{
     FFmpegAMFQuality, FFmpegAMFUsage, FFmpegAudioCodec, FFmpegNVENCPreset, FFmpegNVENCTune,
@@ -57,7 +57,7 @@ impl CaptureDevice {
     fn none() -> CaptureDevice {
         CaptureDevice {
             value: capture_device::NONE.into(),
-            title: "None".into(),
+            title: t(port::NoSource).into(),
         }
     }
 
@@ -747,7 +747,7 @@ fn tab_strip(ui: &mut Ui, window: &mut FFmpegWindow, colors: &Colors) {
             15.0,
             color,
         );
-        painter.galley(
+        painter.galley_with_override_text_color(
             pos2(
                 item.left() + 11.0 + 15.0 + 6.0,
                 item.center().y - galley.size().y / 2.0,
@@ -873,13 +873,7 @@ fn sources_tab(ui: &mut Ui, window: &mut FFmpegWindow, colors: &Colors, asks: &m
             });
         });
         info_card(ui, colors, None, |ui| {
-            icon_hint(
-                ui,
-                colors,
-                icons::INFO,
-                colors.accent_start(),
-                &window.status,
-            );
+            icon_hint(ui, colors, icons::INFO, colors.accent_ink(), &window.status);
         });
     });
 }
@@ -1319,7 +1313,7 @@ fn encoder_settings(ui: &mut Ui, ffmpeg: &mut FFmpegOptions, colors: &Colors) {
                     ui,
                     colors,
                     icons::CIRCLE_CHECK,
-                    colors.accent_start(),
+                    colors.accent_ink(),
                     t(c::FFmpegOptionsWindow_No_additional_settings),
                 );
             });

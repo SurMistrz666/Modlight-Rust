@@ -89,6 +89,12 @@ C#/.NET 10 with an Avalonia UI, GPL-3.0). The upstream checkout is the
   at http://127.0.0.1:8420 (Docker, this Mac only). Create test accounts and
   API tokens there freely; record any credentials you create in
   `app/.qa/credentials.env` (gitignored), never in chat output.
+- The tests against a running server (`reference_server`, `uploads`, `task_flow`,
+  `download_flow`, `settings_sync`, `reference_app`, `capture_upload`) skip themselves, and
+  say so, without that server and the accounts in `_wzorzec/qa-accounts.env`. They run
+  against this repository's own server as well: `MODLIGHT_QA_SERVER=http://127.0.0.1:<port>`
+  names it (this computer only) and `MODLIGHT_QA_ENV` a file with the tokens
+  (`QA_APP1_TOKEN_WRITE`, `QA_ADMIN_TOKEN_WRITE`, `QA_ADMIN_TOKEN_FULL`).
 
 ## 5. Security rules carried over from the audit (`docs/audit/original-client.md`)
 
@@ -144,6 +150,11 @@ C#/.NET 10 with an Avalonia UI, GPL-3.0). The upstream checkout is the
   `.resx` translations (English + Polish), loaded from files, not hard-coded. Texts
   upstream never had: `assets/mac/l10n/Mac.resx` (macOS only),
   `assets/windows/l10n/Windows.resx` (Windows only), `assets/port/l10n/Port.resx` (both
-  systems: the build line, the app's updates), each with its `.pl.resx`.
+  systems: the build line, the app's updates), each with its `.pl.resx`. Polish for texts
+  upstream has in English only: `assets/port/l10n/Upstream.pl.resx`, and
+  `EffectSettings.pl.tsv` beside it for the settings of the image editor's effects.
+- `modlight-app/tests/words.rs` reads every screen in every skin, light and dark, in both
+  languages: a word cut short, one too faint against what is behind it, or an English text on
+  a Polish screen fails the test. A new screen in `qa::SCREENS` is covered by itself.
 - Keep `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test` green.
 - Never print secrets. Never bind to `0.0.0.0`. Never push to a remote.

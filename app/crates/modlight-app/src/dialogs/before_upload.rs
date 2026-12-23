@@ -256,7 +256,7 @@ impl BeforeUpload {
             pos2(head.left() + 10.0 + 8.0, head.center().y),
             icons::UPLOAD,
             16.0,
-            colors.accent_start(),
+            colors.accent_ink(),
         );
         paint_text(
             ui,
@@ -484,7 +484,7 @@ impl BeforeUpload {
                 upload_rect,
             )
             .clicked()
-                || ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                || super::chrome::enter_is_for_the_default(ui))
         {
             outcome = Some(BeforeUploadOutcome::Upload(Box::new(
                 self.info.settings.clone(),

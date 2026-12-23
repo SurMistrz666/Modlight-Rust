@@ -31,6 +31,10 @@ pub struct MySpace {
 
     /// Which listing is current; completions for an older one are dropped (`Owns`).
     pub generation: u64,
+    /// The last reading of the folders asked for; an older one's answer is dropped.
+    pub folders_asked: u64,
+    /// The last request for the rows that moved up into this page.
+    pub top_up: u64,
     pub identity: String,
 
     pub page: i64,
@@ -68,6 +72,8 @@ impl Default for MySpace {
             error_text: String::new(),
             count_text: String::new(),
             generation: 0,
+            folders_asked: 0,
+            top_up: 0,
             identity: String::new(),
             page: 1,
             page_size: pager::DEFAULT_PAGE_SIZE,
@@ -510,6 +516,34 @@ impl MySpace {
             self.page,
             pager::page_count(self.total, self.page_size),
         ))
+    }
+
+    /// Files left this page and the listing goes on behind it.
+    pub fn is_short(&self) -> bool {
+        let shown = self.files.len() as i64;
+        let before = (self.page.max(1) - 1).saturating_mul(self.page_size);
+        self.loaded_once && shown < self.page_size && before.saturating_add(shown) < self.total
+    }
+
+    /// The same page once more, after files left it: the rows behind the last one that is
+    /// on the grid. Returns the ids that arrived.
+    pub fn append_following(&mut self, result: UploadPage) -> Vec<String> {
+        let rows = result.items.unwrap_or_default();
+        let listed = |row: &Upload| row.id.as_deref().is_some_and(|id| self.file(id).is_some());
+        let Some(last) = rows.iter().rposition(listed) else {
+            return Vec::new();
+        };
+        let room = (self.page_size as usize).saturating_sub(self.files.len());
+        let mut arrived = Vec::new();
+        for upload in rows.into_iter().skip(last + 1).take(room) {
+            let file = CloudFile::new(upload);
+            arrived.push(file.id.clone());
+            self.files.push(FileEntry {
+                file,
+                selected: false,
+            });
+        }
+        arrived
     }
 
     /// Adjust a folder's direct tally and roll the tree up again.

@@ -504,11 +504,12 @@ impl Api {
 }
 
 /// Where a download is written until it is whole: a hidden name beside `path`, unique to
-/// this download, so a rename moves it into place on the same volume.
+/// this download, so a rename moves it into place on the same volume. The start of the
+/// name is enough: with all of it, a long one would not fit what the disk takes (255).
 pub(crate) fn part_path(path: &Path) -> std::path::PathBuf {
-    let name = path
+    let name: String = path
         .file_name()
-        .map(|n| n.to_string_lossy().to_string())
+        .map(|n| n.to_string_lossy().chars().take(40).collect())
         .unwrap_or_default();
     let tag: u64 = rand::random();
     path.with_file_name(format!(".{name}.{tag:016x}.part"))
@@ -708,5 +709,31 @@ mod tests {
         .expect("the download ends when nothing answers");
         assert_eq!(ended, Err(ApiError::Timeout));
         assert!(leftovers(folder.path()).is_empty());
+    }
+
+    /// The server keeps names of up to 512 characters and the disk takes 255: a name that
+    /// fits the disk has to come down. The hidden part file's name is longer than the
+    /// file's own by 23, which the disk refused from 233 characters on.
+    #[tokio::test]
+    async fn a_file_with_a_long_name_comes_down() {
+        for name in [
+            format!("{}.png", "a".repeat(251)),
+            format!("{}.png", "ż".repeat(120)),
+        ] {
+            let api = Api::new("test").unwrap();
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(&name);
+            let host = answer_once(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nbytes".to_vec(),
+            )
+            .await;
+            let credential = Credential::new(host.as_str(), "token");
+            let done = api
+                .download_to_file(&credential, &format!("{host}/a/long/download"), &path)
+                .await;
+            assert_eq!(done, Ok(()), "{} characters", name.chars().count());
+            assert_eq!(std::fs::read(&path).unwrap(), b"bytes");
+            assert_eq!(leftovers(folder.path()).len(), 1);
+        }
     }
 }

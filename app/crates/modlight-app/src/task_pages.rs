@@ -2615,7 +2615,7 @@ fn menu_button(
         egui::pos2(rect.left() + 8.0 + 8.0, rect.center().y),
         icon,
         16.0,
-        colors.accent_start(),
+        colors.accent_ink(),
     );
     let galley = crate::widgets::layout(
         ui,

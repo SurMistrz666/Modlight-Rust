@@ -372,7 +372,7 @@ fn updates(
         ),
         AboutUpdate::Available(_) => (
             Some(icons::CIRCLE_ARROW_DOWN),
-            colors.accent_start(),
+            colors.accent_ink(),
             t(s::AboutWindow_NewVersionAvailable),
         ),
     };
@@ -424,7 +424,7 @@ fn updates(
         // Asking: a spinner in the icon's place.
         None => egui::Spinner::new()
             .size(16.0)
-            .color(colors.accent_start())
+            .color(colors.accent_ink())
             .paint_at(
                 ui,
                 Rect::from_center_size(pos2(r.left() + 16.0 + 11.0, cy), vec2(16.0, 16.0)),

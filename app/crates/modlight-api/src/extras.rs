@@ -10,13 +10,16 @@ use tokio_util::sync::CancellationToken;
 use crate::client::{Api, Credential, REQUEST_TIMEOUT, parse};
 use crate::error::{ApiError, ApiResult, RefusalBody};
 use crate::models::{
-    CloudDocument, DiskReport, DuplicateDecision, DuplicateGroup, DuplicateScan, ShortLink,
-    ShortLinkOptions, ThemeInfo, UploadResponse,
+    CheckAnswer, CloudDocument, DiskReport, DuplicateDecision, DuplicateGroup, DuplicateScan,
+    ExistingFile, ShortLink, ShortLinkOptions, ThemeInfo, UploadResponse,
 };
 use crate::upload::{LiveOutcome, LiveUpload, UploadSource};
 
 /// A scan groups the whole account in SQL, so it may take longer than a listing.
 pub const DUPLICATE_SCAN_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// "Do I have this file already?" has an upload waiting behind it.
+pub const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The skin endpoint's own budget (`ModlightTheme.requestTimeout`).
 pub const THEME_TIMEOUT: Duration = Duration::from_secs(15);
@@ -106,6 +109,26 @@ impl Api {
             )
             .await?;
         Ok(parse::<DuplicateDecision>(&text)?.restored)
+    }
+
+    /// The files of this account with exactly the bytes of this SHA-256, oldest first.
+    /// Not in upstream's app: its web panel asks this before it uploads.
+    pub async fn files_with(
+        &self,
+        credential: &Credential,
+        checksum: &str,
+    ) -> ApiResult<Vec<ExistingFile>> {
+        let text = self
+            .send_json(
+                Method::POST,
+                "/api/uploads/check",
+                credential,
+                &json!({ "checksums": [checksum] }),
+                CHECK_TIMEOUT,
+            )
+            .await?;
+        let answer: CheckAnswer = parse(&text)?;
+        Ok(answer.results.into_iter().flat_map(|r| r.matches).collect())
     }
 
     /// The skin the account holds, or `None` if the server would not say.

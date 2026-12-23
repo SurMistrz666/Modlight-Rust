@@ -779,6 +779,7 @@ impl AppState {
         let api = self.api.clone();
         self.rt.spawn(async move {
             let bytes = api.get_thumbnail(&credential, &url).await.ok().flatten();
+            let came = bytes.is_some();
             let animation = bytes.as_deref().and_then(decode_animation);
             let still = if animation.is_none() {
                 bytes.as_deref().and_then(|b| decode_still(b, 256))
@@ -788,6 +789,11 @@ impl AppState {
             Box::new(move |state: &mut AppState, ctx: &egui::Context| {
                 if state.media.avatar.generation != generation {
                     return;
+                }
+                if !came {
+                    // Not upstream: the server was not there, or not ready. The next reading
+                    // of the account asks again.
+                    state.media.avatar.url.clear();
                 }
                 if let Some(animation) = animation {
                     state.media.avatar.reel = Some(Reel::new(ctx, "avatar", animation, state.time));
@@ -1340,5 +1346,65 @@ mod tests {
             THUMBNAIL_SLOTS + 1,
             "the old page's fetches were dropped, not left running beside the new ones"
         );
+    }
+
+    /// The app started before the network was up (or the server was restarting): the
+    /// account's picture is asked for again with the next reading of the account.
+    #[test]
+    fn a_picture_that_did_not_come_is_asked_for_again() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([1, 2, 3, 255]))
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut head = [0u8; 4096];
+                let _ = stream.read(&mut head);
+                // The first request finds the server restarting.
+                let first = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+                let status = if first { "502 Bad Gateway" } else { "200 OK" };
+                let body: &[u8] = if first { b"" } else { &png };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(body);
+            }
+        });
+        let ctx = egui::Context::default();
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        state.account = modlight_core::account::AccountStore::in_memory(
+            modlight_core::account::StoredAccount {
+                host: host.clone(),
+                tag: "alex".into(),
+                avatar: format!("{host}/avatars/alex.png"),
+                ..Default::default()
+            },
+            "token",
+        );
+        let settle = |state: &mut AppState, wanted: usize| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while std::time::Instant::now() < end && state.media.avatar.texture().is_none() {
+                for completion in state.rt.drain() {
+                    completion(state, &ctx);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), wanted);
+        };
+        state.request_avatar(&egui::Context::default());
+        settle(&mut state, 1);
+        assert!(state.media.avatar.texture().is_none());
+        // Every reading of the account asks (`refresh_account_strip`).
+        state.request_avatar(&egui::Context::default());
+        settle(&mut state, 2);
+        assert!(state.media.avatar.texture().is_some());
     }
 }

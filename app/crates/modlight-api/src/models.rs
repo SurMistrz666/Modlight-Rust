@@ -467,6 +467,51 @@ pub struct DuplicateDecision {
     pub restored: i64,
 }
 
+/// A file the account already has with the bytes asked about (`CheckMatch`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ExistingFile {
+    pub id: Option<String>,
+    pub filename: Option<String>,
+    #[serde(deserialize_with = "null_default")]
+    pub size: i64,
+    pub created_at: Option<String>,
+    pub folder_id: Option<String>,
+    /// `None` for a file in no folder.
+    pub folder_name: Option<String>,
+    pub url: Option<String>,
+    pub raw_url: Option<String>,
+    /// Whichever of the two the account hands out.
+    pub copy_url: Option<String>,
+}
+
+impl ExistingFile {
+    /// The link an upload of this file would have given.
+    pub fn link(&self) -> Option<&str> {
+        [&self.copy_url, &self.url, &self.raw_url]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .find(|url| !url.is_empty())
+    }
+}
+
+/// The answer to `POST /api/uploads/check`: for each checksum, the files that have it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct CheckAnswer {
+    #[serde(deserialize_with = "null_default")]
+    pub results: Vec<CheckResult>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct CheckResult {
+    /// Oldest first.
+    #[serde(deserialize_with = "null_default")]
+    pub matches: Vec<ExistingFile>,
+}
+
 /// The answer from `GET` and `PUT /api/theme`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <!--
+    Polish for texts upstream's own Polish table leaves in English. The name is the
+    upstream project, a colon and the key; build.rs uses the text only as long as
+    upstream's Polish is missing or the same as its English.
+  -->
+  <data name="ShareX.HistoryLib:HistoryWindows_Advanced" xml:space="preserve">
+    <value>Zaawansowane</value>
+  </data>
+  <data name="ShareX.HistoryLib:HistoryWindows_Browse" xml:space="preserve">
+    <value>Przeglądaj...</value>
+  </data>
+  <data name="ShareX.HistoryLib:HistoryWindows_Cancel" xml:space="preserve">
+    <value>Anuluj</value>
+  </data>
+  <data name="ShareX.HistoryLib:HistoryWindows_Save" xml:space="preserve">
+    <value>Zapisz</value>
+  </data>
+  <data name="ShareX.HistoryLib:HistoryWindows_Settings" xml:space="preserve">
+    <value>Ustawienia</value>
+  </data>
+  <data name="ShareX.HelpersLib:ReplCodeMenuEntry_unix_Unix_timestamp" xml:space="preserve">
+    <value>Uniksowy znacznik czasu</value>
+  </data>
+  <data name="ShareX.ImageEditor:AnnotationToolbar_OpenEllipsis" xml:space="preserve">
+    <value>Otwórz...</value>
+  </data>
+</root>

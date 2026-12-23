@@ -6,6 +6,7 @@ use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
 use modlight_core::icons;
 use modlight_core::l10n::{avalonia, t};
 
+use super::chrome::enter_is_for_the_default;
 use super::{WARNING_COLOR, background, footer};
 use crate::theme::{Colors, Weight};
 use crate::widgets::{Content, Look, button_at, button_width, layout, paint_icon, wrapped};
@@ -129,7 +130,7 @@ impl Confirm {
         if button_at(ui, colors, &active, Content::label(no), true, no_rect).clicked() {
             outcome = Some(ConfirmOutcome::No);
         }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)) {
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) || enter_is_for_the_default(ui) {
             outcome = Some(ConfirmOutcome::No);
         }
         self.content_height = body_height + 60.0;

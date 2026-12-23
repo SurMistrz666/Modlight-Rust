@@ -35,8 +35,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 
-const SERVER: &str = "http://127.0.0.1:8420";
-const SERVER_PORT: u16 = 8420;
+mod common;
+
 const VERSION: &str = "0.7.7";
 const MIB: u64 = 1024 * 1024;
 
@@ -88,8 +88,11 @@ async fn qa() -> Option<Qa> {
         return None;
     };
     let api = Api::new(VERSION).unwrap();
-    if !api.health(SERVER).await {
-        eprintln!("upload tests against the reference server skipped: nothing answers on {SERVER}");
+    if !api.health(common::server()).await {
+        eprintln!(
+            "upload tests against the reference server skipped: nothing answers on {}",
+            common::server()
+        );
         return None;
     }
     let token = env
@@ -98,7 +101,7 @@ async fn qa() -> Option<Qa> {
         .unwrap_or_else(|| panic!("QA_APP1_TOKEN_WRITE missing in qa-accounts.env"));
     Some(Qa {
         api,
-        me: Credential::new(SERVER, token),
+        me: Credential::new(common::server(), token),
     })
 }
 
@@ -285,7 +288,7 @@ async fn raw_head(url: &str) -> (u16, Option<u64>) {
 }
 
 fn on_server(url: &str) -> String {
-    modlight_api::rewrite_to_host(url, SERVER).unwrap()
+    modlight_api::rewrite_to_host(url, common::server()).unwrap()
 }
 
 // ---------------------------------------------------------------------------------
@@ -357,7 +360,7 @@ async fn forward(
     forwarded: Arc<AtomicU64>,
     stop: CancellationToken,
 ) {
-    let Ok(server) = TcpStream::connect(("127.0.0.1", SERVER_PORT)).await else {
+    let Ok(server) = TcpStream::connect(common::address()).await else {
         return;
     };
     let (mut client_read, mut client_write) = client.into_split();
@@ -685,7 +688,7 @@ async fn live_uploads_land_in_the_folder_they_name() {
     };
     assert_eq!(answer.status, 201, "{}", answer.body);
     assert_eq!(answer.reason_phrase, "Created");
-    assert_eq!(answer.url, format!("{SERVER}/upload"));
+    assert_eq!(answer.url, format!("{}/upload", common::server()));
     assert!(
         answer
             .header("Content-Type")
@@ -857,7 +860,7 @@ async fn live_refusals_and_silences_are_told_apart() {
     let Some(qa) = qa().await else { return };
 
     // A token nobody issued: 404 with the exact sentence old ShareX configs expect.
-    let stranger = Credential::new(SERVER, "not-a-real-token-xxxxxxxxxxxxxxxx");
+    let stranger = Credential::new(common::server(), "not-a-real-token-xxxxxxxxxxxxxxxx");
     let outcome = qa
         .api
         .upload(
@@ -1417,7 +1420,7 @@ async fn tus_refusals_from_the_reference_server_are_classified() {
     let length = bytes.len() as u64;
 
     // A token nobody issued: blocked, and the token is the remedy.
-    let stranger = Credential::new(SERVER, "not-a-real-token-xxxxxxxxxxxxxxxx");
+    let stranger = Credential::new(common::server(), "not-a-real-token-xxxxxxxxxxxxxxxx");
     let mut session = TusSession::default();
     let result = client
         .send(
@@ -1479,7 +1482,7 @@ async fn tus_refusals_from_the_reference_server_are_classified() {
     // Requests this client never makes, classified the same way.
     let http = reqwest::Client::new();
     let response = http
-        .post(format!("{SERVER}{TUS_PATH}"))
+        .post(format!("{}{TUS_PATH}", common::server()))
         .header("Upload-Length", "1")
         .header("Content-Length", "0")
         .send()
@@ -1497,7 +1500,7 @@ async fn tus_refusals_from_the_reference_server_are_classified() {
         )
     );
     let response = http
-        .post(format!("{SERVER}{TUS_PATH}"))
+        .post(format!("{}{TUS_PATH}", common::server()))
         .header("Tus-Resumable", "1.0.0")
         .header("Upload-Length", "abc")
         .header("Content-Length", "0")

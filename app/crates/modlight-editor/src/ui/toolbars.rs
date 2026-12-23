@@ -411,7 +411,7 @@ fn option_item(ui: &mut Ui, colors: &Colors, editor: &mut Editor, opt: Opt, rect
                 rect.center(),
                 icons::for_tool(tool),
                 18.0,
-                colors.accent_start(),
+                colors.accent_ink(),
             );
             resp.on_hover_text(t(tool_name(tool)));
         }
@@ -725,10 +725,10 @@ fn shadow_button(ui: &mut Ui, colors: &Colors, editor: &mut Editor, rect: Rect) 
                 t(s::AnnotationToolbar_Shadow),
                 16.0,
                 Weight::SemiBold,
-                colors.accent_start(),
+                colors.accent_ink(),
             );
             let (r, _) = ui.allocate_exact_size(vec2(width, title.size().y), Sense::hover());
-            ui.painter().galley(r.min, title, colors.accent_start());
+            ui.painter().galley(r.min, title, colors.accent_ink());
             ui.add_space(8.0);
             let (row, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
             style::paint_text(

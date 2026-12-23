@@ -18,7 +18,7 @@ use std::sync::Arc;
 use egui::{Align2, Id, Rect, Sense, Ui, pos2, vec2};
 use image::RgbaImage;
 use modlight_core::icons;
-use modlight_core::l10n::{t, tools as tl};
+use modlight_core::l10n::{s, t, tools as tl};
 use modlight_core::tasks::host::NotificationSound;
 use modlight_core::tasks::settings::TaskSettings;
 use modlight_tools::ocr::{self, LanguageOption};
@@ -203,7 +203,7 @@ impl OcrWindow {
     /// nowhere. The window kept the first file, and wrote the text of the last picture
     /// beside it.
     pub fn replace_source(&mut self, state: &mut AppState, image: RgbaImage) {
-        self.save_text();
+        self.save_text(state);
         self.file = None;
         self.source = Arc::new(image);
         self.recognize(state);
@@ -239,7 +239,16 @@ impl ToolWindow for OcrWindow {
         }
         kit::fill(ui, &colors);
         let full = kit::inset(ui.max_rect(), 16.0);
-        let cols = kit::columns(full, &[Track::Px(320.0), Track::Star(1.0)], 12.0);
+        let labels = kit::label_width(
+            ui,
+            90.0,
+            &[t(tl::OCRWindow_Language), t(tl::OCRWindow_Scale_factor)],
+        );
+        let cols = kit::columns(
+            full,
+            &[Track::Px(320.0 + labels - 90.0), Track::Star(1.0)],
+            12.0,
+        );
         let idle = !self.busy;
 
         // Left: the source buttons.
@@ -258,9 +267,9 @@ impl ToolWindow for OcrWindow {
         if kit::button_at(ui, &colors, rects[1], items[1].0, items[1].1, idle).clicked()
             && let Some(path) = state.tool_open_file(
                 t(tl::OCRWindow_Select_image_dialog),
-                &[("Images", &super::files::IMAGE_EXTENSIONS)],
+                &[(t(s::MySpace_KindImage), &super::files::IMAGE_EXTENSIONS)],
             )
-            && let Some(image) = super::files::load_image(&path)
+            && let Some(image) = state.picture_for_tool(&path)
         {
             self.replace_source(state, image);
         }
@@ -288,7 +297,7 @@ impl ToolWindow for OcrWindow {
         y += kit::HEADING_HEIGHT + 1.0 + 9.0;
         let r = kit::columns(
             Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), line)),
-            &[Track::Px(90.0), Track::Star(1.0)],
+            &[Track::Px(labels), Track::Star(1.0)],
             8.0,
         );
         kit::label(ui, &colors, r[0], t(tl::OCRWindow_Language));
@@ -315,7 +324,7 @@ impl ToolWindow for OcrWindow {
         y += line + 9.0;
         let r = kit::columns(
             Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), line)),
-            &[Track::Px(90.0), Track::Star(1.0)],
+            &[Track::Px(labels), Track::Star(1.0)],
             8.0,
         );
         kit::label(ui, &colors, r[0], t(tl::OCRWindow_Scale_factor));
@@ -591,9 +600,9 @@ impl ToolWindow for OcrWindow {
         self.close
     }
 
-    fn closed(&mut self, _state: &mut AppState) {
+    fn closed(&mut self, state: &mut AppState) {
         self.version += 1;
-        self.save_text();
+        self.save_text(state);
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
@@ -603,13 +612,13 @@ impl ToolWindow for OcrWindow {
 
 impl OcrWindow {
     /// `OCRImage(bmp, filePath)`: the text goes beside the picture file.
-    fn save_text(&self) {
+    fn save_text(&self, state: &mut AppState) {
         let text = self.result.trim();
         if !text.is_empty()
             && let Some(file) = &self.file
             && let Err(error) = ocr::save_text(file, text)
         {
-            log::warn!("The recognised text could not be saved: {error}");
+            state.show_error(&format!("{}\n{error}", file.display()));
         }
     }
 
@@ -887,7 +896,7 @@ impl AppState {
 
     /// `OCRImage(filePath, taskSettings)`.
     pub fn ocr_file(&mut self, file: PathBuf, settings: TaskSettings) {
-        if let Some(image) = super::files::load_image(&file) {
+        if let Some(image) = self.picture_for_tool(&file) {
             self.ocr_image(image, Some(file), settings);
         }
     }

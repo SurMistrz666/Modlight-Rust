@@ -33,13 +33,13 @@ use axum::response::Response;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tokio::io::AsyncWriteExt;
 
 use crate::api_json::{PRIVATE_NO_STORE, json_response};
 use crate::config::{Config, js_trim};
 use crate::db::models::{Columns, JsDate, Release};
+use crate::file_hash::FileHash;
 use crate::storage::StorageDriver;
 
 /// Platforms, in the order the list answers them.
@@ -554,7 +554,7 @@ pub async fn assemble(dir: &Path) -> anyhow::Result<Result<Assembled, String>> {
     let out = dir.join(ASSEMBLED);
     let path = out.clone();
     let (size, sha256) = tokio::task::spawn_blocking(move || -> std::io::Result<(u64, String)> {
-        let mut hasher = Sha256::new();
+        let mut hasher = FileHash::new();
         let mut writer = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&out)?);
         let mut buf = vec![0u8; 1 << 20];
         let mut size: u64 = 0;
@@ -572,7 +572,7 @@ pub async fn assemble(dir: &Path) -> anyhow::Result<Result<Assembled, String>> {
         }
         let file = writer.into_inner().map_err(|e| e.into_error())?;
         file.sync_all()?;
-        Ok((size, hex::encode(hasher.finalize())))
+        Ok((size, hasher.finish()))
     })
     .await??;
     Ok(Ok(Assembled { path, size, sha256 }))
@@ -988,7 +988,7 @@ mod tests {
         write_chunk(d, 0, Body::from("Hello "), 10).await.unwrap();
         let joined = assemble(d).await.unwrap().unwrap();
         assert_eq!(joined.size, 11);
-        assert_eq!(joined.sha256, hex::encode(Sha256::digest(b"Hello world")));
+        assert_eq!(joined.sha256, FileHash::of(b"Hello world"));
         assert_eq!(std::fs::read(&joined.path).unwrap(), b"Hello world");
         let empty = tempfile::tempdir().unwrap();
         assert_eq!(assemble(empty.path()).await.unwrap(), Err("no chunk was received".to_string()));

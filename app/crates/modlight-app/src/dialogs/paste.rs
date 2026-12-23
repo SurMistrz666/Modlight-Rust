@@ -108,7 +108,7 @@ impl PasteWindow {
             tile.center(),
             icons::CLIPBOARD_TYPE,
             20.0,
-            colors.accent_start(),
+            colors.accent_ink(),
         );
         let left = tile.right() + 12.0;
         let top = header.center().y - text_height / 2.0;
@@ -210,7 +210,7 @@ impl PasteWindow {
                     &self.model.problem,
                     12.0,
                     Weight::Normal,
-                    colors.accent_start(),
+                    colors.accent_ink(),
                     body.width() * 0.6,
                 ),
             )
@@ -228,7 +228,7 @@ impl PasteWindow {
             painter.galley(
                 pos2(body.left(), lines_top + footer_h + 3.0),
                 problem,
-                colors.accent_start(),
+                colors.accent_ink(),
             );
         }
         painter.galley(

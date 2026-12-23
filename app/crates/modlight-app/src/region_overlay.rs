@@ -58,6 +58,7 @@ pub struct RegionOverlay {
     frames: std::collections::HashMap<u32, std::collections::VecDeque<f64>>,
     /// The press that opened a double click (UI seconds and image point).
     last_click: Option<(f64, Point)>,
+    wheel: crate::controls::Wheel,
     /// The image editor under the overlay (`EditorWorkspace`) when annotations are on.
     pub workspace: Option<RegionWorkspace>,
 }
@@ -88,6 +89,7 @@ impl RegionOverlay {
             magnifier: None,
             frames: std::collections::HashMap::new(),
             last_click: None,
+            wheel: Default::default(),
             workspace: None,
         }
     }
@@ -355,7 +357,12 @@ impl RegionOverlay {
                         self.session.pointer_released(button, point);
                     }
                 }
-                egui::Event::MouseWheel { delta, .. } => self.session.wheel(delta.y as f64),
+                egui::Event::MouseWheel { .. } => {
+                    let steps = self.wheel.steps(std::slice::from_ref(&event), 40.0);
+                    for _ in 0..steps.abs() {
+                        self.session.wheel(steps as f64);
+                    }
+                }
                 egui::Event::Key {
                     key, pressed: true, ..
                 } => {

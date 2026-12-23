@@ -72,6 +72,29 @@ impl Rgba {
     }
 }
 
+impl Rgba {
+    /// This colour moved towards `other`: 0 leaves it, 1 is the other one.
+    pub fn toward(self, other: Rgba, amount: f64) -> Rgba {
+        let amount = amount.clamp(0.0, 1.0);
+        let mix = |a: u8, b: u8| (a as f64 + (b as f64 - a as f64) * amount).round() as u8;
+        Rgba([
+            mix(self.r(), other.r()),
+            mix(self.g(), other.g()),
+            mix(self.b(), other.b()),
+            mix(self.a(), other.a()),
+        ])
+    }
+
+    /// This colour, moved towards `ink` only as far as reading it on every one of
+    /// `grounds` takes (`least` to 1).
+    pub fn readable_on(self, ink: Rgba, grounds: &[Rgba], least: f64) -> Rgba {
+        (0..=20)
+            .map(|step| self.toward(ink, step as f64 / 20.0))
+            .find(|c| grounds.iter().all(|g| contrast_ratio(*c, *g) >= least))
+            .unwrap_or(ink)
+    }
+}
+
 /// One palette: the `ShareX.Color.*` keys of one skin in one mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
@@ -105,6 +128,86 @@ pub struct Palette {
     pub task_foreground: Rgba,
     pub checker_a: Rgba,
     pub checker_b: Rgba,
+}
+
+impl Palette {
+    /// Whether the panel has a colour of its own rather than a shade of the page. In deco
+    /// and riso it does in light mode: the page's dark letters are 1.0 and 1.7 to 1 on it.
+    fn has_coloured_panel(&self) -> bool {
+        contrast_ratio(self.text, self.background_panel) < 3.0
+    }
+
+    /// The palette for pages and what stands on them.
+    ///
+    /// Not upstream, which paints every card, toolbar and heading of a skin with a
+    /// coloured panel in that colour and leaves the page's letters on it: the tabs of the
+    /// window could not be seen at all. They are cards of the page here, and the parts
+    /// that keep the panel's colour use [`Palette::on_panel`].
+    ///
+    /// The colour under the pointer is held back where the quiet letters would be lost in
+    /// it (win98: 2.3 to 1).
+    pub fn on_page(mut self) -> Palette {
+        let hover = self.control_background_hover;
+        self.control_background_hover = (0..=20)
+            .map(|step| hover.toward(self.control_background, step as f64 / 20.0))
+            .find(|ground| contrast_ratio(self.text_secondary, *ground) >= 3.0)
+            .unwrap_or(hover);
+        if self.has_coloured_panel() {
+            self.background_panel = self.background_popup;
+            self.background_toolbar = self.background_popup;
+            self.text_on_panel = self.text;
+            self.text_secondary_on_panel = self.text_secondary;
+            self.focus_on_panel = self.focus;
+        }
+        self
+    }
+
+    /// The palette for what is drawn right on a coloured panel: its own letters, and
+    /// controls and lines that are shades of the panel. `None` when the panel is a shade
+    /// of the page and the page's colours do.
+    pub fn on_panel(&self) -> Option<Palette> {
+        if !self.has_coloured_panel() {
+            return None;
+        }
+        let panel = self.background_panel;
+        let ink = self.text_on_panel;
+        let shade = |amount: f64| panel.toward(ink, amount);
+        let control = shade(0.08);
+        let hover = shade(0.18);
+        let grounds = [panel, control, hover];
+        let accent = self.accent_start.readable_on(ink, &grounds, 4.5);
+        let quiet = self.text_secondary_on_panel.readable_on(ink, &grounds, 4.5);
+        Some(Palette {
+            accent_start: accent,
+            accent_end: accent.toward(panel, 0.1),
+            accent_foreground: panel,
+            text: ink,
+            text_secondary: quiet,
+            text_secondary_on_panel: quiet,
+            focus: self.focus_on_panel,
+            background_main: panel,
+            background_popup: control,
+            background_menu: control,
+            border: shade(0.25),
+            control_background: control,
+            control_background_hover: hover,
+            control_background_disabled: shade(0.05),
+            control_border: shade(0.25),
+            separator: shade(0.25),
+            ..*self
+        })
+    }
+
+    /// The accent for words: moved towards the letters' colour where the accent alone is
+    /// too light to read (spotify in light mode, or one somebody chose).
+    pub fn accent_ink(&self) -> Rgba {
+        let grounds = [
+            self.background_main,
+            self.background_popup,
+            self.control_background_hover,
+        ];
+        self.accent_start.readable_on(self.text, &grounds, 3.0)
+    }
 }
 
 /// One skin, as the picker lists it.
@@ -410,6 +513,62 @@ mod tests {
         assert_eq!(resolve_skin(Some("graphite")).name_polish, "Grafit");
         assert!(is_known_skin("Spotify"));
         assert!(!is_known_skin("not-yet"));
+    }
+
+    /// Every skin can be read in both modes, on the page as on its panel. In deco and riso
+    /// the window's tabs were dark letters on a dark blue in light mode.
+    #[test]
+    fn letters_can_be_read_in_every_skin() {
+        let mut coloured = Vec::new();
+        for skin in SKINS.iter() {
+            for dark in [false, true] {
+                let own = skin.palette(dark);
+                let page = own.on_page();
+                let panel = own.on_panel();
+                if panel.is_some() {
+                    coloured.push((skin.id, dark));
+                }
+                for (place, p) in [("page", Some(page)), ("panel", panel)] {
+                    let Some(p) = p else { continue };
+                    let place = format!(
+                        "{} {} {place}",
+                        skin.id,
+                        if dark { "dark" } else { "light" }
+                    );
+                    for ground in [
+                        p.background_main,
+                        p.background_panel,
+                        p.background_toolbar,
+                        p.background_popup,
+                        p.background_menu,
+                        p.control_background,
+                        p.control_background_hover,
+                    ] {
+                        let text = contrast_ratio(p.text, ground);
+                        let quiet = contrast_ratio(p.text_secondary, ground);
+                        // What is under the pointer is coloured strongly in some skins.
+                        let hovered = ground == p.control_background_hover;
+                        let (least, least_quiet) = if hovered { (4.5, 3.0) } else { (7.0, 4.0) };
+                        assert!(text >= least, "{place}: text {text:.1} on {ground:?}");
+                        assert!(
+                            quiet >= least_quiet,
+                            "{place}: quiet {quiet:.1} on {ground:?}"
+                        );
+                    }
+                    for ground in [
+                        p.background_main,
+                        p.background_popup,
+                        p.control_background_hover,
+                    ] {
+                        let accent = contrast_ratio(p.accent_ink(), ground);
+                        assert!(accent >= 3.0, "{place}: accent {accent:.1}");
+                    }
+                    let chosen = contrast_ratio(p.accent_foreground, p.accent_start);
+                    assert!(chosen >= 3.5, "{place}: on the accent {chosen:.1}");
+                }
+            }
+        }
+        assert_eq!(coloured, vec![("deco", false), ("riso", false)]);
     }
 
     #[test]

@@ -480,7 +480,7 @@ fn view(
                 &note,
                 12.0,
                 Weight::SemiBold,
-                colors.accent_start(),
+                colors.accent_ink(),
                 text_w,
             )
         });
@@ -517,7 +517,7 @@ fn view(
             stack.push((g, colors.text_secondary()));
         }
         if let Some(g) = note_g {
-            stack.push((g, colors.accent_start()));
+            stack.push((g, colors.accent_ink()));
         }
         stack.push((status_g, status_color));
         let mut text_h: f32 =

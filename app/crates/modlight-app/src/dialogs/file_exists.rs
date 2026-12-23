@@ -75,60 +75,17 @@ impl FileExists {
         let full = ui.max_rect();
         let width = full.width();
         let painter = ui.painter().clone();
-
-        // Header band: toolbar fill, 18,12 padding, a 40 px tile and two lines.
-        let title = layout(
+        let bottom = header(
             ui,
-            trimmed(
-                t(s::FileExistWindow_FileAlreadyExists),
-                19.0,
-                Weight::SemiBold,
-                colors.heading(),
-                width - 18.0 - 40.0 - 10.0 - 18.0,
-                1,
-            ),
-        );
-        let instruction = layout(
-            ui,
-            trimmed(
-                t(s::FileExistWindow_Instruction),
-                13.0,
-                Weight::SemiBold,
-                colors.text_secondary(),
-                width - 18.0 - 40.0 - 10.0 - 18.0,
-                1,
-            ),
-        );
-        let text_height = title.size().y + 2.0 + instruction.size().y;
-        let header_height = 12.0 + text_height.max(40.0) + 12.0;
-        let header = Rect::from_min_size(full.min, vec2(width, header_height));
-        painter.rect_filled(header, 0.0, colors.background_toolbar());
-        let tile = Rect::from_min_size(
-            pos2(header.left() + 18.0, header.center().y - 20.0),
-            vec2(40.0, 40.0),
-        );
-        painter.rect_filled(tile, 6.0, colors.background_panel());
-        paint_icon(
-            ui,
-            &painter,
-            tile.center(),
+            colors,
             icons::TRIANGLE_ALERT,
-            20.0,
-            colors.accent_start(),
-        );
-        let text_left = tile.right() + 10.0;
-        let text_top = header.center().y - text_height / 2.0;
-        let title_h = title.size().y;
-        painter.galley(pos2(text_left, text_top), title, colors.heading());
-        painter.galley(
-            pos2(text_left, text_top + title_h + 2.0),
-            instruction,
-            colors.text_secondary(),
+            t(s::FileExistWindow_FileAlreadyExists),
+            t(s::FileExistWindow_Instruction),
         );
 
         let left = full.left() + 18.0;
         let inner = width - 36.0;
-        let mut y = header.bottom() + 14.0;
+        let mut y = bottom + 14.0;
 
         // The existing path: a panel card with a file icon and the path, monospace.
         let card = Rect::from_min_size(pos2(left, y), vec2(inner, 8.0 + 18.0 + 8.0));
@@ -145,7 +102,7 @@ impl FileExists {
             pos2(card.left() + 10.0 + 8.0, card.center().y),
             icons::FILE,
             16.0,
-            colors.accent_start(),
+            colors.accent_ink(),
         );
         let path_text = self.path.to_string_lossy().into_owned();
         let galley = ui.fonts_mut(|f| {
@@ -270,13 +227,8 @@ impl FileExists {
         );
         self.content_height = y + 18.0 - full.top();
 
-        let (enter, escape) = ui.input(|i| {
-            (
-                i.key_pressed(egui::Key::Enter),
-                i.key_pressed(egui::Key::Escape),
-            )
-        });
-        if enter && !self.new_name.is_empty() {
+        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if super::chrome::enter_is_for_the_default(ui) && !self.new_name.is_empty() {
             choice = Some(if self.new_name.eq_ignore_ascii_case(&self.original_stem) {
                 1
             } else {
@@ -301,12 +253,48 @@ impl FileExists {
     }
 }
 
+/// The header band: toolbar fill, 18,12 padding, a 40 px tile and two lines. Returns
+/// where it ends.
+pub(super) fn header(ui: &Ui, colors: &Colors, glyph: char, title: &str, instruction: &str) -> f32 {
+    let full = ui.max_rect();
+    let painter = ui.painter();
+    let text_width = full.width() - 18.0 - 40.0 - 10.0 - 18.0;
+    let line = |text: &str, size: f32, color: egui::Color32| {
+        layout(
+            ui,
+            trimmed(text, size, Weight::SemiBold, color, text_width, 1),
+        )
+    };
+    let title = line(title, 19.0, colors.heading());
+    let instruction = line(instruction, 13.0, colors.text_secondary());
+    let text_height = title.size().y + 2.0 + instruction.size().y;
+    let header_height = 12.0 + text_height.max(40.0) + 12.0;
+    let header = Rect::from_min_size(full.min, vec2(full.width(), header_height));
+    painter.rect_filled(header, 0.0, colors.background_toolbar());
+    let tile = Rect::from_min_size(
+        pos2(header.left() + 18.0, header.center().y - 20.0),
+        vec2(40.0, 40.0),
+    );
+    painter.rect_filled(tile, 6.0, colors.background_panel());
+    paint_icon(ui, painter, tile.center(), glyph, 20.0, colors.accent_ink());
+    let text_left = tile.right() + 10.0;
+    let text_top = header.center().y - text_height / 2.0;
+    let title_height = title.size().y;
+    painter.galley(pos2(text_left, text_top), title, colors.heading());
+    painter.galley(
+        pos2(text_left, text_top + title_height + 2.0),
+        instruction,
+        colors.text_secondary(),
+    );
+    header.bottom()
+}
+
 /// One action: icon, title, the file line, its tooltip, enabled, and which choice.
 type ActionRow<'a> = (char, &'a str, Option<String>, Option<String>, bool, u8);
 
 /// `Button.action-button`: 52 tall, the icon, a semibold title and the file it means.
 #[allow(clippy::too_many_arguments)]
-fn action_button(
+pub(super) fn action_button(
     ui: &mut Ui,
     colors: &Colors,
     rect: Rect,
@@ -346,7 +334,7 @@ fn action_button(
     let icon_color = if plain_icon {
         colors.text_secondary()
     } else {
-        colors.accent_start()
+        colors.accent_ink()
     };
     let icon_center = pos2(rect.left() + 11.0 + 9.0, rect.center().y);
     paint_icon(ui, &faded, icon_center, glyph, 17.0, icon_color);

@@ -416,7 +416,7 @@ pub fn message_ui(ui: &mut Ui, state: &mut AppState) -> Option<bool> {
         tile.center(),
         icons::DOWNLOAD,
         21.0,
-        colors.accent_start(),
+        colors.accent_ink(),
     );
     let header = layout(
         ui,
@@ -466,7 +466,7 @@ pub fn message_ui(ui: &mut Ui, state: &mut AppState) -> Option<bool> {
             link_text,
             15.0,
             Weight::Normal,
-            colors.accent_start(),
+            colors.accent_ink(),
             inner_w,
             1,
         ),
@@ -509,7 +509,7 @@ pub fn message_ui(ui: &mut Ui, state: &mut AppState) -> Option<bool> {
     }
     cy += 12.0;
     let link_rect = Rect::from_min_size(pos2(card.left() + 15.0, cy), link.size());
-    painter.galley(link_rect.min, link, colors.accent_start());
+    painter.galley(link_rect.min, link, colors.accent_ink());
     if ui
         .interact(link_rect, egui::Id::new("update-changelog"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -747,7 +747,7 @@ pub fn downloader_ui(ui: &mut Ui, state: &mut AppState) -> bool {
         tile.center(),
         icons::DOWNLOAD,
         21.0,
-        colors.accent_start(),
+        colors.accent_ink(),
     );
     let heading = layout(
         ui,

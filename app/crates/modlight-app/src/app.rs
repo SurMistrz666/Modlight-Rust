@@ -2,7 +2,7 @@
 //! immediate viewports, background completions, and the platform effects.
 
 use egui::{Rect, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2};
-use modlight_core::l10n::{s, t};
+use modlight_core::l10n::{port, s, t};
 
 use crate::dialogs::{confirm, duplicates, folder_delete, link_settings, prompt};
 use crate::notification::NotificationOutcome;
@@ -817,8 +817,8 @@ impl ModlightApp {
     /// The upload flow's windows (`TaskHelpers`, `UploadManager`, the task questions).
     fn upload_viewports(&mut self, ctx: &egui::Context, main: Option<Rect>) {
         use crate::dialogs::{
-            after_upload, before_upload, clipboard_upload, file_exists, message, paste,
-            shorten_url, text_upload, upload_confirm, uploader_question, url_upload,
+            after_upload, already_there, before_upload, clipboard_upload, file_exists, message,
+            paste, shorten_url, text_upload, upload_confirm, uploader_question, url_upload,
         };
         let state = &mut self.state;
         let colors = state.colors.clone();
@@ -931,6 +931,23 @@ impl ModlightApp {
             } else if close {
                 let path = window.closed();
                 state.file_exists_finished(path);
+            }
+        }
+
+        if let Some(window) = state.uploads.windows.already_there.as_mut() {
+            let (outcome, close) = dialog(
+                ctx,
+                "already-there",
+                t(port::CopyFoundTitle),
+                vec2(already_there::WIDTH, window.content_height),
+                Placement::screen(true),
+                true,
+                |ui| window.ui(ui, &colors),
+            );
+            if let Some(outcome) = outcome {
+                state.already_there_finished(outcome);
+            } else if close {
+                state.already_there_finished(already_there::AlreadyThere::CLOSED);
             }
         }
 

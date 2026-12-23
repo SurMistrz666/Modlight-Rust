@@ -125,6 +125,42 @@ describe("the edit dialog", () => {
   });
 });
 
+describe("a storage limit", () => {
+  // Switching "no limit" off and saving with the field left empty took the limit off again
+  // and said "updated"; and nothing told that a bare 5 is five bytes.
+  it("is not taken off by an empty field, and says how much the entry is", async () => {
+    const { pending, calls } = serve();
+    await mount();
+    await choose("anna@example.com", "Edit account");
+    await act(async () => pending[0].answer({ ...detail(ANNA), usedQuota: 3 * 1024 ** 3 }));
+    await settle();
+    const field = () => document.querySelector<HTMLInputElement>("#eu-quota")!;
+    const said = () => document.querySelector("[role=status]")?.textContent ?? "";
+    const save = async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await settle();
+      return calls.filter((c) => c.name === "updateUserAccount").map((c) => c.args[1]);
+    };
+
+    fireEvent.click(document.querySelector("#eu-unlimited")!);
+    await settle();
+    expect(field().disabled).toBe(false);
+    expect(await save()).toEqual([]);
+
+    fireEvent.change(field(), { target: { value: "5" } });
+    await settle();
+    expect(said()).toContain("5 B");
+    expect(said()).toContain("could not upload");
+    fireEvent.change(field(), { target: { value: "5 zł" } });
+    await settle();
+    expect(said()).toBe("");
+    fireEvent.change(field(), { target: { value: "20G" } });
+    await settle();
+    expect(said()).toBe("That is 20.0 GB.");
+    expect(await save()).toEqual([{ maxQuota: 20 * 1024 ** 3 }]);
+  });
+});
+
 describe("the delete dialog", () => {
   it("states what the account it was opened for holds", async () => {
     const { pending } = serve();

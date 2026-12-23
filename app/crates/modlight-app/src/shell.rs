@@ -95,7 +95,7 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, logo: Option<&egui::TextureHandle>)
 // ---------------------------------------------------------------------- title band
 
 fn title_band(ui: &mut Ui, state: &mut AppState, rect: Rect, logo: Option<&egui::TextureHandle>) {
-    let colors = &state.colors;
+    let colors = &state.colors.chrome();
     let painter = ui.painter().clone();
     painter.rect_filled(rect, 0.0, colors.background_toolbar());
     // Windows: minimise, maximise and close at the right end of the band.
@@ -357,7 +357,7 @@ pub(crate) const TABS: [TabSpec; 6] = [
 ];
 
 fn tab_strip(ui: &mut Ui, state: &mut AppState, rect: Rect) {
-    let colors = state.colors.clone();
+    let colors = state.colors.chrome();
     let painter = ui.painter().clone();
     painter.rect_filled(rect, 0.0, colors.background_toolbar());
     painter.hline(
@@ -402,7 +402,7 @@ fn tab_strip(ui: &mut Ui, state: &mut AppState, rect: Rect) {
             painter.rect_filled(r, 10.0, fill);
         }
         let (icon_color, icon_alpha, text_alpha) = if selected {
-            (colors.accent_start(), 1.0, 1.0)
+            (colors.accent_ink(), 1.0, 1.0)
         } else if hovered {
             (colors.text_secondary(), 0.9, 0.95)
         } else {
@@ -447,7 +447,8 @@ fn tab_strip(ui: &mut Ui, state: &mut AppState, rect: Rect) {
         settings,
     )
     .on_hover_text(t(s::MainWindow_Settings));
-    if let Some(command) = crate::menus::popup_below(&colors, &response, || settings_menu(state)) {
+    let page = state.colors.clone();
+    if let Some(command) = crate::menus::popup_below(&page, &response, || settings_menu(state)) {
         state.push(command);
     }
     right = settings.left() - 6.0;
@@ -468,7 +469,8 @@ pub fn uses_side_panel(state: &AppState) -> bool {
 }
 
 fn account_button(ui: &mut Ui, state: &mut AppState, right: f32, cy: f32) -> Rect {
-    let colors = state.colors.clone();
+    let page = state.colors.clone();
+    let colors = page.chrome();
     let signed_in = state.account.is_signed_in();
     let label = state.account_label();
     let text = layout(
@@ -531,7 +533,7 @@ fn account_button(ui: &mut Ui, state: &mut AppState, right: f32, cy: f32) -> Rec
             state.push(Command::ShowSignIn);
         }
     } else if let Some(command) =
-        crate::menus::popup_below(&colors, &response, || account_menu(state))
+        crate::menus::popup_below(&page, &response, || account_menu(state))
     {
         state.push(command);
     }
@@ -539,7 +541,7 @@ fn account_button(ui: &mut Ui, state: &mut AppState, right: f32, cy: f32) -> Rec
 }
 
 fn storage_chip(ui: &mut Ui, state: &mut AppState, right: f32, cy: f32) {
-    let colors = state.colors.clone();
+    let colors = state.colors.chrome();
     let strip = &state.strip;
     let text = layout(
         ui,
@@ -560,7 +562,7 @@ fn storage_chip(ui: &mut Ui, state: &mut AppState, right: f32, cy: f32) {
     let glyph_color = if strip.has_storage_problem {
         colors.cancel_border()
     } else {
-        colors.accent_start()
+        colors.accent_ink()
     };
     let icon = icon_galley(ui, glyph, 15.0, glyph_color);
     let column_w = if strip.has_storage_bar {
@@ -862,7 +864,7 @@ fn capture_tab(ui: &mut Ui, state: &mut AppState) {
             badge.center(),
             glyph,
             22.0,
-            colors.accent_start(),
+            colors.accent_ink(),
         );
         // `capture-tile-key`: the registered shortcut, right of the text.
         let key = state.captures.hotkeys.shortcut_for(job);
@@ -1029,7 +1031,7 @@ fn tools_tab(ui: &mut Ui, state: &mut AppState) {
             pos2(r.left() + 12.0 + 12.0, r.center().y),
             *glyph,
             19.0,
-            colors.accent_start(),
+            colors.accent_ink(),
         );
         let text = layout(
             ui,
@@ -1289,7 +1291,7 @@ fn drop_overlay(ui: &mut Ui, state: &mut AppState, full: Rect) {
                 job.halign = egui::Align::Center;
                 job
             });
-            let icon = icon_galley(ui, icons::UPLOAD, 48.0, colors.accent_start());
+            let icon = icon_galley(ui, icons::UPLOAD, 48.0, colors.accent_ink());
             let h = 32.0 + icon.size().y + 12.0 + title.size().y + 12.0 + body.size().y + 32.0;
             let card = Rect::from_center_size(full.center(), vec2(width, h));
             painter.rect_filled(card, 12.0, colors.background_panel());
@@ -1304,7 +1306,7 @@ fn drop_overlay(ui: &mut Ui, state: &mut AppState, full: Rect) {
             painter.galley(
                 pos2(card.center().x - icon.size().x / 2.0, y),
                 icon,
-                colors.accent_start(),
+                colors.accent_ink(),
             );
             y += icon_h + 12.0;
             let title_h = title.size().y;

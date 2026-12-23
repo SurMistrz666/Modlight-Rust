@@ -29,6 +29,7 @@ pub mod data;
 pub mod db;
 pub mod downloads;
 pub mod error;
+pub mod file_hash;
 pub mod folders;
 pub mod format;
 pub mod http;

@@ -3,10 +3,10 @@
 //! Upstream opens a context menu on a one-pixel window at the pointer; here the menu is
 //! its own small window there.
 
-use egui::{Pos2, Ui};
+use egui::{Pos2, Rect, Ui, Vec2};
 use modlight_core::config::AppConfig;
 use modlight_core::icons;
-use modlight_core::l10n::{s, t};
+use modlight_core::l10n::{Key, port, s, t};
 use modlight_core::tasks::settings::{AfterCaptureTasks, AfterUploadTasks, FlagNames};
 use serde_json::Value;
 
@@ -21,6 +21,22 @@ pub struct QuickTaskInfo {
     pub after_capture: AfterCaptureTasks,
     pub after_upload: AfterUploadTasks,
 }
+
+/// The names of upstream's own presets, which it shows in English in every language, and
+/// what they are called here. The settings file keeps the English ones.
+const NAMES: [(&str, Key); 8] = [
+    ("Save, Upload, Copy URL", port::QuickTask_SaveUploadCopyUrl),
+    ("Save, Copy image", port::QuickTask_SaveCopyImage),
+    ("Save, Copy image file", port::QuickTask_SaveCopyFile),
+    (
+        "Annotate, Save, Upload, Copy URL",
+        port::QuickTask_AnnotateSaveUploadCopyUrl,
+    ),
+    ("Upload, Copy URL", port::QuickTask_UploadCopyUrl),
+    ("Save", port::QuickTask_Save),
+    ("Copy image", port::QuickTask_CopyImage),
+    ("Annotate", port::QuickTask_Annotate),
+];
 
 impl QuickTaskInfo {
     fn new(
@@ -40,9 +56,29 @@ impl QuickTaskInfo {
         self.after_capture != AfterCaptureTasks::None
     }
 
+    /// The preset's name in the app's language, empty when it has none.
+    pub fn shown_name(&self) -> &str {
+        let name = self.name.as_deref().unwrap_or_default();
+        NAMES
+            .iter()
+            .find(|(stored, _)| *stored == name)
+            .map_or(name, |(_, key)| t(*key))
+    }
+
+    /// The name to keep for one typed into the editor: [`Self::shown_name`] the other way,
+    /// so that a preset opened and saved again still follows the language.
+    pub fn stored_name(typed: &str) -> String {
+        NAMES
+            .iter()
+            .find(|(_, key)| t(*key) == typed)
+            .map_or(typed, |(stored, _)| *stored)
+            .to_string()
+    }
+
     /// `ToString`: the name, or the tasks' texts.
     pub fn text(&self) -> String {
-        if let Some(name) = self.name.as_deref().filter(|n| !n.is_empty()) {
+        let name = self.shown_name();
+        if !name.is_empty() {
             return name.to_string();
         }
         let capture: Vec<&str> = crate::dialogs::after_capture::after_capture_options()
@@ -65,7 +101,7 @@ impl QuickTaskInfo {
         result
     }
 
-    /// `DefaultPresets` (upstream's names are English in every language).
+    /// `DefaultPresets`.
     pub fn defaults() -> Vec<QuickTaskInfo> {
         use AfterCaptureTasks as C;
         use AfterUploadTasks as U;
@@ -135,8 +171,10 @@ pub type QuickChoice = Option<Option<(AfterCaptureTasks, AfterUploadTasks)>>;
 
 pub struct QuickTaskMenu {
     pub presets: Vec<QuickTaskInfo>,
-    /// Where the pointer was when the menu opened (desktop points, `-10` each way).
+    /// Where the pointer was when the menu opened (desktop points).
     pub at: Option<Pos2>,
+    /// The working area of the screen the pointer was on.
+    pub screen: Option<Rect>,
     /// The menu's window has had the keyboard focus: only from then on does losing it
     /// close the menu.
     pub had_focus: bool,
@@ -147,8 +185,33 @@ impl QuickTaskMenu {
         QuickTaskMenu {
             presets: QuickTaskInfo::presets(config),
             at: None,
+            screen: None,
             had_focus: false,
         }
+    }
+
+    /// Where the menu's window goes: from ten points above and to the left of the pointer
+    /// down and to the right, and to the other side of the pointer where the screen ends,
+    /// as the system does with the context menu upstream opens.
+    pub fn position(&self, size: Vec2) -> Pos2 {
+        const OVER: f32 = 10.0;
+        let at = self.at.unwrap_or_default();
+        let Some(screen) = self.screen else {
+            return at - Vec2::splat(OVER);
+        };
+        let along = |at: f32, size: f32, from: f32, to: f32| {
+            let start = at - OVER;
+            let start = if start + size > to {
+                at + OVER - size
+            } else {
+                start
+            };
+            start.min(to - size).max(from)
+        };
+        Pos2::new(
+            along(at.x, size.x, screen.left(), screen.right()),
+            along(at.y, size.y, screen.top(), screen.bottom()),
+        )
     }
 
     /// Whether the menu's window lost the focus (`focused` as the window reports it each
@@ -251,6 +314,7 @@ mod tests {
         let menu = QuickTaskMenu {
             presets,
             at: None,
+            screen: None,
             had_focus: false,
         };
         assert_eq!(menu.choice(0), Some(Some(None)));
@@ -258,6 +322,58 @@ mod tests {
         assert_eq!(menu.choice(usize::MAX - 1), None);
         assert!(matches!(menu.choice(1), Some(Some(Some(_)))));
         set_thread_language(None);
+    }
+
+    /// Upstream's presets have English names whatever the language. They are shown in the
+    /// app's, and saving one unchanged keeps the name in the settings file as it was.
+    #[test]
+    fn the_presets_are_named_in_the_language_of_the_app() {
+        set_thread_language(Some(Language::Polish));
+        let shown: Vec<String> = QuickTaskInfo::defaults()
+            .iter()
+            .filter(|preset| preset.is_valid())
+            .map(QuickTaskInfo::text)
+            .collect();
+        assert_eq!(shown.len(), NAMES.len());
+        for (preset, text) in QuickTaskInfo::defaults()
+            .iter()
+            .filter(|preset| preset.is_valid())
+            .zip(&shown)
+        {
+            assert_ne!(preset.name.as_ref(), Some(text));
+            assert_eq!(Some(QuickTaskInfo::stored_name(text)), preset.name);
+        }
+        let own = QuickTaskInfo::new("Do bloga", AfterCaptureTasks::None, AfterUploadTasks::None);
+        assert_eq!(own.text(), "Do bloga");
+        assert_eq!(QuickTaskInfo::stored_name("Do bloga"), "Do bloga");
+        set_thread_language(None);
+    }
+
+    /// The menu opens after a capture, often with the pointer where the dragged region
+    /// ended, near the right or the lower edge: it used to go on beyond the screen, with
+    /// the presets out of reach.
+    #[test]
+    fn the_menu_stays_on_the_screen() {
+        let mut menu = QuickTaskMenu::new(&AppConfig::in_memory());
+        let size = Vec2::new(300.0, 340.0);
+        let screen = Rect::from_min_max(Pos2::new(1440.0, 25.0), Pos2::new(2720.0, 700.0));
+        menu.screen = Some(screen);
+        let mut placed = |x: f32, y: f32| {
+            menu.at = Some(Pos2::new(x, y));
+            Rect::from_min_size(menu.position(size), size)
+        };
+        assert_eq!(placed(1800.0, 200.0).min, Pos2::new(1790.0, 190.0));
+        // By the edges it opens to the other side, the pointer still over its corner.
+        assert_eq!(placed(2700.0, 650.0).max, Pos2::new(2710.0, 660.0));
+        // Neither side has the room, or the pointer is over the Dock.
+        for (x, y) in [
+            (1440.0, 0.0),
+            (2719.0, 719.0),
+            (2000.0, 350.0),
+            (1500.0, 699.0),
+        ] {
+            assert!(screen.contains_rect(placed(x, y)), "{x}, {y}");
+        }
     }
 
     /// A menu opened by a hotkey while another app is in front starts in a window that is

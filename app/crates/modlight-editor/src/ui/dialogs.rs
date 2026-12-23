@@ -185,7 +185,7 @@ impl Dialogs {
                     Modal::NewImage(state) => self.new_image(ui, colors, editor, state),
                     Modal::InsertImage { .. } => self.insert_image(ui, colors, editor),
                     Modal::EmojiPicker(state) => self.emoji_picker(ui, colors, editor, state, view),
-                    Modal::StartScreen(state) => self.start_screen(ui, colors, editor, state),
+                    Modal::StartScreen(state) => self.start_screen(ui, colors, editor, state, view),
                     Modal::ToolbarCustomization(items) => {
                         self.toolbar_customization(ui, colors, editor, items, view)
                     }
@@ -724,8 +724,10 @@ impl Dialogs {
         colors: &Colors,
         editor: &mut Editor,
         mut state: StartScreenState,
+        view: Rect,
     ) {
-        let width = 750.0;
+        // Upstream's 750 reach out of a small window on both sides.
+        let width = (view.width() - 24.0).min(750.0);
         let mut close = false;
         let mut exit = false;
         let mut action: Option<Request> = None;
@@ -752,7 +754,7 @@ impl Dialogs {
                 ) {
                     close = true;
                 }
-                let left_w = 350.0;
+                let left_w = (width * 350.0 / 750.0).round();
                 let top = ui.cursor().top();
                 // Left column.
                 let mut left = ui.new_child(

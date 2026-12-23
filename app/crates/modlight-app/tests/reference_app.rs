@@ -19,7 +19,8 @@ use modlight_app::state::{AppState, Env};
 use modlight_core::account::{AccountStore, FileCredentialStore};
 use modlight_core::config::AppConfig;
 
-const SERVER: &str = "http://127.0.0.1:8420";
+#[path = "../../modlight-api/tests/common/mod.rs"]
+mod common;
 
 fn qa_env() -> Option<HashMap<String, String>> {
     let path = std::env::var_os("MODLIGHT_QA_ENV")
@@ -47,11 +48,7 @@ fn qa_env() -> Option<HashMap<String, String>> {
 }
 
 fn server_up() -> bool {
-    std::net::TcpStream::connect_timeout(
-        &"127.0.0.1:8420".parse().unwrap(),
-        Duration::from_millis(500),
-    )
-    .is_ok()
+    std::net::TcpStream::connect_timeout(&common::address(), Duration::from_millis(500)).is_ok()
 }
 
 type Harness<'a> = egui_kittest::Harness<'a, ModlightApp>;
@@ -124,7 +121,7 @@ fn the_app_signs_in_and_manages_the_library_on_the_reference_server() {
         let state = &mut harness.state_mut().state;
         state.show_sign_in();
         let window = state.windows.sign_in.as_mut().unwrap();
-        window.host = SERVER.into();
+        window.host = common::server().into();
         window.manual_token = token.clone();
         state.sign_in_action(SignInAction::UseToken);
     }
@@ -133,7 +130,7 @@ fn the_app_signs_in_and_manages_the_library_on_the_reference_server() {
     });
     {
         let state = &harness.state().state;
-        assert_eq!(state.account.host(), SERVER);
+        assert_eq!(state.account.host(), common::server());
         assert!(!state.account.display_name().is_empty());
         let stored = std::fs::read_to_string(profile.path().join("credentials")).unwrap();
         assert!(!stored.is_empty(), "the token is kept in the QA profile");
@@ -297,7 +294,7 @@ fn the_app_signs_in_and_manages_the_library_on_the_reference_server() {
     harness.step();
     let state = &harness.state().state;
     assert!(!state.account.is_signed_in());
-    assert_eq!(state.account.host(), SERVER);
+    assert_eq!(state.account.host(), common::server());
     assert!(!state.space.has_account);
     assert!(
         std::fs::read_to_string(profile.path().join("credentials"))
@@ -398,7 +395,7 @@ fn the_upload_windows_drive_the_task_flow_on_the_reference_server() {
         let state = &mut harness.state_mut().state;
         state.show_sign_in();
         let window = state.windows.sign_in.as_mut().unwrap();
-        window.host = SERVER.into();
+        window.host = common::server().into();
         window.manual_token = token.clone();
         state.sign_in_action(SignInAction::UseToken);
     }

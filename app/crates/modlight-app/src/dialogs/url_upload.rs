@@ -7,7 +7,7 @@ use modlight_core::icons;
 use modlight_core::l10n::{s, t};
 
 use super::background;
-use super::chrome::{header_band, input_card};
+use super::chrome::{enter_is_for_the_default, header_band, input_card};
 use crate::theme::{Colors, Weight};
 use crate::widgets::{Content, Field, Look, button_at, button_width, layout, paint_text, wrapped};
 
@@ -67,7 +67,7 @@ impl UrlUpload {
                     t(s::URLUploadWindow_Validation),
                     12.0,
                     Weight::Normal,
-                    super::ERROR_COLOR,
+                    super::error_text(colors),
                     inner_width,
                 ),
             )
@@ -118,7 +118,7 @@ impl UrlUpload {
             ui.painter().galley(
                 pos2(inner_left, field_rect.bottom() + 6.0),
                 error,
-                super::ERROR_COLOR,
+                super::error_text(colors),
             );
         }
 
@@ -158,7 +158,7 @@ impl UrlUpload {
             upload_rect,
         )
         .clicked()
-            || (valid && ui.input(|i| i.key_pressed(egui::Key::Enter))))
+            || (valid && enter_is_for_the_default(ui)))
             && valid
         {
             outcome = Some(Some(trimmed_url));

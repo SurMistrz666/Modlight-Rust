@@ -10,7 +10,7 @@ use modlight_core::tasks::settings::TaskSettings;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use modlight_core::l10n::{mac, t};
+use modlight_core::l10n::{mac, s, t};
 use modlight_core::tasks::host::{MessageIcon, NotificationSound};
 
 use crate::state::AppState;
@@ -270,7 +270,19 @@ impl AppState {
 }
 
 impl AppState {
-    fn window_tool_message(&mut self, job: HotkeyType, text: &str, icon: MessageIcon) {
+    /// `e.ShowError()`: a message box with the error.
+    pub fn show_error(&mut self, error: &str) {
+        self.uploads
+            .windows
+            .messages
+            .push_back(crate::dialogs::message::MessageBox::new(
+                &format!("Modlight - {}", t(s::Error)),
+                error,
+                MessageIcon::Error,
+            ));
+    }
+
+    pub fn window_tool_message(&mut self, job: HotkeyType, text: &str, icon: MessageIcon) {
         self.uploads
             .windows
             .messages

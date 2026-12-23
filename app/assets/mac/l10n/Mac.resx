@@ -143,4 +143,7 @@ Turn Modlight on in System Settings, Privacy &amp; Security, Screen &amp; System
   <data name="DockOutOfWindowCaptures" xml:space="preserve">
     <value>Leave the Dock out of window captures</value>
   </data>
+  <data name="ScrollingNeedsAccessibility" xml:space="preserve">
+    <value>To scroll another app's window, allow Modlight under System Settings &gt; Privacy &amp; Security &gt; Accessibility, then start the capture again.</value>
+  </data>
 </root>

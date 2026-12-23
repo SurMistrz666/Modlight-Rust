@@ -196,13 +196,13 @@ pub(crate) fn credits() -> [Credits; 2] {
 pub(crate) fn link(ui: &mut Ui, colors: &Colors, text: &str) -> bool {
     let galley = layout(
         ui,
-        crate::widgets::job(text, 13.0, Weight::Normal, colors.accent_start()),
+        crate::widgets::job(text, 13.0, Weight::Normal, colors.accent_ink()),
     );
     let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::click());
     let color = if response.hovered() {
         colors.accent_end()
     } else {
-        colors.accent_start()
+        colors.accent_ink()
     };
     if response.hovered() {
         ui.painter()
@@ -229,6 +229,8 @@ pub fn about_ui(ui: &mut Ui, window: &mut AboutWindow, colors: &Colors) -> Vec<A
         .rect_filled(full, 0.0, colors.background_main());
     let panel = Rect::from_min_size(full.min, vec2(300.0, full.height()));
     let painter = ui.painter().clone();
+    let page = colors;
+    let colors = &page.chrome();
     painter.rect_filled(panel, 0.0, colors.background_panel());
     let inner = panel.shrink(24.0);
 
@@ -378,6 +380,7 @@ pub fn about_ui(ui: &mut Ui, window: &mut AboutWindow, colors: &Colors) -> Vec<A
         colors.text_secondary(),
     );
 
+    let colors = page;
     // The credits, centred in the rest of the window.
     let right = Rect::from_min_max(
         pos2(panel.right() + 22.0, full.top() + 14.0),

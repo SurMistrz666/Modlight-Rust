@@ -109,7 +109,16 @@ impl AppState {
                 return;
             };
             if !down {
-                self.drag.press = None;
+                // Not upstream: a press on one of several selected cards leaves them
+                // selected, since they may be about to be dragged. It was a click, so
+                // now it is that card alone.
+                if let Some(press) = self.drag.press.take()
+                    && !press.modifiers.command
+                    && !press.modifiers.shift
+                    && self.space.file(&press.id).is_some()
+                {
+                    self.space.select_file(&press.id);
+                }
                 return;
             }
             let Some(at) = pointer else { return };

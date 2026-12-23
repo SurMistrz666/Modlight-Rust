@@ -94,7 +94,7 @@ impl AppState {
                     ));
             }
             Ok(_) => {}
-            Err(error) => log::warn!("Printing failed: {error}"),
+            Err(error) => self.show_error(&error.to_string()),
         }
     }
 
@@ -107,7 +107,7 @@ impl AppState {
         let path = std::env::temp_dir().join("Modlight print preview.pdf");
         match crate::platform::print::page_pdf(&picture, rect, &path) {
             Ok(()) => self.effects.push(crate::state::Effect::OpenFile(path)),
-            Err(error) => log::warn!("The print preview failed: {error}"),
+            Err(error) => self.show_error(&error.to_string()),
         }
     }
 
@@ -192,7 +192,7 @@ impl ToolWindow for PrintWindow {
             icon_box.center(),
             icons::PRINTER,
             20.0,
-            colors.accent_start(),
+            colors.accent_ink(),
         );
         let text_x = icon_box.right() + 10.0;
         kit::text_at(

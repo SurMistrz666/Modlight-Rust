@@ -320,7 +320,7 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, rect: Rect) {
         pos2(header.left() + 16.0 + 10.0, header.center().y),
         icons::HARD_DRIVE,
         19.0,
-        colors.accent_start(),
+        colors.accent_ink(),
     );
     band.add_space(19.0 + 10.0);
     let tab = state.server_tab.clone();

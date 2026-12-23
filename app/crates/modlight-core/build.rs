@@ -222,6 +222,8 @@ fn strings(dir: &Path) -> String {
     let mac_dir = dir.join("../../mac/l10n");
     let windows_dir = dir.join("../../windows/l10n");
     let port_dir = dir.join("../../port/l10n");
+    // Polish of our own for what upstream's Polish leaves in English.
+    let mut ours = read_resx(&port_dir.join("Upstream.pl.resx"));
     for (project, module) in PROJECTS {
         let dir = match *project {
             "Mac" => mac_dir.as_path(),
@@ -230,7 +232,14 @@ fn strings(dir: &Path) -> String {
             _ => dir,
         };
         let en = read_resx(&dir.join(format!("{project}.resx")));
-        let pl = read_resx(&dir.join(format!("{project}.pl.resx")));
+        let mut pl = read_resx(&dir.join(format!("{project}.pl.resx")));
+        for (name, value) in &en {
+            if let Some(own) = ours.remove(&format!("{project}:{name}"))
+                && pl.get(name).is_none_or(|text| text == value)
+            {
+                pl.insert(name.clone(), own);
+            }
+        }
         writeln!(
             modules,
             "/// Strings of upstream `{project}/Localization/Strings.resx`."
@@ -253,6 +262,7 @@ fn strings(dir: &Path) -> String {
         }
         writeln!(modules, "}}").unwrap();
     }
+    assert!(ours.is_empty(), "Upstream.pl.resx: no such text: {ours:?}");
 
     let mut out = String::new();
     writeln!(

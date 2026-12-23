@@ -107,7 +107,8 @@ pub struct HistoryWindow {
     /// Indices into `data.items`.
     pub filtered: Vec<usize>,
     pub selected: Vec<i64>,
-    anchor: Option<usize>,
+    /// The entry a Shift+click selects from (its row changes with the filter).
+    anchor: Option<i64>,
     pub list_width: f32,
     pending_filter: Option<f64>,
     pub preview: Preview,
@@ -206,7 +207,7 @@ impl HistoryWindow {
     fn select_only(&mut self, state: &mut AppState, row: usize) {
         if let Some(item) = self.item_at(row) {
             self.selected = vec![item.id];
-            self.anchor = Some(row);
+            self.anchor = self.selected.first().copied();
             self.update_preview(state);
         }
     }
@@ -281,7 +282,7 @@ impl HistoryWindow {
             return;
         };
         if modifiers.shift
-            && let Some(anchor) = self.anchor
+            && let Some(anchor) = self.anchor.and_then(|id| self.row_of(id))
         {
             let (a, b) = (anchor.min(row), anchor.max(row));
             self.selected = (a..=b)
@@ -293,7 +294,7 @@ impl HistoryWindow {
             } else {
                 self.selected.push(id);
             }
-            self.anchor = Some(row);
+            self.anchor = Some(id);
         } else {
             self.select_only(state, row);
             return;
@@ -427,7 +428,18 @@ impl HistoryWindow {
             8.0,
         );
         changed |= kit::check_normal_at(ui, &colors, c[0], &mut self.adv.type_on, type_label, true);
-        let types: Vec<(usize, String)> = self.types.iter().cloned().enumerate().collect();
+        // The types are kept in English ("Image", "File"): upstream shows them so.
+        let types: Vec<(usize, String)> = self
+            .types
+            .iter()
+            .map(|kind| match kind.to_lowercase().as_str() {
+                "image" => t(hl::HistoryWindows_Image).to_string(),
+                "text" => t(hl::HistoryWindows_Text).to_string(),
+                "file" => t(hl::HistoryWindows_File).to_string(),
+                _ => kind.clone(),
+            })
+            .enumerate()
+            .collect();
         let current = self.adv.kind.unwrap_or(usize::MAX);
         if let Some(i) = kit::combo_at(
             ui,
@@ -441,10 +453,17 @@ impl HistoryWindow {
             self.adv.kind = Some(i);
             changed = true;
         }
+        // The box's own text, clear of its arrow.
+        let in_box = |rect: Rect, left: f32| {
+            Rect::from_min_max(
+                rect.min + vec2(left, 0.0),
+                pos2(rect.right() - 30.0, rect.bottom()),
+            )
+        };
         if self.adv.kind.is_none() {
             kit::text_at(
                 ui,
-                c[1].shrink2(vec2(12.0, 0.0)),
+                in_box(c[1], 12.0),
                 Align2::LEFT_CENTER,
                 t(hl::HistoryWindows_All_types),
                 13.0,
@@ -475,7 +494,7 @@ impl HistoryWindow {
         if self.adv.host.is_empty() {
             kit::text_at(
                 ui,
-                c[1].shrink2(vec2(8.0, 0.0)),
+                in_box(c[1], 8.0),
                 Align2::LEFT_CENTER,
                 t(hl::HistoryWindows_All_hosts),
                 13.0,
@@ -572,7 +591,7 @@ impl HistoryHost for HistoryWindow {
             && let Some(first) = listed.first()
         {
             self.selected = vec![*first];
-            self.anchor = Some(0);
+            self.anchor = Some(*first);
         }
         self.preview_for = None;
         self.update_preview(state);
@@ -704,7 +723,17 @@ impl ToolWindow for HistoryWindow {
         let bar = Rect::from_min_size(body.min, vec2(body.width(), 12.0 * 2.0 + 40.0));
         kit::panel(ui, &colors, bar);
         let inner = bar.shrink(12.0);
-        let search = Rect::from_min_size(inner.min, vec2(250.0, 40.0));
+        let items = [
+            (Some(icons::FILTER), Some(t(hl::HistoryWindows_Advanced))),
+            (Some(icons::STAR), Some(t(hl::HistoryWindows_Favorites))),
+            (Some(icons::CHART_BAR), Some(t(hl::HistoryWindows_Stats))),
+            (
+                Some(icons::FOLDER_SEARCH),
+                Some(t(hl::HistoryWindows_Import)),
+            ),
+            (Some(icons::SETTINGS), Some(t(hl::HistoryWindows_Settings))),
+        ];
+        let (search, rects) = shared::toolbar(ui, &colors, inner, 250.0, &items);
         if shared::search_box(
             ui,
             &colors,
@@ -717,18 +746,6 @@ impl ToolWindow for HistoryWindow {
             }
             self.pending_filter = Some(now + 0.22);
         }
-        let items = [
-            (Some(icons::FILTER), Some(t(hl::HistoryWindows_Advanced))),
-            (Some(icons::STAR), Some(t(hl::HistoryWindows_Favorites))),
-            (Some(icons::CHART_BAR), Some(t(hl::HistoryWindows_Stats))),
-            (
-                Some(icons::FOLDER_SEARCH),
-                Some(t(hl::HistoryWindows_Import)),
-            ),
-            (Some(icons::SETTINGS), Some(t(hl::HistoryWindows_Settings))),
-        ];
-        let row = Rect::from_min_max(pos2(search.right() + 8.0, inner.top()), inner.max);
-        let rects = kit::left_aligned(ui, &colors, row, &items, 8.0);
         if shared::toggle_button(
             ui,
             &colors,
@@ -770,7 +787,7 @@ impl ToolWindow for HistoryWindow {
         let main = Rect::from_min_max(pos2(body.left(), bar.bottom() + 10.0), body.max);
         let list_w = self
             .list_width
-            .clamp(300.0, (main.width() - 220.0).max(300.0));
+            .clamp(300.0, (main.width() - 250.0).max(300.0));
         let list = Rect::from_min_size(main.min, vec2(list_w, main.height()));
         let splitter =
             Rect::from_min_size(pos2(list.right(), main.top()), vec2(10.0, main.height()));
@@ -905,12 +922,18 @@ impl HistoryWindow {
             header.bottom(),
             egui::Stroke::new(1.0, colors.border()),
         );
+        // Not upstream, whose 105 are too few for the time of the day.
+        let long = chrono::NaiveDate::from_ymd_opt(2028, 10, 28)
+            .and_then(|day| day.and_hms_opt(22, 58, 0))
+            .unwrap_or_default();
+        let long = modlight_core::culture::Culture::current().short_date_time(&long.and_utc());
+        let dates = kit::label_width(ui, 105.0, &[&long]) + 4.0;
         let columns = |r: Rect| {
             kit::columns(
                 r.shrink2(vec2(10.0, 0.0)),
                 &[
                     Track::Px(18.0),
-                    Track::Px(105.0),
+                    Track::Px(dates),
                     Track::Star(0.9),
                     Track::Star(1.5),
                 ],
@@ -1151,5 +1174,32 @@ mod tests {
         );
         assert_eq!(short_date(date), "3/4/2026");
         modlight_core::culture::set_thread_culture(None);
+    }
+
+    /// Shift+click goes on from the row clicked last, also when a search moved that row.
+    #[test]
+    fn shift_click_starts_from_the_clicked_entry_after_a_search() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let mut window = HistoryWindow::new(1, None, HistorySettings::default());
+        // Entry 40 is the only invoice; the newest (100) is at the top.
+        let item = |id: i64| HistoryItem {
+            id,
+            file_name: format!("{}{id}.png", if id == 40 { "invoice" } else { "shot" }),
+            ..HistoryItem::default()
+        };
+        window.qa_load(&mut state, (1..=100).map(item).collect());
+        window.search = "invoice".into();
+        window.refilter(&mut state);
+        window.click_row(&mut state, 0, egui::Modifiers::NONE);
+        assert_eq!(window.selected, [40]);
+        // The search is cleared: the entry stays selected, now in row 60.
+        window.search.clear();
+        window.refilter(&mut state);
+        assert_eq!(
+            (window.selected.clone(), window.row_of(40)),
+            (vec![40], Some(60))
+        );
+        window.click_row(&mut state, 62, egui::Modifiers::SHIFT);
+        assert_eq!(window.selected, [40, 39, 38]);
     }
 }

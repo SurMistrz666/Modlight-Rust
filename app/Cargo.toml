@@ -12,7 +12,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.7.9"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.99"
 license = "GPL-3.0-or-later"
@@ -38,6 +38,9 @@ futures-util = "0.3"
 url = "2"
 percent-encoding = "2"
 sha2 = "0.10"
+# SHA-256 of whole files with the processor's own instructions, which `sha2` 0.10 leaves
+# unused on ARM (3,000 MB a second instead of 480). In the tree anyway: reqwest's TLS.
+aws-lc-rs = { version = "1", default-features = false }
 hex = "0.4"
 rand = "0.9"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }

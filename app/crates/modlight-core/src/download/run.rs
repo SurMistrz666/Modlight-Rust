@@ -251,10 +251,10 @@ impl LineReader {
         }
         let status = fields[0].trim();
         let downloaded = parse_long(fields[1]).unwrap_or(0);
-        // Upstream reads the estimate as a whole number too, so a fractional estimate
-        // ("1000.5") counts as unknown there and here.
+        // Not upstream, which reads the estimate as a whole number: it is a Python float
+        // ("15728640.0"), and all there is for a video that comes in fragments.
         let total = parse_long(fields[2])
-            .or_else(|| parse_long(fields[3]))
+            .or_else(|| parse_double(fields[3]).map(|estimate| estimate as i64))
             .unwrap_or(0);
         let speed = parse_double(fields[4]).unwrap_or(0.0);
         let eta = parse_double(fields[5]).map(|v| v as i32).unwrap_or(-1);
@@ -640,8 +640,7 @@ mod tests {
                 is_working: false
             })
         );
-        // A whole-number estimate stands in when the total is not known; a fractional
-        // one is not read (as upstream's `long.TryParse`).
+        // The estimate stands in when the total is not known; it is a fraction.
         let RunEvent::Progress(p) = reader.read("@ML|downloading|500|NA|1000|NA|NA").unwrap()
         else {
             panic!()
@@ -651,7 +650,7 @@ mod tests {
         else {
             panic!()
         };
-        assert_eq!(p.total, 0);
+        assert_eq!(p.total, 1000);
         // A finished stream: working, and the next stream counts on top of it.
         let RunEvent::Progress(done) = reader
             .read("@ML|finished|4194304|4194304|NA|NA|NA")
@@ -775,5 +774,18 @@ mod tests {
             empty.resolve_file(dir.path(), started),
             Some(dir.path().join("a [x].mp4"))
         );
+    }
+
+    /// yt-dlp's estimate is a Python float ("15728640.0"), which is all there is for a
+    /// video that comes in fragments (HLS, DASH): the bar stayed at 0 % to the end.
+    #[test]
+    fn an_estimated_size_moves_the_bar() {
+        let format = DownloadFormat::new(MediaKind::Video, Quality::Best, AudioFormat::M4a);
+        let mut reader = LineReader::new(format, true);
+        let line = "@ML|downloading|3932160|NA|15728640.0|NA|NA";
+        let Some(RunEvent::Progress(p)) = reader.read(line) else {
+            panic!()
+        };
+        assert_eq!((p.total, p.percent), (15_728_640, 25.0));
     }
 }

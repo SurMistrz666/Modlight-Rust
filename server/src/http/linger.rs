@@ -1,13 +1,14 @@
-//! Reading on after an early answer to `POST /upload`.
+//! Reading on after an early answer to a request with a body.
 //!
 //! The ShareX endpoint answers before it has read the body whenever it can
 //! (an unknown or too narrow token, a full disk, a quota, a body that is not
-//! multipart). Upstream's Node kept reading and discarding what was still on
+//! multipart), and so does tus (an upload that is gone, a wrong offset, a full
+//! disk). Upstream's Node kept reading and discarding what was still on
 //! the wire after such an answer; hyper closes the connection as soon as the
 //! body is dropped, and a client in the middle of sending then sees its write
-//! fail. ShareX sends the whole body before it looks for an answer, so a
-//! revoked token or a full quota showed up as "the connection was closed"
-//! instead of the message (measured: any body over about 700 KB).
+//! fail. ShareX and browsers send the whole body before they look for an
+//! answer, so a revoked token or a full quota showed up as "the connection was
+//! closed" instead of the message (measured: any body over about 700 KB).
 //!
 //! [`LingeringBody`] restores upstream's behaviour within limits: when it is
 //! dropped half read, a task of its own discards the rest. The answer is not
@@ -19,7 +20,10 @@
 //! The limits (security review 2026-11-30, M6): a stranger gets no more than
 //! [`MAX_BYTES_REFUSED`] read for nothing, a caller whose token the handler
 //! accepted ([`TokenAccepted`]) [`MAX_BYTES_ACCEPTED`]; a body that states more
-//! than that is not read on at all, since it could not be finished. [`MAX_IDLE`]
+//! than that could not be finished, so it is read on for a moment only
+//! ([`GLANCE_BYTES`], [`GLANCE_TIME`]): a client that listens while it sends (the
+//! desktop app, curl) has the answer by then, and lost it to its own failed write
+//! when the connection closed at once. [`MAX_IDLE`]
 //! of silence ends it, and so does, after the first [`MAX_IDLE`], an average
 //! below [`MIN_RATE`], so a trickle holds nothing open; the whole takes at most
 //! [`MAX_TIME`]; [`MAX_AT_ONCE`] bodies at a time. One client address has
@@ -54,6 +58,11 @@ pub const MAX_BYTES_REFUSED: u64 = 64 * 1024 * 1024;
 /// disk, a file over the server's limit). A proxy in front (nginx, Caddy) hands
 /// the rest over at once, so this, not the time, is what it meets.
 pub const MAX_BYTES_ACCEPTED: u64 = 256 * 1024 * 1024;
+/// Bytes discarded of a body too large to be read to its end: more than is on
+/// its way before an answer arrives (a gigabit line a quarter of a second long).
+pub const GLANCE_BYTES: u64 = 32 * 1024 * 1024;
+/// How long such a body is read for.
+pub const GLANCE_TIME: Duration = Duration::from_secs(3);
 /// How long one body is read for.
 pub const MAX_TIME: Duration = Duration::from_secs(60);
 /// Silence after which the client is taken to have stopped sending, and how
@@ -138,9 +147,10 @@ pub fn client_key(headers: &HeaderMap, peer: SocketAddr, trust_proxy: bool) -> S
     crate::password::throttle_ip(&client).chars().take(64).collect()
 }
 
-/// Whether a request's body is worth reading on: the two ShareX paths.
-pub fn applies(method: &Method, pathname: &str) -> bool {
-    method == Method::POST && (pathname == "/upload" || pathname == "/api/upload")
+/// Whether a request may have a body worth reading on. Not the paths of the
+/// uploads alone: Node did this for every request.
+pub fn applies(method: &Method) -> bool {
+    !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
 }
 
 /// A request body that is read to its end, within limits, even when its
@@ -201,11 +211,13 @@ impl<B: Body<Data = Bytes> + Unpin + Send + 'static> Drop for LingeringBody<B> {
         } else {
             (MAX_BYTES_REFUSED, CLIENT_BYTES_REFUSED)
         };
-        if inner.size_hint().lower() > max_bytes {
-            return; // could not be finished
-        }
+        let (max_bytes, max_time) = if inner.size_hint().lower() > max_bytes {
+            (GLANCE_BYTES, GLANCE_TIME) // could not be finished
+        } else {
+            (max_bytes, MAX_TIME)
+        };
         // A chunked body states nothing, so it counts as the most it may bring.
-        let bytes = inner.size_hint().exact().unwrap_or(max_bytes);
+        let bytes = inner.size_hint().exact().unwrap_or(max_bytes).min(max_bytes);
         let Ok(permit) = AT_ONCE.try_acquire() else {
             return;
         };
@@ -214,7 +226,7 @@ impl<B: Body<Data = Bytes> + Unpin + Send + 'static> Drop for LingeringBody<B> {
         };
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                discard(inner, max_bytes, MAX_TIME, MAX_IDLE, MIN_RATE).await;
+                discard(inner, max_bytes, max_time, MAX_IDLE, MIN_RATE).await;
                 drop((permit, slot));
             });
         }
@@ -397,9 +409,12 @@ mod tests {
         assert_eq!(pulled.load(Ordering::SeqCst), 90);
     }
 
-    /// A body that states more than may be read is not read on at all.
+    /// A body that states more than may be read is read on for a moment. It was not
+    /// read on at all: the desktop app, sending 3 GB to an account with no room, got
+    /// "Broken pipe" instead of "Quota exceeded" whenever its next write came before
+    /// its next read.
     #[tokio::test]
-    async fn a_body_too_large_to_finish_is_left_alone() {
+    async fn a_body_too_large_to_finish_is_read_until_the_answer_is_there() {
         struct Stated(StreamBody<Chunks>, u64);
         impl Body for Stated {
             type Data = Bytes;
@@ -414,15 +429,17 @@ mod tests {
                 SizeHint::with_exact(self.1)
             }
         }
+        assert_eq!(GLANCE_BYTES, 32 << 20);
         for (stated, accept, read) in [
-            (64u64 << 20, false, true),
-            ((64 << 20) + 1, false, false),
-            ((64 << 20) + 1, true, true),
-            ((256 << 20) + 1, true, false),
+            (64u64 << 20, false, 64),
+            ((64 << 20) + 1, false, 32),
+            ((64 << 20) + 1, true, 65),
+            ((256 << 20) + 1, true, 32),
+            (1 << 40, true, 32),
         ] {
             let pulled = Arc::new(AtomicU64::new(0));
             let accepted = TokenAccepted::default();
-            let stated_body = Stated(body(5, &pulled), stated);
+            let stated_body = Stated(megabytes((stated >> 20).min(300) as usize + 1, &pulled), stated);
             let b =
                 LingeringBody::new(stated_body, &headers(None), format!("stated-{stated}-{accept}"), accepted.clone());
             if accept {
@@ -430,7 +447,7 @@ mod tests {
             }
             drop(b);
             settle().await;
-            assert_eq!(pulled.load(Ordering::SeqCst), if read { 5 } else { 0 }, "{stated} {accept}");
+            assert_eq!(pulled.load(Ordering::SeqCst), read, "{stated} {accept}");
         }
     }
 
@@ -523,18 +540,12 @@ mod tests {
     }
 
     #[test]
-    fn only_the_sharex_paths_linger() {
-        assert!(applies(&Method::POST, "/upload"));
-        assert!(applies(&Method::POST, "/api/upload"));
-        for (method, path) in [
-            (Method::PUT, "/upload"),
-            (Method::GET, "/upload"),
-            (Method::PATCH, "/api/files/abc"),
-            (Method::POST, "/api/files"),
-            (Method::POST, "/api/shortlinks"),
-            (Method::POST, "/upload/"),
-        ] {
-            assert!(!applies(&method, path), "{method} {path}");
+    fn every_request_that_may_bring_a_body_lingers() {
+        for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE] {
+            assert!(applies(&method), "{method}");
+        }
+        for method in [Method::GET, Method::HEAD, Method::OPTIONS] {
+            assert!(!applies(&method), "{method}");
         }
     }
 }

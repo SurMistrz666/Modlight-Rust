@@ -21,7 +21,7 @@ use super::chrome::header_band;
 use super::url_upload::compact_looks;
 use crate::theme::{Colors, Weight};
 use crate::widgets::{
-    Content, Field, Look, button_at, layout, paint_icon, paint_text, trimmed, wrapped,
+    Content, Field, Look, button_at, job, layout, paint_icon, paint_text, trimmed, wrapped,
 };
 
 pub const WIDTH: f32 = 1040.0;
@@ -284,7 +284,24 @@ impl AfterCapture {
             pos2(full.left() + 18.0, band.bottom() + 14.0),
             pos2(full.right() - 18.0, full.bottom() - 18.0),
         );
-        let left = Rect::from_min_max(body.min, pos2(body.left() + 390.0, body.bottom()));
+        let sections = [
+            (icons::IMAGE, t(s::AfterCaptureWindow_Heading)),
+            (icons::UPLOAD, t(s::AfterCaptureWindow_Destinations)),
+            (icons::CLIPBOARD_LIST, t(s::AfterCaptureWindow_AfterUpload)),
+        ];
+        // Not upstream, whose column has 390: in Polish the third section reached under the
+        // preview and could hardly be chosen.
+        let switch: f32 = sections
+            .iter()
+            .map(|(_, label)| {
+                let label = job(label, 13.0, Weight::SemiBold, colors.text());
+                11.0 + 15.0 + 6.0 + layout(ui, label).size().x + 11.0
+            })
+            .sum();
+        let column = (8.0 + 4.0 + switch + 2.0 * 3.0 + 4.0 + 8.0)
+            .ceil()
+            .clamp(390.0, 520.0);
+        let left = Rect::from_min_max(body.min, pos2(body.left() + column, body.bottom()));
         let preview = Rect::from_min_max(pos2(left.right() + 14.0, body.top()), body.max);
         let painter = ui.painter().clone();
         let mut outcome = None;
@@ -320,24 +337,15 @@ impl AfterCapture {
         let inner = card.shrink(8.0);
         let nav = Rect::from_min_size(inner.min, vec2(inner.width(), 4.0 + 32.0 + 4.0));
         painter.rect_filled(nav, 6.0, colors.background_toolbar());
-        let sections = [
-            (icons::IMAGE, t(s::AfterCaptureWindow_Heading)),
-            (icons::UPLOAD, t(s::AfterCaptureWindow_Destinations)),
-            (icons::CLIPBOARD_LIST, t(s::AfterCaptureWindow_AfterUpload)),
-        ];
         let mut x = nav.left() + 4.0;
         for (index, (glyph, label)) in sections.iter().enumerate() {
-            let galley = layout(
-                ui,
-                trimmed(
-                    label,
-                    13.0,
-                    Weight::SemiBold,
-                    colors.text_secondary(),
-                    220.0,
-                    1,
-                ),
-            );
+            let selected = self.section == index;
+            let color = if selected {
+                colors.selected_text()
+            } else {
+                colors.text_secondary()
+            };
+            let galley = layout(ui, trimmed(label, 13.0, Weight::SemiBold, color, 220.0, 1));
             let width = 11.0 + 15.0 + 6.0 + galley.size().x + 11.0;
             let item = Rect::from_min_size(pos2(x, nav.top() + 4.0), vec2(width, 32.0));
             let response = ui.interact(
@@ -345,12 +353,6 @@ impl AfterCapture {
                 egui::Id::new(("after-capture-section", self.key, index)),
                 Sense::click(),
             );
-            let selected = self.section == index;
-            let color = if selected {
-                colors.selected_text()
-            } else {
-                colors.text_secondary()
-            };
             if selected {
                 crate::widgets::paint_selected_segment(&painter, colors, item, 4.0);
             } else if response.hovered() {
@@ -513,7 +515,7 @@ impl AfterCapture {
             outcome = Some(AfterCaptureOutcome::Cancel);
         }
         if button_at(ui, colors, &primary, Content::label(go_on), true, go_rect).clicked()
-            || ui.input(|i| i.key_pressed(egui::Key::Enter))
+            || super::chrome::enter_is_for_the_default(ui)
         {
             outcome = Some(self.continue_outcome());
         }

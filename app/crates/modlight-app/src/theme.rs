@@ -49,6 +49,23 @@ pub fn rgba(color: Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), color.a())
 }
 
+/// How far apart two brightnesses are (WCAG 2.1): 1 is none, 21 black on white.
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let light = |c: Color32| {
+        let part = |v: u8| {
+            let v = v as f32 / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
+    };
+    let (a, b) = (light(a), light(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 /// The skin of the moment, with the colours by the names the styles use.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Colors {
@@ -57,6 +74,8 @@ pub struct Colors {
     /// The Graphite skin: Geist, solid black or white primary buttons, neutral
     /// selections and headings, the accent kept for focus and what is chosen.
     pub graphite: bool,
+    /// The colours of what keeps a coloured panel's own colour ([`Colors::chrome`]).
+    panel: Option<Palette>,
 }
 
 /// The id of the app's own skin, Graphite.
@@ -72,8 +91,24 @@ impl Colors {
     pub fn new(theme: &ResolvedTheme) -> Colors {
         Colors {
             dark: theme.dark,
-            palette: theme.palette,
+            palette: theme.palette.on_page(),
             graphite: theme.skin.id == GRAPHITE,
+            panel: theme.palette.on_panel(),
+        }
+    }
+
+    /// The colours for the window's own bars: its title and tabs, the sections of the
+    /// settings, the library beside My space. The page's, except in a skin whose panel is
+    /// a colour of its own ([`Palette::on_panel`]).
+    pub fn chrome(&self) -> Colors {
+        match self.panel {
+            Some(palette) => Colors {
+                dark: true,
+                palette,
+                graphite: self.graphite,
+                panel: None,
+            },
+            None => self.clone(),
         }
     }
 
@@ -145,8 +180,28 @@ impl Colors {
         if self.graphite {
             self.text()
         } else {
-            self.accent_start()
+            self.accent_ink()
         }
+    }
+
+    /// A chosen row of a tool's list, and the letters on it: the page's or those that go
+    /// on the accent, whichever stand out more. Not upstream, whose letters are always the
+    /// accent's: white on a pale violet in light mode.
+    pub fn chosen_row(&self) -> (Color32, Color32) {
+        let fill = self.accent_start().gamma_multiply(0.6);
+        let seen = self.background_panel().blend(fill);
+        let own = self.accent_foreground();
+        let letters = if contrast(self.text(), seen) > contrast(own, seen) {
+            self.text()
+        } else {
+            own
+        };
+        (fill, letters)
+    }
+
+    /// The accent for words and links, which some accents are too light for.
+    pub fn accent_ink(&self) -> Color32 {
+        rgba(self.palette.accent_ink())
     }
 
     /// The fill of a chosen row in a list (navigation): the accent, a neutral surface
@@ -303,7 +358,7 @@ pub fn apply_style(ctx: &egui::Context, colors: &Colors) {
     visuals.text_edit_bg_color = Some(colors.control_background());
     visuals.faint_bg_color = colors.background_panel();
     visuals.code_bg_color = colors.control_background();
-    visuals.hyperlink_color = colors.accent_start();
+    visuals.hyperlink_color = colors.accent_ink();
     visuals.selection.bg_fill = colors.accent_start().gamma_multiply(0.45);
     visuals.selection.stroke = Stroke::new(1.0, colors.accent_foreground());
     visuals.text_cursor.stroke = Stroke::new(1.5, colors.text());
@@ -431,5 +486,39 @@ mod tests {
             width_of(&icon, icon_family(), true)
         );
         assert!(width_of(&icon, icon_family(), false) > 0.0);
+    }
+
+    /// A file name from the Finder has its accents as characters of their own ("z" and
+    /// U+0307): they are drawn, as those of a typed name are.
+    #[test]
+    fn decomposed_letters_keep_their_accents() {
+        let mut lost = Vec::new();
+        for geist in [false, true] {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(font_set(geist));
+            for _ in 0..2 {
+                ctx.run_ui(Default::default(), |_| {})
+                    .textures_delta
+                    .clear();
+            }
+            // The place in the font texture of each glyph drawn.
+            let drawn = |text: &str| -> Vec<([u16; 2], [u16; 2])> {
+                let job = crate::widgets::job(text, 16.0, Weight::Normal, Color32::WHITE);
+                let galley = ctx.fonts_mut(|f| f.layout_job(job));
+                let glyphs = galley.rows.iter().flat_map(|row| row.glyphs.iter());
+                let places = glyphs.map(|g| (g.uv_rect.min, g.uv_rect.max));
+                places.filter(|(min, max)| min != max).collect()
+            };
+            for letter in [
+                "a\u{328}", "c\u{301}", "e\u{328}", "n\u{301}", "o\u{301}", "s\u{301}", "z\u{301}",
+                "z\u{307}", "A\u{328}", "C\u{301}", "E\u{328}", "N\u{301}", "O\u{301}", "S\u{301}",
+                "Z\u{301}", "Z\u{307}",
+            ] {
+                if drawn(letter) == drawn(&letter[..1]) {
+                    lost.push((geist, letter));
+                }
+            }
+        }
+        assert!(lost.is_empty(), "drawn without an accent: {lost:?}");
     }
 }

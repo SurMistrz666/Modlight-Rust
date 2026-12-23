@@ -13,9 +13,12 @@ use tokio_util::sync::CancellationToken;
 use crate::custom_uploader::CustomTarget;
 use crate::l10n::{Arg, format, port, s, t};
 use crate::tasks::context::TaskContext;
+use crate::tasks::copies;
 use crate::tasks::custom;
 use crate::tasks::gate;
-use crate::tasks::host::{MessageIcon, TaskAnswer, TaskEffect, TaskEvent, TaskQuestion};
+use crate::tasks::host::{
+    CopyChoice, MessageIcon, TaskAnswer, TaskEffect, TaskEvent, TaskQuestion,
+};
 use crate::tasks::info::{DataType, TaskInfo, TaskJob, TaskMetadata, TaskStatus, UploadResult};
 use crate::tasks::naming;
 use crate::tasks::settings::{AfterCaptureTasks, AfterUploadTasks, TaskSettings};
@@ -1168,6 +1171,19 @@ impl WorkerTask {
             return false;
         }
 
+        self.with(|s| s.account = ctx.signed_in_account());
+        match self.ask_about_copy(ctx).await {
+            CopyChoice::UploadAgain => {}
+            CopyChoice::UseIt => {
+                ctx.channel.event(self.id, TaskEvent::UploadCompleted);
+                return true;
+            }
+            CopyChoice::Skip => {
+                self.with(|s| s.info.result.is_url_expected = false);
+                return false;
+            }
+        }
+
         ctx.channel.event(self.id, TaskEvent::UploadStarted);
         {
             let s = self.lock();
@@ -1178,7 +1194,6 @@ impl WorkerTask {
             log::info!("{text}");
         }
 
-        self.with(|s| s.account = ctx.signed_in_account());
         let (mut is_error, mut may_retry) = self.do_upload(ctx, 0).await;
         let retries = app.max_upload_fail_retry.max(0);
         let mut retry = 1;
@@ -1221,6 +1236,72 @@ impl WorkerTask {
         }
         // A hand-over to the queue cleared the error and stopped the task: not up yet.
         !is_error && self.with(|s| !s.stop_requested && !s.info.result.url.is_empty())
+    }
+
+    /// Not in upstream's app: a file somebody chose that the account has already is not
+    /// sent a second time unasked (see [`crate::tasks::copies`]). Captures and texts are
+    /// new, and nobody is there to answer for a watched folder. With `UseIt` the result is
+    /// that of the upload it stands for.
+    async fn ask_about_copy(&self, ctx: &TaskContext) -> CopyChoice {
+        let (info, data) = self.with(|s| (s.info.clone(), s.data.clone()));
+        let Some(TaskData::File(path)) = data else {
+            return CopyChoice::UploadAgain;
+        };
+        if info.job != TaskJob::FileUpload
+            || info.settings.unattended
+            || !gate::uploads_to_modlight(&info)
+            || !ctx.app_settings().ask_about_copies
+        {
+            return CopyChoice::UploadAgain;
+        }
+        self.with(|s| s.info.status = t(port::CopyFoundChecking).to_string());
+        ctx.channel.event(self.id, TaskEvent::StatusChanged);
+        let found = copies::find(&self.own_context(ctx), path, &self.upload_cancel).await;
+        self.with(|s| {
+            if s.status == TaskStatus::Working {
+                s.info.status = t(s::UploadTask_DoUploadJob_Uploading).to_string();
+            }
+        });
+        ctx.channel.event(self.id, TaskEvent::StatusChanged);
+        let Some(existing) = found.into_iter().find(|file| file.link().is_some()) else {
+            return CopyChoice::UploadAgain;
+        };
+        if self.stop_requested() {
+            return CopyChoice::Skip;
+        }
+        if self.with(|s| s.leaving) {
+            // Nobody is there to answer: it goes to the offline queue with the others.
+            return CopyChoice::UploadAgain;
+        }
+        let question = TaskQuestion::AlreadyThere {
+            file_name: info.file_name.clone(),
+            existing: Box::new(existing.clone()),
+        };
+        let choice = tokio::select! {
+            answer = ctx.channel.ask(self.id, question) => match answer {
+                Some(TaskAnswer::AlreadyThere(choice)) => choice,
+                _ => CopyChoice::UploadAgain,
+            },
+            // Stopped, or the app is closing: what comes next sees to both.
+            () = self.upload_cancel.cancelled() => CopyChoice::UploadAgain,
+        };
+        if choice == CopyChoice::UseIt {
+            self.with(|s| {
+                s.info.found_on_server = true;
+                s.info.modlight_landed_folder_id = existing.folder_id.clone();
+                s.info.result = UploadResult {
+                    url: existing.link().unwrap_or_default().to_string(),
+                    thumbnail_url: existing.raw_url.clone().unwrap_or_default(),
+                    is_success: true,
+                    ..UploadResult::default()
+                };
+            });
+            log::info!(
+                "Modlight: not uploaded, the account has it: {}",
+                info.file_name
+            );
+        }
+        choice
     }
 
     /// The context with the account this upload began with.
@@ -1702,6 +1783,14 @@ mod tests {
     /// A stand-in for the server on 127.0.0.1: every request is read whole and answered
     /// with `status` and `body`. Answers its origin.
     fn stand_in(runtime: &tokio::runtime::Runtime, status: u16, body: &'static str) -> String {
+        stand_in_by(runtime, move |_, _| (status, body))
+    }
+
+    /// The same, with the answer to each request line and body.
+    fn stand_in_by(
+        runtime: &tokio::runtime::Runtime,
+        answer: impl Fn(&str, &[u8]) -> (u16, &'static str) + Clone + Send + 'static,
+    ) -> String {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
         let listener = runtime
             .block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))
@@ -1709,10 +1798,12 @@ mod tests {
         let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         runtime.spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
+                let answer = answer.clone();
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(stream);
                     loop {
                         let mut length = 0usize;
+                        let mut asked = String::new();
                         let mut line = String::new();
                         loop {
                             line.clear();
@@ -1722,6 +1813,9 @@ mod tests {
                             let line = line.trim_end();
                             if line.is_empty() {
                                 break;
+                            }
+                            if asked.is_empty() {
+                                asked = line.to_string();
                             }
                             if let Some((name, value)) = line.split_once(':')
                                 && name.eq_ignore_ascii_case("content-length")
@@ -1733,6 +1827,7 @@ mod tests {
                         if stream.read_exact(&mut request).await.is_err() {
                             return;
                         }
+                        let (status, body) = answer(&asked, &request);
                         let reply = format!(
                             "HTTP/1.1 {status} Stand-in\r\nContent-Type: application/json\r\n\
                              Content-Length: {}\r\n\r\n{body}",
@@ -1746,6 +1841,152 @@ mod tests {
             }
         });
         origin
+    }
+
+    /// A file the account has already was uploaded a second time without a word: a video of
+    /// some GB waited for, and two links for one thing. Captures, watched folders and servers
+    /// that do not know the question go on as before.
+    #[test]
+    fn a_file_the_account_has_already_is_asked_about() {
+        const THERE: &str = r#"{"message":"OK","results":[{"status":"duplicate","matches":[
+            {"id":"1","filename":"lato.mp4","size":3,"createdAt":"2026-12-01T10:00:00.000Z",
+             "folderId":"f1","folderName":"Lato","url":"http://127.0.0.1/me/one",
+             "rawUrl":"http://127.0.0.1/me/one/raw.mp4","copyUrl":"http://127.0.0.1/me/one"}]}]}"#;
+        const NOT_THERE: &str = r#"{"message":"OK","results":[{"status":"new","matches":[]}]}"#;
+        const SHA256_OF_ABC: &str =
+            r#"{"checksums":["ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"]}"#;
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        // The answer to the check, what the person says, whether they are asked, and what
+        // comes of it: how many uploads and the link.
+        let new_link = "http://127.0.0.1/me/new";
+        let there = "http://127.0.0.1/me/one";
+        let cases = [
+            ("use", 200, THERE, Some(CopyChoice::UseIt), 0, there),
+            (
+                "again",
+                200,
+                THERE,
+                Some(CopyChoice::UploadAgain),
+                1,
+                new_link,
+            ),
+            ("skip", 200, THERE, Some(CopyChoice::Skip), 0, ""),
+            ("new", 200, NOT_THERE, None, 1, new_link),
+            ("an old server", 404, "{}", None, 1, new_link),
+            ("a server in trouble", 500, "oops", None, 1, new_link),
+        ];
+        for (name, status, answer, choice, uploads, link) in cases {
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let log = requests.clone();
+            let origin = stand_in_by(&runtime, move |asked, body| {
+                let path = asked.split(' ').nth(1).unwrap_or_default().to_string();
+                log.lock().unwrap().push(path.clone());
+                if path == "/api/uploads/check" {
+                    assert_eq!(std::str::from_utf8(body), Ok(SHA256_OF_ABC));
+                    (status, answer)
+                } else {
+                    (200, r#"{"url":"http://127.0.0.1/me/new"}"#)
+                }
+            });
+            let profile = tempfile::tempdir().unwrap();
+            let file = profile.path().join("film.mp4");
+            std::fs::write(&file, "abc").unwrap();
+            let (ctx, receiver) = context_at(&runtime, profile.path(), Some(&origin));
+            let run = |settings: TaskSettings| {
+                let task = WorkerTask::file_upload(&file, settings, &ctx).unwrap();
+                task.start(&ctx);
+                let mut asked = false;
+                loop {
+                    match receiver.recv_timeout(Duration::from_secs(10)).unwrap() {
+                        TaskMessage::Event {
+                            event: TaskEvent::TaskCompleted,
+                            ..
+                        } => break,
+                        TaskMessage::Ask {
+                            question:
+                                TaskQuestion::AlreadyThere {
+                                    file_name,
+                                    existing,
+                                },
+                            reply,
+                            ..
+                        } => {
+                            assert_eq!(file_name, "film.mp4");
+                            assert_eq!(existing.folder_name.as_deref(), Some("Lato"));
+                            asked = true;
+                            let _ = reply.send(TaskAnswer::AlreadyThere(choice.unwrap()));
+                        }
+                        TaskMessage::Ask { question, .. } => panic!("{name}: {question:?}"),
+                        _ => {}
+                    }
+                }
+                (
+                    task.snapshot(),
+                    asked,
+                    std::mem::take(&mut *requests.lock().unwrap()),
+                )
+            };
+            let (state, asked, seen) = run(TaskSettings::default());
+            assert_eq!(asked, choice.is_some(), "{name}");
+            assert_eq!(
+                seen.iter().filter(|p| *p == "/upload").count(),
+                uploads,
+                "{name}"
+            );
+            assert_eq!(
+                state.status,
+                TaskStatus::Completed,
+                "{name}: {}",
+                state.info.status
+            );
+            assert_eq!(state.info.result.url, link, "{name}");
+            assert_eq!(state.info.found_on_server, link == there, "{name}");
+            if link == there {
+                assert_eq!(state.info.modlight_landed_folder_id.as_deref(), Some("f1"));
+            }
+            // Nobody is there to answer, or nobody wants to be asked.
+            let watched = TaskSettings {
+                unattended: true,
+                ..TaskSettings::default()
+            };
+            assert_eq!(run(watched).2, ["/upload"], "{name}");
+            ctx.settings.write().unwrap().ask_about_copies = false;
+            assert_eq!(run(TaskSettings::default()).2, ["/upload"], "{name}");
+        }
+    }
+
+    /// Stopped while the question is up, the task ends; it does not wait for an answer to a
+    /// window that has gone.
+    #[test]
+    fn a_stopped_upload_does_not_wait_for_the_answer_about_a_copy() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let origin = stand_in(
+            &runtime,
+            200,
+            r#"{"url":"http://127.0.0.1/x","results":[{"matches":[{"url":"http://127.0.0.1/a"}]}]}"#,
+        );
+        let profile = tempfile::tempdir().unwrap();
+        let file = profile.path().join("film.mp4");
+        std::fs::write(&file, "abc").unwrap();
+        let (ctx, receiver) = context_at(&runtime, profile.path(), Some(&origin));
+        let task = WorkerTask::file_upload(&file, TaskSettings::default(), &ctx).unwrap();
+        task.start(&ctx);
+        let mut question = None;
+        loop {
+            match receiver.recv_timeout(Duration::from_secs(10)).unwrap() {
+                TaskMessage::Ask { reply, .. } => {
+                    question = Some(reply);
+                    task.stop(&ctx);
+                }
+                TaskMessage::Event {
+                    event: TaskEvent::TaskCompleted,
+                    ..
+                } => break,
+                _ => {}
+            }
+        }
+        assert!(question.unwrap().is_closed(), "the window can go");
+        assert_eq!(task.status(), TaskStatus::Stopped);
     }
 
     /// "Delete file locally" removes the capture once it is safely up, and only then: an

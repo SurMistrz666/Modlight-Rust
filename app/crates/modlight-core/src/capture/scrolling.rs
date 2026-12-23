@@ -22,6 +22,8 @@ pub struct Stitcher {
     best_match_count: usize,
     best_match_index: usize,
     best_ignore_bottom_offset: usize,
+    /// How many rows the page moved with the last scroll.
+    last_step: usize,
     pub auto_ignore_bottom_edge: bool,
 }
 
@@ -84,10 +86,8 @@ impl Stitcher {
         let ignore_bottom = ignore_bottom.min(ignore_max);
         let rect_bottom = rect_top + height as i64 - ignore_bottom as i64 - 1;
 
-        let mut match_count = 0usize;
-        let mut match_index = 0usize;
-        let mut current_y = height as i64 - 1;
-        while current_y >= 0 && match_count < match_limit {
+        // How many rows match with the result's end at this row of the picture.
+        let matches_at = |current_y: i64| -> usize {
             let mut count = 0usize;
             let mut y = 0i64;
             while current_y - y >= 0 && count < match_limit {
@@ -109,11 +109,27 @@ impl Stitcher {
                     break;
                 }
             }
+            count
+        };
+        let mut match_count = 0usize;
+        let mut match_index = 0usize;
+        // Not upstream, which looks from the picture's last row: the rows below this one
+        // would be a page that scrolled back.
+        let not_moved = height as i64 - 1 - ignore_bottom as i64;
+        let mut current_y = not_moved;
+        while current_y >= 0 && match_count < match_limit {
+            let count = matches_at(current_y);
             if count > match_count {
                 match_count = count;
                 match_index = current_y as usize;
             }
             current_y -= 1;
+        }
+        // Nor is this: where the rows are all alike (white space, an empty table) many
+        // places match as well as can be, and the page moved as far as the last time.
+        let as_before = not_moved - self.last_step as i64;
+        if match_count > 0 && as_before >= 0 && matches_at(as_before) >= match_count {
+            match_index = as_before as usize;
         }
 
         let mut best_guess = false;
@@ -141,6 +157,9 @@ impl Stitcher {
                 let from = (match_index + 1) * stride;
                 raw[keep * stride..]
                     .copy_from_slice(&current.as_raw()[from..from + match_height * stride]);
+                if !best_guess && (match_index as i64) < not_moved {
+                    self.last_step = (not_moved - match_index as i64) as usize;
+                }
                 if best_guess {
                     self.status = ScrollingStatus::PartiallySuccessful;
                 } else if self.status != ScrollingStatus::PartiallySuccessful {
@@ -368,5 +387,36 @@ mod tests {
             !stitcher.add(&RgbaImage::new(100, 200)),
             "a different width never stitches"
         );
+    }
+
+    /// White space between two chapters, taller than most of the view: the rows there are
+    /// all alike, so the pictures match at any place. The capture went no further and said
+    /// that it had failed.
+    #[test]
+    fn a_blank_part_of_the_page_does_not_end_the_capture() {
+        let mut page = page(1800);
+        for y in 600..1200 {
+            for x in 0..page.width() {
+                page.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        for step in [150, 100, 60] {
+            let mut stitcher = Stitcher::new(true);
+            let mut top = 0;
+            loop {
+                assert!(
+                    stitcher.add(&view(&page, top, 400)),
+                    "step {step}, at {top}"
+                );
+                if top == 1400 {
+                    break;
+                }
+                top = (top + step).min(1400);
+            }
+            assert_eq!(stitcher.status, ScrollingStatus::Successful);
+            let result = stitcher.result.unwrap();
+            assert_eq!(result.height(), 1800, "step {step}");
+            assert!(same_image(&result, &page), "step {step}");
+        }
     }
 }

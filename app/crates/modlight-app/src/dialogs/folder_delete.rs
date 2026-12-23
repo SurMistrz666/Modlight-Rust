@@ -5,6 +5,7 @@ use egui::{Rect, Ui, pos2, vec2};
 use modlight_core::icons;
 use modlight_core::l10n::{Arg, format, s, t};
 
+use super::chrome::enter_is_for_the_default;
 use super::{background, footer_at};
 use crate::theme::{Colors, Weight};
 use crate::widgets::{
@@ -251,7 +252,7 @@ impl FolderDelete {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             outcome = Some(FolderDeleteChoice::Cancel);
         }
-        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        if enter_is_for_the_default(ui) {
             outcome = Some(FolderDeleteChoice::KeepContents);
         }
         outcome

@@ -523,13 +523,14 @@ mod tests {
         let marker = dir.path().join("finished");
         let ready = dir.path().join("ready");
         let tool = dir.path().join("ffmpeg");
-        // `wait`: a shell that runs a program in the foreground can lose a SIGINT the
-        // program did not die of, and never run its trap.
+        // Perl, since a shell loses a SIGINT that comes while it starts or waits for a
+        // program (on a busy machine this test failed now and then).
         std::fs::write(
             &tool,
             format!(
-                "#!/bin/sh\ntrap 'echo done > \"{}\"; exit 0' INT\necho ready > \"{}\"\n\
-                 echo 'Press [q] to stop' >&2\nwhile :; do sleep 0.05 & wait; done\n",
+                "#!/usr/bin/perl\nsub made {{ open(my $f, '>', shift); close($f) }}\n\
+                 $SIG{{INT}} = sub {{ made('{}'); exit 0 }};\nmade('{}');\n\
+                 print STDERR \"Press [q] to stop\\n\";\nsleep 1 while 1;\n",
                 marker.display(),
                 ready.display()
             ),

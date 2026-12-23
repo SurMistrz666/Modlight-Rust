@@ -60,7 +60,7 @@ fn step(
         painter.rect_filled(rect, 8.0, colors.control_background_hover());
     }
     let color = if current {
-        colors.accent_start()
+        colors.accent_ink()
     } else if hovered {
         colors.text()
     } else {
@@ -92,7 +92,7 @@ fn step(
 }
 
 pub fn ui(ui: &mut Ui, state: &mut AppState, rect: Rect) {
-    let colors = state.colors.clone();
+    let colors = state.colors.chrome();
     let painter = ui.painter().clone();
     painter.rect_filled(rect, 0.0, colors.background_panel());
     painter.hline(

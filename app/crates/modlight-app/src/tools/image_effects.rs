@@ -92,6 +92,8 @@ pub struct ImageEffectsWindow {
     pub error: String,
     pub title: String,
     version: u64,
+    /// The version `preview` shows.
+    previewed: u64,
     preview_due: Option<f64>,
     /// The options panel's `ValidationText`.
     pub validation: String,
@@ -140,6 +142,7 @@ impl ImageEffectsWindow {
             error: String::new(),
             title: t(fx::ImageEffectsWindow_Title).to_string(),
             version: 0,
+            previewed: 0,
             preview_due: None,
             validation: String::new(),
             texts: HashMap::new(),
@@ -322,6 +325,23 @@ impl ImageEffectsWindow {
         self.changed(now);
     }
 
+    /// Another window saved the list this one shows too.
+    fn take_presets(&mut self, presets: &[Preset], now: f64) {
+        if self.presets == presets {
+            return;
+        }
+        let (preset, effect) = (self.selected_preset_index(), self.selected_effect);
+        self.presets = presets.to_vec();
+        if self.presets.is_empty() {
+            self.presets.push(Preset::default());
+        }
+        self.select_preset(Some(preset.min(self.presets.len() - 1)), now);
+        if let Some(last) = self.preset().and_then(|p| p.effects.len().checked_sub(1)) {
+            self.set_selected_effect(Some(effect.unwrap_or(0).min(last)));
+        }
+        self.dirty = false;
+    }
+
     /// `ReplaceSource`.
     pub fn replace_source(&mut self, image: RgbaImage, path: Option<String>, now: f64) {
         self.source = Arc::new(image);
@@ -331,8 +351,12 @@ impl ImageEffectsWindow {
 
     /// `LoadImageFile`.
     pub fn load_image_file(&mut self, path: &Path, now: f64) {
-        if let Some(image) = super::files::load_image(path) {
-            self.replace_source(image, Some(path.to_string_lossy().into_owned()), now);
+        match super::files::read_image(path) {
+            Ok(image) => {
+                self.error.clear();
+                self.replace_source(image, Some(path.to_string_lossy().into_owned()), now);
+            }
+            Err(error) => self.error = error,
         }
     }
 
@@ -405,6 +429,7 @@ impl ImageEffectsWindow {
                     ],
                 );
                 self.preview = Some(Arc::new(image));
+                self.previewed = version;
                 self.texture = None;
             }
             Ok(None) => {}
@@ -423,8 +448,14 @@ impl ImageEffectsWindow {
         }
     }
 
-    /// `ApplySelectedPresetAsync`, here on the UI thread (Save and Upload wait for it).
+    /// `ApplySelectedPresetAsync`. Not upstream: the picture that is shown, when it is up to
+    /// date. Only a change it does not show yet is applied here, on the UI thread.
     fn apply_selected(&self) -> Option<RgbaImage> {
+        if self.previewed == self.version
+            && let Some(shown) = &self.preview
+        {
+            return Some(shown.as_ref().clone());
+        }
         let preset = self.preset()?;
         apply_guarded(preset, &self.source).ok().flatten()
     }
@@ -694,7 +725,8 @@ impl ToolWindow for ImageEffectsWindow {
         self.preview_area(ui, state, &colors, cols[2], now);
         let close = self.footer(ui, state, &colors, rows[1], now);
 
-        if self.dirty && now - self.saved_at >= SAVE_EVERY {
+        // At once when the person goes on in another window: it may show the same list.
+        if self.dirty && (now - self.saved_at >= SAVE_EVERY || !ui.input(|i| i.focused)) {
             self.save(state, now);
         }
         close
@@ -743,7 +775,7 @@ impl ImageEffectsWindow {
                         self.import_preset(&json, &folder, now);
                     }
                 }
-                Err(error) => log::warn!("Image effect package {}: {error}", path.display()),
+                Err(error) => self.error = format!("{}\n{error}", path.display()),
             }
         }
     }
@@ -1023,6 +1055,7 @@ impl ImageEffectsWindow {
         let mut select = None;
         let mut toggled = false;
         let selected = self.selected_effect;
+        let (chosen, chosen_text) = colors.chosen_row();
         let effects = &mut self.presets[p].effects;
         egui::ScrollArea::vertical()
             .id_salt(("fx-effect-list", self.key))
@@ -1034,8 +1067,7 @@ impl ImageEffectsWindow {
                         ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
                     let is_selected = selected == Some(index);
                     if is_selected {
-                        ui.painter()
-                            .rect_filled(r, 4.0, colors.accent_start().gamma_multiply(0.6));
+                        ui.painter().rect_filled(r, 4.0, chosen);
                     } else if response.hovered() {
                         ui.painter()
                             .rect_filled(r, 4.0, colors.control_background_hover());
@@ -1061,7 +1093,7 @@ impl ImageEffectsWindow {
                             13.0,
                             Weight::Normal,
                             if is_selected {
-                                colors.accent_foreground()
+                                chosen_text
                             } else {
                                 colors.text()
                             },
@@ -2310,6 +2342,18 @@ impl AppState {
             &["ImageSettings", "ImageEffectPresets"],
             m::presets_to_settings(presets),
         );
+        // The other windows on this list go on with it (upstream's share the list itself).
+        let now = self.time;
+        for hosted in &mut self.tools.windows {
+            if let Some(window) = hosted
+                .window
+                .as_any_mut()
+                .downcast_mut::<ImageEffectsWindow>()
+                .filter(|w| w.home == target)
+            {
+                window.take_presets(presets, now);
+            }
+        }
     }
 
     pub fn save_selected_image_effect_preset(&mut self, target: TaskTarget, index: usize) {
@@ -2374,7 +2418,7 @@ impl AppState {
                 None => return,
             },
         };
-        let Some(image) = super::files::load_image(&path) else {
+        let Some(image) = self.picture_for_tool(&path) else {
             return;
         };
         let home = self.image_settings_target(&settings);
@@ -2406,7 +2450,7 @@ impl AppState {
             h.window
                 .as_any_mut()
                 .downcast_mut::<ImageEffectsWindow>()
-                .filter(|w| w.mode == WindowMode::Presets)
+                .filter(|w| w.mode == WindowMode::Presets && w.home == target)
                 .map(|w| {
                     if let Some(json) = &import_json {
                         w.import_preset(json, &folder, now);
@@ -3068,5 +3112,175 @@ mod tests {
         assert_eq!(total, 51);
         assert_eq!(catalog_kind(0), Some(Kind::DrawBackground));
         assert_eq!(catalog_kind(50), Some(Kind::WaveEdge));
+    }
+
+    /// Two fingers over the options panel scroll it; the number boxes that pass under the
+    /// pointer keep their values (a preset is saved within a second of any change).
+    #[test]
+    fn scrolling_the_options_panel_leaves_the_numbers_alone() {
+        use egui_kittest::kittest::Queryable;
+        let shadow = ClassicEffect::new(Kind::Shadow);
+        let w = window(vec![Preset {
+            name: "P".into(),
+            effects: vec![ClassicEffect::new(Kind::DrawText), shadow],
+        }]);
+        let before = w.presets.clone();
+        let state = crate::qa::state(&crate::qa::Look::default(), false);
+        let mut fonts_set = false;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(1200.0, 700.0))
+            .build_ui_state(
+                move |ui, s: &mut (ImageEffectsWindow, AppState)| {
+                    if !std::mem::replace(&mut fonts_set, true) {
+                        ui.ctx().set_fonts(crate::theme::fonts());
+                        return;
+                    }
+                    s.0.ui(ui, &mut s.1);
+                },
+                (w, state),
+            );
+        harness.run_steps(3);
+        let boxes: Vec<(String, Rect)> = harness
+            .get_all_by(|n| n.role() == egui::accesskit::Role::TextInput)
+            .map(|n| (n.value().unwrap_or_default(), n.rect()))
+            .collect();
+        let over = boxes
+            .iter()
+            .find(|(text, _)| text == "4")
+            .map(|(_, r)| r.center())
+            .expect("a number box");
+        harness.event(egui::Event::PointerMoved(over));
+        harness.run_steps(2);
+        // A short swipe: ten events of six points, as a trackpad sends them.
+        for _ in 0..10 {
+            harness.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -6.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(1);
+        }
+        harness.run_steps(20);
+        let now = &harness.state().0.presets;
+        assert_eq!(*now, before);
+    }
+
+    /// "Save image" and "Upload image" take the picture that is shown: made once more it
+    /// holds the window (Gaussian blur of a 5K screenshot: 1.9 s, a shadow 0.8 s), and
+    /// slices or a torn edge come out different from what the person saw.
+    #[test]
+    fn what_is_saved_is_what_is_shown() {
+        let mut w = window(vec![Preset {
+            name: "P".into(),
+            effects: vec![ClassicEffect::new(Kind::Slice)],
+        }]);
+        let picture = RgbaImage::from_fn(200, 200, |x, y| image::Rgba([x as u8, y as u8, 9, 255]));
+        w.replace_source(picture, None, 0.0);
+        w.preview_now();
+        let shown = w.preview.clone().unwrap();
+        assert!(w.apply_selected().unwrap() == *shown, "another picture");
+        // A change the preview does not show yet is in what is saved.
+        w.add_effect(ClassicEffect::new(Kind::Inverse), 0.0);
+        assert!(w.apply_selected().unwrap() != *shown);
+    }
+
+    /// Two pictures open in Image effects at once: what one window adds to the presets is
+    /// still there after the other one saves its own change (upstream's windows share one
+    /// list).
+    #[test]
+    fn two_windows_do_not_undo_each_others_presets() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let settings = state.default_task_settings();
+        for name in ["a.png", "b.png"] {
+            let path = folder.path().join(name);
+            modlight_tools::images::save(&RgbaImage::new(8, 8), &path).unwrap();
+            state.open_image_effects(Some(path), settings.clone());
+        }
+        let keys: Vec<u64> = state.tools.windows.iter().map(|h| h.key).collect();
+        crate::tools::with_window::<ImageEffectsWindow, _>(&mut state, keys[0], |w, state| {
+            w.new_preset(0.0);
+            w.presets.last_mut().unwrap().name = "Blog".into();
+            w.save(state, 0.0);
+        })
+        .unwrap();
+        let names = |state: &AppState| -> Vec<String> {
+            let presets = state.image_effect_presets(TaskTarget::Defaults);
+            presets.into_iter().map(|p| p.name).collect()
+        };
+        assert!(names(&state).contains(&"Blog".to_string()));
+        crate::tools::with_window::<ImageEffectsWindow, _>(&mut state, keys[1], |w, state| {
+            w.add_effect(ClassicEffect::new(Kind::Blur), 0.0);
+            w.save(state, 2.0);
+        })
+        .unwrap();
+        let left = names(&state);
+        assert!(left.contains(&"Blog".to_string()), "{left:?}");
+    }
+
+    /// A change made just before the person goes on in another window is saved then, not up
+    /// to a second later: the other window's own change would have taken its place.
+    #[test]
+    fn a_change_is_saved_when_the_window_is_left() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let mut w = window(Vec::new());
+        w.new_preset(0.0);
+        w.presets.last_mut().unwrap().name = "Blog".into();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts());
+        let mut frame = |focused| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 700.0))),
+                focused,
+                ..egui::RawInput::default()
+            };
+            ctx.run_ui(input, |ui| {
+                w.ui(ui, &mut state);
+            })
+            .textures_delta
+            .clear();
+            let presets = state.image_effect_presets(TaskTarget::Defaults);
+            presets.iter().any(|p| p.name == "Blog")
+        };
+        assert!(!frame(true), "still being edited");
+        assert!(frame(false));
+    }
+
+    /// "Image effects" in the settings of another hotkey shows that hotkey's presets, not
+    /// the ones of the window that is already open.
+    #[test]
+    fn the_presets_window_follows_the_settings_it_is_opened_from() {
+        use modlight_core::hotkeys::{FakeBackend, HotkeyManager, HotkeySettings, HotkeyType};
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let own = |name: &str| HotkeySettings {
+            task: json!({
+                "Job": "PrintScreen",
+                "UseDefaultImageSettings": false,
+                "ImageSettings": {"ImageEffectPresets": m::presets_to_settings(&[Preset {
+                    name: name.into(),
+                    effects: Vec::new(),
+                }])}
+            }),
+            ..HotkeySettings::new(HotkeyType::PrintScreen, 0)
+        };
+        state.captures.hotkeys = HotkeyManager::new(
+            Box::new(FakeBackend::default()),
+            vec![own("First"), own("Second")],
+            false,
+        );
+        let serials: Vec<u64> = (state.captures.hotkeys.hotkeys.iter())
+            .map(|h| h.serial)
+            .collect();
+        state.open_image_effects_presets(TaskTarget::Hotkey(serials[0]), None);
+        state.open_image_effects_presets(TaskTarget::Hotkey(serials[1]), None);
+        let shown: Vec<(TaskTarget, String)> = (state.tools.windows.iter_mut())
+            .filter_map(|h| h.window.as_any_mut().downcast_mut::<ImageEffectsWindow>())
+            .map(|w| (w.home, w.presets[0].name.clone()))
+            .collect();
+        assert!(
+            shown.contains(&(TaskTarget::Hotkey(serials[1]), "Second".into())),
+            "{shown:?}"
+        );
     }
 }

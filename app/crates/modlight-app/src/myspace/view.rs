@@ -163,7 +163,7 @@ fn strip_icon(
 }
 
 fn header_ui(ui: &mut Ui, state: &mut AppState, rect: Rect) {
-    let colors = state.colors.clone();
+    let colors = state.colors.chrome();
     let painter = ui.painter().clone();
     painter.rect_filled(rect, 0.0, colors.background_panel());
     painter.hline(
@@ -216,13 +216,9 @@ fn header_ui(ui: &mut Ui, state: &mut AppState, rect: Rect) {
     let show_crumbs = crumbs.len() > 1;
     if !show_crumbs {
         let glyph = state.space.current_folder_icon();
-        let icon = icon_galley(ui, glyph, 17.0, colors.accent_start());
+        let icon = icon_galley(ui, glyph, 17.0, colors.accent_ink());
         let icon_w = icon.size().x;
-        painter.galley(
-            pos2(x, cy - icon.size().y / 2.0),
-            icon,
-            colors.accent_start(),
-        );
+        painter.galley(pos2(x, cy - icon.size().y / 2.0), icon, colors.accent_ink());
         let name = state.space.current_folder_name();
         let galley = layout(
             ui,
@@ -254,7 +250,7 @@ fn header_ui(ui: &mut Ui, state: &mut AppState, rect: Rect) {
         state.push(Command::Reload);
     }
     right -= 32.0 + spacing;
-    let look = strip_look(&colors).icon(15.0, Some(colors.accent_start()));
+    let look = strip_look(&colors).icon(15.0, Some(colors.accent_ink()));
     if state.space.trashed {
         let label = t(s::MySpace_Duplicates);
         let w = button_width(ui, &look, Content::both(icons::COPY, label));
@@ -394,7 +390,8 @@ fn header_ui(ui: &mut Ui, state: &mut AppState, rect: Rect) {
 // ---------------------------------------------------------------------- library panel
 
 fn library_panel(ui: &mut Ui, state: &mut AppState, host: Rect, out: f32) {
-    let colors = state.colors.clone();
+    let page = state.colors.clone();
+    let colors = page.chrome();
     let offset = -PANEL_WIDTH * (1.0 - out);
     let rect = host.translate(vec2(offset, 0.0));
     let clip = host;
@@ -552,7 +549,7 @@ fn library_panel(ui: &mut Ui, state: &mut AppState, host: Rect, out: f32) {
                         if response.clicked() {
                             state.push(Command::NavigateTo(Some(folder.id.clone())));
                         }
-                        if let Some(command) = crate::menus::context(&colors, &response, || {
+                        if let Some(command) = crate::menus::context(&page, &response, || {
                             crate::myspace::menus::folder(state, folder)
                         }) {
                             state.push(command);
@@ -600,7 +597,7 @@ fn folder_row(
         colors.text_secondary()
     };
     let icon_color = if current {
-        colors.accent_start()
+        colors.accent_ink()
     } else {
         text_color
     };
@@ -1051,7 +1048,7 @@ fn folder_tile(
     let shown_icon = Rect::from_center_size(icon_rect.center(), icon_rect.size() * icon_scale);
     painter.rect_filled(shown_icon, 8.0, colors.control_background_hover());
     let glyph_color = if folder.is_public || selected {
-        colors.accent_start()
+        colors.accent_ink()
     } else {
         colors.text_secondary()
     };
@@ -1109,17 +1106,19 @@ fn folder_tile(
             1,
         ),
     );
-    let meta = layout(
-        ui,
-        trimmed(
-            &folder.meta(),
-            12.0,
-            Weight::Normal,
-            colors.text_secondary(),
-            (text_right - text_left).max(10.0),
-            1,
-        ),
-    );
+    let facts = folder.meta();
+    let lines = |text: &str, rows: usize| {
+        let width = (text_right - text_left).max(10.0);
+        let color = colors.text_secondary();
+        layout(ui, trimmed(text, 12.0, Weight::Normal, color, width, rows))
+    };
+    let mut meta = lines(&facts, 1);
+    if meta.elided
+        && let Some((first, last)) = facts.rsplit_once("  ·  ")
+    {
+        // Not upstream, whose tile cuts the number of subfolders off.
+        meta = lines(&format!("{first}\n{last}"), 2);
+    }
     let stack = name.size().y + 2.0 + meta.size().y;
     let top = inner.center().y - stack / 2.0;
     let name_h = name.size().y;
@@ -1418,7 +1417,7 @@ fn card(ui: &mut Ui, state: &mut AppState, colors: &Colors, index: usize, rect: 
                 state.space.select_file_range(&file.id);
             } else if modifiers.command {
                 state.space.toggle_file(&file.id);
-            } else {
+            } else if !selected {
                 state.space.select_file(&file.id);
             }
             if let Some(at) = pointer {
@@ -1550,7 +1549,7 @@ fn overlays(ui: &mut Ui, state: &mut AppState, rect: Rect) {
             &colors,
             rect,
             icons::LOG_IN,
-            colors.accent_start(),
+            colors.accent_ink(),
             t(s::MySpace_SignedOutTitle),
             t(s::MySpace_SignedOutBody),
             Some((icons::LOG_IN, t(s::MainWindow_SignIn))),
@@ -1597,7 +1596,7 @@ fn overlays(ui: &mut Ui, state: &mut AppState, rect: Rect) {
             &colors,
             rect,
             icons::INBOX,
-            colors.accent_start(),
+            colors.accent_ink(),
             t(s::MySpace_EmptyTitle),
             t(s::MySpace_EmptyBody),
             Some((icons::SPARKLES, t(s::MySpace_EmptyAction))),
@@ -1779,5 +1778,57 @@ mod tests {
         state.tick_motion(&ctx);
         assert!(state.media.motion.hovered.is_none());
         assert!(state.media.motion.playing.is_none());
+    }
+
+    /// Several files selected, then dragged by one of them (onto a folder, say): all of
+    /// them go, as the ghost's count says. The press used to select that one file alone,
+    /// so there was no way to drag more than one. A press that ends as a click still
+    /// leaves only the file that was clicked.
+    #[test]
+    fn a_selection_is_dragged_whole_by_any_of_its_cards() {
+        for travels in [true, false] {
+            let mut state = crate::myspace::actions::tests::offline_state();
+            crate::myspace::actions::tests::listing(&mut state, 1, 30, 3, &["a", "b", "c"]);
+            state.space.select_all_files();
+            let fonts_in = std::rc::Rc::new(std::cell::Cell::new(false));
+            let ready = fonts_in.clone();
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(vec2(1200.0, 800.0))
+                .build_ui_state(
+                    move |ui, state: &mut AppState| {
+                        if ready.get() {
+                            state.time = ui.input(|i| i.time);
+                            super::ui(ui, state);
+                            state.update_drag(ui.ctx());
+                        }
+                    },
+                    state,
+                );
+            harness.ctx.set_fonts(crate::theme::fonts());
+            harness.step();
+            fonts_in.set(true);
+            harness.run_steps(3);
+            let card = harness.ctx.read_response(Id::new(("cloud-card", "b")));
+            let at = card.expect("the card is drawn").rect.center();
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            harness.hover_at(at);
+            harness.step();
+            harness.event(button(at, true));
+            harness.step();
+            if travels {
+                harness.hover_at(at + vec2(40.0, 0.0));
+                harness.run_steps(2);
+                assert_eq!(harness.state().drag.moving, ["a", "b", "c"]);
+            } else {
+                harness.event(button(at, false));
+                harness.step();
+                assert_eq!(harness.state().space.selected_ids(), ["b"]);
+            }
+        }
     }
 }

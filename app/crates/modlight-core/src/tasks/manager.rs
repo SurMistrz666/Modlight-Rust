@@ -72,6 +72,13 @@ impl TaskManager {
         self.tasks.iter().any(WorkerTask::is_busy)
     }
 
+    /// Whether uploads other than this one are under way or waiting for their turn.
+    pub fn others_wait(&self, id: u64) -> bool {
+        self.tasks
+            .iter()
+            .any(|task| task.id != id && task.is_busy() && task.info().is_upload_job())
+    }
+
     /// `Start`.
     pub fn start(&mut self, task: WorkerTask, ctx: &TaskContext) {
         let history = task.status() == TaskStatus::History;

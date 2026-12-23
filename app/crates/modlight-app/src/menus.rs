@@ -257,7 +257,7 @@ fn item_row(
     }
     let alpha = if enabled { 1.0 } else { 0.45 };
     let text_color = colors.text().gamma_multiply(alpha);
-    let icon_color = colors.accent_start().gamma_multiply(alpha);
+    let icon_color = colors.accent_ink().gamma_multiply(alpha);
     let mut x = rect.left() + PAD_X;
     let cy = rect.center().y;
     if toggles {

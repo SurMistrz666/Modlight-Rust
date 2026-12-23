@@ -9,7 +9,7 @@ use std::sync::Arc;
 use egui::{Align2, Id, Rect, Sense, TextureHandle, Ui, pos2, vec2};
 use image::RgbaImage;
 use modlight_core::icons;
-use modlight_core::l10n::{helpers as h, t};
+use modlight_core::l10n::{helpers as h, s, t};
 use modlight_core::names::file_helpers::is_image_file;
 
 use super::kit;
@@ -30,6 +30,9 @@ pub struct ImageViewerWindow {
     pub wrap: bool,
     close_on_deactivate: bool,
     was_focused: bool,
+    wheel: crate::controls::Wheel,
+    /// What is wrong with the picture that could not be read.
+    error: Option<String>,
     /// Where the window sits (the display it covers).
     pub screen: Rect,
 }
@@ -52,6 +55,8 @@ impl ImageViewerWindow {
             wrap: false,
             close_on_deactivate: true,
             was_focused: false,
+            wheel: Default::default(),
+            error: None,
             screen,
         }
     }
@@ -147,18 +152,13 @@ impl ImageViewerWindow {
             return false;
         };
         self.name = Some(path.to_string_lossy().into_owned());
-        match super::files::load_image(&path) {
-            Some(image) => {
-                self.current = Some(Arc::new(image));
-                self.texture = None;
-                self.update_status();
-                true
-            }
-            None => {
-                log::warn!("Failed to load image '{}'.", path.display());
-                false
-            }
-        }
+        // Not upstream, which goes on showing the picture before under the new name.
+        let read = super::files::read_image(&path);
+        self.error = read.as_ref().err().cloned();
+        self.current = read.ok().map(Arc::new);
+        self.texture = None;
+        self.update_status();
+        self.current.is_some()
     }
 
     /// `Navigate(offset)`.
@@ -199,6 +199,9 @@ impl ImageViewerWindow {
         }
         if let Some(image) = &self.current {
             parts.push(format!("{} × {}", image.width(), image.height()));
+        }
+        if let Some(reason) = self.error.as_deref().and_then(|e| e.lines().last()) {
+            parts.push(reason.to_string());
         }
         self.status = parts.join("  |  ");
     }
@@ -243,25 +246,11 @@ impl ToolWindow for ImageViewerWindow {
         if response.clicked() || response.secondary_clicked() {
             close = true;
         }
-        // `PointerWheelChanged`: one step per wheel event.
-        let steps: Vec<f32> = ui.input(|i| {
-            i.raw
-                .events
-                .iter()
-                .filter_map(|e| match e {
-                    egui::Event::MouseWheel { delta, .. } if delta.y != 0.0 => Some(delta.y),
-                    _ => None,
-                })
-                .collect()
-        });
-        if response.hovered() {
-            for delta in steps {
-                if delta > 0.0 && self.can_navigate_left() {
-                    self.navigate(-1);
-                } else if delta < 0.0 && self.can_navigate_right() {
-                    self.navigate(1);
-                }
-            }
+        // `PointerWheelChanged`: a picture a step. However many steps come with a frame,
+        // only the last picture is read.
+        let steps = ui.input(|i| self.wheel.steps(&i.raw.events, 50.0));
+        if response.hovered() && steps != 0 {
+            self.navigate(-steps);
         }
 
         // The status line.
@@ -384,7 +373,7 @@ impl AppState {
     pub fn open_image_viewer(&mut self) {
         let Some(path) = self.tool_open_file(
             t(h::ImageViewerWindow_Open_image),
-            &[("Images", &super::files::IMAGE_EXTENSIONS)],
+            &[(t(s::MySpace_KindImage), &super::files::IMAGE_EXTENSIONS)],
         ) else {
             return;
         };
@@ -400,6 +389,8 @@ impl AppState {
                 window.key = key;
                 Box::new(window)
             });
+        } else if let Some(error) = window.error {
+            self.show_error(&error);
         }
     }
 
@@ -412,6 +403,8 @@ impl AppState {
                 window.key = key;
                 Box::new(window)
             });
+        } else if let Some(error) = window.error {
+            self.show_error(&error);
         }
     }
 
@@ -478,5 +471,55 @@ mod tests {
         assert!(viewer.load_picture(RgbaImage::new(5, 6), Some("QR code")));
         assert_eq!(viewer.status, "QR code  |  5 × 6");
         assert!(!viewer.can_navigate());
+    }
+
+    /// A trackpad sends one swipe as dozens of small wheel events: a short one goes a
+    /// picture or two on, not one for each event. A notch of a mouse goes one on.
+    #[test]
+    fn a_short_swipe_goes_a_picture_on_not_thirty() {
+        let dir = tempfile::tempdir().unwrap();
+        let files: Vec<PathBuf> = (0..40)
+            .map(|n| {
+                let path = dir.path().join(format!("{n:02}.png"));
+                modlight_tools::images::save(&RgbaImage::new(2, 1), &path).unwrap();
+                path
+            })
+            .collect();
+        let mut viewer = ImageViewerWindow::empty(1, Rect::NOTHING);
+        assert!(viewer.load_files(&files, 0));
+        let state = crate::qa::state(&crate::qa::Look::default(), false);
+        let mut fonts_set = false;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(800.0, 600.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(
+                move |ui, (viewer, state): &mut (ImageViewerWindow, AppState)| {
+                    if !std::mem::replace(&mut fonts_set, true) {
+                        ui.ctx().set_fonts(crate::theme::fonts());
+                        return;
+                    }
+                    viewer.ui(ui, state);
+                },
+                (viewer, state),
+            );
+        harness.event(egui::Event::PointerMoved(pos2(400.0, 300.0)));
+        harness.run_steps(3);
+        let mut wheel = |unit, y: f32, times: usize| {
+            for _ in 0..times {
+                harness.event(egui::Event::MouseWheel {
+                    unit,
+                    delta: vec2(0.0, y),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.run_steps(1);
+            }
+            harness.state().0.index
+        };
+        assert_eq!(wheel(egui::MouseWheelUnit::Line, -1.0, 1), 1);
+        assert_eq!(wheel(egui::MouseWheelUnit::Line, 1.0, 1), 0);
+        // 90 points in half a second: two fingers moved by a finger's width.
+        let shown = wheel(egui::MouseWheelUnit::Point, -3.0, 30);
+        assert!((1..=2).contains(&shown), "picture {} of 40", shown + 1);
     }
 }

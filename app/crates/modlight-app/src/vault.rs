@@ -677,7 +677,7 @@ pub fn banner(ui: &mut Ui, state: &mut AppState, rect: Rect) -> Option<Command> 
     let accent = if colors.graphite {
         colors.text()
     } else {
-        colors.accent_start()
+        colors.accent_ink()
     };
     let tile = Rect::from_min_size(inner.min, vec2(TILE, TILE));
     painter.rect_filled(tile, 8.0, accent.gamma_multiply(0.12));

@@ -3,6 +3,7 @@
 //! pixel when asked to.
 
 use image::{Rgba, RgbaImage};
+use modlight_core::l10n::{port, t};
 
 use crate::settings::{ImageCombinerAlignment, ImageCombinerOptions, ImageCombinerOrientation};
 
@@ -135,16 +136,17 @@ pub fn combine(images: &[RgbaImage], options: &ImageCombinerOptions) -> Option<R
     Some(out)
 }
 
-/// `CombineImages(imageFiles, ...)`: the pictures that load, combined when two or more do.
+/// `CombineImages(imageFiles, ...)`. Not upstream, which leaves a picture that does not
+/// load out of the result without a word: the error says which one, and why.
 pub fn combine_files(
     files: &[std::path::PathBuf],
     options: &ImageCombinerOptions,
-) -> Option<RgbaImage> {
-    let images: Vec<RgbaImage> = files
+) -> Result<RgbaImage, String> {
+    let images = files
         .iter()
-        .filter_map(|f| crate::images::load(f).ok())
-        .collect();
-    combine(&images, options)
+        .map(|f| crate::images::load(f).map_err(|e| format!("{}: {e:#}", f.display())))
+        .collect::<Result<Vec<_>, _>>()?;
+    combine(&images, options).ok_or_else(|| t(port::CombineTooLarge).to_string())
 }
 
 #[cfg(test)]

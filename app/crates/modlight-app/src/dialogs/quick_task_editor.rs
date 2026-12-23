@@ -47,7 +47,7 @@ impl ItemEditor {
     fn new(index: Option<usize>, preset: &QuickTaskInfo) -> ItemEditor {
         ItemEditor {
             index,
-            name: preset.name.clone().unwrap_or_default(),
+            name: preset.shown_name().to_string(),
             after_capture: super::after_capture::after_capture_options()
                 .into_iter()
                 .map(|(task, label)| (task, label, preset.after_capture.has(task)))
@@ -468,7 +468,7 @@ impl QuickTaskEditor {
                 pos2(inner.left() + 10.0, inner.top() + 12.0),
                 icons::ROTATE_CCW,
                 20.0,
-                colors.accent_start(),
+                colors.accent_ink(),
             );
             let heading = layout(
                 ui,
@@ -552,7 +552,7 @@ impl QuickTaskEditor {
             pos2(inner.left() + 10.5, inner.top() + 20.0),
             icons::LIST_CHECKS,
             21.0,
-            colors.accent_start(),
+            colors.accent_ink(),
         );
         let heading = layout(
             ui,
@@ -696,7 +696,7 @@ impl QuickTaskEditor {
             let editor = self.editor.take().unwrap();
             let (capture, upload) = editor.flags();
             let preset = QuickTaskInfo {
-                name: Some(editor.name.clone()),
+                name: Some(QuickTaskInfo::stored_name(&editor.name)),
                 after_capture: capture,
                 after_upload: upload,
             };

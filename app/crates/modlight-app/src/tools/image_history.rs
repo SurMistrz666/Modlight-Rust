@@ -605,13 +605,17 @@ impl ToolWindow for ImageHistoryWindow {
                     )
                 });
                 let (all, left, right, up, down, home, end, shift, enter) = keys;
-                let current = self
-                    .selected
-                    .first()
-                    .and_then(|id| {
-                        (0..self.loaded).find(|i| self.item_at(*i).is_some_and(|it| it.id == *id))
-                    })
-                    .unwrap_or(0) as i64;
+                let place = |id: Option<&i64>| {
+                    let id = id?;
+                    (0..self.loaded).find(|i| self.item_at(*i).is_some_and(|it| it.id == *id))
+                };
+                let mut current = place(self.selected.first()).unwrap_or(0);
+                // Not upstream: Shift goes on from the end the selection was extended to
+                // (upstream from its first picture, so right and down took one only).
+                if shift && self.anchor == Some(current) {
+                    current = place(self.selected.last()).unwrap_or(current);
+                }
+                let current = current as i64;
                 let columns = self.columns.max(1) as i64;
                 if all {
                     self.selected = (0..self.loaded)
@@ -645,7 +649,16 @@ impl ToolWindow for ImageHistoryWindow {
         );
         kit::panel(ui, &colors, bar);
         let inner = bar.shrink(12.0);
-        let search = Rect::from_min_size(inner.min, vec2(280.0, 40.0));
+        let items = [
+            (Some(icons::STAR), Some(t(hl::HistoryWindows_Favorites))),
+            (Some(icons::CHART_BAR), Some(t(hl::HistoryWindows_Stats))),
+            (
+                Some(icons::FOLDER_SEARCH),
+                Some(t(hl::HistoryWindows_Import)),
+            ),
+            (Some(icons::SETTINGS), Some(t(hl::HistoryWindows_Settings))),
+        ];
+        let (search, rects) = shared::toolbar(ui, &colors, inner, 280.0, &items);
         if shared::search_box(
             ui,
             &colors,
@@ -658,17 +671,6 @@ impl ToolWindow for ImageHistoryWindow {
             }
             self.pending_filter = Some(now + 0.22);
         }
-        let items = [
-            (Some(icons::STAR), Some(t(hl::HistoryWindows_Favorites))),
-            (Some(icons::CHART_BAR), Some(t(hl::HistoryWindows_Stats))),
-            (
-                Some(icons::FOLDER_SEARCH),
-                Some(t(hl::HistoryWindows_Import)),
-            ),
-            (Some(icons::SETTINGS), Some(t(hl::HistoryWindows_Settings))),
-        ];
-        let row = Rect::from_min_max(pos2(search.right() + 8.0, inner.top()), inner.max);
-        let rects = kit::left_aligned(ui, &colors, row, &items, 8.0);
         if shared::toggle_button(
             ui,
             &colors,
@@ -909,7 +911,7 @@ impl ImageHistoryWindow {
                             pos2(picture.right() - 6.0 - 8.0, picture.top() + 6.0 + 8.0),
                             icons::STAR,
                             16.0,
-                            colors.accent_start(),
+                            colors.accent_ink(),
                         );
                     }
                     if header == ThumbnailHeaderPosition::Bottom {
@@ -1155,5 +1157,47 @@ mod tests {
             (20, 10)
         );
         assert!(thumbnail("/nope.png", 10, 10).is_none());
+    }
+
+    /// Shift and an arrow, pressed again and again, takes one more picture each time.
+    #[test]
+    fn shift_and_an_arrow_go_on_extending_the_selection() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let items: Vec<HistoryItem> = (1..=9)
+            .map(|id| HistoryItem {
+                id,
+                file_name: format!("{id}.png"),
+                file_path: format!("/x/{id}.png"),
+                kind: "Image".into(),
+                ..HistoryItem::default()
+            })
+            .collect();
+        let mut window = ImageHistoryWindow::new(1, None, ImageHistorySettings::default());
+        window.qa_load(&mut state, items);
+        window.select_only(2);
+        let mut fonts_set = false;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(
+                move |ui, (window, state): &mut (ImageHistoryWindow, AppState)| {
+                    if !std::mem::replace(&mut fonts_set, true) {
+                        ui.ctx().set_fonts(crate::theme::fonts());
+                        return;
+                    }
+                    window.ui(ui, state);
+                },
+                (window, state),
+            );
+        harness.run_steps(2);
+        let mut press = |key, times: usize| {
+            for _ in 0..times {
+                harness.key_press_modifiers(egui::Modifiers::SHIFT, key);
+                harness.run_steps(2);
+            }
+            harness.state().0.selected.clone()
+        };
+        // Newest first: the third card is entry 7.
+        assert_eq!(press(egui::Key::ArrowRight, 3), [7, 6, 5, 4]);
+        assert_eq!(press(egui::Key::ArrowLeft, 5), [9, 8, 7]);
     }
 }

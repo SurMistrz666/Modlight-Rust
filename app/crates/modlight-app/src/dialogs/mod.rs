@@ -4,6 +4,7 @@
 
 pub mod after_capture;
 pub mod after_upload;
+pub mod already_there;
 pub mod auto_capture;
 pub mod before_upload;
 pub mod chrome;
@@ -116,6 +117,24 @@ pub fn inset(rect: Rect, left: f32, top: f32, right: f32, bottom: f32) -> Rect {
         pos2(rect.left() + left, rect.top() + top),
         pos2(rect.right() - right, rect.bottom() - bottom),
     )
+}
+
+/// A warning in words. The yellow of the icon cannot be read on a light page.
+pub fn warning_text(colors: &Colors) -> Color32 {
+    if colors.dark {
+        WARNING_COLOR
+    } else {
+        Color32::from_rgb(0xB4, 0x53, 0x09)
+    }
+}
+
+/// An error in words, darker on a light page for the same reason.
+pub fn error_text(colors: &Colors) -> Color32 {
+    if colors.dark {
+        ERROR_COLOR
+    } else {
+        Color32::from_rgb(0xB9, 0x1C, 0x1C)
+    }
 }
 
 /// The yellow and red of the message box icons (`MessageBoxWindow`).

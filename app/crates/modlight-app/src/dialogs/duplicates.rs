@@ -6,7 +6,7 @@ use egui::{Rect, ScrollArea, Sense, Ui, pos2, vec2};
 use modlight_api::{DuplicateGroup, DuplicateScan};
 use modlight_core::format::cloud_size;
 use modlight_core::icons;
-use modlight_core::l10n::{Arg, format, s, t};
+use modlight_core::l10n::{Arg, format, port, s, t};
 
 use super::{background, footer};
 use crate::theme::{Colors, Weight};
@@ -88,7 +88,7 @@ impl DuplicateSet {
 
     pub fn header(&self) -> String {
         format(
-            t(s::MySpace_DuplicatesGroup),
+            t(port::MySpaceDuplicatesGroup),
             &[
                 Arg::Int(self.group.copies),
                 Arg::from(cloud_size(self.group.size)),
@@ -228,7 +228,7 @@ impl Duplicates {
     pub fn blind_text(&self) -> Option<String> {
         let scan = self.scan.as_ref().filter(|s| s.unchecksummed > 0)?;
         Some(format(
-            t(s::MySpace_DuplicatesBlind),
+            t(port::MySpaceDuplicatesBlind),
             &[Arg::Int(scan.unchecksummed)],
         ))
     }
@@ -281,7 +281,7 @@ impl Duplicates {
             &mut y,
         );
         if let Some(due) = self.due_text() {
-            line(&due, 12.0, Weight::Normal, colors.accent_start(), &mut y);
+            line(&due, 12.0, Weight::Normal, colors.accent_ink(), &mut y);
         }
         if let Some(blind) = self.blind_text() {
             line(
@@ -305,7 +305,7 @@ impl Duplicates {
             let color = if self.failed {
                 colors.cancel_border()
             } else {
-                colors.accent_start()
+                colors.accent_ink()
             };
             line(&self.status.clone(), 12.0, Weight::Normal, color, &mut y);
         }
@@ -492,7 +492,7 @@ fn group_card(
             pos2(row.left() + 8.0, row.center().y),
             icons::COPY,
             15.0,
-            colors.accent_start(),
+            colors.accent_ink(),
         );
         let header_width = (inner - 16.0 - 9.0 - badge_w - keep_w - 9.0).max(10.0);
         let header = layout(
@@ -747,5 +747,31 @@ mod tests {
         model.apply_scan(scan, false);
         assert_eq!(model.selected_bytes(), i64::MAX);
         assert!(!model.trash_label().is_empty());
+    }
+
+    /// A pair is the usual set, and one copy of it the usual thing to trash: "2 kopii" and
+    /// "1 kopii" are not Polish, nor "1 copies" English. The number goes behind the word,
+    /// as in the app's other counts ("Plików: 2").
+    #[test]
+    fn a_pair_of_copies_is_counted_in_words_that_fit() {
+        use modlight_core::l10n::{Language, set_thread_language};
+        for (language, wrong) in [
+            (Language::Polish, ["2 kopii", "1 kopii"]),
+            (Language::English, ["2 copy", "1 copies"]),
+        ] {
+            let mut state = crate::myspace::actions::tests::offline_state();
+            let mut model = Duplicates::default();
+            model.apply_scan(scan(), false);
+            model.sets.remove(0);
+            model.sets[0].files[1].selected = true;
+            set_thread_language(Some(language));
+            let header = model.sets[0].header();
+            state.windows.duplicates = Some(model);
+            state.duplicates_action(DuplicatesAction::Trash);
+            set_thread_language(None);
+            let question = state.windows.confirm.unwrap().text;
+            assert!(!header.contains(wrong[0]), "{header}");
+            assert!(!question.contains(wrong[1]), "{question}");
+        }
     }
 }

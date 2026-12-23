@@ -540,7 +540,10 @@ impl AppState {
                     return;
                 }
                 let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Images", &IMAGE_EXTENSIONS)
+                    .add_filter(
+                        modlight_core::l10n::t(modlight_core::l10n::s::MySpace_KindImage),
+                        &IMAGE_EXTENSIONS,
+                    )
                     .pick_file()
                 else {
                     return;

@@ -73,7 +73,7 @@ impl Colors {
     pub fn new(theme: &ResolvedTheme) -> Colors {
         Colors {
             dark: theme.dark,
-            palette: theme.palette,
+            palette: theme.palette.on_page(),
             graphite: theme.skin.id == "graphite",
         }
     }
@@ -115,6 +115,11 @@ impl Colors {
         checker_a,
         checker_b,
     );
+
+    /// The accent for words and icons ([`Palette::accent_ink`]).
+    pub fn accent_ink(&self) -> Color32 {
+        rgba(self.palette.accent_ink())
+    }
 
     /// `ShareX.Brush.Overlay.Soft`.
     pub fn overlay_soft(&self) -> Color32 {

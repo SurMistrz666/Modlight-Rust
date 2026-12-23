@@ -89,7 +89,9 @@ export default function AdminPage({ props }: { props: AdminPageProps }) {
           jobs. Each tab's content mounts on activation, so the heavy ones
           (orphan listing, maintenance) cost nothing until asked for. */}
       <Tabs defaultValue="overview" className="gap-6">
-        <div className="-mx-1 overflow-x-auto px-1">
+        {/* Not upstream: `overflow-y-hidden`. The row is a pixel lower than its
+            tabs, which put a scrollbar beside them. */}
+        <div className="-mx-1 overflow-x-auto overflow-y-hidden px-1">
           <TabsList className="bg-muted/60 h-9 w-max justify-start">
             <TabsTrigger value="overview" className="gap-1.5 px-3">
               <BarChart3 className="size-4" /> {t("tabs.overview")}

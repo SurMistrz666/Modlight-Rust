@@ -22,5 +22,7 @@
   "zipStarted": "Zaczęło się pobieranie pliku ZIP",
   "zipNothing": "Nie ma czego pobrać",
   "zipLocked": "Najpierw odblokuj zaszyfrowane pliki",
-  "zipFailed": "Nie udało się zacząć pobierania. Spróbuj ponownie."
+  "zipFailed": "Nie udało się zacząć pobierania. Spróbuj ponownie.",
+  "quotaMeans": "To jest {size}.",
+  "quotaTooLow": "To jest {size}, nie więcej, niż to konto już zajmuje: nic więcej nie wyśle."
 }

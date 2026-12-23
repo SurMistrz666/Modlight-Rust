@@ -143,4 +143,7 @@ Włącz Modlight w Ustawieniach systemowych, w sekcji Prywatność i ochrona, Na
   <data name="DockOutOfWindowCaptures" xml:space="preserve">
     <value>Nie pokazuj Docka na zrzutach okien</value>
   </data>
+  <data name="ScrollingNeedsAccessibility" xml:space="preserve">
+    <value>Aby przewijać okno innej aplikacji, zezwól na to aplikacji Modlight w Ustawieniach systemowych &gt; Prywatność i ochrona &gt; Dostępność, a potem zacznij przechwytywanie od nowa.</value>
+  </data>
 </root>

@@ -172,6 +172,14 @@ impl AppState {
         });
     }
 
+    /// Files were deleted for good and gave their room back: the figure is read again
+    /// however fresh it is, and an answer still out is from before.
+    pub fn storage_changed(&mut self) {
+        self.strip.in_flight = None;
+        self.strip.read_at = None;
+        self.refresh_account_strip();
+    }
+
     /// The account button's label: the name, or "Sign in".
     pub fn account_label(&self) -> String {
         if !self.account.is_signed_in() {

@@ -50,7 +50,7 @@ action errors), so upstream `.env` files keep their meaning.
 |---|---|---|
 | `main.rs` | `server.ts`, `migrate.ts` | done: CLI, runtime dirs, migrate-then-serve, jobs, graceful shutdown |
 | `http.rs` | `server.ts` request handling | done: raw upload bypass, path normalisation, router assembly, hyper loop without timeouts |
-| `http/linger.rs` | Node's `_dump()` of an unread body, for the ShareX paths | done (bounded; 9.48) |
+| `http/linger.rs` | Node's `_dump()` of an unread body | done (bounded; 9.48) |
 | `http/proxy.rs` | `proxy.ts` | done |
 | `http/headers.rs` | `next.config.ts` `headers()` | done (CSP computed at startup) |
 | `http/cookies.rs`, `http/set_cookie.rs` | Next / better-call / better-auth cookie parsing and serialisation | done |
@@ -978,11 +978,15 @@ Deliberate, each for a reason:
       hyper closes the connection once the body is dropped, so a ShareX upload
       over about 700 KB with a revoked token, or over the quota, ended in a
       connection error instead of the message. In `http::serve` (the connection,
-      not the handler) the body of `POST /upload` and `POST /api/upload` is
-      wrapped: dropped half read, a task discards what is left. Limits (security
+      not the handler) the body of every request that may have one is wrapped (at
+      first the two ShareX paths alone: tus answers early too, and a browser that
+      sends its whole chunk before it reads then said "network error"):
+      dropped half read, a task discards what is left. Limits (security
       review M6): 64 MiB for a caller whose token was not accepted, 256 MiB for
       one whose token was (the handler says so through `TokenAccepted` in the
-      request's extensions), nothing when the body states more than that; 60 s,
+      request's extensions), 32 MiB or 3 s when the body states more than that (a
+      client that listens while it sends has the answer by then; closed at once, the
+      desktop app's next write failed before it had read it); 60 s,
       5 s of silence, 64 KiB/s on average after the first 5 s; 32 bodies at once.
       A client address (`password::client_ip`) has 12 of them, as long as their
       stated lengths add up to at most 128 MiB (refused) or 512 MiB (accepted),
@@ -1204,6 +1208,12 @@ Deliberate, each for a reason:
       selection.
     - *Several files leave the trash at once* (`TrashList.tsx`): each has a checkbox, and
       "Select all" takes the page. Upstream restores one at a time.
+    - *Speed.* The search for duplicates counts the copies of a checksum first and reads only
+      the files that have one (240,000 files: 120 ms, now 21). Whole files are hashed with the
+      processor's own instructions on ARM too (`file_hash.rs`): 480 MB a second, now 3,000.
+    - *Administration*: a storage limit switched on and left empty is refused (it was saved as
+      "no limit", and said so to nobody), and the field tells how much the entry is: a bare 5
+      is five bytes.
     - Tests: `tests/uploads_zip_db.rs`, `tests/library_actions_db.rs`, `tests/vault_db.rs`,
       the unit tests of `archiver`, `media::mime` and `routes::api::uploads_zip`;
       `web/tests/download-zip.test.tsx`, `web/tests/selection-menu.test.tsx`,

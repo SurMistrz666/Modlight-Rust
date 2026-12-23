@@ -22,7 +22,7 @@ use modlight_api::{
 use sha2::Digest;
 use tokio_util::sync::CancellationToken;
 
-const SERVER: &str = "http://127.0.0.1:8420";
+mod common;
 
 fn qa_env() -> Option<HashMap<String, String>> {
     let path = std::env::var_os("MODLIGHT_QA_ENV")
@@ -68,9 +68,9 @@ fn qa() -> Option<Qa> {
     };
     Some(Qa {
         api: Api::new("0.7.7").unwrap(),
-        user: Credential::new(SERVER, get("QA_APP1_TOKEN_WRITE")),
-        admin_full: Credential::new(SERVER, get("QA_ADMIN_TOKEN_FULL")),
-        admin_write: Credential::new(SERVER, get("QA_ADMIN_TOKEN_WRITE")),
+        user: Credential::new(common::server(), get("QA_APP1_TOKEN_WRITE")),
+        admin_full: Credential::new(common::server(), get("QA_ADMIN_TOKEN_FULL")),
+        admin_write: Credential::new(common::server(), get("QA_ADMIN_TOKEN_WRITE")),
     })
 }
 
@@ -159,7 +159,7 @@ async fn me_identifies_tokens_and_refuses_strangers() {
         .expect("admin");
     assert!(admin.is_admin());
 
-    let stranger = Credential::new(SERVER, "not-a-real-token-xxxxxxxxxxxxxxxx");
+    let stranger = Credential::new(common::server(), "not-a-real-token-xxxxxxxxxxxxxxxx");
     assert_eq!(qa.api.get_account(&stranger).await.unwrap(), None);
     assert_eq!(
         qa.api.get_folders(&stranger).await.unwrap_err(),
@@ -569,7 +569,7 @@ async fn the_skin_round_trips() {
         Some(original.as_str())
     );
 
-    let stranger = Credential::new(SERVER, "not-a-real-token-xxxxxxxxxxxxxxxx");
+    let stranger = Credential::new(common::server(), "not-a-real-token-xxxxxxxxxxxxxxxx");
     assert_eq!(api.get_theme(&stranger).await.unwrap(), None);
 }
 
@@ -611,7 +611,7 @@ async fn client_settings_are_versioned() {
     };
     assert_eq!(read.settings.get("schema"), Some(&serde_json::json!(1)));
 
-    let stranger = Credential::new(SERVER, "not-a-real-token-xxxxxxxxxxxxxxxx");
+    let stranger = Credential::new(common::server(), "not-a-real-token-xxxxxxxxxxxxxxxx");
     assert!(matches!(
         api.client_settings(&stranger, None).await.unwrap(),
         SettingsAnswer::Refused(401)
@@ -636,7 +636,7 @@ async fn the_disk_report_needs_an_administrator_and_a_full_token() {
         user == ApiError::AdminForbidden || user == ApiError::NotSupported,
         "a regular account is refused: {user:?}"
     );
-    let stranger = Credential::new(SERVER, "not-a-real-token-xxxxxxxxxxxxxxxx");
+    let stranger = Credential::new(common::server(), "not-a-real-token-xxxxxxxxxxxxxxxx");
     assert_eq!(
         api.get_disk_report(&stranger).await.unwrap_err(),
         ApiError::Unauthorized
@@ -699,7 +699,7 @@ async fn short_links_and_their_refusals() {
 #[tokio::test]
 async fn upload_refusals_carry_the_servers_sentence() {
     let Some(qa) = qa() else { return };
-    let stranger = Credential::new(SERVER, "not-a-real-token-xxxxxxxxxxxxxxxx");
+    let stranger = Credential::new(common::server(), "not-a-real-token-xxxxxxxxxxxxxxxx");
     let answer = qa
         .api
         .upload_bytes(&stranger, "x.txt", b"x".to_vec(), None)
@@ -707,7 +707,7 @@ async fn upload_refusals_carry_the_servers_sentence() {
         .unwrap();
     assert!(!(200..300).contains(&answer.status));
     assert!(modlight_api::server_text(&answer.body).is_some());
-    assert!(qa.api.health(SERVER).await);
+    assert!(qa.api.health(common::server()).await);
 }
 
 #[tokio::test]
@@ -716,8 +716,9 @@ async fn links_from_the_vanity_host_are_fetched_on_ours() {
     // The reference server builds links on APP_URL (localhost), not on 127.0.0.1.
     let me = qa.api.get_account(&qa.user).await.unwrap().unwrap();
     let link_host = me.host.unwrap_or_default();
-    let rewritten = rewrite_to_host(&format!("{link_host}/api/health?x=1"), SERVER).unwrap();
-    assert_eq!(rewritten, format!("{SERVER}/api/health?x=1"));
+    let rewritten =
+        rewrite_to_host(&format!("{link_host}/api/health?x=1"), common::server()).unwrap();
+    assert_eq!(rewritten, format!("{}/api/health?x=1", common::server()));
 }
 
 /// Play the authorize page: post `body` to the loopback port like the browser does.
@@ -754,7 +755,7 @@ fn preflight(port: u16, origin: &str) -> String {
 
 #[tokio::test]
 async fn the_loopback_listener_ignores_strangers_and_takes_our_answer() {
-    let listener = LoopbackListener::bind(SERVER).await.unwrap();
+    let listener = LoopbackListener::bind(common::server()).await.unwrap();
     let port = listener.port();
     let state = signin::new_state();
     let cancel = CancellationToken::new();
@@ -766,8 +767,11 @@ async fn the_loopback_listener_ignores_strangers_and_takes_our_answer() {
         assert!(foreign.starts_with("HTTP/1.1 204"));
         assert!(!foreign.contains("Access-Control-Allow-Origin"));
         assert!(!foreign.to_ascii_lowercase().contains("private-network"));
-        let ours = preflight(port, SERVER);
-        assert!(ours.contains(&format!("Access-Control-Allow-Origin: {SERVER}")));
+        let ours = preflight(port, common::server());
+        assert!(ours.contains(&format!(
+            "Access-Control-Allow-Origin: {}",
+            common::server()
+        )));
         assert!(ours.contains("Access-Control-Allow-Private-Network: true"));
 
         // A GET is not a handoff; junk and a wrong state are answered and ignored.
@@ -776,14 +780,14 @@ async fn the_loopback_listener_ignores_strangers_and_takes_our_answer() {
         let mut answer = String::new();
         let _ = get.read_to_string(&mut answer);
         assert!(answer.starts_with("HTTP/1.1 405"));
-        assert!(post_like_the_page(port, SERVER, "not json").starts_with("HTTP/1.1 204"));
+        assert!(post_like_the_page(port, common::server(), "not json").starts_with("HTTP/1.1 204"));
         let wrong = format!(r#"{{"state":"{}","token":"attacker"}}"#, "x".repeat(32));
         assert!(
             post_like_the_page(port, "https://evil.example", &wrong).starts_with("HTTP/1.1 204")
         );
 
         let right = format!(r#"{{"state":"{expected}","token":"the-real-token"}}"#);
-        assert!(post_like_the_page(port, SERVER, &right).starts_with("HTTP/1.1 204"));
+        assert!(post_like_the_page(port, common::server(), &right).starts_with("HTTP/1.1 204"));
     });
 
     let handoff = tokio::time::timeout(Duration::from_secs(20), listener.wait_for(&state, &cancel))
@@ -794,7 +798,7 @@ async fn the_loopback_listener_ignores_strangers_and_takes_our_answer() {
     browser.join().unwrap();
 
     // Cancelling ends the wait.
-    let other = LoopbackListener::bind(SERVER).await.unwrap();
+    let other = LoopbackListener::bind(common::server()).await.unwrap();
     let stop = CancellationToken::new();
     stop.cancel();
     assert_eq!(other.wait_for("whatever", &stop).await, None);
@@ -817,26 +821,26 @@ async fn browser_sign_in_end_to_end() {
         assert_eq!(query["name"], "Modlight on QA Mac");
         std::thread::spawn(move || {
             let body = format!(r#"{{"state":"{state}","token":"{token}"}}"#);
-            post_like_the_page(port, SERVER, &body);
+            post_like_the_page(port, common::server(), &body);
         });
     };
 
     let signed = signin::sign_in_with_browser(
         &qa.api,
-        "http://127.0.0.1:8420/dashboard",
+        &format!("{}/dashboard", common::server()),
         "Modlight on QA Mac",
         open,
         &cancel,
     )
     .await
     .unwrap();
-    assert_eq!(signed.origin, SERVER);
+    assert_eq!(signed.origin, common::server());
     assert!(signed.account.tag.is_some());
 
     // A refusal in the browser.
     let denied = signin::sign_in_with_browser(
         &qa.api,
-        SERVER,
+        common::server(),
         "Modlight on QA Mac",
         |url: &str| {
             let parsed = url::Url::parse(url).unwrap();
@@ -846,7 +850,7 @@ async fn browser_sign_in_end_to_end() {
             std::thread::spawn(move || {
                 post_like_the_page(
                     port,
-                    SERVER,
+                    common::server(),
                     &format!(r#"{{"state":"{state}","error":"access_denied"}}"#),
                 );
             });
@@ -859,12 +863,17 @@ async fn browser_sign_in_end_to_end() {
 
     // The manual route, and its refusals.
     assert!(
-        signin::use_token(&qa.api, SERVER, &format!("  {}  ", qa.user.token), &cancel)
-            .await
-            .is_ok()
+        signin::use_token(
+            &qa.api,
+            common::server(),
+            &format!("  {}  ", qa.user.token),
+            &cancel
+        )
+        .await
+        .is_ok()
     );
     assert_eq!(
-        signin::use_token(&qa.api, SERVER, "bad token with spaces", &cancel)
+        signin::use_token(&qa.api, common::server(), "bad token with spaces", &cancel)
             .await
             .unwrap_err(),
         signin::SignInFailure::NoToken
@@ -872,7 +881,7 @@ async fn browser_sign_in_end_to_end() {
     assert_eq!(
         signin::use_token(
             &qa.api,
-            SERVER,
+            common::server(),
             "not-a-real-token-xxxxxxxxxxxxxxxx",
             &cancel
         )

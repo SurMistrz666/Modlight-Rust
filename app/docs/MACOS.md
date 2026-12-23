@@ -11,7 +11,7 @@ Everything not listed behaves as upstream does. The per-screen state is in
 |---|---|---|
 | Token encrypted with DPAPI inside `UploadersConfig.json` | Login Keychain, generic password, service `Modlight`, written and read through `/usr/bin/security` | An item created by the app binary itself would be tied to that build and every rebuild would prompt; `security` is a stable owner. QA runs (`--qa-profile`) keep the token in a plain file in the profile instead and never touch the Keychain. The item holds the token together with the origin it was issued for: with the host in one place and the token in another, a host changed in `UploadersConfig.json` (an edited file, somebody else's backup) would otherwise receive the token. A host that is not that origin reads as signed out until the person signs in there; a token saved without its origin (an earlier build) asks for one new sign-in. The file still says whether the account is signed in (`SignedInAt`, cleared by a sign-out), so a sign-out sticks even when the Keychain would not delete the item. |
 | Personal folder `Documents\Modlight` (`Program.PersonalFolder`) | `~/Library/Application Support/Modlight` | Same file names inside: `ApplicationConfig.json`, `Queue.json`, `Queue/`, `History.db`. |
-| Notification area icon and its menu (`TrayIconService`) | Menu bar extra (`tray-icon` + `muda`) | Normal mode only; never in QA mode. Exit closes the main window like Quit; should no frame come to receive the close, the process ends three seconds later. |
+| Notification area icon and its menu (`TrayIconService`) | Menu bar extra (`tray-icon` + `muda`) | Normal mode only; never in QA mode. Exit closes the main window like Quit; should no frame come to receive the close, the process ends three seconds later. "Show tray icon" takes it away and brings it back at once. |
 | The app at work with its window hidden, covered or minimised (WinForms' message loop runs whatever the windows look like) | A second window that is never shown (`app.rs keep_running_unseen`); an activity (`NSProcessInfo`) while something is under way | All the app does is done in the main window's frame, and eframe 0.36 draws none of a window the system reports as not visible. On a Mac that is a hidden window and one wholly behind others, so nothing worked from the menu bar: no hotkey, no notice, no upload's next step, and a capture that hides the window first was never taken. eframe does draw them while a child window may be seen, and it takes a window the system has said nothing about for one. With no window in sight frames come at most 20 times a second (`rest_unseen`). The main loop is the app's own around eframe's (`main_loop.rs`): eframe puts a frame of an unseen window off by 100 ms and draws it where no window can be opened, so the first notice or overlay asked for from the menu bar ended the app; and what a hotkey, the tray or a finished upload asks for is drawn at once (a hotkey's overlay is up in 78 ms where it took 265). The activity keeps App Nap off while the app uploads, downloads, auto captures or records; while it records the Mac and its display do not go to sleep either. |
 | Window chrome: custom title bar with caption buttons | Native traffic lights over a full-size content view | The logo and title start at x = 78 to clear the lights; the band drags and double-click zooms the window. |
 | Main window bounds (`SaveWindowBounds`, `RestoreWindowBounds`: maximised as a state, the rest clamped to a screen's working area) | The same rules; zoom stands for maximised, full screen for Avalonia's full screen | egui reads a Mac window's zoom state only when the window opens: a zoom from the title band is remembered as maximised, one made with Option and the green button as a size. Bounds are written to disk a second after they stop changing (the menu bar's Exit leaves without `on_exit`). |
@@ -232,6 +232,60 @@ own output and two Developer ID apps.
   typed in), the picture at the handle large above it. The part goes to ffmpeg as
   `-ss`/`-to` before `-i`, exact to the picture, and belongs to this one input: it is not
   saved. `modlight-app/src/tools/trim.rs`, `modlight-tools/src/film.rs`.
+- **A file that is on the server already** (not upstream, whose web panel asks the same)
+  is not sent a second time unasked: before a file somebody chose, dropped or pasted goes up,
+  the app takes its SHA-256 and asks `POST /api/uploads/check`. If the account has it, a
+  window shows that file and offers its link at once, a second copy, or neither, and the same
+  for the files still waiting. Captures, texts, watched folders and custom uploaders are not
+  asked about, and nothing here can stop an upload: no answer within five seconds, an older
+  server or a file that would take more than 15 seconds to read means "upload". The switch is
+  under Advanced, App options (`AskAboutCopies`). `modlight-core/src/tasks/copies.rs`.
+- **Every word can be read** (`modlight-app/tests/words.rs` holds it for each screen, skin
+  and language). Upstream's fixed widths cut nineteen labels in Polish: a column of labels is
+  now as wide as its longest (`tools/kit.rs` `label_width`), an open list as its longest entry
+  (`widgets.rs` `combo_rounded`), and a current entry that is cut is shown whole on hover.
+  Skins that colour the window's own bars (light Deco and Riso: navy blue) had the page's
+  black letters on them: the title band, the tab strip, the settings' and My space's side
+  panels take their colours from `Colors::chrome()`. Words and icons in the accent colour use
+  `accent_ink()`, a chosen row `chosen_row()`, warnings and errors `warning_text(colors)` and
+  `error_text(colors)`: each as near to the skin's colour as can still be read there.
+- **Polish where upstream left English.** The settings of the image editor's effects, some
+  six hundred labels and choices, are English in upstream whatever the language; so are the
+  names of the quick tasks and a few buttons its Polish table repeats in English. Ours:
+  `assets/port/l10n/EffectSettings.pl.tsv` (English label, tab, Polish),
+  `assets/port/l10n/Upstream.pl.resx` (laid over upstream's Polish by `build.rs` while that
+  is missing or the same as the English) and `QuickTask_*` in `Port.resx`. The settings file
+  keeps the English names of the quick tasks.
+- **The quick task menu** stays on the screen: near the right or the lower edge it opens to
+  the other side of the pointer, as the system does with upstream's context menu.
+- **Windows at their smallest size** keep every control in reach. Upstream's layouts have
+  fixed columns: at the minimum size the options of the image combiner close up to nothing,
+  "Settings" of the history windows and both sides of the editor's start screen leave the
+  window. Here the search box, the list or the picture gives way first; the options of Pin to
+  screen and Analyze image and the metadata window have a larger minimum. The two notes of
+  the download page go below their row when there is no room beside it.
+- **A wheel turns one step a notch, a trackpad one every 40 or 50 points**
+  (`controls::Wheel`): upstream takes a step for each event, and a trackpad sends dozens of
+  them for one swipe. A number box turns only while it has the keyboard, as Avalonia's.
+- **Enter presses the button that has the focus** (`dialogs/chrome.rs`
+  `enter_is_for_the_default`), the default button only when no control has it, as in WPF and
+  Avalonia; a ring marks the button.
+- **Failures are said** where upstream only writes them into its log: a picture a tool cannot
+  read, a result that cannot be saved, a strip of metadata, a model of the background remover
+  or a print that did not work (`AppState::show_error`). A file of the history that could not
+  be renamed or deleted keeps its entry as it was.
+- **My space.** The trash is read again before it is emptied, and only what is still in it
+  goes. When files leave the page, those that follow move up into it. The notice after an
+  edit tells what the server did, not what was asked.
+- **The scrolling capture** takes blank rows as a page that moved as far as the last time
+  (upstream: as the end of the page), and asks for the Accessibility permission before the
+  area is chosen: without it macOS drops the scrolling.
+- **The colour picker** remembers the hue of a grey and the inks as typed.
+- **Names** are compared, sorted and drawn whichever way their accents are written
+  (`names::helpers::composed`): macOS writes "ż" as two characters into the names of files.
+- **A folder with links in it** gives each file once (`upload_manager::expand_paths`).
+  Upstream follows every link: the frameworks of a Mac app came three times, and a link to a
+  folder above itself went round 32 times.
 - **The last region** is kept in the settings (`ModlightLastRegion`, which does not
   travel with the account), so "Last region" repeats it after a restart; upstream forgets
   it on exit. When the display it was on has gone, or when there is no area yet, the area

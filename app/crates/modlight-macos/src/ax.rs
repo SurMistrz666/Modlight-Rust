@@ -36,6 +36,17 @@ pub fn toggle_active_window(pick: impl FnOnce(Rect, &[(Rect, Rect)]) -> Option<R
     }
 }
 
+/// Whether the person allowed Modlight to control other apps. When not, the system is asked
+/// to ask, with its own prompt.
+pub fn trusted() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac::trusted()
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use std::ffi::c_void;
@@ -171,22 +182,27 @@ mod mac {
             .collect()
     }
 
+    pub fn trusted() -> bool {
+        // SAFETY: a plain query.
+        if unsafe { AXIsProcessTrusted() } {
+            return true;
+        }
+        let key = NSString::from_str("AXTrustedCheckOptionPrompt");
+        let yes = NSNumber::numberWithBool(true);
+        let options = NSDictionary::from_slices(&[&*key], &[&*yes]);
+        // SAFETY: an NSDictionary is a CFDictionary (toll-free bridged).
+        unsafe {
+            AXIsProcessTrustedWithOptions(
+                &*options as *const NSDictionary<NSString, NSNumber> as Ref,
+            )
+        }
+    }
+
     pub fn toggle(pick: impl FnOnce(Rect, &[(Rect, Rect)]) -> Option<Rect>) -> Toggled {
         let Some(mtm) = MainThreadMarker::new() else {
             return Toggled::Failed("not on the main thread".into());
         };
-        // SAFETY: a plain query.
-        if !unsafe { AXIsProcessTrusted() } {
-            // Ask once, with the system's own prompt.
-            let key = NSString::from_str("AXTrustedCheckOptionPrompt");
-            let yes = NSNumber::numberWithBool(true);
-            let options = NSDictionary::from_slices(&[&*key], &[&*yes]);
-            // SAFETY: an NSDictionary is a CFDictionary (toll-free bridged).
-            unsafe {
-                AXIsProcessTrustedWithOptions(
-                    &*options as *const NSDictionary<NSString, NSNumber> as Ref,
-                )
-            };
+        if !trusted() {
             return Toggled::NotTrusted;
         }
         let Some(app) = NSWorkspace::sharedWorkspace().frontmostApplication() else {

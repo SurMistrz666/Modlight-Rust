@@ -3,6 +3,7 @@
 use egui::{Rect, Ui, pos2, vec2};
 use modlight_core::l10n::{s, t};
 
+use super::chrome::enter_is_for_the_default;
 use super::{background, footer};
 use crate::theme::{Colors, Weight};
 use crate::widgets::{Content, Field, Look, button_at, button_width, layout, wrapped};
@@ -196,12 +197,12 @@ impl Prompt {
                     problem,
                     12.0,
                     Weight::Normal,
-                    colors.accent_start(),
+                    colors.accent_ink(),
                     inner_width,
                 ),
             );
             let h = galley.size().y;
-            painter.galley(pos2(inner_left, y), galley, colors.accent_start());
+            painter.galley(pos2(inner_left, y), galley, colors.accent_ink());
             y += h;
         }
         y += 18.0;
@@ -252,7 +253,7 @@ impl Prompt {
         {
             outcome = self.confirm();
         }
-        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        if enter_is_for_the_default(ui) {
             outcome = self.confirm();
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {

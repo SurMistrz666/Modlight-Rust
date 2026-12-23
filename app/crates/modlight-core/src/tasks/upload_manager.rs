@@ -5,6 +5,7 @@
 //! The pieces that need a window first (the file picker, the multi-upload question, the
 //! clipboard viewer) are the window's; it calls in here with the answers.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::tasks::context::TaskContext;
@@ -27,19 +28,34 @@ pub enum ClipboardContent {
 
 /// Expand folders into the files inside them, every level down
 /// (`Directory.GetFiles(path, "*.*", AllDirectories)`).
+///
+/// Not upstream: a file comes once, however many links in the folder lead to it. A Mac's
+/// frameworks hold everything three times that way, and a link to a folder above itself went
+/// round until the system had enough of it, 32 times.
 pub fn expand_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for path in paths {
         if path.is_file() {
             files.push(path.clone());
         } else if path.is_dir() {
-            collect_files(path, &mut files);
+            let Ok(root) = path.canonicalize() else {
+                continue;
+            };
+            let mut seen = HashSet::from([root.clone()]);
+            collect_files(path, &root, &mut seen, &mut files);
         }
     }
     files
 }
 
-fn collect_files(folder: &Path, files: &mut Vec<PathBuf>) {
+/// The files under `folder`, itself somewhere under `root`; `seen` are the folders that
+/// were looked into, by their real names.
+fn collect_files(
+    folder: &Path,
+    root: &Path,
+    seen: &mut HashSet<PathBuf>,
+    files: &mut Vec<PathBuf>,
+) {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;
     };
@@ -47,9 +63,15 @@ fn collect_files(folder: &Path, files: &mut Vec<PathBuf>) {
     entries.sort();
     for path in entries {
         if path.is_dir() {
-            collect_files(&path, files);
+            if path.canonicalize().is_ok_and(|real| seen.insert(real)) {
+                collect_files(&path, root, seen, files);
+            }
         } else if path.is_file() && !is_finder_metadata(&path) {
-            files.push(path);
+            let elsewhere_in_it =
+                path.is_symlink() && path.canonicalize().is_ok_and(|real| real.starts_with(root));
+            if !elsewhere_in_it {
+                files.push(path);
+            }
         }
     }
 }
@@ -330,6 +352,41 @@ pub fn download_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder with a framework of a Mac in it, a link to the folder above and one to a file
+    /// elsewhere: each file once.
+    #[cfg(unix)]
+    #[test]
+    fn links_in_a_folder_do_not_multiply_its_files() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, other) = (dir.path().join("folder"), dir.path().join("other.txt"));
+        let kit = folder.join("Kit.framework");
+        std::fs::create_dir_all(kit.join("Versions/A")).unwrap();
+        std::fs::write(kit.join("Versions/A/Kit"), "binary").unwrap();
+        std::fs::write(folder.join("read.me"), "text").unwrap();
+        std::fs::write(&other, "text").unwrap();
+        symlink("A", kit.join("Versions/Current")).unwrap();
+        symlink("Versions/Current/Kit", kit.join("Kit")).unwrap();
+        symlink("..", kit.join("up")).unwrap();
+        symlink(&folder, folder.join("again")).unwrap();
+        symlink(&other, folder.join("elsewhere.txt")).unwrap();
+        symlink("nowhere", folder.join("broken")).unwrap();
+        let files = expand_paths(std::slice::from_ref(&folder));
+        let names: Vec<_> = files
+            .iter()
+            .map(|f| f.strip_prefix(&folder).unwrap().to_string_lossy())
+            .collect();
+        assert_eq!(
+            names,
+            ["Kit.framework/Versions/A/Kit", "elsewhere.txt", "read.me"]
+        );
+
+        // The folder itself through a link is that folder.
+        let link = dir.path().join("link");
+        symlink(&folder, &link).unwrap();
+        assert_eq!(expand_paths(&[link]).len(), 3);
+    }
 
     #[test]
     fn folders_expand_to_every_file_inside() {

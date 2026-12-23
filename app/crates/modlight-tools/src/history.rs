@@ -10,11 +10,12 @@ use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Utc};
 use modlight_core::history::{HistoryItem, HistoryTags};
 use modlight_core::l10n::{Arg, format, history as hl, t};
 use modlight_core::names::file_helpers;
+use modlight_core::names::helpers::composed;
 use regex::Regex;
 
 /// `HistoryWindows`' wildcard search: `?` one character, `*` any, case ignored.
 pub fn wildcard(pattern: &str) -> Option<Regex> {
-    let escaped = regex::escape(pattern)
+    let escaped = regex::escape(&composed(pattern))
         .replace("\\?", ".")
         .replace("\\*", ".*");
     regex::RegexBuilder::new(&escaped)
@@ -91,12 +92,12 @@ impl Filter {
     }
 }
 
-/// The file name, or a tag's value, matches.
+/// The file name, or a tag's value, matches. Composed: macOS writes "ż" as "z" and a dot.
 fn matches_name_or_tags(regex: &Regex, item: &HistoryItem) -> bool {
-    regex.is_match(&item.file_name)
+    regex.is_match(&composed(&item.file_name))
         || item.tags.as_ref().is_some_and(|tags| {
             tags.iter()
-                .any(|(_, v)| v.is_some_and(|v| !v.is_empty() && regex.is_match(v)))
+                .any(|(_, v)| v.is_some_and(|v| !v.is_empty() && regex.is_match(&composed(v))))
         })
 }
 
@@ -606,7 +607,7 @@ pub fn import_folder(
     files.sort_by_key(|a| a.0);
     files
         .into_iter()
-        .filter(|(_, path)| !existing.contains(&path.to_string_lossy().to_lowercase()))
+        .filter(|(_, path)| !existing.contains(&path_key(&path.to_string_lossy())))
         .map(|(modified, path)| {
             let text = path.to_string_lossy().into_owned();
             let kind = if file_helpers::is_image_file(&text) {
@@ -635,8 +636,13 @@ pub fn existing_paths(items: &[HistoryItem]) -> HashSet<String> {
     items
         .iter()
         .filter(|i| !i.file_path.trim().is_empty())
-        .map(|i| i.file_path.to_lowercase())
+        .map(|i| path_key(&i.file_path))
         .collect()
+}
+
+/// A path as the duplicate check compares it.
+fn path_key(path: &str) -> String {
+    composed(path).to_lowercase()
 }
 
 /// `RenameFile`: the new name with the old extension; `None` when it is empty or the
@@ -1000,5 +1006,35 @@ mod tests {
         assert_eq!(title, t(hl::HistoryWindow_DeleteFiles));
         assert!(question.contains('3'));
         set_thread_language(None);
+    }
+
+    /// macOS writes "ó" into a file name as "o" and an accent (Finder, and every program
+    /// that goes through Foundation); a keyboard types one letter. The search finds the one
+    /// by the other, and an import knows the path it has.
+    #[test]
+    fn a_name_is_found_whichever_way_its_letters_are_written() {
+        let (typed, on_disk) = ("łódź", "ło\u{301}dz\u{301}");
+        let items = [
+            item(&format!("{on_disk}.png"), "Image", "", ""),
+            item(&format!("{typed} 2.png"), "Image", "", ""),
+            item("lodz.png", "Image", "", ""),
+        ];
+        for search in [typed, on_disk, "ŁÓDŹ"] {
+            let filter = Filter {
+                file_name: search.into(),
+                ..Filter::default()
+            };
+            assert_eq!(filter.apply(&items), [0, 1], "{search}");
+            let images = image_filter(&items, search, false, false, &HashSet::new());
+            assert_eq!(images, [0, 1], "{search}");
+        }
+
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join(format!("{on_disk}.png")), "x").unwrap();
+        let mut known = item(typed, "Image", "", "");
+        let path = folder.path().join(format!("{typed}.png"));
+        known.file_path = path.to_string_lossy().into_owned();
+        let import = import_folder(folder.path(), true, &existing_paths(&[known]));
+        assert!(import.is_empty(), "{import:?}");
     }
 }

@@ -479,26 +479,36 @@ impl HistoryStore {
     /// `Edit`: write every column of the row with the item's id. Like upstream, there is
     /// no validity check, and an id with no row changes nothing.
     pub fn edit(&self, item: &HistoryItem) -> Result<(), HistoryError> {
-        let date_time = date_time_cell(item)?;
-        let tags = item.tags.as_ref().map(HistoryTags::to_json);
+        self.edit_all(std::slice::from_ref(item))
+    }
+
+    /// `edit` for many rows, in one transaction. Not upstream, which writes one by one.
+    pub fn edit_all(&self, items: &[HistoryItem]) -> Result<(), HistoryError> {
+        if items.is_empty() {
+            return Ok(());
+        }
         let mut connection = self.connection();
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        transaction.execute(
-            UPDATE,
-            named_params! {
-                "@FileName": cell(&item.file_name, EmptyText::Empty),
-                "@FilePath": cell(&item.file_path, EmptyText::Empty),
-                "@DateTime": date_time,
-                "@Type": cell(&item.kind, EmptyText::Empty),
-                "@Host": cell(&item.host, EmptyText::Empty),
-                "@URL": cell(&item.url, EmptyText::Empty),
-                "@ThumbnailURL": cell(&item.thumbnail_url, EmptyText::Empty),
-                "@DeletionURL": cell(&item.deletion_url, EmptyText::Empty),
-                "@ShortenedURL": cell(&item.shortened_url, EmptyText::Empty),
-                "@Tags": tags,
-                "@Id": item.id,
-            },
-        )?;
+        {
+            let mut statement = transaction.prepare(UPDATE)?;
+            for item in items {
+                let date_time = date_time_cell(item)?;
+                let tags = item.tags.as_ref().map(HistoryTags::to_json);
+                statement.execute(named_params! {
+                    "@FileName": cell(&item.file_name, EmptyText::Empty),
+                    "@FilePath": cell(&item.file_path, EmptyText::Empty),
+                    "@DateTime": date_time,
+                    "@Type": cell(&item.kind, EmptyText::Empty),
+                    "@Host": cell(&item.host, EmptyText::Empty),
+                    "@URL": cell(&item.url, EmptyText::Empty),
+                    "@ThumbnailURL": cell(&item.thumbnail_url, EmptyText::Empty),
+                    "@DeletionURL": cell(&item.deletion_url, EmptyText::Empty),
+                    "@ShortenedURL": cell(&item.shortened_url, EmptyText::Empty),
+                    "@Tags": tags,
+                    "@Id": item.id,
+                })?;
+            }
+        }
         transaction.commit()?;
         Ok(())
     }

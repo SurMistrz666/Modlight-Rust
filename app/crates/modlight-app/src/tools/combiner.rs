@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use egui::{Align2, Rect, Sense, TextureHandle, Ui, pos2, vec2};
 use image::RgbaImage;
 use modlight_core::icons;
-use modlight_core::l10n::{Arg, format, t, tools as tl};
+use modlight_core::l10n::{Arg, format, s, t, tools as tl};
 use modlight_core::tasks::settings::TaskSettings;
 use modlight_tools::combine;
 use modlight_tools::settings::{
@@ -176,9 +176,9 @@ impl CombinerWindow {
         self.set_preview(ctx, combined);
     }
 
-    fn set_preview(&mut self, ctx: &egui::Context, image: Option<RgbaImage>) {
+    fn set_preview(&mut self, ctx: &egui::Context, image: Result<RgbaImage, String>) {
         match image {
-            Some(image) => {
+            Ok(image) => {
                 let texture = kit::texture(ctx, &format!("combiner-{}", self.key), &image, false);
                 self.preview = Some((self.preview_version, texture));
                 self.status = format(
@@ -186,10 +186,19 @@ impl CombinerWindow {
                     &[Arg::from(self.count_text())],
                 );
             }
-            None => self.preview = None,
+            Err(error) => {
+                self.preview = None;
+                self.status = format(
+                    t(tl::ImageCombinerViewModel_Preview_failed),
+                    &[Arg::from(error)],
+                );
+            }
         }
     }
 }
+
+/// The least width of a box of the options.
+const OPTION_BOX: f32 = 96.0;
 
 impl ToolWindow for CombinerWindow {
     fn spec(&self) -> WindowSpec {
@@ -219,7 +228,36 @@ impl ToolWindow for CombinerWindow {
 
         let full = kit::inset(ui.max_rect(), 16.0);
         let rows = kit::rows(full, &[Track::Star(1.0), Track::Px(40.0)], 12.0);
-        let cols = kit::columns(rows[0], &[Track::Px(440.0), Track::Star(1.0)], 12.0);
+        // The options need this much; the list has upstream's 440 of a window as it opens
+        // and gives way in a smaller one, where the boxes of the options closed up.
+        let names = [
+            t(tl::ImageCombinerWindow_Orientation),
+            t(tl::ImageCombinerWindow_Alignment),
+            t(tl::ImageCombinerWindow_Wrap_after),
+        ];
+        let fill_label = t(tl::ImageCombinerWindow_Auto_fill_background);
+        let first = kit::label_width(ui, 0.0, &names);
+        let second = kit::label_width(ui, 0.0, &[t(tl::ImageCombinerWindow_Spacing)]);
+        let check = 28.0 + kit::text_width(ui, fill_label, 13.0, Weight::Normal);
+        let least = 32.0 + first + 10.0 + OPTION_BOX + 10.0 + check.max(second + 10.0 + OPTION_BOX);
+        let list_width = (rows[0].width() - 12.0 - least).min(440.0);
+        let cols = kit::columns(rows[0], &[Track::Px(list_width), Track::Star(1.0)], 12.0);
+        let roomy = cols[1].width() >= 32.0 + 2.0 * 120.0 + 30.0 + 2.0 * OPTION_BOX;
+        let option_columns = if roomy {
+            [
+                Track::Px(120.0),
+                Track::Star(1.0),
+                Track::Px(120.0),
+                Track::Star(1.0),
+            ]
+        } else {
+            [
+                Track::Px(first),
+                Track::Px(OPTION_BOX),
+                Track::Px(second),
+                Track::Star(1.0),
+            ]
+        };
 
         // The list panel.
         kit::panel(ui, &colors, cols[0]);
@@ -255,7 +293,7 @@ impl ToolWindow for CombinerWindow {
         {
             let files = state.tool_open_files(
                 t(tl::ImageCombinerWindow_Add_images_dialog),
-                &[("Images", &super::files::IMAGE_EXTENSIONS)],
+                &[(t(s::MySpace_KindImage), &super::files::IMAGE_EXTENSIONS)],
             );
             self.add_files(files);
         }
@@ -322,6 +360,7 @@ impl ToolWindow for CombinerWindow {
             let mut child = kit::column(ui, list.shrink(2.0));
             child.set_clip_rect(list.shrink(2.0));
             let mut clicked = None;
+            let (chosen, chosen_text) = colors.chosen_row();
             egui::ScrollArea::vertical()
                 .id_salt(("combiner-list", self.key))
                 .auto_shrink([false, false])
@@ -333,20 +372,12 @@ impl ToolWindow for CombinerWindow {
                         );
                         let selected = self.selected.contains(&index);
                         if selected {
-                            ui.painter().rect_filled(
-                                r,
-                                4.0,
-                                colors.accent_start().gamma_multiply(0.6),
-                            );
+                            ui.painter().rect_filled(r, 4.0, chosen);
                         } else if response.hovered() {
                             ui.painter()
                                 .rect_filled(r, 4.0, colors.control_background_hover());
                         }
-                        let text_color = if selected {
-                            colors.accent_foreground()
-                        } else {
-                            colors.text()
-                        };
+                        let text_color = if selected { chosen_text } else { colors.text() };
                         crate::widgets::paint_icon(
                             ui,
                             ui.painter(),
@@ -449,16 +480,7 @@ impl ToolWindow for CombinerWindow {
             self.options.orientation = ImageCombinerOrientation::Vertical;
             changed = true;
         }
-        let row2 = kit::columns(
-            lines[2],
-            &[
-                Track::Px(120.0),
-                Track::Star(1.0),
-                Track::Px(120.0),
-                Track::Star(1.0),
-            ],
-            10.0,
-        );
+        let row2 = kit::columns(lines[2], &option_columns, 10.0);
         kit::label(ui, &colors, row2[0], t(tl::ImageCombinerWindow_Alignment));
         let alignment_texts = if self.options.orientation == ImageCombinerOrientation::Horizontal {
             [
@@ -504,16 +526,7 @@ impl ToolWindow for CombinerWindow {
         ) {
             changed = true;
         }
-        let row3 = kit::columns(
-            lines[3],
-            &[
-                Track::Px(120.0),
-                Track::Star(1.0),
-                Track::Px(120.0),
-                Track::Star(1.0),
-            ],
-            10.0,
-        );
+        let row3 = kit::columns(lines[3], &option_columns, 10.0);
         kit::label(ui, &colors, row3[0], t(tl::ImageCombinerWindow_Wrap_after));
         if kit::int_at(
             ui,
@@ -534,7 +547,7 @@ impl ToolWindow for CombinerWindow {
             &colors,
             check,
             &mut self.options.auto_fill_background,
-            t(tl::ImageCombinerWindow_Auto_fill_background),
+            fill_label,
             true,
         ) {
             changed = true;
@@ -556,7 +569,11 @@ impl ToolWindow for CombinerWindow {
                 &colors,
                 room,
                 icons::IMAGES,
-                t(tl::ImageCombinerWindow_Add_at_least_two_images_to_preview),
+                if self.images.len() < 2 {
+                    t(tl::ImageCombinerWindow_Add_at_least_two_images_to_preview)
+                } else {
+                    &self.status
+                },
                 46.0,
             ),
         }
@@ -579,11 +596,12 @@ impl ToolWindow for CombinerWindow {
                 move |state: &mut AppState, _ctx: &egui::Context| {
                     if let Some(window) = state.tools.window_mut::<CombinerWindow>(key) {
                         window.busy = false;
-                        window.status = t(tl::ImageCombinerViewModel_Images_combined).to_string();
+                        window.status = match &combined {
+                            Ok(_) => t(tl::ImageCombinerViewModel_Images_combined).to_string(),
+                            Err(error) => combine_failed(error),
+                        };
                     }
-                    if let Some(image) = combined {
-                        state.tool_image_task(image, settings);
-                    }
+                    state.images_combined(combined, settings);
                 }
             });
         }
@@ -616,10 +634,94 @@ impl AppState {
         self.rt.spawn_blocking(move || {
             let combined = combine::combine_files(&files, &options);
             move |state: &mut AppState, _ctx: &egui::Context| {
-                if let Some(image) = combined {
-                    state.tool_image_task(image, settings);
-                }
+                state.images_combined(combined, settings);
             }
         });
+    }
+
+    /// The combined picture goes to the after-capture tasks; what went wrong is said.
+    fn images_combined(&mut self, combined: Result<RgbaImage, String>, settings: TaskSettings) {
+        match combined {
+            Ok(image) => self.tool_image_task(image, settings),
+            Err(error) => self.show_error(&combine_failed(&error)),
+        }
+    }
+}
+
+fn combine_failed(error: &str) -> String {
+    format(
+        t(tl::ImageCombinerViewModel_Combine_failed),
+        &[Arg::from(error)],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A picture that cannot be read (an iPhone's HEIC, a damaged file) is named, not left
+    /// out of the result, nor "Combine images" a button that does nothing.
+    #[test]
+    fn a_picture_that_cannot_be_read_is_said() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut files = Vec::new();
+        for name in ["a.png", "b.png"] {
+            files.push(folder.path().join(name));
+            modlight_tools::images::save(&RgbaImage::new(8, 8), &files[files.len() - 1]).unwrap();
+        }
+        files.push(folder.path().join("IMG_0412.HEIC"));
+        std::fs::write(&files[2], b"\0\0\0\x18ftypheic").unwrap();
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        state.open_image_combiner(files, TaskSettings::default());
+        let key = state.tools.windows[0].key;
+        let mut fonts_set = false;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(980.0, 650.0))
+            .build_ui_state(
+                move |ui, state: &mut AppState| {
+                    if !std::mem::replace(&mut fonts_set, true) {
+                        ui.ctx().set_fonts(crate::theme::fonts());
+                        return;
+                    }
+                    super::super::with_window::<CombinerWindow, _>(state, key, |window, state| {
+                        window.ui(ui, state);
+                    });
+                },
+                state,
+            );
+        harness.run_steps(2);
+        // "Combine images", at the right of the foot.
+        let button = pos2(930.0, 614.0);
+        harness.event(egui::Event::PointerMoved(button));
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos: button,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run_steps(1);
+        }
+        let ctx = harness.ctx.clone();
+        let state = harness.state_mut();
+        assert!(state.tools.window_mut::<CombinerWindow>(key).unwrap().busy);
+        for _ in 0..200 {
+            for done in state.rt.drain() {
+                done(state, &ctx);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            if !state.tools.window_mut::<CombinerWindow>(key).unwrap().busy {
+                break;
+            }
+        }
+        let said = state
+            .uploads
+            .windows
+            .messages
+            .front()
+            .map(|m| m.text.clone());
+        assert!(said.is_some_and(|text| text.contains("IMG_0412.HEIC")));
+        let window = state.tools.window_mut::<CombinerWindow>(key).unwrap();
+        assert!(window.status.contains("IMG_0412.HEIC"), "{}", window.status);
     }
 }

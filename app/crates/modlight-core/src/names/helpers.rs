@@ -467,6 +467,18 @@ pub fn title_case(text: &str) -> String {
     out
 }
 
+/// `text` with each letter and its accents as one character (NFC). macOS writes the names
+/// of files with "ż" as two, a "z" and a dot (whatever goes through Foundation: the
+/// Finder, most programs); a keyboard types one.
+pub fn composed(text: &str) -> std::borrow::Cow<'_, str> {
+    icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(text)
+}
+
+/// The other way round (NFD): each accent a character of its own, after its letter.
+pub fn decomposed(text: &str) -> std::borrow::Cow<'_, str> {
+    icu_normalizer::DecomposingNormalizerBorrowed::new_nfd().normalize(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

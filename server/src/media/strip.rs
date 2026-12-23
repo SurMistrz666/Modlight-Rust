@@ -47,10 +47,10 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::StreamExt;
-use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use crate::config::Config;
+use crate::file_hash::FileHash;
 use crate::media::abort::AbortSignal;
 use crate::media::av_cost::{AV_COPY_TIMEOUT_MS, AV_WEIGHT};
 use crate::media::av_workspace::{AvWorkspace, open_scratch};
@@ -381,7 +381,7 @@ async fn rewrite_files(
 /// Size, SHA-256 and first bytes of a finished file, in one pass.
 fn describe_blocking(path: &Path) -> std::io::Result<(i64, String, Bytes)> {
     let mut file = File::open(path)?;
-    let mut hash = Sha256::new();
+    let mut hash = FileHash::new();
     let mut head = Vec::with_capacity(HEAD_BYTES);
     let mut size: u64 = 0;
     let mut buf = vec![0u8; 256 * 1024];
@@ -396,7 +396,7 @@ fn describe_blocking(path: &Path) -> std::io::Result<(i64, String, Bytes)> {
         }
         size += n as u64;
     }
-    Ok((size as i64, hex::encode(hash.finalize()), Bytes::from(head)))
+    Ok((size as i64, hash.finish(), Bytes::from(head)))
 }
 
 /// The room a cleaned copy needs is the size of the upload, again; a stored
@@ -661,6 +661,6 @@ mod tests {
         let (size, checksum, head) = describe_blocking(&path).unwrap();
         assert_eq!(size, 9000);
         assert_eq!(head.len(), HEAD_BYTES);
-        assert_eq!(checksum, hex::encode(Sha256::digest(vec![7u8; 9000])));
+        assert_eq!(checksum, FileHash::of(&[7u8; 9000]));
     }
 }

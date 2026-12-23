@@ -5,9 +5,10 @@ use chrono::{DateTime, Duration, Utc};
 use egui::{Rect, Sense, Ui, pos2, vec2};
 use modlight_api::UploadEdit;
 use modlight_core::icons;
-use modlight_core::l10n::{Arg, Key, format, s, t};
+use modlight_core::l10n::{Arg, Key, format, port, s, t};
 use modlight_core::library::CloudFile;
 
+use super::chrome::enter_is_for_the_default;
 use super::{background, footer};
 use crate::theme::{Colors, Weight};
 use crate::widgets::{
@@ -95,7 +96,7 @@ impl LinkSettings {
     fn view_limit_state(&self) -> String {
         match self.view_limit {
             None => t(s::MySpace_LinkNoViewLimit).to_string(),
-            Some(limit) => format(t(s::MySpace_LinkLimitedToViews), &[Arg::Int(limit)]),
+            Some(limit) => format(t(port::MySpaceLinkViewLimit), &[Arg::Int(limit)]),
         }
     }
 
@@ -337,7 +338,7 @@ impl LinkSettings {
         }
         // Save is the default button (`IsDefault`): Enter presses it.
         if button_at(ui, colors, &primary, Content::label(save), true, save_rect).clicked()
-            || ui.input(|i| i.key_pressed(egui::Key::Enter))
+            || enter_is_for_the_default(ui)
         {
             outcome = Some(match self.edit() {
                 Some(edit) => LinkSettingsOutcome::Save(edit),
@@ -361,7 +362,7 @@ fn section_header(ui: &mut Ui, colors: &Colors, glyph: char, title: &str) {
             rect.center(),
             glyph,
             15.0,
-            colors.accent_start(),
+            colors.accent_ink(),
         );
         ui.add_space(8.0);
         crate::widgets::text(ui, title, 14.0, Weight::SemiBold, colors.text_secondary());
@@ -369,7 +370,7 @@ fn section_header(ui: &mut Ui, colors: &Colors, glyph: char, title: &str) {
 }
 
 fn state_text(ui: &mut Ui, colors: &Colors, text: &str) {
-    crate::widgets::text_wrapped(ui, text, 12.0, Weight::Normal, colors.accent_start());
+    crate::widgets::text_wrapped(ui, text, 12.0, Weight::Normal, colors.accent_ink());
 }
 
 /// A `NumericUpDown` (140 wide, minimum 1): a centred field with a spinner. Returns

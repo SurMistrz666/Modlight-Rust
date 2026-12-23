@@ -22,7 +22,7 @@ use modlight_core::tasks::worker::TaskData;
 use tokio_util::sync::CancellationToken;
 
 use crate::dialogs::confirm::{Confirm, ConfirmAction};
-use crate::dialogs::{ERROR_COLOR, WARNING_COLOR};
+use crate::dialogs::{error_text, warning_text};
 use crate::settings_kit::{card, compact_button, hint, list_frame, list_row, row, rule};
 use crate::state::AppState;
 use crate::theme::{Colors, Weight};
@@ -766,7 +766,7 @@ pub fn page(ui: &mut Ui, state: &mut AppState, colors: &Colors) {
     // What a button or a drop brought: under the buttons, and moved into view.
     let top = ui.cursor().min;
     if let Some(problem) = &page.problem {
-        message_card(ui, colors, problem, ERROR_COLOR, &mut asks);
+        message_card(ui, colors, problem, error_text(colors), &mut asks);
     } else if let Some(notice) = page.notice {
         message_card(ui, colors, notice, colors.text(), &mut asks);
     }
@@ -1083,16 +1083,16 @@ fn import_card(
             }
             for warning in &preview.warnings {
                 let color = if warning.is_problem() {
-                    ERROR_COLOR
+                    error_text(colors)
                 } else {
-                    WARNING_COLOR
+                    warning_text(colors)
                 };
                 text_wrapped(ui, &warning.text(), 12.0, Weight::Normal, color);
             }
             rule(ui, colors);
         }
         for refused in &pending.import.refused {
-            text_wrapped(ui, refused, 12.0, Weight::Normal, ERROR_COLOR);
+            text_wrapped(ui, refused, 12.0, Weight::Normal, error_text(colors));
         }
         let usable = pending
             .import
@@ -1184,7 +1184,7 @@ fn uses_card(ui: &mut Ui, colors: &Colors, custom: &CustomUploaders, asks: &mut 
                             t(port::CustomUploaderPageNotSetHere),
                             12.0,
                             Weight::Normal,
-                            ERROR_COLOR,
+                            error_text(colors),
                         );
                     }
                     Some(item) if !fits(item, kind) => {
@@ -1193,7 +1193,7 @@ fn uses_card(ui: &mut Ui, colors: &Colors, custom: &CustomUploaders, asks: &mut 
                             t(port::CustomUploaderPageDoesNotFit),
                             12.0,
                             Weight::Normal,
-                            ERROR_COLOR,
+                            error_text(colors),
                         );
                     }
                     Some(item) if !ready(item) => {
@@ -1202,7 +1202,7 @@ fn uses_card(ui: &mut Ui, colors: &Colors, custom: &CustomUploaders, asks: &mut 
                             t(port::CustomUploaderPageNotReadyHere),
                             12.0,
                             Weight::Normal,
-                            ERROR_COLOR,
+                            error_text(colors),
                         );
                     }
                     Some(_) => {}
@@ -1258,7 +1258,7 @@ fn list_card(
                                 (item.host(), 12.0, colors.text_secondary(), 8.0)
                             } else {
                                 let text = t(port::CustomUploaderPageNotReady).to_string();
-                                (text, 12.0, ERROR_COLOR, 8.0)
+                                (text, 12.0, error_text(colors), 8.0)
                             },
                         ] {
                             let galley = layout(
@@ -1367,7 +1367,7 @@ fn test_card(
                 if compact_button(ui, colors, t(port::CustomUploaderPageCancel)).clicked() {
                     asks.push(Ask::StopTest);
                 }
-                ui.add(egui::Spinner::new().size(18.0).color(colors.accent_start()));
+                ui.add(egui::Spinner::new().size(18.0).color(colors.accent_ink()));
             } else if compact_button(ui, colors, t(port::CustomUploaderPageTestSend)).clicked() {
                 asks.push(Ask::Test);
             }
@@ -1408,7 +1408,7 @@ fn test_card(
             });
         }
         if !result.errors.is_empty() {
-            text_wrapped(ui, &result.errors, 12.0, Weight::Normal, ERROR_COLOR);
+            text_wrapped(ui, &result.errors, 12.0, Weight::Normal, error_text(colors));
         }
     });
 }
@@ -1531,7 +1531,7 @@ fn pairs(
                         t(port::CustomUploaderPageRowUnnamed),
                         12.0,
                         Weight::Normal,
-                        ERROR_COLOR,
+                        error_text(colors),
                     );
                 }
             }
@@ -1564,8 +1564,8 @@ fn editor_card(
         for warning in import::check(item) {
             // What an ordinary uploader does is no warning once it is one's own.
             let color = match warning {
-                Warning::NotHttps => WARNING_COLOR,
-                _ if warning.is_problem() => ERROR_COLOR,
+                Warning::NotHttps => warning_text(colors),
+                _ if warning.is_problem() => error_text(colors),
                 _ => colors.text_secondary(),
             };
             text_wrapped(ui, &warning.text(), 12.0, Weight::Normal, color);
@@ -1787,7 +1787,7 @@ pub fn where_to_lines(ui: &mut Ui, colors: &Colors, to: &WhereTo, width: f32) ->
         .chain(
             to.problems
                 .iter()
-                .map(|text| (*text, ERROR_COLOR, icons::TRIANGLE_ALERT)),
+                .map(|text| (*text, error_text(colors), icons::TRIANGLE_ALERT)),
         );
     for (text, color, glyph) in lines {
         let galley = layout(
@@ -1803,10 +1803,10 @@ pub fn where_to_lines(ui: &mut Ui, colors: &Colors, to: &WhereTo, width: f32) ->
             egui::pos2(rect.left() + 8.0, rect.top() + first_line / 2.0),
             glyph,
             14.0,
-            if color == ERROR_COLOR {
-                ERROR_COLOR
+            if color == error_text(colors) {
+                color
             } else {
-                colors.accent_start()
+                colors.accent_ink()
             },
         );
         ui.painter()

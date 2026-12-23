@@ -22,5 +22,7 @@
   "zipStarted": "The download of the ZIP has started",
   "zipNothing": "There is nothing to download",
   "zipLocked": "Unlock your encrypted files first",
-  "zipFailed": "The download could not start. Try again."
+  "zipFailed": "The download could not start. Try again.",
+  "quotaMeans": "That is {size}.",
+  "quotaTooLow": "That is {size}, no more than this account uses now: it could not upload anything."
 }

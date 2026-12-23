@@ -156,6 +156,21 @@ pub fn enum_text(type_name: &str, value: &str, description: Option<&'static str>
     description.unwrap_or(value).to_string()
 }
 
+/// Whether `text` is one of the app's own texts in the current language, as it stands in
+/// the tables; not a file's name or another piece of data.
+pub fn is_own_text(text: &str) -> bool {
+    is_text_in(text, language())
+}
+
+/// [`is_own_text`] in `language`.
+pub fn is_text_in(text: &str, language: Language) -> bool {
+    let table = match language {
+        Language::English => &generated::ENGLISH,
+        Language::Polish => &generated::POLISH,
+    };
+    table.contains(&text)
+}
+
 /// How many strings the tables hold.
 pub fn count() -> usize {
     generated::COUNT

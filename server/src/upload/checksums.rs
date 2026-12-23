@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::StreamExt;
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::file_hash::FileHash;
 use crate::state::AppState;
 use crate::storage::StorageDriver;
 
@@ -36,25 +36,25 @@ pub async fn of_file(path: &Path) -> anyhow::Result<String> {
     let path = path.to_path_buf();
     let sum = tokio::task::spawn_blocking(move || {
         let mut file = std::fs::File::open(path)?;
-        let mut hash = Sha256::new();
+        let mut hash = FileHash::new();
         std::io::copy(&mut std::io::BufReader::with_capacity(1024 * 1024, &mut file), &mut hash)?;
-        std::io::Result::Ok(hex::encode(hash.finalize()))
+        std::io::Result::Ok(hash.finish())
     });
     Ok(sum.await??)
 }
 
 /// Of bytes that are in memory anyway.
 pub async fn of_bytes(bytes: Bytes) -> Option<String> {
-    tokio::task::spawn_blocking(move || hex::encode(Sha256::digest(&bytes))).await.ok()
+    tokio::task::spawn_blocking(move || FileHash::of(&bytes)).await.ok()
 }
 
 async fn of_object(storage: &dyn StorageDriver, key: &str) -> anyhow::Result<String> {
     let mut body = storage.read_stream(key, None).await?;
-    let mut hash = Sha256::new();
+    let mut hash = FileHash::new();
     while let Some(chunk) = body.next().await {
         hash.update(&chunk?);
     }
-    Ok(hex::encode(hash.finalize()))
+    Ok(hash.finish())
 }
 
 /// Hash the account's files that have no checksum and may have a twin: another live file

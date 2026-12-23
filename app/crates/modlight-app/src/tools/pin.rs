@@ -60,6 +60,7 @@ pub struct Pin {
     pub position: Option<Pos2>,
     pub size: Vec2,
     last_press: Option<f64>,
+    wheel: crate::controls::Wheel,
     pub closed: bool,
     /// QA renders show the toolbar as if the pointer were over the picture.
     pub show_toolbar: bool,
@@ -78,6 +79,7 @@ impl Pin {
             position: None,
             size: Vec2::ZERO,
             last_press: None,
+            wheel: Default::default(),
             closed: false,
             show_toolbar: false,
         };
@@ -238,24 +240,12 @@ impl Pin {
             self.state.reset();
             self.resize(self.options.keep_center_location);
         }
-        let (wheel, command, shift) = ui.input(|i| {
-            // `Delta.Y > 0 ? 1 : Delta.Y < 0 ? -1 : 0`: an event without a vertical part
-            // (a sideways swipe, a trackpad gesture starting or ending) is no step.
-            let wheel: f32 = i
-                .raw
-                .events
-                .iter()
-                .filter_map(|e| match e {
-                    egui::Event::MouseWheel { delta, .. } if delta.y != 0.0 => {
-                        Some(delta.y.signum())
-                    }
-                    _ => None,
-                })
-                .sum();
-            (wheel, i.modifiers.command, i.modifiers.shift)
+        // `Delta.Y > 0 ? 1 : Delta.Y < 0 ? -1 : 0`.
+        let (direction, command, shift) = ui.input(|i| {
+            let steps = self.wheel.steps(&i.raw.events, 40.0);
+            (steps, i.modifiers.command, i.modifiers.shift)
         });
-        if inside && wheel != 0.0 && !self.state.minimized {
-            let direction = wheel.signum() as i64;
+        if inside && direction != 0 && !self.state.minimized {
             if command {
                 self.state
                     .change_opacity(direction * self.options.opacity_step.max(1));
@@ -747,7 +737,8 @@ impl ToolWindow for PinOptionsWindow {
         WindowSpec::resizable(
             t(tl::PinToScreenOptionsWindow_ShareX_Pin_to_Screen_options),
             vec2(760.0, 560.0),
-            vec2(700.0, 520.0),
+            // Upstream's 700 by 520 are too few: the last option lay over the hint.
+            vec2(760.0, 560.0),
         )
     }
 
@@ -762,6 +753,19 @@ impl ToolWindow for PinOptionsWindow {
         let toggle_line = 30.0;
         let key = self.key;
         let id = |name: &str| Id::new(("pin-options", key, name.to_string()));
+
+        let labels = kit::label_width(
+            ui,
+            150.0,
+            &[
+                t(tl::PinToScreenOptionsWindow_Initial_scale),
+                t(tl::PinToScreenOptionsWindow_Scale_step),
+                t(tl::PinToScreenOptionsWindow_Initial_opacity),
+                t(tl::PinToScreenOptionsWindow_Opacity_step),
+                t(tl::PinToScreenOptionsWindow_Default_position),
+                t(tl::PinToScreenOptionsWindow_Screen_edge_offset),
+            ],
+        );
 
         // Left: size and opacity.
         let p1_h = 12.0 * 2.0 + kit::HEADING_HEIGHT + 10.0 * 5.0 + line * 4.0 + toggle_line;
@@ -780,7 +784,7 @@ impl ToolWindow for PinOptionsWindow {
         let number_row =
             |ui: &mut Ui, y: f32, label: &str, name: &str, value: &mut i64, min: i64, max: i64| {
                 let r = Rect::from_min_size(pos2(inner_x, y), vec2(inner_w, line));
-                let c = kit::columns(r, &[Track::Px(150.0), Track::Star(1.0)], 10.0);
+                let c = kit::columns(r, &[Track::Px(labels), Track::Star(1.0)], 10.0);
                 kit::label(ui, &colors, c[0], label);
                 kit::int_at(
                     ui,
@@ -881,7 +885,7 @@ impl ToolWindow for PinOptionsWindow {
         );
         y += kit::HEADING_HEIGHT + 10.0;
         let r = Rect::from_min_size(pos2(inner_x, y), vec2(inner_w, line));
-        let c = kit::columns(r, &[Track::Px(150.0), Track::Star(1.0)], 10.0);
+        let c = kit::columns(r, &[Track::Px(labels), Track::Star(1.0)], 10.0);
         kit::label(
             ui,
             &colors,
@@ -942,7 +946,7 @@ impl ToolWindow for PinOptionsWindow {
         }
         y += line + 10.0;
         let r = Rect::from_min_size(pos2(inner_x, y), vec2(inner_w, line));
-        let c = kit::columns(r, &[Track::Px(150.0), Track::Star(1.0)], 10.0);
+        let c = kit::columns(r, &[Track::Px(labels), Track::Star(1.0)], 10.0);
         kit::label(
             ui,
             &colors,
@@ -1295,9 +1299,9 @@ impl AppState {
     pub fn file_pin_source(&mut self) -> Option<PinSource> {
         let path = self.tool_open_file(
             t(tl::PinToScreenStartupWindow_Select_image),
-            &[("Images", &super::files::IMAGE_EXTENSIONS)],
+            &[(t(s::MySpace_KindImage), &super::files::IMAGE_EXTENSIONS)],
         )?;
-        let image = super::files::load_image(&path)?;
+        let image = self.picture_for_tool(&path)?;
         Some(PinSource {
             image: Arc::new(image),
             location: None,
@@ -1313,7 +1317,7 @@ impl AppState {
 
     /// `PinToScreen(filePath)`.
     pub fn pin_file(&mut self, path: &std::path::Path, settings: &TaskSettings) {
-        if let Some(image) = super::files::load_image(path) {
+        if let Some(image) = self.picture_for_tool(path) {
             self.pin_picture(Arc::new(image), settings);
         }
     }
@@ -1485,14 +1489,14 @@ mod tests {
         assert_eq!(pin.state.scale, 100);
         frame(&mut pin, vec![wheel(0.0, 0.0)], egui::Modifiers::NONE);
         assert_eq!(pin.state.scale, 100);
-        frame(&mut pin, vec![wheel(0.0, 4.0)], egui::Modifiers::NONE);
+        frame(&mut pin, vec![wheel(0.0, 40.0)], egui::Modifiers::NONE);
         assert_eq!(pin.state.scale, 110);
-        frame(&mut pin, vec![wheel(0.0, -4.0)], egui::Modifiers::NONE);
+        frame(&mut pin, vec![wheel(0.0, -40.0)], egui::Modifiers::NONE);
         assert_eq!(pin.state.scale, 100);
         // A gesture ending (zero) after a step down keeps the step.
         frame(
             &mut pin,
-            vec![wheel(0.0, -4.0), wheel(0.0, 0.0), wheel(0.0, 0.0)],
+            vec![wheel(0.0, -40.0), wheel(0.0, 0.0), wheel(0.0, 0.0)],
             egui::Modifiers::NONE,
         );
         assert_eq!(pin.state.scale, 90);
@@ -1500,7 +1504,7 @@ mod tests {
         pin.state.opacity = 50;
         frame(&mut pin, vec![wheel(-3.0, 0.0)], egui::Modifiers::COMMAND);
         assert_eq!(pin.state.opacity, 50);
-        frame(&mut pin, vec![wheel(0.0, 2.0)], egui::Modifiers::COMMAND);
+        frame(&mut pin, vec![wheel(0.0, 40.0)], egui::Modifiers::COMMAND);
         assert_eq!(pin.state.opacity, 60);
     }
 
@@ -1513,5 +1517,41 @@ mod tests {
         assert!(asks.contains(&PinAsk::Copy), "{asks:?}");
         let asks = frame(&mut pin, vec![], egui::Modifiers::COMMAND);
         assert!(!asks.contains(&PinAsk::Copy), "{asks:?}");
+    }
+
+    /// A trackpad sends one swipe as dozens of small wheel events: they are a step or two
+    /// together, not one each (100 % went to 500 %, a full opacity to 10 %). A notch of a
+    /// mouse is a step.
+    #[test]
+    fn a_short_swipe_is_a_step_or_two_not_forty() {
+        let mut pin = pin();
+        // 120 points in two thirds of a second.
+        for _ in 0..40 {
+            frame(&mut pin, vec![wheel(0.0, 3.0)], egui::Modifiers::NONE);
+        }
+        assert!(
+            (110..=130).contains(&pin.state.scale),
+            "{} %",
+            pin.state.scale
+        );
+        pin.state.reset();
+        for _ in 0..40 {
+            frame(&mut pin, vec![wheel(0.0, -3.0)], egui::Modifiers::COMMAND);
+        }
+        assert!(
+            (70..=90).contains(&pin.state.opacity),
+            "{} %",
+            pin.state.opacity
+        );
+
+        pin.state.reset();
+        let notch = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut pin, vec![notch], egui::Modifiers::NONE);
+        assert_eq!(pin.state.scale, 110);
     }
 }

@@ -568,7 +568,7 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, rect: Rect) {
         badge.center(),
         icons::UPLOAD,
         18.0,
-        colors.accent_start(),
+        colors.accent_ink(),
     );
     let text_left = badge.right() + 14.0;
     let text_top = panel.center().y - text_height / 2.0;
@@ -1125,14 +1125,14 @@ fn history_card(
                 &row.link,
                 12.0,
                 Weight::Normal,
-                colors.accent_start(),
+                colors.accent_ink(),
                 text_width,
                 1,
             ),
         );
         let link_h = link.size().y;
         ui.painter()
-            .galley(pos2(left, y + 4.0), link, colors.accent_start());
+            .galley(pos2(left, y + 4.0), link, colors.accent_ink());
         y += 4.0 + link_h;
     }
     if let Some(reason) = reason {
@@ -1305,7 +1305,7 @@ fn empty_panel(ui: &mut Ui, state: &mut AppState, colors: &Colors, area: Rect, s
         badge.center(),
         icons::UPLOAD,
         20.0,
-        colors.accent_start(),
+        colors.accent_ink(),
     );
     let left = badge.right() + 13.0;
     let top = rect.top() + 22.0 + (top_h - text_h) / 2.0;

@@ -13,6 +13,7 @@ serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 sha2.workspace = true
+aws-lc-rs.workspace = true
 hex.workspace = true
 log.workspace = true
 rand.workspace = true
@@ -41,6 +42,8 @@ base64.workspace = true
 futures-util.workspace = true
 roxmltree.workspace = true
 encoding_rs = "0.8"
+# "ż" as one character or as two (`names::helpers::composed`); in the tree for `url`.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 ort = { workspace = true, features = ["coreml"] }

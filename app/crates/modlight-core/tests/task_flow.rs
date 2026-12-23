@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 use modlight_api::{Api, Credential, TusClient, UploadQuery};
 use modlight_core::config::AppConfig;
 use modlight_core::tasks::context::TaskContext;
-use modlight_core::tasks::host::{TaskAnswer, TaskChannel, TaskEffect, TaskMessage, TaskQuestion};
+use modlight_core::tasks::host::{
+    CopyChoice, TaskAnswer, TaskChannel, TaskEffect, TaskMessage, TaskQuestion,
+};
 use modlight_core::tasks::info::{DataType, TaskStatus};
 use modlight_core::tasks::manager::TaskManager;
 use modlight_core::tasks::settings::{AppUploadSettings, TaskSettings};
@@ -29,8 +31,9 @@ use sha2::Digest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-const SERVER: &str = "http://127.0.0.1:8420";
-const SERVER_PORT: u16 = 8420;
+#[path = "../../modlight-api/tests/common/mod.rs"]
+mod common;
+
 const MIB: usize = 1024 * 1024;
 
 fn qa_env() -> Option<HashMap<String, String>> {
@@ -64,20 +67,16 @@ fn qa(what: &str) -> Option<Credential> {
         eprintln!("{what}: skipped, no _wzorzec/qa-accounts.env");
         return None;
     };
-    if std::net::TcpStream::connect_timeout(
-        &format!("127.0.0.1:{SERVER_PORT}").parse().unwrap(),
-        Duration::from_millis(500),
-    )
-    .is_err()
+    if std::net::TcpStream::connect_timeout(&common::address(), Duration::from_millis(500)).is_err()
     {
-        eprintln!("{what}: skipped, nothing answers on {SERVER}");
+        eprintln!("{what}: skipped, nothing answers on {}", common::server());
         return None;
     }
     let token = env
         .get("QA_APP1_TOKEN_WRITE")
         .expect("QA_APP1_TOKEN_WRITE in qa-accounts.env")
         .clone();
-    Some(Credential::new(SERVER, token))
+    Some(Credential::new(common::server(), token))
 }
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -199,6 +198,8 @@ struct Host {
     effects: Vec<TaskEffect>,
     finished: Vec<TaskState>,
     questions: Vec<String>,
+    /// The answer about a file the account has already.
+    copies: CopyChoice,
 }
 
 impl Host {
@@ -246,6 +247,7 @@ impl Host {
             effects: Vec::new(),
             finished: Vec::new(),
             questions: Vec::new(),
+            copies: CopyChoice::UploadAgain,
         }
     }
 
@@ -296,6 +298,10 @@ impl Host {
                                 accepted: true,
                                 settings: Box::new(info.settings.clone()),
                             }
+                        }
+                        TaskQuestion::AlreadyThere { .. } => {
+                            self.questions.push("already there".into());
+                            TaskAnswer::AlreadyThere(self.copies)
                         }
                         TaskQuestion::FileExists { path } => {
                             self.questions.push("file exists".into());
@@ -432,7 +438,7 @@ async fn forward(
     if mode.load(Ordering::SeqCst) == DOWN {
         return;
     }
-    let Ok(server) = TcpStream::connect(("127.0.0.1", SERVER_PORT)).await else {
+    let Ok(server) = TcpStream::connect(common::address()).await else {
         return;
     };
     let (mut client_read, mut client_write) = client.into_split();
@@ -486,7 +492,7 @@ fn a_small_file_goes_up_and_its_link_is_copied() {
     let Some(me) = qa("small upload") else { return };
     let mut cleanup = Cleanup::new(&me);
     let profile = tempfile::tempdir().unwrap();
-    let mut host = Host::new(profile.path(), Some((SERVER, &me)));
+    let mut host = Host::new(profile.path(), Some((common::server(), &me)));
     let name = format!("{}.bin", unique("qa-task-small"));
     cleanup.add(&name);
     let path = profile.path().join(&name);
@@ -529,6 +535,39 @@ fn a_small_file_goes_up_and_its_link_is_copied() {
     assert_eq!(sha256(&std::fs::read(&stored).unwrap()), sha256(&bytes));
 }
 
+/// The same bytes under another name: the server knows them, the link of the first upload is
+/// the answer, and nothing is sent. Asked for a second copy, there is one.
+#[test]
+fn a_file_the_account_has_already_is_not_sent_again() {
+    let Some(me) = qa("a copy") else { return };
+    let mut cleanup = Cleanup::new(&me);
+    let profile = tempfile::tempdir().unwrap();
+    let mut host = Host::new(profile.path(), Some((common::server(), &me)));
+    let bytes = random_bytes(100 * 1024);
+    let mut upload = |host: &mut Host, choice: CopyChoice| {
+        host.copies = choice;
+        let name = format!("{}.bin", unique("qa-task-copy"));
+        cleanup.add(&name);
+        let path = profile.path().join(&name);
+        std::fs::write(&path, &bytes).unwrap();
+        let settings = host.settings();
+        upload_manager::upload_file(&mut host.tasks, &path, &settings, &host.ctx);
+        let count = host.finished.len() + 1;
+        host.run_until_finished(count, 60);
+        let info = host.finished.last().unwrap().info.clone();
+        (info.result.url, info.found_on_server)
+    };
+    let (first, found) = upload(&mut host, CopyChoice::Skip);
+    assert!(first.starts_with("http") && !found, "{first}");
+    assert!(host.questions.is_empty(), "{:?}", host.questions);
+    assert_eq!(upload(&mut host, CopyChoice::UseIt), (first.clone(), true));
+    let (second, found) = upload(&mut host, CopyChoice::UploadAgain);
+    assert!(second.starts_with("http") && second != first && !found);
+    assert_eq!(upload(&mut host, CopyChoice::Skip), (String::new(), false));
+    assert_eq!(host.questions, ["already there"; 3]);
+    assert_eq!(host.copied(), [first.clone(), first, second]);
+}
+
 #[test]
 fn a_text_and_a_paste_go_up_as_files() {
     let Some(me) = qa("text and paste") else {
@@ -536,7 +575,7 @@ fn a_text_and_a_paste_go_up_as_files() {
     };
     let mut cleanup = Cleanup::new(&me);
     let profile = tempfile::tempdir().unwrap();
-    let mut host = Host::new(profile.path(), Some((SERVER, &me)));
+    let mut host = Host::new(profile.path(), Some((common::server(), &me)));
     let settings = host.settings();
 
     // The text window: TextTaskSaveAsFile writes it to the screenshots folder first.
@@ -606,7 +645,7 @@ fn a_text_and_a_paste_go_up_as_files() {
 fn an_address_is_shortened() {
     let Some(me) = qa("shortener") else { return };
     let profile = tempfile::tempdir().unwrap();
-    let mut host = Host::new(profile.path(), Some((SERVER, &me)));
+    let mut host = Host::new(profile.path(), Some((common::server(), &me)));
     // A name of its own, and a link that expires on its own: the API has no way to
     // delete one.
     let code = unique("qa").replace('-', "");

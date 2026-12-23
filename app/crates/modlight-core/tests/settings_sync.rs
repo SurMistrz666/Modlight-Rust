@@ -11,13 +11,16 @@
 
 use std::sync::{Arc, Mutex};
 
-use modlight_api::{Api, Credential};
+use modlight_api::{Api, Credential, SettingsAnswer};
 use modlight_core::config::AppConfig;
 use modlight_core::sync::document;
 use modlight_core::sync::{SyncAction, SyncState, apply_report, run_round};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+#[path = "../../modlight-api/tests/common/mod.rs"]
+mod common;
 
 const TOKEN: &str = "settings-sync-token-0123456789";
 const TAG: &str = "SyncTag";
@@ -353,10 +356,18 @@ async fn against_the_reference_server_a_quiet_machine_writes_nothing() {
         return;
     };
     let api = Api::new("0.7.7").unwrap();
-    let credential = Credential::new("http://127.0.0.1:8420", token);
+    let credential = Credential::new(common::server(), token);
+    // An account without settings yet takes the first machine's, once.
+    let empty = match api.client_settings(&credential, None).await.unwrap() {
+        SettingsAnswer::Document(document) => document.version == 0,
+        other => panic!("{other:?}"),
+    };
     let mut machine = Machine::new(json!({}));
     for round in 1..=4 {
         let action = machine.round(&api, &credential).await;
+        if round == 1 && empty && action == Some(SyncAction::Seed) {
+            continue;
+        }
         assert!(
             !matches!(action, Some(SyncAction::Push | SyncAction::Seed)),
             "round {round}: {action:?}; nothing changed on this machine"

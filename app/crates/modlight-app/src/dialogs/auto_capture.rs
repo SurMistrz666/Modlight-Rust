@@ -150,17 +150,20 @@ pub fn ui(
             ],
         )
     };
-    let galley = layout(
-        ui,
-        trimmed(
-            &region_text,
-            13.0,
-            Weight::Normal,
-            colors.text_secondary(),
-            region_box.width() - 18.0,
-            1,
-        ),
-    );
+    let line = |text: &str| {
+        let width = region_box.width() - 18.0;
+        let color = colors.text_secondary();
+        layout(ui, trimmed(text, 13.0, Weight::Normal, color, width, 1))
+    };
+    let mut galley = line(&region_text);
+    if galley.elided && !view.region.is_empty() {
+        // Not upstream: in Polish the size did not fit.
+        let r = &view.region;
+        galley = line(&format!(
+            "X: {}, Y: {}, {} × {}",
+            r.x, r.y, r.width, r.height
+        ));
+    }
     painter.galley(
         pos2(
             region_box.left() + 9.0,

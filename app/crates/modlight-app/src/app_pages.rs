@@ -173,7 +173,7 @@ fn status_banner(ui: &mut Ui, ctx: &mut AppPagesCtx) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if ctx.state.busy {
-                    ui.add(egui::Spinner::new().size(18.0).color(colors.accent_start()));
+                    ui.add(egui::Spinner::new().size(18.0).color(colors.accent_ink()));
                 }
                 crate::widgets::text_wrapped(
                     ui,
@@ -1085,7 +1085,7 @@ fn strip_metadata(ui: &mut Ui, ctx: &mut AppPagesCtx) {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let (icon, color) = if problem {
-                    (icons::TRIANGLE_ALERT, colors.accent_start())
+                    (icons::TRIANGLE_ALERT, colors.accent_ink())
                 } else {
                     (icons::INFO, colors.text_secondary())
                 };
@@ -1500,6 +1500,15 @@ fn advanced(ui: &mut Ui, ctx: &mut AppPagesCtx, b: &mut Binder) {
                 true,
                 t(s::ApplicationSettingsWindow_ShowMultiUploadWarning),
             );
+            // Not upstream: `modlight_core::tasks::copies`.
+            check(
+                ui,
+                colors,
+                b,
+                &["AskAboutCopies"],
+                true,
+                t(port::AskAboutCopies),
+            );
             int_row(
                 ui,
                 b,
@@ -1713,7 +1722,7 @@ pub fn format_editor(
                 pos2(inner.left() + 10.5, inner.top() + head_h / 2.0),
                 icons::CLIPBOARD_LIST,
                 21.0,
-                colors.accent_start(),
+                colors.accent_ink(),
             );
             let heading_h = heading.size().y;
             ui.painter()

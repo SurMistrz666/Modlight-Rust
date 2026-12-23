@@ -8,7 +8,8 @@
 // does not live next to it. Fix (bug hunt 2026-11-11, WEB-02): the edit and
 // delete dialogs drop an answer that arrives after they were reopened for
 // another account (`editRequest`, `removeRequest`). WEB-09: initials are whole
-// characters (src/avatar/initials.ts).
+// characters (src/avatar/initials.ts). An empty limit is not "no limit", and the
+// field says how much the entry is (`enteredQuota`): "5" is five bytes.
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -144,6 +145,11 @@ interface EditDraft {
   skipTagInUrl: boolean;
 }
 
+/** The limit in the field. Nothing at all is not a limit: `parseQuota` reads it as "none". */
+function enteredQuota(entry: string): number | null {
+  return entry.trim() ? parseQuota(entry) : null;
+}
+
 function draftFrom(u: AdminUserDetail): EditDraft {
   return {
     name: u.name ?? "",
@@ -210,6 +216,7 @@ export function UserManager({
   // Lives under `profile` rather than `admin` only because this file's namespace
   // file is owned elsewhere; the string itself is admin-facing.
   const tPerm = useTranslations("profile.permissions");
+  const tLibrary = useTranslations("library");
   const [users, setUsers] = useState<AdminUserRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
@@ -541,7 +548,7 @@ export function UserManager({
     if (quotaChanged) {
       // -1 is the stored sentinel for "no limit"; NaN is caught on submit so the
       // operator gets a message instead of a silent no-op.
-      patch.maxQuota = draft.unlimited ? -1 : (parseQuota(draft.quota) ?? Number.NaN);
+      patch.maxQuota = draft.unlimited ? -1 : (enteredQuota(draft.quota) ?? Number.NaN);
     }
 
     return Object.keys(patch).length > 0 ? patch : null;
@@ -1179,6 +1186,13 @@ export function UserManager({
                     className={cn(draft.unlimited && "opacity-60")}
                     onChange={(e) => setDraft((d) => (d ? { ...d, quota: e.target.value } : d))}
                   />
+                  {pendingPatch?.maxQuota !== undefined && pendingPatch.maxQuota >= 0 && (
+                    <p className="text-xs leading-relaxed" role="status">
+                      {tLibrary(pendingPatch.maxQuota <= detail.usedQuota ? "quotaTooLow" : "quotaMeans", {
+                        size: humanFileSize(pendingPatch.maxQuota),
+                      })}
+                    </p>
+                  )}
                   <p className="text-muted-foreground text-xs leading-relaxed">
                     {t("quotaHelp", { used: humanFileSize(detail.usedQuota) })}
                   </p>

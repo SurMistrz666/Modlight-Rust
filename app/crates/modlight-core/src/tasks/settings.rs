@@ -758,6 +758,8 @@ pub struct AppUploadSettings {
     pub max_upload_fail_retry: i64,
     pub show_large_file_size_warning: i64,
     pub show_multi_upload_warning: bool,
+    /// Not upstream: ask before a file is uploaded that the account has already.
+    pub ask_about_copies: bool,
     pub binary_units: bool,
     pub history_save_tasks: bool,
     #[serde(rename = "HistoryCheckURL")]
@@ -793,6 +795,7 @@ impl Default for AppUploadSettings {
             max_upload_fail_retry: 1,
             show_large_file_size_warning: 100,
             show_multi_upload_warning: true,
+            ask_about_copies: true,
             binary_units: false,
             history_save_tasks: true,
             history_check_url: false,

@@ -31,12 +31,12 @@ use axum::routing::post;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use crate::api_scopes::TokenCapability;
 use crate::api_token::{TokenAuth, UserRow, authenticate_api_token, token_refusal};
 use crate::config::{Config, js_number};
+use crate::file_hash::FileHash;
 use crate::http::linger::TokenAccepted;
 use crate::state::AppState;
 use crate::upload::busboy::{BodyType, PartKind, body_type, classify_part, decode_field};
@@ -157,7 +157,7 @@ struct Progress {
     got_file: bool,
     head: Vec<u8>,
     over_hard_limit: bool,
-    hasher: Sha256,
+    hasher: FileHash,
 }
 
 pub async fn handle_sharex_upload(State(state): State<AppState>, req: axum::extract::Request) -> Response {
@@ -189,7 +189,7 @@ async fn upload(state: &AppState, req: axum::extract::Request) -> anyhow::Result
         got_file: false,
         head: Vec::with_capacity(HEAD_BYTES),
         over_hard_limit: false,
-        hasher: Sha256::new(),
+        hasher: FileHash::new(),
     };
     if let Some(token) = bearer_from_headers(&headers) {
         let auth = authenticate_api_token(&state.db, Some(&token), TokenCapability::Upload).await?;
@@ -295,7 +295,7 @@ async fn upload(state: &AppState, req: axum::extract::Request) -> anyhow::Result
 
     // ── had we already got these exact bytes? ── A REPORT, never a refusal,
     // asked BEFORE the insert (afterwards the new row would match itself).
-    let checksum = hex::encode(progress.hasher.finalize_reset());
+    let checksum = std::mem::take(&mut progress.hasher).finish();
     let existing = match crate::upload::duplicate_lookup::first_match_for(&state.db, &owner.id, &checksum).await {
         Ok(e) => e,
         Err(err) => {

@@ -14,6 +14,7 @@ use modlight_core::l10n::{Arg, format, helpers as h, t};
 
 use super::kit::{self, Track};
 use super::{ToolWindow, WindowSpec};
+use crate::dialogs::chrome::enter_is_for_the_default;
 use crate::state::{AppState, Effect};
 use crate::theme::Weight;
 
@@ -125,13 +126,13 @@ impl ToolWindow for InputBox {
             pos2(cancel.left() - 7.0 - ok_w, rows[1].top()),
             vec2(ok_w, 32.0),
         );
-        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if compact(ui, &colors, ok, &self.ok.clone(), true) || enter {
+        let ok = compact(ui, &colors, ok, &self.ok.clone(), true);
+        let cancel = compact(ui, &colors, cancel, &self.cancel.clone(), false);
+        if ok || enter_is_for_the_default(ui) {
             self.submitted = Some(self.text.clone());
             return true;
         }
-        compact(ui, &colors, cancel, &self.cancel.clone(), false)
-            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+        cancel || ui.input(|i| i.key_pressed(egui::Key::Escape))
     }
 
     fn closed(&mut self, state: &mut AppState) {
@@ -244,7 +245,8 @@ impl ToolWindow for OutputBox {
             state.effects.push(Effect::CopyText(self.text.clone()));
         }
         compact(ui, &colors, close, close_label, true)
-            || ui.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter))
+            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+            || enter_is_for_the_default(ui)
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
@@ -296,7 +298,7 @@ impl ToolWindow for ErrorWindow {
             square.center(),
             icons::TRIANGLE_ALERT,
             20.0,
-            colors.accent_start(),
+            colors.accent_ink(),
         );
         let text_left = square.right() + 10.0;
         let heading = Rect::from_min_size(
@@ -413,9 +415,7 @@ impl ToolWindow for ErrorWindow {
             let quit = place(ui, quit_label);
             let continue_label = t(h::ErrorWindow_Continue);
             let cont = place(ui, continue_label);
-            if compact(ui, &colors, cont, continue_label, true)
-                || ui.input(|i| i.key_pressed(egui::Key::Enter))
-            {
+            if compact(ui, &colors, cont, continue_label, true) || enter_is_for_the_default(ui) {
                 log::info!("Modlight continue.");
                 close = true;
             }
@@ -427,9 +427,7 @@ impl ToolWindow for ErrorWindow {
         } else {
             let ok_label = t(h::ErrorWindow_OK);
             let ok = place(ui, ok_label);
-            if compact(ui, &colors, ok, ok_label, true)
-                || ui.input(|i| i.key_pressed(egui::Key::Enter))
-            {
+            if compact(ui, &colors, ok, ok_label, true) || enter_is_for_the_default(ui) {
                 close = true;
             }
         }

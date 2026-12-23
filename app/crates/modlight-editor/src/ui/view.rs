@@ -381,7 +381,7 @@ impl EditorView {
                 pos2(x + 9.0, rect.center().y),
                 icon,
                 18.0,
-                style::fade(colors.accent_start(), opacity),
+                style::fade(colors.accent_ink(), opacity),
             );
             x += 18.0 + 10.0;
         }

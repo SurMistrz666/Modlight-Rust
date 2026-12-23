@@ -71,7 +71,7 @@ impl UploadConfirm {
                     &[Arg::from(count)],
                 ),
                 icons::FILES,
-                colors.accent_start(),
+                colors.accent_ink(),
                 t(s::MultiUploadConfirmationWindow_Upload),
                 t(s::MultiUploadConfirmationWindow_Cancel),
                 t(s::MultiUploadConfirmationWindow_DontShowAgain),
@@ -164,7 +164,7 @@ impl UploadConfirm {
             Rect::from_min_size(pos2(cancel_rect.left() - 7.0 - go_w, top), vec2(go_w, 40.0));
         let mut outcome = None;
         if button_at(ui, colors, &primary, Content::label(go), true, go_rect).clicked()
-            || ui.input(|i| i.key_pressed(egui::Key::Enter))
+            || super::chrome::enter_is_for_the_default(ui)
         {
             outcome = Some(true);
         }

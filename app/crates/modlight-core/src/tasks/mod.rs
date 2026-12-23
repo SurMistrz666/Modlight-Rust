@@ -7,6 +7,7 @@
 
 pub mod actions;
 pub mod context;
+pub mod copies;
 pub mod custom;
 pub mod gate;
 pub mod host;
