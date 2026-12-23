@@ -8,7 +8,8 @@
 //! of such a window came out black, over the very area being recorded or scrolled. Strips
 //! need no transparency at all.
 
-use egui::{Rect, pos2};
+use egui::{Rect, Vec2, pos2};
+use modlight_core::capture::source::ScreenInfo;
 
 /// Which side of the area a strip runs along.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -57,6 +58,34 @@ pub fn strips(area: Rect, width: f32) -> [Strip; 4] {
             start: 2.0 * across + down,
         },
     ]
+}
+
+/// Where a small window that goes with an area stands: centred under it, `gap` points below.
+/// Without room between the menu bar and the Dock it goes above the area, else into it. The
+/// second value says whether it is outside.
+pub fn beside(area: Rect, size: Vec2, gap: f32, screens: &[ScreenInfo]) -> (Rect, bool) {
+    let left = area.center().x - size.x / 2.0;
+    let below = area.bottom() + gap;
+    let covered = |screen: &&ScreenInfo| {
+        let b = screen.bounds;
+        let bounds = Rect::from_min_size(
+            pos2(b.x as f32, b.y as f32),
+            Vec2::new(b.width as f32, b.height as f32),
+        );
+        let part = bounds.intersect(area);
+        (part.width().max(0.0) * part.height().max(0.0)) as i64
+    };
+    let Some(screen) = screens.iter().max_by_key(covered) else {
+        return (Rect::from_min_size(pos2(left, below), size), true);
+    };
+    let room = screen.working_area;
+    let (from, to) = (room.x as f32, room.right() as f32 - size.x);
+    let (highest, lowest) = (room.y as f32, room.bottom() as f32 - size.y);
+    let outside = [below, area.top() - gap - size.y]
+        .into_iter()
+        .find(|top| (highest..=lowest).contains(top));
+    let corner = pos2(left.min(to).max(from), outside.unwrap_or(lowest - gap));
+    (Rect::from_min_size(corner, size), outside.is_some())
 }
 
 /// A strip's dashes in its own window (origin at its top left): pieces `dash` points long

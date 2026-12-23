@@ -44,7 +44,7 @@ pub enum ClipboardOutcome {
 impl ClipboardUpload {
     pub fn new(content: Option<ClipboardContent>, show_dont_show_again: bool) -> ClipboardUpload {
         let image = match &content {
-            Some(ClipboardContent::Image(image)) => Some(Arc::new(image.clone())),
+            Some(ClipboardContent::Image(image, _)) => Some(Arc::new(image.clone())),
             _ => None,
         };
         let text_view = match &content {
@@ -65,9 +65,17 @@ impl ClipboardUpload {
         format!("Modlight - {}", t(s::ClipboardUploadWindow_ClipboardUpload))
     }
 
+    /// How many pixels of the picture make a point, when that is known.
+    pub fn scale(&self) -> Option<f64> {
+        match &self.content {
+            Some(ClipboardContent::Image(_, scale)) => *scale,
+            _ => None,
+        }
+    }
+
     fn summary(&self) -> String {
         match &self.content {
-            Some(ClipboardContent::Image(image)) => format(
+            Some(ClipboardContent::Image(image, _)) => format(
                 t(s::ClipboardUploadWindow_ImageSummary),
                 &[
                     Arg::from(image.width() as i64),
@@ -118,7 +126,7 @@ impl ClipboardUpload {
         let inner = card.shrink(1.0);
         let mut outcome = None;
         match &self.content {
-            Some(ClipboardContent::Image(_)) => {
+            Some(ClipboardContent::Image(..)) => {
                 paint_checkered(ui, colors, inner, 5.0);
                 if let Some(image) = &self.image {
                     let texture = self.texture.get_or_insert_with(|| {
@@ -290,7 +298,8 @@ mod tests {
     #[test]
     fn a_picture_larger_than_a_texture_still_shows() {
         let picture = crate::media::picture_past_a_texture();
-        let window = ClipboardUpload::new(Some(ClipboardContent::Image(picture)), true);
+        let content = ClipboardContent::Image(picture, None);
+        let window = ClipboardUpload::new(Some(content), true);
         let colors = crate::media::test_colors();
         let harness = crate::media::render(window, move |ui, window: &mut ClipboardUpload| {
             let _ = window.ui(ui, &colors);

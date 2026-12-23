@@ -109,33 +109,36 @@ pub fn move_to_trash(path: &Path) -> Result<(), String> {
     std::fs::remove_file(path).map_err(|e| e.to_string())
 }
 
-fn defaults_read(domain: &str, key: &str) -> Option<String> {
-    let output = Command::new("/usr/bin/defaults")
-        .args(["read", domain, key])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+/// The computer's name in System Settings, asked of the system itself. (These four were read
+/// through `scutil` and `defaults`, a program each, one after the other before the window.)
+#[cfg(target_os = "macos")]
+fn computer_name() -> Option<String> {
+    use objc2_core_foundation::{CFRetained, CFString};
+    use std::ffi::c_void;
+    #[link(name = "SystemConfiguration", kind = "framework")]
+    unsafe extern "C" {
+        fn SCDynamicStoreCopyComputerName(
+            store: *const c_void,
+            encoding: *mut u32,
+        ) -> *mut CFString;
     }
-    String::from_utf8(output.stdout)
-        .ok()
-        .map(|s| s.trim().to_string())
+    // SAFETY: both may be null: a store of its own is used, and the encoding is not told.
+    let name = unsafe { SCDynamicStoreCopyComputerName(std::ptr::null(), std::ptr::null_mut()) };
+    // SAFETY: a "Copy" function: what it gives is the caller's.
+    let name = unsafe { CFRetained::from_raw(std::ptr::NonNull::new(name)?) };
+    Some(name.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn computer_name() -> Option<String> {
+    None
 }
 
 /// The machine's name, for the token list ("Modlight on `<name>`").
 pub fn machine_name() -> String {
-    if let Ok(output) = Command::new("/usr/sbin/scutil")
-        .args(["--get", "ComputerName"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        && output.status.success()
-        && let Ok(name) = String::from_utf8(output.stdout)
-        && !name.trim().is_empty()
-    {
-        return name.trim().to_string();
+    let named = computer_name().map(|name| name.trim().to_string());
+    if let Some(name) = named.filter(|name| !name.is_empty()) {
+        return name;
     }
     std::env::var("HOST")
         .or_else(|_| std::env::var("HOSTNAME"))
@@ -144,26 +147,36 @@ pub fn machine_name() -> String {
 
 /// The system locale identifier (`AppleLocale`, e.g. `en_PL`): numbers and dates.
 pub fn system_locale() -> String {
-    defaults_read("-g", "AppleLocale").unwrap_or_else(|| "en_US".to_string())
+    #[cfg(target_os = "macos")]
+    if let Some(locale) = objc2_foundation::NSUserDefaults::standardUserDefaults()
+        .stringForKey(objc2_foundation::ns_string!("AppleLocale"))
+    {
+        return locale.to_string();
+    }
+    "en_US".to_string()
 }
 
 /// The first preferred language (`AppleLanguages`, e.g. `pl-PL`): the interface
-/// language when the setting is Automatic.
+/// language when the setting is Automatic. One chosen for this app alone, in System
+/// Settings, is first in the list.
 pub fn preferred_language() -> String {
-    defaults_read("-g", "AppleLanguages")
-        .and_then(|list| {
-            list.split(['(', ')', ',', '"', '\n'])
-                .map(str::trim)
-                .find(|item| !item.is_empty())
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| "en".to_string())
+    #[cfg(target_os = "macos")]
+    if let Some(language) = objc2_foundation::NSUserDefaults::standardUserDefaults()
+        .stringArrayForKey(objc2_foundation::ns_string!("AppleLanguages"))
+        .and_then(|list| list.firstObject())
+    {
+        return language.to_string();
+    }
+    "en".to_string()
 }
 
 /// Whether the system asks for less motion (the counterpart of Windows' client-area
 /// animations switch, `ClientAreaAnimation.Enabled`).
 pub fn reduce_motion() -> bool {
-    defaults_read("com.apple.universalaccess", "reduceMotion").as_deref() == Some("1")
+    #[cfg(target_os = "macos")]
+    return objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    #[cfg(not(target_os = "macos"))]
+    false
 }
 
 /// Tell the system what goes on out of sight; called in every frame, on the main thread.
@@ -217,6 +230,33 @@ pub fn set_working(_working: bool, _recording: bool) {}
 
 #[cfg(test)]
 mod tests {
+    /// What the system says about itself is what its own tools print, which were asked before.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_system_says_what_its_tools_say() {
+        let printed = |program: &str, arguments: &[&str]| {
+            let output = std::process::Command::new(program)
+                .args(arguments)
+                .output()
+                .unwrap();
+            let text = String::from_utf8(output.stdout).unwrap();
+            output.status.success().then(|| text.trim().to_string())
+        };
+        if let Some(name) = printed("/usr/sbin/scutil", &["--get", "ComputerName"]) {
+            assert_eq!(super::machine_name(), name);
+        }
+        if let Some(locale) = printed("/usr/bin/defaults", &["read", "-g", "AppleLocale"]) {
+            assert_eq!(super::system_locale(), locale);
+        }
+        if let Some(list) = printed("/usr/bin/defaults", &["read", "-g", "AppleLanguages"]) {
+            // One language in quotation marks per line, between brackets.
+            let first = list.split(['(', ')', ',', '"', '\n']).map(str::trim);
+            let first = first.clone().find(|item| !item.is_empty());
+            assert_eq!(super::preferred_language(), first.unwrap());
+        }
+        let _ = super::reduce_motion();
+    }
+
     /// The system lists what each process keeps it from: `pmset -g assertions`.
     #[cfg(target_os = "macos")]
     #[test]

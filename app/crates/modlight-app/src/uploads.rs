@@ -1019,8 +1019,8 @@ impl AppState {
         let task = window.task;
         let answer = match outcome {
             BeforeUploadOutcome::Picture(asked) => {
-                let picture = window.picture();
-                return self.on_picture(asked, picture);
+                let (picture, scale) = (window.picture(), window.scale());
+                return self.on_picture(asked, picture, scale);
             }
             BeforeUploadOutcome::OpenSettings => {
                 self.show_settings(Some(crate::custom_uploaders_page::SECTION));
@@ -1052,7 +1052,9 @@ impl AppState {
     pub fn task_effect(&mut self, effect: TaskEffect, _ctx: &egui::Context) {
         match effect {
             TaskEffect::CopyText(text) => self.copy_text(&text),
-            TaskEffect::CopyImage(image) => self.effects.push(Effect::CopyImage(image)),
+            TaskEffect::CopyImage(image, scale) => {
+                self.effects.push(Effect::CopyImage(image, scale));
+            }
             TaskEffect::CopyFile(path) => self.effects.push(Effect::CopyFiles(vec![path])),
             TaskEffect::ClearClipboard => self.effects.push(Effect::ClearClipboard),
             TaskEffect::OpenUrl(url) => self.open_url(&url),
@@ -1138,7 +1140,7 @@ impl AppState {
         let scale = notice.scale;
         let image = notice.preview.as_ref().map(|p| p.picture.clone());
         if action == ToastAction::CopyImageToClipboard {
-            self.copy_notice_image(&path, image);
+            self.copy_notice_image(&path, image.map(|image| (image, scale)));
         }
         if dismiss {
             self.windows.notification = None;
@@ -1212,12 +1214,18 @@ impl AppState {
 
     /// `CopyImageToClipboard`: the file on disk first, the picture in memory as the
     /// fallback, never a path or a link; when there is neither, the person is told.
-    fn copy_notice_image(&mut self, path: &str, image: Option<Arc<image::RgbaImage>>) {
+    fn copy_notice_image(
+        &mut self,
+        path: &str,
+        image: Option<(Arc<image::RgbaImage>, Option<f64>)>,
+    ) {
         let path = path.to_string();
         self.rt.spawn_blocking(move || {
             let picture = upload_file::read(&path).or(image);
             move |state: &mut AppState, _ctx: &egui::Context| match picture {
-                Some(picture) => state.effects.push(Effect::CopyImage(picture)),
+                Some((picture, scale)) => {
+                    state.effects.push(Effect::CopyImage(picture, scale));
+                }
                 None => state.show_notification_tip(
                     t(s::Notification_CopyImageFailed),
                     "Modlight",
@@ -1300,8 +1308,9 @@ impl AppState {
         };
         match action {
             AfterUploadAction::Picture(asked) => {
-                let picture = self.uploads.windows.after_uploads[index].picture();
-                self.on_picture(asked, picture);
+                let window = &self.uploads.windows.after_uploads[index];
+                let (picture, scale) = (window.picture(), window.scale());
+                self.on_picture(asked, picture, scale);
             }
             AfterUploadAction::CopyText(text) => self.copy_text(&text),
             AfterUploadAction::OpenUrl(url) => self.open_url(&url),
@@ -1546,7 +1555,8 @@ impl AppState {
                     if let Some(bytes) = crate::platform::pasteboard::image_bytes() {
                         match modlight_core::image_decode::from_bytes(&bytes) {
                             Ok(picture) => {
-                                return Some(ClipboardContent::Image(picture.into_rgba8()));
+                                let scale = modlight_core::density::read(&bytes);
+                                return Some(ClipboardContent::Image(picture.into_rgba8(), scale));
                             }
                             Err(error) => log::warn!(
                                 "Modlight: the clipboard's picture was not read: {error}"
@@ -1620,8 +1630,8 @@ impl AppState {
     pub fn clipboard_viewer_finished(&mut self, outcome: ClipboardOutcome) {
         let open = &mut self.uploads.windows.clipboard_upload;
         if let (ClipboardOutcome::Picture(asked), Some((window, _))) = (outcome, &open) {
-            let picture = window.image.clone();
-            return self.on_picture(asked, picture);
+            let (picture, scale) = (window.image.clone(), window.scale());
+            return self.on_picture(asked, picture, scale);
         }
         let Some((window, settings)) = open.take() else {
             return;
@@ -1651,10 +1661,11 @@ impl AppState {
             ClipboardContent::Files(files) => self.upload_files_with(files, settings),
             // `ProcessImageUpload` -> `RunImageTask`: the quick task menu and the
             // after-capture window first, when the task asks for them.
-            ClipboardContent::Image(image) => {
+            ClipboardContent::Image(image, scale) => {
                 self.run_image_task(crate::capture_flow::PendingImage {
                     metadata: modlight_core::tasks::info::TaskMetadata {
                         image: Some(Arc::new(image)),
+                        scale,
                         ..Default::default()
                     },
                     settings: upload_manager::clipboard_image_settings(&settings),
@@ -2594,7 +2605,7 @@ mod tests {
     /// come first, as they do for a capture.
     #[test]
     fn a_clipboard_picture_asks_what_the_task_asks_first() {
-        let picture = || ClipboardContent::Image(image::RgbaImage::new(8, 8));
+        let picture = || ClipboardContent::Image(image::RgbaImage::new(8, 8), None);
         let mut settings = TaskSettings::default();
         settings
             .advanced_settings
@@ -3126,7 +3137,7 @@ mod tests {
         state.effects.clear();
         state.copy_notice_image(&file.to_string_lossy(), None);
         wait_until(&mut state, |state| !state.effects.is_empty());
-        assert!(matches!(&state.effects[..], [Effect::CopyImage(p)] if p.width() == 30));
+        assert!(matches!(&state.effects[..], [Effect::CopyImage(p, _)] if p.width() == 30));
     }
 
     /// A notice's picture was read and shrunk on the thread of the windows, which stood still

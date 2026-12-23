@@ -4,6 +4,8 @@
 
 use image::RgbaImage;
 
+use super::source::LeaveOut;
+
 /// `ScrollingCaptureStatus`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScrollingStatus {
@@ -222,8 +224,20 @@ pub trait Scroller: Send + Sync {
 /// where something on it moves.
 const NOTHING_NEW: u32 = 3;
 
+/// Wait, but only until the capture is stopped.
+fn wait(long: std::time::Duration, stop: &std::sync::atomic::AtomicBool) {
+    let until = std::time::Instant::now() + long;
+    while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        std::thread::sleep(left.min(std::time::Duration::from_millis(50)));
+    }
+}
+
 /// `ScrollingCaptureManager.StartCapture`'s loop: capture, stop when the pictures bring nothing
-/// new, scroll, stitch, wait. `stop` ends it early.
+/// new, scroll, stitch, wait. `stop` ends it early; `rows` is how tall the result is so far.
 pub fn run(
     source: &dyn super::source::CaptureSource,
     scroller: &dyn Scroller,
@@ -231,25 +245,33 @@ pub fn run(
     window: Option<&super::source::WindowInfo>,
     options: &super::options::ScrollingCaptureOptions,
     stop: &std::sync::atomic::AtomicBool,
+    rows: &std::sync::atomic::AtomicU32,
 ) -> (Option<RgbaImage>, ScrollingStatus) {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
     let mut stitcher = Stitcher::new(options.auto_ignore_bottom_edge);
     scroller.activate(window);
-    std::thread::sleep(Duration::from_millis(options.start_delay.max(0) as u64));
-    if options.auto_scroll_top {
-        scroller.scroll_to_top();
-        std::thread::sleep(Duration::from_millis(options.scroll_delay.max(0) as u64));
-    }
+    wait(
+        Duration::from_millis(options.start_delay.max(0) as u64),
+        stop,
+    );
     let delay = Duration::from_millis(options.scroll_delay.max(0) as u64);
+    if options.auto_scroll_top && !stop.load(Ordering::SeqCst) {
+        scroller.scroll_to_top();
+        wait(delay, stop);
+    }
     let mut nothing_new = 0;
+    let without = LeaveOut {
+        own_floating: true,
+        ..LeaveOut::default()
+    };
     while !stop.load(Ordering::SeqCst) {
-        let Ok(last) = source.capture_rect(rect, false) else {
+        let Ok(last) = source.capture_rect_without(rect, false, without) else {
             break;
         };
         let started = Instant::now();
         let previous = stitcher.previous.as_ref();
-        let rows = stitcher.result.as_ref().map_or(0, RgbaImage::height);
+        let before = stitcher.result.as_ref().map_or(0, RgbaImage::height);
         // A page that has not moved yet is not scrolled again: it would go two steps at once.
         if !previous.is_some_and(|p| same_image(p, &last)) {
             scroller.scroll(options.scroll_method, options.scroll_amount);
@@ -258,13 +280,14 @@ pub fn run(
             }
             stitcher.previous = Some(last);
         }
-        let taller = stitcher.result.as_ref().is_some_and(|r| r.height() > rows);
-        nothing_new = if taller { 0 } else { nothing_new + 1 };
+        let now = stitcher.result.as_ref().map_or(0, RgbaImage::height);
+        rows.store(now, Ordering::SeqCst);
+        nothing_new = if now > before { 0 } else { nothing_new + 1 };
         if nothing_new == NOTHING_NEW || stop.load(Ordering::SeqCst) {
             break;
         }
         if let Some(rest) = delay.checked_sub(started.elapsed()) {
-            std::thread::sleep(rest);
+            wait(rest, stop);
         }
     }
     let status = stitcher.status;
@@ -401,6 +424,7 @@ mod tests {
             ..Default::default()
         };
         let stop = std::sync::atomic::AtomicBool::new(false);
+        let rows = std::sync::atomic::AtomicU32::new(0);
         let (result, status) = run(
             &fake,
             &fake,
@@ -408,10 +432,12 @@ mod tests {
             None,
             &options,
             &stop,
+            &rows,
         );
         assert_eq!(status, ScrollingStatus::Successful);
         let result = result.unwrap();
         assert!(result.height() > 900, "{}", result.height());
+        assert_eq!(rows.into_inner(), result.height(), "what the bar says");
     }
 
     /// A page on which something happens: given how many pictures were taken before, `shown` says
@@ -497,7 +523,8 @@ mod tests {
             ..Default::default()
         };
         let rect = crate::capture::geometry::IRect::new(0, 0, 300, 400);
-        let (result, status) = run(&live, &live, rect, None, &options, &live.stop);
+        let rows = Default::default();
+        let (result, status) = run(&live, &live, rect, None, &options, &live.stop, &rows);
         let taken = live.taken.load(std::sync::atomic::Ordering::SeqCst);
         (result.unwrap(), status, taken)
     }

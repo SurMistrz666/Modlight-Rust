@@ -217,6 +217,31 @@ impl ModlightApp {
             }
         }
 
+        // The bar of a running scrolling capture: how much there is, and "Stop".
+        if let Some(window) = state.scrolling.as_ref()
+            && let Some(bar) = window.bar
+        {
+            let builder = ViewportBuilder::default()
+                .with_title(crate::scrolling::ScrollingWindow::title())
+                .with_decorations(false)
+                .with_resizable(false)
+                .with_always_on_top()
+                .with_taskbar(false)
+                // The page that is scrolled has to keep the focus.
+                .with_active(false)
+                .with_position(bar.min)
+                .with_inner_size(bar.size());
+            let stop = ctx.show_viewport_immediate(
+                ViewportId::from_hash_of("scrolling-bar"),
+                builder,
+                |ui, _| window.bar_ui(ui, &colors),
+            );
+            if stop {
+                crate::scrolling::stop(state);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+
         // The quick task menu's editor.
         if let Some(editor) = state.captures.quick_task_editor.as_mut() {
             use crate::dialogs::quick_task_editor as e;

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use tokio_util::sync::CancellationToken;
 
+use crate::density;
 use crate::l10n::{Arg, format, port, s, t};
 use crate::messages;
 use crate::tasks::context::TaskContext;
@@ -234,6 +235,7 @@ impl WorkerTask {
                 match crate::image_decode::open(path) {
                     Ok(picture) => {
                         let picture = Arc::new(picture.into_rgba8());
+                        s.info.metadata.scale = density::of_file(path);
                         s.info.metadata.image = Some(picture.clone());
                         s.image = Some(picture);
                         s.file_is_source = true;
@@ -663,6 +665,18 @@ impl WorkerTask {
         true
     }
 
+    /// The picture as the editor or the effects left it, and how dense it is now.
+    fn picture_changed(&self, picture: &Arc<image::RgbaImage>) {
+        self.with(|s| {
+            if let Some(before) = &s.image {
+                let (before, after) = (before.dimensions(), picture.dimensions());
+                let metadata = &mut s.info.metadata;
+                metadata.scale = density::after_change(metadata.scale, before, after);
+            }
+            s.image = Some(picture.clone());
+        });
+    }
+
     async fn do_after_capture_jobs(&self, ctx: &TaskContext) -> bool {
         let Some(image) = self.lock().image.clone() else {
             return true;
@@ -687,7 +701,7 @@ impl WorkerTask {
             {
                 Some(TaskAnswer::Annotated(Some(beautified))) => {
                     image = beautified;
-                    self.with(|s| s.image = Some(image.clone()));
+                    self.picture_changed(&image);
                 }
                 _ => return false,
             }
@@ -705,7 +719,7 @@ impl WorkerTask {
             {
                 Some(TaskAnswer::Annotated(Some(applied))) => {
                     image = applied;
-                    self.with(|s| s.image = Some(image.clone()));
+                    self.picture_changed(&image);
                 }
                 _ => {
                     log::warn!("Error: Applying image effects resulted empty image.");
@@ -723,19 +737,21 @@ impl WorkerTask {
             {
                 Some(TaskAnswer::Annotated(Some(annotated))) => {
                     image = annotated;
-                    self.with(|s| s.image = Some(image.clone()));
+                    self.picture_changed(&image);
                 }
                 _ => return false,
             }
         }
+        let scale = self.with(|s| s.info.metadata.scale);
         if job.has(AfterCaptureTasks::CopyImageToClipboard) {
-            ctx.channel.effect(TaskEffect::CopyImage(image.clone()));
+            ctx.channel
+                .effect(TaskEffect::CopyImage(image.clone(), scale));
             log::info!("Image copied to clipboard.");
         }
         if job.has(AfterCaptureTasks::PinToScreen) {
             ctx.channel.effect(TaskEffect::PinToScreen(
                 image.clone(),
-                self.with(|s| s.info.metadata.scale),
+                scale,
                 Box::new(settings.clone()),
             ));
         }
@@ -753,8 +769,9 @@ impl WorkerTask {
             // Not upstream, where the thumbnail alone was not made.
             || job.has(AfterCaptureTasks::SaveThumbnailImageToFile)
         {
-            let prepared =
+            let mut prepared =
                 crate::tasks::image::prepare_image(&image, &settings, ctx.png_strip_color_space());
+            density::write(&mut prepared.bytes, scale);
             let file_name = naming::change_extension(&file_name, prepared.format.extension());
             self.with(|s| {
                 s.data = Some(TaskData::Bytes(Arc::new(prepared.bytes.clone())));
@@ -2976,6 +2993,53 @@ mod tests {
         assert_eq!(pinned[0].0, (16, Some(2.0)));
         assert_eq!(pinned[0].1.hotkey, Some(42));
         assert!(!pinned[0].1.use_default_tools_settings);
+    }
+
+    /// A capture of a Retina screen is saved and copied with its size: it opened in Preview,
+    /// and landed in a letter, twice as large as it had been on the screen. One the image
+    /// effects made half as large has a pixel to a point.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_capture_keeps_the_size_it_had_on_the_screen() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        for (made, wanted) in [((400, 200), Some(2.0)), ((200, 100), None)] {
+            let profile = tempfile::tempdir().unwrap();
+            let (ctx, receiver) = context(&runtime, profile.path());
+            let mut settings = TaskSettings {
+                after_capture_job: AfterCaptureTasks::AddImageEffects
+                    .with(AfterCaptureTasks::CopyImageToClipboard)
+                    .with(AfterCaptureTasks::SaveImageToFile),
+                ..TaskSettings::default()
+            };
+            settings
+                .general_settings
+                .show_toast_notification_after_task_completed = false;
+            let metadata = TaskMetadata {
+                image: Some(Arc::new(image::RgbaImage::new(400, 200))),
+                scale: Some(2.0),
+                ..TaskMetadata::default()
+            };
+            let task = WorkerTask::image_upload(metadata, settings, Some("shot"), &ctx);
+            task.start(&ctx);
+            let mut copied = Vec::new();
+            loop {
+                match receiver.recv_timeout(Duration::from_secs(10)).unwrap() {
+                    TaskMessage::Event {
+                        event: TaskEvent::TaskCompleted,
+                        ..
+                    } => break,
+                    TaskMessage::Ask { reply, .. } => {
+                        let picture = image::RgbaImage::new(made.0, made.1);
+                        let _ = reply.send(TaskAnswer::Annotated(Some(Arc::new(picture))));
+                    }
+                    TaskMessage::Effect(TaskEffect::CopyImage(_, scale)) => copied.push(scale),
+                    _ => {}
+                }
+            }
+            assert_eq!(copied, [wanted.or(Some(1.0))], "{made:?}");
+            let saved = PathBuf::from(task.info().file_path());
+            assert_eq!(crate::density::of_file(&saved), wanted, "{made:?}");
+        }
     }
 
     /// "Scan QR code" and "Save thumbnail image to file" are tasks of their own: without

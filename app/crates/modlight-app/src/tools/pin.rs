@@ -15,6 +15,7 @@ use egui::{
     ViewportBuilder, ViewportCommand, ViewportId, WindowLevel, pos2, vec2,
 };
 use image::RgbaImage;
+use modlight_core::density;
 use modlight_core::icons;
 #[cfg(not(windows))]
 use modlight_core::l10n::mac;
@@ -509,7 +510,8 @@ pub fn viewports(ctx: &egui::Context, state: &mut AppState) {
             PinAsk::Copy => {
                 if let Some(pin) = state.tools.pins.iter().find(|p| p.key == key) {
                     let image = pin.source.image.clone();
-                    state.effects.push(Effect::CopyImage(image));
+                    let scale = Some(f64::from(pin.source.pixels_per_point));
+                    state.effects.push(Effect::CopyImage(image, scale));
                 }
             }
             PinAsk::Options => state.open_pin_options(Some(key)),
@@ -1333,18 +1335,18 @@ impl AppState {
     /// `ClipboardHelpers.TryGetImage`: a picture, or a picture file, on the clipboard.
     pub fn clipboard_pin_source(&mut self) -> Option<PinSource> {
         use modlight_core::tasks::upload_manager::ClipboardContent;
-        let image = match self.read_clipboard()? {
-            ClipboardContent::Image(image) => image,
+        let (image, scale) = match self.read_clipboard()? {
+            ClipboardContent::Image(image, scale) => (image, scale),
             ClipboardContent::Files(files) => files
                 .iter()
                 .find(|f| modlight_core::image_decode::is_picture_file(&f.to_string_lossy()))
-                .and_then(|f| super::files::load_image(f))?,
+                .and_then(|f| Some((super::files::load_image(f)?, density::of_file(f))))?,
             ClipboardContent::Text(_) => return None,
         };
         Some(PinSource {
             image: Arc::new(image),
             location: None,
-            pixels_per_point: 1.0,
+            pixels_per_point: scale.unwrap_or(1.0) as f32,
         })
     }
 
@@ -1355,10 +1357,11 @@ impl AppState {
             &[(t(s::MySpace_KindImage), &super::files::IMAGE_EXTENSIONS)],
         )?;
         let image = self.picture_for_tool(&path)?;
+        let scale = density::of_file(&path);
         Some(PinSource {
             image: Arc::new(image),
             location: None,
-            pixels_per_point: 1.0,
+            pixels_per_point: scale.unwrap_or(1.0) as f32,
         })
     }
 
@@ -1376,6 +1379,7 @@ impl AppState {
         settings: &TaskSettings,
     ) {
         if let Some(image) = self.picture_for_tool(path) {
+            let scale = scale.or_else(|| density::of_file(path));
             self.pin_picture(Arc::new(image), scale, settings);
         }
     }

@@ -76,6 +76,9 @@ pub struct LeaveOut {
     pub icons: bool,
     /// The task bar; the Dock on a Mac.
     pub taskbar: bool,
+    /// Not upstream: what the app itself keeps above the other windows, a pinned picture or
+    /// the bar of the capture that runs (a Mac's captures alone can).
+    pub own_floating: bool,
 }
 
 /// How a window is taken (`CaptureTransparent`, `CaptureShadow`, `CaptureClientArea`).

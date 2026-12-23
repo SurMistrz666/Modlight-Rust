@@ -113,7 +113,7 @@ fn on_every_core<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> Vec
     results.into_iter().map(|(_, result)| result).collect()
 }
 
-fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], content: &[&[u8]]) {
+pub(crate) fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], content: &[&[u8]]) {
     let length: usize = content.iter().map(|part| part.len()).sum();
     out.extend_from_slice(&(length as u32).to_be_bytes());
     out.extend_from_slice(kind);

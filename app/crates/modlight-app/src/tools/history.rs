@@ -329,9 +329,9 @@ pub fn run<W: HistoryHost>(window: &mut W, state: &mut AppState, act: Act) {
         Act::CopyImage => {
             if is_picture_file(&path) {
                 state.rt.spawn_blocking(move || {
-                    let image = super::files::load_image(Path::new(&path));
+                    let read = crate::dialogs::upload_file::read(&path);
                     move |state: &mut AppState, _ctx: &egui::Context| {
-                        let copy = image.map(|image| Effect::CopyImage(Arc::new(image)));
+                        let copy = read.map(|(image, scale)| Effect::CopyImage(image, scale));
                         state.effects.extend(copy);
                     }
                 });

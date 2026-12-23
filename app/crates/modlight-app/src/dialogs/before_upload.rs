@@ -81,6 +81,11 @@ impl BeforeUpload {
         Some(preview.picture.clone())
     }
 
+    /// How many pixels of the picture make a point, when that is known.
+    pub fn scale(&self) -> Option<f64> {
+        self.seen.as_ref()?.scale
+    }
+
     /// Whether a custom uploader nobody chose is among the destinations.
     pub fn misses_uploader(&self) -> bool {
         self.options.iter().any(|(_, _, problem)| problem.is_some())

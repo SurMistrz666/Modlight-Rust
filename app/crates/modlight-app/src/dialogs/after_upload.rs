@@ -247,6 +247,11 @@ impl AfterUpload {
         Some(preview.picture.clone())
     }
 
+    /// How many pixels of the picture make a point, when that is known.
+    pub fn scale(&self) -> Option<f64> {
+        self.seen.as_ref()?.scale
+    }
+
     fn selected_text(&self) -> Option<String> {
         self.formats
             .get(self.selected)
@@ -618,6 +623,7 @@ mod tests {
             preview: Some(upload_file::preview(Arc::new(
                 crate::media::picture_past_a_texture(),
             ))),
+            scale: None,
         });
         let colors = crate::media::test_colors();
         let harness = crate::media::render(window, move |ui, window: &mut AfterUpload| {
@@ -694,6 +700,7 @@ mod tests {
         let seen = |file_is_there| Seen {
             file_is_there,
             preview: None,
+            scale: None,
         };
 
         let mut there = open();

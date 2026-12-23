@@ -36,6 +36,8 @@ pub const SCREENS: &[&str] = &[
     "quick-task-menu",
     "quick-task-editor",
     "scrolling-capture",
+    // Not upstream: the bar of a scrolling capture that runs.
+    "scrolling-bar",
 ];
 
 /// A desktop the size of a QA shot: one display of 960 by 600 with three windows.
@@ -343,6 +345,13 @@ pub fn prepare(screen: &str, state: &mut AppState) -> Option<Vec2> {
             state.scrolling = Some(window);
             vec2(crate::scrolling::WIDTH, crate::scrolling::HEIGHT)
         }
+        "scrolling-bar" => {
+            let mut window = crate::scrolling::ScrollingWindow::new(settings);
+            window.region_pixels = 1280;
+            window.rows = Arc::new(6240.into());
+            state.scrolling = Some(window);
+            crate::scrolling::BAR
+        }
         _ => return None,
     };
     Some(size)
@@ -408,6 +417,11 @@ pub fn draw(screen: &str, ui: &mut Ui, state: &mut AppState) -> Option<Option<f3
         "scrolling-capture" => {
             if let Some(window) = state.scrolling.as_mut() {
                 let _ = window.ui(ui, &colors);
+            }
+        }
+        "scrolling-bar" => {
+            if let Some(window) = state.scrolling.as_ref() {
+                let _ = window.bar_ui(ui, &colors);
             }
         }
         _ => {}

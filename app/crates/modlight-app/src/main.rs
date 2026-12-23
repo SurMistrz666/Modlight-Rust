@@ -327,7 +327,12 @@ fn main() -> ExitCode {
     } else {
         Box::new(platform::SecretStore::for_app())
     };
-    let account = AccountStore::load(&profile, credentials);
+    // On a Mac the token is asked of a program (`security`), which takes as long as all the rest
+    // up to the window: it is waited for only when the window is there.
+    let account = std::thread::spawn({
+        let profile = profile.clone();
+        move || AccountStore::load(&profile, credentials)
+    });
     // Not upstream: the grant that opens encrypted files, kept as the token is.
     let grants: Box<dyn CredentialStore> = if qa_mode {
         Box::new(FileCredentialStore::new(
@@ -357,7 +362,8 @@ fn main() -> ExitCode {
     let start_hidden = !qa_mode && (args.silent || config.silent_run()) && config.show_tray();
     #[cfg(not(windows))]
     let start_hidden = false;
-    let mut state = AppState::new(env, config, account);
+    let nobody_yet = AccountStore::in_memory(Default::default(), "");
+    let mut state = AppState::new(env, config, nobody_yet);
     state.first_launch = first_launch && !qa_mode;
     state.vault.keeper = modlight_core::vault::GrantKeeper::new(grants);
     // This start's own files wait for the window like those of later starts.
@@ -462,6 +468,9 @@ fn main() -> ExitCode {
         modlight_core::APP_NAME,
         options,
         Box::new(move |cc| {
+            state.account = account
+                .join()
+                .map_err(|_| "the account could not be read")?;
             let mut app = ModlightApp::new(cc, state, mode);
             app.start_hidden = start_hidden;
             Ok(Box::new(app))

@@ -18,8 +18,8 @@ Everything not listed behaves as upstream does. The per-screen state is in
 | `Ctrl` shortcuts | `Cmd` | `Cmd` stands for `Ctrl` everywhere. Up a folder: Backspace, Alt+Left or Cmd+Up. Trash: Delete (Fn+Backspace) or Cmd+Backspace. Delete for good: Shift with those, Cmd+Option+Backspace, or the same keys in the trash view. |
 | Explorer drag and drop onto the window | Finder drag and drop (winit's dropped files) | Same overlay, same targets (the open folder, a folder tile). |
 | `Process.Start(url)`, `BrowserPath` | `/usr/bin/open` with http and https links only; `open -a <name or path>` when "Browser path" names an app, or that program itself when it is a plain one | Anything else is refused rather than handed to the system. A browser that is not there is no reason not to open the link: the default one does (not upstream). |
-| Region format (`CurrentCulture`) | `AppleLocale` region | en-US and pl-PL are modelled exactly as .NET formats them; other regions format like en-US. Interface language from `AppleLanguages`. |
-| "Reduce motion" (`SystemParameters`) | `com.apple.universalaccess reduceMotion` | Read once at start. |
+| Region format (`CurrentCulture`) | `AppleLocale` region (`NSUserDefaults`) | en-US and pl-PL are modelled exactly as .NET formats them; other regions format like en-US. Interface language from `AppleLanguages`, where one chosen for this app alone comes first. |
+| "Reduce motion" (`SystemParameters`) | `NSWorkspace.accessibilityDisplayShouldReduceMotion` | Read once at start. |
 | Desktop notice placement (`NotificationWindow`, screen working area) | The visible frame of the main screen (menu bar and Dock excluded) | |
 | Explorer "Show in folder" | `open -R` (reveal in Finder) | Opening a file or folder is `open -- <path>`. |
 | `NetworkChange` events + `NetworkInterface.GetIsNetworkAvailable` | `getifaddrs`: an interface other than loopback that is up, running and has an address that is not link-local IPv6, read before every pass of the queue (at least every 15 s) | Nothing is sent to find out. A Mac on no network keeps tunnels (`utun`) and AirDrop's `awdl0`/`llw0` up with only `fe80::` addresses (Windows leaves tunnels out too). There is no change event: the queue's 15 s poll and its wake-ups stand in for `NetworkAvailabilityChanged`. |
@@ -424,6 +424,14 @@ own output and two Developer ID apps.
   like the one before: a page that took its time once was cut there, and one on which something
   moves never ended, or had its last rows added again with every picture. A page of which more
   than half moves can still go on until somebody stops it.
+- **A running scrolling capture has a bar beside its area** (`ScrollingWindow::bar_ui`): how large
+  the picture is by now, and "Stop". Escape does the same from whatever program is in front: it is
+  a global hotkey for that time, which nobody else gets, and is given back when the capture ends.
+  Upstream's window is out of the way meanwhile, and only the capture's own hotkey, if there is
+  one, stops it. Where the area leaves no room beside it the bar lies on it: the capture is taken
+  without the app's floating windows (`LeaveOut::own_floating`: those above the normal level, a
+  pinned picture too). Windows cannot leave them out, so there is no bar in that case, only
+  Escape. Stopped before its first picture the capture has not failed: the window is as before.
 - **The toolbar of a recording stays on the display**, between the menu bar and the Dock: under
   the area, else above it, else in it (it is not in the video). Upstream has it under the area
   always, off the screen for a whole display. Dragged by its timer the area follows the pointer
@@ -441,8 +449,15 @@ own output and two Developer ID apps.
   too, when captures do (on a Mac; on Windows they would blink every few seconds).
 - **A capture is pinned at the size it had on the screen**, by "Pin to screen" after a capture, in
   the image editor opened by one and on its notice (`TaskMetadata::scale`). Upstream takes a point
-  for every pixel: a capture of a Retina display came out twice as large. A file and the picture on
-  the clipboard still do.
+  for every pixel: a capture of a Retina display came out twice as large. So do a file and the
+  picture on the clipboard, unless they say that they show such a screen (the next entry).
+- **A picture of a Retina screen says how dense it is** (`modlight-core/src/density.rs`), as the
+  system's own screenshots do: 144 pixels per inch, in the PNG or JPEG that is saved and uploaded and
+  in the one put on the clipboard. Without it Preview opens it, and Pages, Mail or Keynote take it
+  in, at twice the size it had on the screen. Effects and the image editor keep it unless they
+  make the picture smaller, and so does the editor for a file it opens. On the clipboard the picture
+  is a PNG (`platform::pasteboard::set_png`), of which the system makes a TIFF for whoever asks for
+  one; arboard puts a TIFF there alone. On Windows nothing is written, and nothing read.
 - **An area of a fixed size, a square and a snapped one lie on whole pixels**, and the size at the
   pointer is that of the picture. A Mac's pointer stands between pixels, and 400 x 300 came out
   as 401 x 301.

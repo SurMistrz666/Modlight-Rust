@@ -12,6 +12,7 @@ pub mod culture;
 // Not upstream's fork: ShareX's custom uploaders, as an option.
 pub mod custom_uploader;
 pub mod debug_log;
+pub mod density;
 pub mod dotnet;
 pub mod folders;
 pub mod format;

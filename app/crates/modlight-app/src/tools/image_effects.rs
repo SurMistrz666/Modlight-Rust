@@ -2397,7 +2397,7 @@ impl AppState {
     pub fn clipboard_image(&mut self) -> Option<RgbaImage> {
         use modlight_core::tasks::upload_manager::ClipboardContent;
         match self.read_clipboard()? {
-            ClipboardContent::Image(image) => Some(image),
+            ClipboardContent::Image(image, _) => Some(image),
             ClipboardContent::Files(files) => files
                 .iter()
                 .find(|f| modlight_core::image_decode::is_picture_file(&f.to_string_lossy()))

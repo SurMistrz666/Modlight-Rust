@@ -468,9 +468,13 @@ fn left_out(content: &SCShareableContent, leave_out: LeaveOut) -> Retained<NSArr
         .iter()
         .filter(|window| {
             let layer = unsafe { window.windowLayer() } as i64;
-            let app = unsafe { window.owningApplication() }
-                .map(|app| unsafe { app.bundleIdentifier() }.to_string());
-            app.is_some_and(|app| is_left_out(leave_out, layer, &app))
+            let Some(app) = (unsafe { window.owningApplication() }) else {
+                return false;
+            };
+            let own = unsafe { app.processID() } as u32 == std::process::id();
+            let app = unsafe { app.bundleIdentifier() }.to_string();
+            // The app's ordinary windows stay: they can be what is captured.
+            (leave_out.own_floating && own && layer > 0) || is_left_out(leave_out, layer, &app)
         })
         .collect();
     NSArray::from_retained_slice(&windows)
@@ -1049,6 +1053,7 @@ mod tests {
         let all = LeaveOut {
             icons: true,
             taskbar: true,
+            ..LeaveOut::default()
         };
         assert!(is_left_out(all, icons, "com.apple.finder"));
         assert!(is_left_out(all, dock, "com.apple.dock"));
@@ -1057,7 +1062,7 @@ mod tests {
         assert!(!is_left_out(all, icons, "com.example.wallpaper"));
         let only_icons = LeaveOut {
             icons: true,
-            taskbar: false,
+            ..LeaveOut::default()
         };
         assert!(!is_left_out(only_icons, dock, "com.apple.dock"));
         assert!(!is_left_out(LeaveOut::default(), icons, "com.apple.finder"));

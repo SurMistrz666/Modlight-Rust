@@ -94,7 +94,8 @@ pub enum MessageIcon {
 #[derive(Clone, Debug)]
 pub enum TaskEffect {
     CopyText(String),
-    CopyImage(Arc<image::RgbaImage>),
+    /// The picture, and how many of its pixels make a point when that is known.
+    CopyImage(Arc<image::RgbaImage>, Option<f64>),
     CopyFile(PathBuf),
     ClearClipboard,
     OpenUrl(String),

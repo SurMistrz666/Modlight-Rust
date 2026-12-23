@@ -180,7 +180,8 @@ pub struct AppState {
 pub enum Effect {
     OpenUrl(String),
     CopyText(String),
-    CopyImage(std::sync::Arc<image::RgbaImage>),
+    /// The picture, and how many of its pixels make a point when that is known.
+    CopyImage(std::sync::Arc<image::RgbaImage>, Option<f64>),
     CopyFiles(Vec<PathBuf>),
     ClearClipboard,
     /// Show a file in Finder.

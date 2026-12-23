@@ -95,6 +95,7 @@ impl AppState {
         modlight_core::tasks::upload_manager::run_image_task(
             &mut self.uploads.tasks,
             image,
+            None,
             &upload,
             &ctx,
         );

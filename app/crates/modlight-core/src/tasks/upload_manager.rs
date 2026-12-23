@@ -21,7 +21,8 @@ pub const MULTI_UPLOAD_WITHOUT_ASKING: usize = 10;
 /// What the clipboard held, read by the window (`ClipboardUpload`).
 #[derive(Clone, Debug)]
 pub enum ClipboardContent {
-    Image(image::RgbaImage),
+    /// The picture, and how many of its pixels make a point when that is known.
+    Image(image::RgbaImage, Option<f64>),
     Text(String),
     Files(Vec<PathBuf>),
 }
@@ -253,10 +254,12 @@ pub fn clipboard_image_settings(settings: &TaskSettings) -> TaskSettings {
 pub fn process_image_upload(
     manager: &mut TaskManager,
     image: image::RgbaImage,
+    scale: Option<f64>,
     settings: &TaskSettings,
     ctx: &TaskContext,
 ) {
-    run_image_task(manager, image, &clipboard_image_settings(settings), ctx);
+    let settings = clipboard_image_settings(settings);
+    run_image_task(manager, image, scale, &settings, ctx);
 }
 
 /// `RunImageTask`, without the quick task menu and the after-capture window, which
@@ -264,11 +267,13 @@ pub fn process_image_upload(
 pub fn run_image_task(
     manager: &mut TaskManager,
     image: image::RgbaImage,
+    scale: Option<f64>,
     settings: &TaskSettings,
     ctx: &TaskContext,
 ) {
     let metadata = TaskMetadata {
         image: Some(std::sync::Arc::new(image)),
+        scale,
         ..TaskMetadata::default()
     };
     let task = WorkerTask::image_upload(metadata, settings.clone(), None, ctx);
@@ -284,7 +289,9 @@ pub fn clipboard_upload(
     ctx: &TaskContext,
 ) {
     match content {
-        ClipboardContent::Image(image) => process_image_upload(manager, image, settings, ctx),
+        ClipboardContent::Image(image, scale) => {
+            process_image_upload(manager, image, scale, settings, ctx);
+        }
         ClipboardContent::Text(text) => process_text_upload(manager, &text, settings, ctx),
         ClipboardContent::Files(files) => upload_files(manager, &files, settings, ctx),
     }

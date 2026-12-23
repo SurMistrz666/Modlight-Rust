@@ -191,7 +191,10 @@ pub fn prepare(screen: &str, state: &mut AppState, picture: Option<RgbaImage>) -
         }
         "clipboard-upload" => {
             windows.clipboard_upload = Some((
-                clipboard_upload::ClipboardUpload::new(picture.map(ClipboardContent::Image), true),
+                clipboard_upload::ClipboardUpload::new(
+                    picture.map(|picture| ClipboardContent::Image(picture, None)),
+                    true,
+                ),
                 settings,
             ));
             vec2(clipboard_upload::WIDTH, clipboard_upload::HEIGHT)

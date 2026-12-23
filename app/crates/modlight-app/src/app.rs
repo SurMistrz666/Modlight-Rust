@@ -579,18 +579,11 @@ impl ModlightApp {
                     log::warn!("Modlight: the clipboard refused the text: {error}");
                 }
             }
-            Effect::CopyImage(image) => {
+            Effect::CopyImage(image, scale) => {
                 self.copied
                     .push(format!("<image {}x{}>", image.width(), image.height()));
-                if writes_clipboard && let Some(clipboard) = self.clipboard() {
-                    let data = arboard::ImageData {
-                        width: image.width() as usize,
-                        height: image.height() as usize,
-                        bytes: std::borrow::Cow::Borrowed(image.as_raw()),
-                    };
-                    if let Err(error) = clipboard.set_image(data) {
-                        log::warn!("Modlight: the clipboard refused the image: {error}");
-                    }
+                if writes_clipboard {
+                    self.copy_image(&image, scale);
                 }
             }
             Effect::CopyFiles(files) => {
@@ -642,6 +635,31 @@ impl ModlightApp {
                 }
             }
             Effect::Quit => self.state.quit_requested = true,
+        }
+    }
+
+    /// The picture on the clipboard. On a Mac as a PNG that says how dense it is; what
+    /// arboard puts there has no PNG, and pasted a Retina screen at twice its size.
+    #[cfg(target_os = "macos")]
+    fn copy_image(&mut self, image: &image::RgbaImage, scale: Option<f64>) {
+        let png = modlight_core::tasks::image::png_at(image, scale);
+        if png.is_empty() || !crate::platform::pasteboard::set_png(&png) {
+            log::warn!("Modlight: the clipboard refused the image");
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn copy_image(&mut self, image: &image::RgbaImage, _scale: Option<f64>) {
+        let Some(clipboard) = self.clipboard() else {
+            return;
+        };
+        let data = arboard::ImageData {
+            width: image.width() as usize,
+            height: image.height() as usize,
+            bytes: std::borrow::Cow::Borrowed(image.as_raw()),
+        };
+        if let Err(error) = clipboard.set_image(data) {
+            log::warn!("Modlight: the clipboard refused the image: {error}");
         }
     }
 

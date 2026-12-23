@@ -405,7 +405,7 @@ impl ToolWindow for QrWindow {
         {
             state
                 .effects
-                .push(crate::state::Effect::CopyImage(Arc::new(image)));
+                .push(crate::state::Effect::CopyImage(Arc::new(image), None));
         }
         if kit::button_at(ui, &colors, rects[1], items[1].0, items[1].1, has_code).clicked()
             && self.has_valid_content()

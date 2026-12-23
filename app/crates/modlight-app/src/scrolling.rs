@@ -6,7 +6,7 @@
 //! under Privacy & Security, Accessibility. QA scrolls a fake page instead.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use egui::{Color32, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use image::RgbaImage;
@@ -14,7 +14,7 @@ use modlight_core::capture::geometry::IRect;
 use modlight_core::capture::options::{ScrollMethod, ScrollingCaptureOptions};
 use modlight_core::capture::region::{RegionKind, RegionSession};
 use modlight_core::capture::scrolling::{Scroller, ScrollingStatus};
-use modlight_core::capture::source::WindowInfo;
+use modlight_core::capture::source::{ScreenInfo, WindowInfo};
 use modlight_core::hotkeys::HotkeyType;
 use modlight_core::icons;
 use modlight_core::l10n::{capture as c, mac, t};
@@ -24,6 +24,7 @@ use modlight_core::tasks::settings::TaskSettings;
 
 use crate::capture_flow::PendingImage;
 use crate::controls::number_box_at;
+use crate::frame_strips::beside;
 use crate::region_overlay::{OverlayPurpose, RegionOverlay};
 use crate::state::{AppState, Effect};
 use crate::theme::{Colors, Weight};
@@ -36,12 +37,21 @@ pub const HEIGHT: f32 = 650.0;
 pub const MIN_WIDTH: f32 = 620.0;
 pub const MIN_HEIGHT: f32 = 440.0;
 
+/// The bar of a running capture ([`ScrollingWindow::bar_ui`]).
+pub const BAR: egui::Vec2 = vec2(300.0, 42.0);
+/// As far from the area as the toolbar of a recording.
+const BAR_GAP: f32 = 3.0;
+
 /// The window's state.
 pub struct ScrollingWindow {
     pub settings: TaskSettings,
     pub options: ScrollingCaptureOptions,
     pub capturing: bool,
     pub stop: Arc<AtomicBool>,
+    /// How many rows of pixels a running capture has.
+    pub rows: Arc<AtomicU32>,
+    /// Where its bar stands on the desktop.
+    pub bar: Option<Rect>,
     pub status: Option<ScrollingStatus>,
     pub status_text: String,
     pub result: Option<Arc<RgbaImage>>,
@@ -54,6 +64,8 @@ pub struct ScrollingWindow {
     pub editing: Option<ScrollingCaptureOptions>,
     /// The area being captured, for the frame shown around it (`ShowRegion`).
     pub region: Option<IRect>,
+    /// How many pixels it is wide.
+    pub region_pixels: u32,
     /// The window is out of the way while selecting and capturing (`Minimized`).
     pub minimized: bool,
 }
@@ -76,7 +88,9 @@ impl ScrollingWindow {
             options: settings.capture_settings.scrolling_capture_options.clone(),
             settings,
             capturing: false,
-            stop: Arc::new(AtomicBool::new(false)),
+            stop: Arc::default(),
+            rows: Arc::default(),
+            bar: None,
             status: None,
             status_text: t(c::ScrollingCaptureWindow_Ready).to_string(),
             result: None,
@@ -84,12 +98,55 @@ impl ScrollingWindow {
             texture: None,
             editing: None,
             region: None,
+            region_pixels: 0,
             minimized: false,
         }
     }
 
     pub fn title() -> &'static str {
         t(c::ScrollingCaptureWindow_Title)
+    }
+
+    /// Not upstream: the small window beside the area while it is scrolled, which says how much
+    /// there is and has the button that ends it. This window is out of the way by then, and
+    /// a page that never ends could be stopped with a shortcut alone, by whoever had set one.
+    /// Whether the button was pressed.
+    pub fn bar_ui(&self, ui: &mut Ui, colors: &Colors) -> bool {
+        let full = ui.max_rect();
+        let painter = ui.painter().clone();
+        painter.rect_filled(full, 0.0, colors.background_toolbar());
+        let stopping = self.stop.load(Ordering::SeqCst);
+        let look = Look::button(colors).height(30.0).padding(10.0).spacing(7.0);
+        // The key does it from any program (`HotkeyManager::hold_escape`).
+        let label = format!("{} (Esc)", t(c::ScreenRecordForm_Stop));
+        let content = Content::both(icons::SQUARE, &label);
+        let size = vec2(crate::widgets::button_width(ui, &look, content), 30.0);
+        let corner = pos2(full.right() - 6.0 - size.x, full.center().y - size.y / 2.0);
+        let button = Rect::from_min_size(corner, size);
+        let pressed = button_at(ui, colors, &look, content, !stopping, button).clicked();
+        paint_icon(
+            ui,
+            &painter,
+            pos2(full.left() + 19.0, full.center().y),
+            icons::SCROLL_TEXT,
+            17.0,
+            colors.text_secondary(),
+        );
+        let rows = self.rows.load(Ordering::SeqCst);
+        let text = if stopping || rows == 0 {
+            self.status_text.clone()
+        } else {
+            let width = self.region_pixels;
+            format!("{width}x{rows}")
+        };
+        let room = button.left() - 8.0 - (full.left() + 36.0);
+        let ink = colors.text_secondary();
+        let text = layout(ui, trimmed(&text, 13.0, Weight::Normal, ink, room, 1));
+        let at = pos2(full.left() + 36.0, full.center().y - text.size().y / 2.0);
+        painter.galley(at, text, ink);
+        let border = Stroke::new(1.0, colors.border());
+        painter.rect_stroke(full, 0.0, border, StrokeKind::Inside);
+        pressed
     }
 
     pub fn ui(&mut self, ui: &mut Ui, colors: &Colors) -> Option<ScrollingAction> {
@@ -550,10 +607,8 @@ impl ScrollingWindow {
 /// `ScrollingCaptureWindowIntegration.StartStopAsync`: open the window, or stop the
 /// capture in progress, or choose an area again.
 pub fn open(state: &mut AppState, settings: TaskSettings) {
-    if let Some(window) = state.scrolling.as_mut() {
-        if window.capturing {
-            window.stop.store(true, Ordering::SeqCst);
-            window.status_text = t(c::ScrollingCaptureWindow_Stopping_capture).to_string();
+    if state.scrolling.is_some() {
+        if stop(state) {
             return;
         }
     } else {
@@ -577,6 +632,28 @@ pub fn open(state: &mut AppState, settings: TaskSettings) {
         return;
     }
     select_area(state);
+}
+
+/// End the capture in progress. Whether there was one.
+pub fn stop(state: &mut AppState) -> bool {
+    let running = state.scrolling.as_mut().filter(|window| window.capturing);
+    let Some(window) = running else {
+        return false;
+    };
+    window.stop.store(true, Ordering::SeqCst);
+    window.status_text = t(c::ScrollingCaptureWindow_Stopping_capture).to_string();
+    true
+}
+
+/// Where the bar goes: outside the area, where there is room; else over it on a Mac, whose
+/// captures leave it out (`LeaveOut::own_floating`), and nowhere on Windows.
+pub fn bar_place(area: IRect, screens: &[ScreenInfo]) -> Option<Rect> {
+    let area = Rect::from_min_size(
+        pos2(area.x as f32, area.y as f32),
+        vec2(area.width as f32, area.height as f32),
+    );
+    let (place, outside) = beside(area.expand(1.0), BAR, BAR_GAP, screens);
+    (outside || cfg!(not(windows))).then_some(place)
 }
 
 /// `SelectWindowAsync`: the window gets out of the way and the overlay asks.
@@ -629,14 +706,19 @@ pub fn region_chosen(state: &mut AppState, rect: IRect, window_info: Option<Wind
     };
     window.capturing = true;
     window.result = None;
-    window.scale = Some(state.captures.source.scale_for(rect));
+    let scale = state.captures.source.scale_for(rect);
+    window.scale = Some(scale);
+    window.region_pixels = (rect.width as f64 * scale).round() as u32;
+    window.bar = bar_place(rect, &state.captures.source.screens());
     window.texture = None;
     window.status = None;
     window.status_text = t(c::ScrollingCaptureWindow_Capturing).to_string();
     window.region = window.options.show_region.then_some(rect);
     window.stop.store(false, Ordering::SeqCst);
+    window.rows.store(0, Ordering::SeqCst);
+    state.captures.hotkeys.hold_escape(true);
     let options = window.options.clone();
-    let stop = window.stop.clone();
+    let (stop, rows) = (window.stop.clone(), window.rows.clone());
     let source = state.captures.source.clone();
     let scroller: Arc<dyn Scroller> = if state.env.qa {
         Arc::new(FakeScroller)
@@ -644,14 +726,20 @@ pub fn region_chosen(state: &mut AppState, rect: IRect, window_info: Option<Wind
         Arc::new(crate::platform::input::SystemScroller)
     };
     state.rt.spawn_blocking(move || {
-        let (result, status) = modlight_core::capture::scrolling::run(
-            source.as_ref(),
-            scroller.as_ref(),
-            rect,
-            window_info.as_ref(),
-            &options,
-            &stop,
-        );
+        let capture = || {
+            modlight_core::capture::scrolling::run(
+                source.as_ref(),
+                scroller.as_ref(),
+                rect,
+                window_info.as_ref(),
+                &options,
+                &stop,
+                &rows,
+            )
+        };
+        // However it ends, `finished` has to give Escape back.
+        let (result, status) =
+            crate::tools::boxes::caught(capture).unwrap_or((None, ScrollingStatus::Failed));
         move |state: &mut AppState, _ctx: &egui::Context| finished(state, result, status)
     });
 }
@@ -665,12 +753,19 @@ pub fn selection_cancelled(state: &mut AppState) {
 }
 
 fn finished(state: &mut AppState, result: Option<RgbaImage>, status: ScrollingStatus) {
+    state.captures.hotkeys.hold_escape(false);
     let Some(window) = state.scrolling.as_mut() else {
         return;
     };
     window.capturing = false;
     window.minimized = false;
     window.region = None;
+    window.bar = None;
+    // Stopped before its first picture: nothing went wrong.
+    if result.is_none() && window.stop.load(Ordering::SeqCst) {
+        window.status_text = t(c::ScrollingCaptureWindow_Ready).to_string();
+        return;
+    }
     window.status = Some(status);
     window.status_text = match status {
         ScrollingStatus::Failed => t(c::ScrollingCaptureWindow_Capture_failed),
@@ -724,8 +819,10 @@ pub fn action(state: &mut AppState, action: ScrollingAction) {
         }
         ScrollingAction::Upload => upload(state),
         ScrollingAction::Copy => {
-            if let Some(result) = state.scrolling.as_ref().and_then(|w| w.result.clone()) {
-                state.effects.push(Effect::CopyImage(result));
+            if let Some(window) = &state.scrolling
+                && let Some(result) = window.result.clone()
+            {
+                state.effects.push(Effect::CopyImage(result, window.scale));
             }
         }
         ScrollingAction::Options => {
@@ -772,7 +869,10 @@ impl Scroller for FakeScroller {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use modlight_core::hotkeys::{FakeBackend, HotkeyManager, HotkeySettings, HotkeyType};
+    use modlight_core::capture::source::CaptureSource;
+    use modlight_core::hotkeys::{
+        FakeBackend, HotkeyInfo, HotkeyManager, HotkeySettings, HotkeyType, Keys,
+    };
 
     /// The result is shown at full size, and a scrolling capture is up to 32768 px tall:
     /// it is uploaded in parts of at most one texture's side, which together cover it.
@@ -939,6 +1039,109 @@ mod tests {
             state.captures.overlay.as_ref().map(|o| &o.purpose),
             Some(OverlayPurpose::ScrollingRegion)
         ));
+    }
+
+    /// While a page is scrolled this window is out of the way, and one that never ends could be
+    /// stopped by the shortcut alone, if there was one. Now Escape does it from any program,
+    /// and the bar beside the area; every other program has its Escape back at once.
+    #[test]
+    fn escape_and_the_bar_stop_a_running_capture() {
+        for by_the_bar in [false, true] {
+            let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+            let backend = FakeBackend::default();
+            let registered = backend.registered.clone();
+            state.captures.hotkeys = HotkeyManager::new(Box::new(backend), Vec::new(), false);
+            let escape = |of: &Arc<std::sync::Mutex<Vec<(u32, HotkeyInfo)>>>| {
+                let held = of.lock().unwrap();
+                held.iter()
+                    .find(|(_, info)| info.key_code() == Keys::ESCAPE)
+                    .map(|(id, _)| *id)
+            };
+            let mut window = ScrollingWindow::new(state.default_task_settings());
+            // Without a stop it would wait a minute before its first picture.
+            window.options.start_delay = 60_000;
+            window.minimized = true;
+            state.scrolling = Some(window);
+            assert!(!stop(&mut state), "nothing to stop yet");
+            region_chosen(&mut state, IRect::new(100, 60, 400, 300), None);
+            assert!(state.scrolling.as_ref().unwrap().bar.is_some());
+            let id = escape(&registered).expect("Escape is held");
+
+            if by_the_bar {
+                let colors = crate::media::test_colors();
+                let draw = |events: Vec<egui::Event>| {
+                    let ctx = egui::Context::default();
+                    ctx.set_fonts(crate::theme::fonts());
+                    let window = state.scrolling.as_ref().unwrap();
+                    let mut pressed = false;
+                    // A frame to lay it out, then the press and the release.
+                    for events in
+                        std::iter::once(Vec::new()).chain(events.into_iter().map(|e| vec![e]))
+                    {
+                        let input = egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, BAR)),
+                            events,
+                            ..Default::default()
+                        };
+                        ctx.run_ui(input, |ui| pressed |= window.bar_ui(ui, &colors))
+                            .drop_without_applying_deltas();
+                    }
+                    pressed
+                };
+                let click = |x: f32| {
+                    let pos = pos2(x, BAR.y / 2.0);
+                    let button = |pressed| egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    vec![egui::Event::PointerMoved(pos), button(true), button(false)]
+                };
+                assert!(!draw(click(60.0)), "beside the button");
+                assert!(draw(click(BAR.x - 40.0)));
+                assert!(stop(&mut state));
+            } else {
+                assert!(state.system_hotkeys_pressed(vec![id]).is_empty());
+            }
+            assert!(
+                state
+                    .scrolling
+                    .as_ref()
+                    .unwrap()
+                    .stop
+                    .load(Ordering::SeqCst)
+            );
+
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while state.scrolling.as_ref().unwrap().capturing {
+                assert!(std::time::Instant::now() < deadline, "it goes on");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                for completion in state.rt.drain() {
+                    completion(&mut state, &egui::Context::default());
+                }
+            }
+            let window = state.scrolling.as_ref().unwrap();
+            assert!(!window.minimized && window.bar.is_none());
+            assert_eq!(window.status, None, "stopped, not failed");
+            assert_eq!(escape(&registered), None, "Escape is given back");
+        }
+    }
+
+    /// The bar is never over what is captured, where the capture would take it too.
+    #[test]
+    fn the_bar_stays_out_of_the_picture() {
+        let screens = crate::qa_capture::qa_desktop().screens();
+        let room = screens[0].working_area;
+        let small = IRect::new(room.x + 300, room.y + 40, 300, 200);
+        let bar = bar_place(small, &screens).unwrap();
+        assert!(bar.top() >= small.bottom() as f32);
+        // Down to the edge of the display: above it.
+        let low = IRect::new(room.x + 300, room.bottom() - 200, 300, 200);
+        let bar = bar_place(low, &screens).unwrap();
+        assert!(bar.bottom() <= low.y as f32);
+        // The whole display: over it on a Mac, whose captures go without it.
+        assert_eq!(bar_place(room, &screens).is_some(), cfg!(not(windows)));
     }
 
     /// Two hotkeys with the same job, each with capture settings of its own: what the

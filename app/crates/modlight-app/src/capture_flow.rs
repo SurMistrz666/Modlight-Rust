@@ -257,6 +257,10 @@ impl AppState {
             .max(200.0);
         let mut pressed = Vec::new();
         for id in ids {
+            if self.captures.hotkeys.is_held_escape(id) {
+                crate::scrolling::stop(self);
+                continue;
+            }
             if !self.captures.repeat_limit.allow(self.time, limit) {
                 continue;
             }
@@ -503,7 +507,7 @@ impl AppState {
             .as_mut()
             .is_some_and(|o| o.take_paste())
         {
-            let picture = self.clipboard_picture().map(|(picture, _)| picture);
+            let picture = self.clipboard_picture().map(|(picture, ..)| picture);
             if let Some(overlay) = self.captures.overlay.as_mut() {
                 overlay.paste(picture);
             }
@@ -868,8 +872,9 @@ impl AppState {
             return;
         };
         if let AfterCaptureOutcome::Picture(asked) = outcome {
-            let picture = self.captures.after_capture[index].0.image.clone();
-            return self.on_picture(asked, picture);
+            let (window, pending) = &self.captures.after_capture[index];
+            let (picture, scale) = (window.image.clone(), pending.metadata.scale);
+            return self.on_picture(asked, picture, scale);
         }
         let (_, mut pending) = self.captures.after_capture.remove(index).unwrap();
         match outcome {
@@ -1309,7 +1314,7 @@ impl AppState {
         // Windows they would blink every few seconds: the system hides them for everybody.
         let leave_out = LeaveOut {
             icons: cfg!(not(windows)) && settings.capture_settings.capture_auto_hide_desktop_icons,
-            taskbar: false,
+            ..LeaveOut::default()
         };
         self.captures.busy = true;
         self.rt.spawn_blocking(move || {
@@ -1878,12 +1883,11 @@ mod tests {
         state.time = state.captures.auto_capture.next_at;
         state.tick_auto_capture(&egui::Context::default());
         settle(&mut state);
-        let icons = cfg!(not(windows));
-        let taskbar = false;
-        assert_eq!(
-            *source.left_out.lock().unwrap(),
-            [LeaveOut { icons, taskbar }]
-        );
+        let without_icons = LeaveOut {
+            icons: cfg!(not(windows)),
+            ..LeaveOut::default()
+        };
+        assert_eq!(*source.left_out.lock().unwrap(), [without_icons]);
     }
 
     /// Auto capture counted every tick as a picture. With the permission off it said

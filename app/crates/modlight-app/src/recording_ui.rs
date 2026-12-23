@@ -33,7 +33,7 @@ use modlight_core::tasks::settings::{AfterCaptureTasks, TaskSettings};
 
 use crate::capture_flow::{PendingImage, RecordStartMethod};
 use crate::dialogs::message::MessageBox;
-use crate::frame_strips::{Strip, dashes, strips};
+use crate::frame_strips::{Strip, beside, dashes, strips};
 use crate::region_overlay::{OverlayPurpose, RegionOverlay};
 use crate::state::AppState;
 use crate::theme::{Colors, Weight};
@@ -154,26 +154,8 @@ impl Recording {
     /// the menu bar and the Dock it goes above the area, else into it (it is not in the
     /// recording).
     pub fn toolbar_rect(&self, screens: &[ScreenInfo]) -> Rect {
-        let frame = self.frame_rect();
         let size = vec2(self.toolbar_width(), TOOLBAR_HEIGHT);
-        let left = frame.center().x - size.x / 2.0;
-        let region = self.control.snapshot().region;
-        let covered = |screen: &&ScreenInfo| {
-            let part = screen.bounds.intersect(&region);
-            part.width as i64 * part.height as i64
-        };
-        let Some(screen) = screens.iter().max_by_key(covered) else {
-            return Rect::from_min_size(pos2(left, frame.bottom() + GAP), size);
-        };
-        let room = screen.working_area;
-        let (from, to) = (room.x as f32, room.right() as f32 - size.x);
-        let (highest, lowest) = (room.y as f32, room.bottom() as f32 - size.y);
-        let fits = |top: &f32| (highest..=lowest).contains(top);
-        let top = [frame.bottom() + GAP, frame.top() - GAP - size.y]
-            .into_iter()
-            .find(fits)
-            .unwrap_or(lowest - GAP);
-        Rect::from_min_size(pos2(left.min(to).max(from), top), size)
+        beside(self.frame_rect(), size, GAP, screens).0
     }
 
     /// `RecordingRegionBorder`, one side of it: dark and accent dashes taking turns, five

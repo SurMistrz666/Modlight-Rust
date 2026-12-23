@@ -252,6 +252,8 @@ pub struct Editor {
     pub modal: Option<Modal>,
     pub notification: Option<Notification>,
     pub image_file_path: Option<String>,
+    /// How many pixels of the opened picture made a point, and its size then.
+    opened_density: Option<(f64, (u32, u32))>,
     pub is_dirty: bool,
     /// An edit was made and the pointer or key that made it may still be down.
     edit_unsettled: bool,
@@ -310,6 +312,7 @@ impl Editor {
             modal: None,
             notification: None,
             image_file_path: None,
+            opened_density: None,
             is_dirty: false,
             edit_unsettled: false,
             reading_selection: false,
@@ -657,6 +660,7 @@ impl Editor {
         self.text_editing = None;
         self.input.suppress_dirty = true;
         self.core.load_image(image);
+        self.opened_density = None;
         self.image_file_path = path;
         self.zoom = 1.0;
         self.zoom_to_fit_on_next_load = self.options.zoom_to_fit_on_open;
@@ -668,6 +672,20 @@ impl Editor {
         self.pump();
         self.is_dirty = false;
         self.queue_auto_copy();
+    }
+
+    /// Not upstream: how many pixels of the picture just opened make a point, when that is
+    /// known. The next picture opened knows nothing of it.
+    pub fn set_density(&mut self, scale: Option<f64>) {
+        let size = self.core.source().map(|picture| picture.dimensions());
+        self.opened_density = scale.zip(size);
+    }
+
+    /// The same of the picture as it is now, which may have been made smaller.
+    pub fn density(&self) -> Option<f64> {
+        let (scale, opened) = self.opened_density?;
+        let now = self.core.source()?.dimensions();
+        modlight_core::density::after_change(Some(scale), opened, now)
     }
 
     /// `LoadBitmapIntoEditor` (open, recent file, clipboard, URL).

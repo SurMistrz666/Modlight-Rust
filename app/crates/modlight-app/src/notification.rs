@@ -195,7 +195,8 @@ impl Notification {
         };
         // A picture comes from the task or, failing that, from the file it saved.
         let picture = config.image.clone();
-        let picture = picture.or_else(|| upload_file::read(config.file_path.trim()));
+        let read = || upload_file::read(config.file_path.trim()).map(|(picture, _)| picture);
+        let picture = picture.or_else(read);
         let size = (config.size.width as f32, config.size.height as f32);
         let preview = picture.map(|picture| Preview::within(picture, size.into()));
         Notification {

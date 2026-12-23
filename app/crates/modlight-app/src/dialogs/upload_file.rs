@@ -62,11 +62,19 @@ pub fn surface(
 }
 
 impl AppState {
-    pub(crate) fn on_picture(&mut self, asked: OnPicture, picture: Option<Arc<RgbaImage>>) {
+    /// `scale`: how many pixels of it make a point, when that is known.
+    pub(crate) fn on_picture(
+        &mut self,
+        asked: OnPicture,
+        picture: Option<Arc<RgbaImage>>,
+        scale: Option<f64>,
+    ) {
         match (asked, picture) {
             (_, None) => {}
             (OnPicture::Show, Some(picture)) => self.open_image_viewer_picture(picture, ""),
-            (OnPicture::Copy, Some(picture)) => self.effects.push(Effect::CopyImage(picture)),
+            (OnPicture::Copy, Some(picture)) => {
+                self.effects.push(Effect::CopyImage(picture, scale));
+            }
         }
     }
 }
@@ -75,12 +83,15 @@ impl AppState {
 pub struct Seen {
     pub file_is_there: bool,
     pub preview: Option<Preview>,
+    /// How many pixels of the picture make a point, when that is known.
+    pub scale: Option<f64>,
 }
 
 impl Seen {
     /// For the window before the upload: the picture in memory, else the one in the file.
     pub fn before(info: &TaskInfo) -> Seen {
-        let picture = info.metadata.image.clone();
+        let known = info.metadata.image.clone();
+        let picture = known.map(|picture| (picture, info.metadata.scale));
         let picture = picture.or_else(|| read(info.file_path()));
         Seen::with(info, picture)
     }
@@ -88,26 +99,33 @@ impl Seen {
     /// For the one after it, which shows pictures only: the one in the file, which an action
     /// may have changed, else the one in memory.
     pub fn after(info: &TaskInfo) -> Seen {
-        let is_picture = info.data_type == DataType::Image;
-        let picture = is_picture.then(|| read(info.file_path()).or(info.metadata.image.clone()));
-        Seen::with(info, picture.flatten())
+        if info.data_type != DataType::Image {
+            return Seen::with(info, None);
+        }
+        let known = info.metadata.image.clone();
+        let picture = read(info.file_path());
+        Seen::with(info, picture.or(known.map(|p| (p, info.metadata.scale))))
     }
 
-    fn with(info: &TaskInfo, picture: Option<Arc<RgbaImage>>) -> Seen {
+    fn with(info: &TaskInfo, picture: Option<(Arc<RgbaImage>, Option<f64>)>) -> Seen {
+        let (picture, scale) = picture.unzip();
         Seen {
             file_is_there: Path::new(info.file_path()).is_file(),
             preview: picture.map(preview),
+            scale: scale.flatten(),
         }
     }
 }
 
-/// The picture in a file.
-pub fn read(path: &str) -> Option<Arc<RgbaImage>> {
+/// The picture in a file, and how many of its pixels make a point when the file says it.
+pub fn read(path: &str) -> Option<(Arc<RgbaImage>, Option<f64>)> {
     if path.is_empty() || !modlight_core::image_decode::is_picture_file(path) {
         return None;
     }
-    let picture = modlight_core::image_decode::open(Path::new(path)).ok()?;
-    Some(Arc::new(picture.into_rgba8()))
+    let path = Path::new(path);
+    let picture = modlight_core::image_decode::open(path).ok()?;
+    let scale = modlight_core::density::of_file(path);
+    Some((Arc::new(picture.into_rgba8()), scale))
 }
 
 #[cfg(test)]
@@ -188,7 +206,7 @@ mod tests {
         });
         assert_eq!(asked, both);
 
-        let content = ClipboardContent::Image((*picture).clone());
+        let content = ClipboardContent::Image((*picture).clone(), None);
         let mut window = ClipboardUpload::new(Some(content), false);
         let asked = asked_of(right, move |ui| match window.ui(ui, &colors) {
             Some(ClipboardOutcome::Picture(asked)) => Some(asked),
@@ -196,11 +214,14 @@ mod tests {
         });
         assert_eq!(asked, [OnPicture::Show; 2]);
 
-        state.on_picture(OnPicture::Show, Some(picture.clone()));
+        state.on_picture(OnPicture::Show, Some(picture.clone()), None);
         assert_eq!(state.tools.windows.len(), 1);
-        state.on_picture(OnPicture::Copy, Some(picture));
-        assert!(matches!(&state.effects[..], [Effect::CopyImage(_)]));
-        state.on_picture(OnPicture::Show, None);
+        state.on_picture(OnPicture::Copy, Some(picture), Some(2.0));
+        assert!(matches!(
+            &state.effects[..],
+            [Effect::CopyImage(_, Some(2.0))]
+        ));
+        state.on_picture(OnPicture::Show, None, None);
         assert_eq!(state.tools.windows.len(), 1);
     }
 

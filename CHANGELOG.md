@@ -5,6 +5,31 @@ own: what a version says about them is what they do when they are built from its
 The first version listed is the one after `dd8398d9` (2026-12-01), the last build that was
 published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](docs/audit/hunt-2026-12-22/README.md).
 
+## 0.15.0 (unreleased)
+
+### App
+
+- **A capture of a Retina screen keeps its size**: opened in Preview, pasted into a letter or put on a
+  slide, it was twice as large as on the screen. It says now how dense it is, as the Mac's own
+  screenshots do, saved, uploaded or copied. The image editor keeps that, and "Pin to screen" goes by
+  it for files and for the clipboard.
+- **A copied picture is a PNG on the clipboard**, which some programs ask for; until now there was
+  only a TIFF. Copying the picture of a 5K screen holds the windows up a fifth as long. (Mac)
+- **New: a scrolling capture can be stopped on the screen**: a small bar beside the area says how
+  large the picture is by now and has "Stop", and Escape does the same from any program. The
+  window is out of the way while it captures, so a page that never ends ran on for whoever had no
+  shortcut for it. Stopped, it keeps what it has.
+- **A scrolling capture leaves out the pictures pinned over the page.** (Mac)
+- **The app starts faster**: it ran four of the system's programs one after the other to learn the
+  computer's name, the language, the region and whether to go easy on animations. It asks the
+  system itself now. The sign-in is read while the window is being made, not before. (Mac)
+
+### Server and panel
+
+- **New: the page of a ZIP shows what is in it**: its folders, to open and close, its files with
+  their sizes, how large it is unpacked and whether it takes a password. Nobody has to download it
+  to find out. It is as hidden as the file: behind its password, and not in the preview of a link.
+
 ## 0.14.0 (2026-12-23)
 
 ### App

@@ -40,8 +40,6 @@ pub struct EditorSession {
     finish: Option<Finish>,
     /// The settings of the hotkey or the task it was opened for; `None`: the default ones.
     settings: Option<TaskSettings>,
-    /// How many pixels make a point, of a picture of the screen.
-    scale: Option<f64>,
     /// The window asked to close and the editor agreed (`CloseRequested`).
     pub closed: bool,
     /// The title last given to the window.
@@ -54,6 +52,14 @@ pub struct EditorSession {
     /// The window's size and state as it opened (`RememberWindowState`, `WindowWidth`,
     /// `WindowHeight`, `IsWindowMaximized`); the options follow the window afterwards.
     opened_window: (bool, f64, f64, bool),
+}
+
+impl EditorSession {
+    /// The picture as the window shows it, and how many of its pixels make a point.
+    fn shown(&mut self) -> Option<(RgbaImage, Option<f64>)> {
+        let picture = self.editor.snapshot()?;
+        Some((picture, self.editor.density()))
+    }
 }
 
 /// The editor windows and their counter.
@@ -256,7 +262,6 @@ impl AppState {
             view,
             finish: Some(finish),
             settings: None,
-            scale: None,
             closed: false,
             title: String::new(),
             save_failed: false,
@@ -288,14 +293,15 @@ impl AppState {
         let path = path.to_path_buf();
         self.rt.spawn_blocking(move || {
             let picture = crate::tools::files::read_image(&path);
+            let scale = modlight_core::density::of_file(&path);
             move |state: &mut AppState, _ctx: &egui::Context| match picture {
-                Ok(picture) => state.open_editor(
-                    Some(picture),
-                    Some(path),
-                    false,
-                    false,
-                    Finish::RunImageTask,
-                ),
+                Ok(picture) => {
+                    let finish = Finish::RunImageTask;
+                    state.open_editor(Some(picture), Some(path), false, false, finish);
+                    if let Some(session) = state.windows.editors.sessions.last_mut() {
+                        session.editor.set_density(scale);
+                    }
+                }
                 Err(error) => state.show_error(&error),
             }
         });
@@ -321,7 +327,7 @@ impl AppState {
         );
         if let Some(session) = self.windows.editors.sessions.last_mut() {
             session.settings = settings;
-            session.scale = scale;
+            session.editor.set_density(scale);
         }
     }
 
@@ -367,11 +373,11 @@ impl AppState {
             .unwrap_or_else(|| self.default_task_settings());
         match request {
             Request::CopyImage => {
-                let Some(image) = self.session(key).and_then(|s| s.editor.snapshot()) else {
+                let Some((image, scale)) = self.session(key).and_then(EditorSession::shown) else {
                     return;
                 };
                 self.effects
-                    .push(crate::state::Effect::CopyImage(Arc::new(image)));
+                    .push(crate::state::Effect::CopyImage(Arc::new(image), scale));
                 if let Some(s) = self.session(key) {
                     s.editor.show_task_action_notification(
                         modlight_core::l10n::t(
@@ -384,17 +390,18 @@ impl AppState {
             }
             // `AutoCopyImageToClipboard`: only the host's copy handler runs.
             Request::AutoCopyImage => {
-                if let Some(image) = self.session(key).and_then(|s| s.editor.snapshot()) {
+                if let Some((image, scale)) = self.session(key).and_then(EditorSession::shown) {
                     self.effects
-                        .push(crate::state::Effect::CopyImage(Arc::new(image)));
+                        .push(crate::state::Effect::CopyImage(Arc::new(image), scale));
                 }
             }
             Request::Save | Request::SaveAs => {
                 let mut save_as = matches!(request, Request::SaveAs);
-                let Some((image, current)) = self.session(key).and_then(|s| {
+                let Some((image, scale, current)) = self.session(key).and_then(|s| {
                     // What is still in an open text box belongs to the picture.
                     modlight_editor::editor::input::commit_text_edit(&mut s.editor);
-                    Some((s.editor.snapshot()?, s.editor.image_file_path.clone()))
+                    let (image, scale) = s.shown()?;
+                    Some((image, scale, s.editor.image_file_path.clone()))
                 }) else {
                     return;
                 };
@@ -461,7 +468,8 @@ impl AppState {
                 if let Some(parent) = path.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
-                let bytes = encode_for_path(&image, &path, &settings);
+                let mut bytes = encode_for_path(&image, &path, &settings);
+                modlight_core::density::write(&mut bytes, scale);
                 let written = if bytes.is_empty() {
                     Err("the picture could not be encoded".to_string())
                 } else {
@@ -496,7 +504,7 @@ impl AppState {
                 }
             }
             Request::Upload => {
-                let Some(image) = self.session(key).and_then(|s| s.editor.snapshot()) else {
+                let Some((image, scale)) = self.session(key).and_then(EditorSession::shown) else {
                     return;
                 };
                 // `MainFormUploadImage`: an upload of the picture as it is.
@@ -507,6 +515,7 @@ impl AppState {
                 modlight_core::tasks::upload_manager::run_image_task(
                     &mut self.uploads.tasks,
                     image,
+                    scale,
                     &upload,
                     &ctx,
                 );
@@ -529,10 +538,7 @@ impl AppState {
             }
             // `TaskHelpers.PinToScreen(image)` (phase 5, `tools::pin`).
             Request::PinToScreen => {
-                let picture = self
-                    .session(key)
-                    .and_then(|s| Some((s.editor.snapshot()?, s.scale)));
-                if let Some((image, scale)) = picture {
+                if let Some((image, scale)) = self.session(key).and_then(EditorSession::shown) {
                     self.pin_picture(std::sync::Arc::new(image), scale, &settings);
                     self.editor_task_action_done(
                         key,
@@ -600,10 +606,11 @@ impl AppState {
                     return;
                 };
                 match (found, paste) {
-                    (Some((image, path)), true) => s.editor.insert_external_image(image, path),
-                    (Some((image, path)), false) => {
+                    (Some((image, path, _)), true) => s.editor.insert_external_image(image, path),
+                    (Some((image, path, scale)), false) => {
                         s.editor.modal = None;
                         s.editor.load_bitmap(image, path);
+                        s.editor.set_density(scale);
                     }
                     // Nothing outside: the editor's own copied annotation.
                     (None, true) => s.editor.paste_annotation(),
@@ -660,11 +667,11 @@ impl AppState {
     }
 
     /// The clipboard's picture, or the first picture file on it with its path
-    /// (`PasteImageFromClipboard`).
-    pub(crate) fn clipboard_picture(&mut self) -> Option<(RgbaImage, Option<String>)> {
+    /// (`PasteImageFromClipboard`), and how many of its pixels make a point when it says.
+    pub(crate) fn clipboard_picture(&mut self) -> Option<(RgbaImage, Option<String>, Option<f64>)> {
         use modlight_core::tasks::upload_manager::ClipboardContent;
         match self.read_clipboard()? {
-            ClipboardContent::Image(image) => Some((image, None)),
+            ClipboardContent::Image(image, scale) => Some((image, None, scale)),
             ClipboardContent::Files(files) => files
                 .iter()
                 .filter(|f| {
@@ -672,7 +679,14 @@ impl AppState {
                         .map(|e| e.to_string_lossy().to_ascii_lowercase())
                         .is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.as_str()) || e == "ico")
                 })
-                .find_map(|f| load_image(f).map(|i| (i, Some(f.to_string_lossy().into_owned())))),
+                .find_map(|f| {
+                    let name = f.to_string_lossy().into_owned();
+                    Some((
+                        load_image(f)?,
+                        Some(name),
+                        modlight_core::density::of_file(f),
+                    ))
+                }),
             _ => None,
         }
     }
@@ -739,6 +753,7 @@ impl AppState {
             _ => {
                 s.editor.modal = None;
                 s.editor.load_bitmap(image, Some(text.clone()));
+                s.editor.set_density(modlight_core::density::of_file(path));
                 s.editor.opened_notification(&text);
             }
         }
@@ -799,6 +814,7 @@ impl AppState {
                     self.run_image_task(crate::capture_flow::PendingImage {
                         metadata: TaskMetadata {
                             image: Some(Arc::new(image)),
+                            scale: session.editor.density(),
                             ..TaskMetadata::default()
                         },
                         settings,
@@ -1011,7 +1027,7 @@ mod tests {
         state
             .effects
             .iter()
-            .filter(|e| matches!(e, crate::state::Effect::CopyImage(_)))
+            .filter(|e| matches!(e, crate::state::Effect::CopyImage(..)))
             .count()
     }
 
@@ -1456,6 +1472,43 @@ mod tests {
         // The next Save goes on with the new file.
         let path = &state.session(key).unwrap().editor.image_file_path;
         assert_eq!(path.as_deref(), png.to_str());
+    }
+
+    /// A capture of a Retina screen opened from its file, saved and copied: it has the size
+    /// it had on the screen as before, until it is made smaller.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_edited_capture_keeps_its_size() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("capture.png");
+        let image = RgbaImage::from_pixel(80, 40, image::Rgba([1, 2, 3, 255]));
+        let png = modlight_core::tasks::image::png_at(&image, Some(2.0));
+        std::fs::write(&path, png).unwrap();
+        let said = || modlight_core::density::of_file(&path);
+        let (mut state, key) = editor_state(None, false);
+        let recent = Request::OpenRecent(path.to_string_lossy().into_owned());
+        let save = |state: &mut AppState| {
+            state.effects.clear();
+            let editor = &mut state.session(key).unwrap().editor;
+            editor.request(Request::Save);
+            editor.request(Request::CopyImage);
+            state.editor_requests(key);
+            match &state.effects[..] {
+                [crate::state::Effect::CopyImage(_, scale)] => *scale,
+                other => panic!("{other:?}"),
+            }
+        };
+        state.editor_request(key, recent);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((save(&mut state), said()), (Some(2.0), Some(2.0)));
+        let editor = &mut state.session(key).unwrap().editor;
+        assert!(editor.core.resize_image(40, 20));
+        assert_eq!((save(&mut state), said()), (Some(1.0), None));
+        // Another picture in the same window is not a capture of that screen.
+        let editor = &mut state.session(key).unwrap().editor;
+        editor.load_bitmap(image, None);
+        editor.image_file_path = Some(path.to_string_lossy().into_owned());
+        assert_eq!((save(&mut state), said()), (None, None));
     }
 
     /// A save that runs out of disk leaves the picture that was there.

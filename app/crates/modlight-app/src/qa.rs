@@ -91,6 +91,7 @@ pub const SCREENS: &[&str] = &[
     "quick-task-menu",
     "quick-task-editor",
     "scrolling-capture",
+    "scrolling-bar",
     "my-space-wide",
     // Not upstream: an account whose files are encrypted on the server.
     "my-space-locked",

@@ -187,6 +187,7 @@ pub struct Keys(pub u32);
 
 impl Keys {
     pub const NONE: Keys = Keys(0);
+    pub const ESCAPE: u32 = 27;
     pub const KEY_CODE: u32 = 0xFFFF;
     pub const SHIFT: u32 = 0x1_0000;
     pub const CONTROL: u32 = 0x2_0000;
@@ -827,6 +828,8 @@ pub struct HotkeyManager {
     pub ignore: bool,
     /// `Settings.DisableHotkeys`.
     pub disabled: bool,
+    /// The id of Escape while the app holds it.
+    escape: Option<u32>,
 }
 
 impl HotkeyManager {
@@ -842,7 +845,30 @@ impl HotkeyManager {
             backend,
             ignore: false,
             disabled,
+            escape: None,
         }
+    }
+
+    /// Not upstream: Escape is the app's, whichever program is in front, for as long as
+    /// something of its own runs there that Escape ends. Every other program goes without it
+    /// meanwhile, so it is given back at once.
+    pub fn hold_escape(&mut self, hold: bool) {
+        match (hold, self.escape) {
+            (true, None) => match self.backend.register(HotkeyInfo::new(Keys::ESCAPE)) {
+                Ok(id) => self.escape = Some(id),
+                Err(error) => log::info!("Escape could not be taken: {error}"),
+            },
+            (false, Some(id)) => {
+                self.backend.unregister(id);
+                self.escape = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether this press is that Escape.
+    pub fn is_held_escape(&self, id: u32) -> bool {
+        self.escape == Some(id)
     }
 
     fn sync_ids(&mut self) {

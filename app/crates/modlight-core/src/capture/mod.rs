@@ -205,7 +205,7 @@ fn capture_request(
 fn without(settings: &TaskSettings) -> LeaveOut {
     LeaveOut {
         icons: settings.capture_settings.capture_auto_hide_desktop_icons,
-        taskbar: false,
+        ..LeaveOut::default()
     }
 }
 
@@ -902,11 +902,12 @@ mod tests {
         settings.capture_settings.capture_auto_hide_taskbar = true;
         let icons = LeaveOut {
             icons: true,
-            taskbar: false,
+            ..LeaveOut::default()
         };
         let both = LeaveOut {
             icons: true,
             taskbar: true,
+            ..LeaveOut::default()
         };
         capture(CaptureKind::Fullscreen, &settings, &source);
         overlay_request(capture(region, &settings, &source));

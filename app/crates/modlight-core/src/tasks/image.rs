@@ -164,6 +164,13 @@ fn png(image: &RgbaImage, depth: PngBitDepth) -> Vec<u8> {
     })
 }
 
+/// The picture as a PNG for the clipboard, which says how many of its pixels make a point.
+pub fn png_at(image: &RgbaImage, scale: Option<f64>) -> Vec<u8> {
+    let mut bytes = png(image, PngBitDepth::Automatic);
+    crate::density::write(&mut bytes, scale);
+    bytes
+}
+
 fn is_transparent(image: &RgbaImage) -> bool {
     // In blocks, which the compiler turns into vector instructions.
     image.as_raw().chunks(4096).any(|block| {
