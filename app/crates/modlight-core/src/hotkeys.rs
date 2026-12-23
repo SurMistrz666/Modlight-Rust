@@ -928,6 +928,26 @@ impl HotkeyManager {
             self.unregister(index);
             self.hotkeys.remove(index);
             self.ids.remove(index);
+            // Not upstream: a row that failed because this one had its key gets it now, and
+            // not when the settings are opened the next time.
+            self.register_failed();
+        }
+    }
+
+    /// A row got another task. While hotkeys are disabled only "Disable hotkeys" is taken,
+    /// so what is registered follows the tasks. Not upstream, where a key made "Disable
+    /// hotkeys" then did nothing, and one that was it before went on working.
+    pub fn follow_tasks(&mut self) {
+        if !self.disabled || self.ignore {
+            return;
+        }
+        for index in 0..self.hotkeys.len() {
+            let wanted = self.hotkeys[index].job() == HotkeyType::DisableHotkeys;
+            match (wanted, self.id_of(index)) {
+                (true, None) => self.register(index),
+                (false, Some(_)) => self.unregister(index),
+                _ => {}
+            }
         }
     }
 

@@ -480,7 +480,7 @@ impl ToolWindow for AnalyzeWindow {
                     && let Some(loaded) = &self.loaded
                 {
                     // `ImageViewerWindowIntegration.ShowImage(data, description)`.
-                    state.open_image_viewer_picture((*loaded.image).clone(), &self.description());
+                    state.open_image_viewer_picture(loaded.image.clone(), &self.description());
                 }
             }
             None => kit::placeholder(

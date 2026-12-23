@@ -9,7 +9,7 @@ use modlight_core::icons;
 use modlight_core::l10n::{Arg, format, port, s, t};
 
 use super::background;
-use super::chrome::{enter_is_for_the_default, header_band, input_card};
+use super::chrome::{enter_is_for_the_default, escape_is_for_the_window, header_band, input_card};
 use super::url_upload::{compact_looks, select_all};
 use crate::theme::{Colors, Weight};
 use crate::widgets::{
@@ -219,6 +219,7 @@ impl ShortenUrl {
     /// `Some(Some(request))` on Shorten, `Some(None)` on Cancel.
     pub fn ui(&mut self, ui: &mut Ui, colors: &Colors) -> Option<Option<ShortenRequest>> {
         background(ui, colors);
+        let escape = escape_is_for_the_window(ui);
         let full = ui.max_rect();
         let band = header_band(
             ui,
@@ -359,7 +360,7 @@ impl ShortenUrl {
             cancel_rect,
         )
         .clicked()
-            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+            || escape
         {
             outcome = Some(None);
         }

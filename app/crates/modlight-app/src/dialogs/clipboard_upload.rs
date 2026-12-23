@@ -13,6 +13,7 @@ use modlight_core::tasks::upload_manager::ClipboardContent;
 
 use super::background;
 use super::chrome::header_band;
+use super::upload_file::{self, OnPicture};
 use super::url_upload::compact_looks;
 use crate::theme::{Colors, Weight};
 use crate::widgets::{
@@ -28,14 +29,15 @@ pub struct ClipboardUpload {
     pub content: Option<ClipboardContent>,
     pub show_dont_show_again: bool,
     pub dont_show_again: bool,
-    image: Option<Arc<image::RgbaImage>>,
+    pub image: Option<Arc<image::RgbaImage>>,
     texture: Option<egui::TextureHandle>,
     text_view: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClipboardOutcome {
     Upload,
+    Picture(OnPicture),
     Cancel,
 }
 
@@ -114,6 +116,7 @@ impl ClipboardUpload {
             StrokeKind::Inside,
         );
         let inner = card.shrink(1.0);
+        let mut outcome = None;
         match &self.content {
             Some(ClipboardContent::Image(_)) => {
                 paint_checkered(ui, colors, inner, 5.0);
@@ -137,6 +140,9 @@ impl ClipboardUpload {
                         Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                         Color32::WHITE,
                     );
+                    let id = egui::Id::new("clipboard-preview-surface");
+                    let asked = upload_file::surface(ui, colors, inner, id, None);
+                    outcome = asked.map(ClipboardOutcome::Picture);
                 }
             }
             Some(ClipboardContent::Text(_)) => {
@@ -244,7 +250,6 @@ impl ClipboardUpload {
             pos2(upload_rect.left() - 7.0 - cancel_w, footer_top),
             vec2(cancel_w, 40.0),
         );
-        let mut outcome = None;
         if button_at(
             ui,
             colors,

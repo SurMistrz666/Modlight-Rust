@@ -162,6 +162,17 @@ pub fn is_upload(state: &TaskState) -> bool {
         || !state.info.result.shortened_url.is_empty()
 }
 
+/// Whether an upload ended without taking place and without an error: Cancel in the
+/// before-upload window, the sign-in window closed, a copy that was skipped. Not upstream,
+/// which reported a failure without a reason and listed it as done.
+pub fn was_declined(state: &TaskState) -> bool {
+    let result = &state.info.result;
+    state.status == TaskStatus::Completed
+        && state.info.is_upload_job()
+        && result.url.is_empty()
+        && result.shortened_url.is_empty()
+}
+
 /// Bytes, speed and time left, as one line (`Upload_TransferProgress` + ETA).
 pub fn transfer_detail(progress: &ProgressManager, binary: bool) -> String {
     use modlight_core::format::local_size;
@@ -209,7 +220,7 @@ impl UploadTab {
     pub fn row_from_task(&mut self, id: u64, state: &TaskState) -> HistoryRow {
         let info = &state.info;
         let failed = state.status == TaskStatus::Failed;
-        let canceled = state.status == TaskStatus::Stopped;
+        let canceled = state.status == TaskStatus::Stopped || was_declined(state);
         HistoryRow {
             key: self.key(),
             task: Some(id),
@@ -344,9 +355,10 @@ impl UploadTab {
         self.insert(row);
     }
 
-    /// Drop the stored rows before reading the store again (`Refresh`).
+    /// Drop the stored rows before reading the store again (`Refresh`). Not upstream: an
+    /// upload the waiting list gave up stays, the store does not have it.
     pub fn forget_stored(&mut self) {
-        self.history.retain(|row| row.task.is_some());
+        self.history.retain(|row| row.task.is_some() || !row.done());
         self.history_error.clear();
     }
 

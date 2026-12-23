@@ -141,14 +141,16 @@ async fn download_to_file(url: &str, path: &Path, stall: Duration) -> Result<(),
             .await
             .map_err(|e| e.to_string())?;
     }
-    let part = crate::library::part_path(path);
-    let written = async {
-        let mut file = tokio::fs::OpenOptions::new()
+    let part = PartFile(crate::library::part_path(path));
+    async {
+        // Made and renamed here and not on another thread: a download that is given up in
+        // that moment would leave the file behind.
+        let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&part)
-            .await
+            .open(&part.0)
             .map_err(|e| e.to_string())?;
+        let mut file = tokio::fs::File::from_std(file);
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|e| ApiError::from_reqwest(e).to_string())?;
@@ -156,15 +158,19 @@ async fn download_to_file(url: &str, path: &Path, stall: Duration) -> Result<(),
         }
         file.flush().await.map_err(|e| e.to_string())?;
         drop(file);
-        tokio::fs::rename(&part, path)
-            .await
-            .map_err(|e| e.to_string())
+        std::fs::rename(&part.0, path).map_err(|e| e.to_string())
     }
-    .await;
-    if written.is_err() {
-        let _ = tokio::fs::remove_file(&part).await;
+    .await
+}
+
+/// What a download has written so far. It goes when the download fails, and when nobody
+/// waits for it any more; one that is whole has been moved away.
+struct PartFile(std::path::PathBuf);
+
+impl Drop for PartFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
-    written
 }
 
 /// Decoding stays out of this crate's dependencies: the bytes are handed back and the
@@ -209,6 +215,51 @@ mod tests {
         assert!(check("https://example.com/a").is_ok());
         assert!(check("file:///etc/passwd").is_err());
         assert!(check("ftp://example.com/a").is_err());
+    }
+
+    /// A download given up in the moment its file is made (another thread makes it): the
+    /// file came after everything was tidied up, and stayed in the screenshots folder.
+    #[test]
+    fn a_download_given_up_as_its_file_is_made_leaves_nothing() {
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const STALL: Duration = Duration::from_secs(60);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let url = format!("http://{}/file.bin", listener.local_addr().unwrap());
+        runtime.spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0u8; 4096]).await;
+            let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n0123456789";
+            let _ = stream.write_all(answer).await;
+            tokio::time::sleep(Duration::from_secs(600)).await;
+        });
+        // The only thread for files does something else until the sender is dropped.
+        let busy = || {
+            let (free, wait) = std::sync::mpsc::channel::<()>();
+            runtime.spawn_blocking(move || wait.recv());
+            free
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.bin");
+        let before_the_folder = busy();
+        let download = runtime.spawn(async move { download_to_file(&url, &path, STALL).await });
+        std::thread::sleep(Duration::from_millis(300));
+        let before_the_file = busy();
+        drop(before_the_folder);
+        std::thread::sleep(Duration::from_millis(300));
+        download.abort();
+        assert!(runtime.block_on(download).unwrap_err().is_cancelled());
+        drop(before_the_file);
+        runtime.block_on(runtime.spawn_blocking(|| ())).unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     /// A server that stops sending in the middle of the body: the download must end

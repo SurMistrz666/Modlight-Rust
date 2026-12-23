@@ -276,7 +276,7 @@ pub fn show(
     dialogs: bool,
 ) -> EditorResult {
     let ctx = ui.ctx().clone();
-    let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let escape = crate::dialogs::chrome::escape_is_for_the_window(ui);
     let mut result = EditorResult::Open;
     egui::Area::new(egui::Id::new("task-editor-veil"))
         .order(Order::Foreground)

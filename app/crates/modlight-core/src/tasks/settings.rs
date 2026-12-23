@@ -7,6 +7,9 @@
 //! converter, so enums arrive as names and flag sets as `"A, B, C"`; numbers are
 //! accepted too, because that is what Newtonsoft would accept.
 
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -694,6 +697,33 @@ pub struct TaskSettings {
     /// to that hotkey. Memory only.
     #[serde(skip)]
     pub hotkey: Option<u64>,
+    /// Not upstream: the files THIS one was chosen, dropped or pasted with. Memory only.
+    #[serde(skip)]
+    pub sent_together: Option<SentTogether>,
+}
+
+/// What the tasks of files that were sent in one go have copied so far. Upstream's leave the
+/// link of whichever file was done last in the clipboard, and the others have to be fetched
+/// one by one.
+#[derive(Clone, Debug, Default)]
+pub struct SentTogether(Arc<Mutex<BTreeMap<u64, String>>>);
+
+impl PartialEq for SentTogether {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl SentTogether {
+    /// Copies `text`, the task's own, with that of the others that are done: one per line,
+    /// in the order the files came (a later task has a higher number).
+    pub fn copy(&self, task: u64, text: String, copy: impl FnOnce(String)) {
+        let mut done = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        done.insert(task, text);
+        let lines: Vec<&str> = done.values().map(String::as_str).collect();
+        // Under the lock: two that end at once must not leave the shorter list behind.
+        copy(lines.join("\n"));
+    }
 }
 
 impl Default for TaskSettings {
@@ -740,6 +770,7 @@ impl Default for TaskSettings {
             unattended: false,
             modlight_short_link: None,
             hotkey: None,
+            sent_together: None,
         }
     }
 }

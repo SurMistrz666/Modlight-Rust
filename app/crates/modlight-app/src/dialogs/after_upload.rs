@@ -15,7 +15,7 @@ use modlight_core::tasks::info::{DataType, TaskInfo};
 
 use super::background;
 use super::chrome::header_band;
-use super::upload_file::Seen;
+use super::upload_file::{self, OnPicture, Seen};
 use crate::media::Preview;
 use crate::theme::{Colors, Weight};
 use crate::widgets::{
@@ -38,7 +38,7 @@ pub struct FormatItem {
 /// What a click asks the app to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AfterUploadAction {
-    CopyImage,
+    Picture(OnPicture),
     CopyText(String),
     OpenUrl(String),
     OpenFile(PathBuf),
@@ -59,14 +59,27 @@ pub struct AfterUpload {
     pub remote_requested: bool,
 }
 
-/// `CreateFormats`: every link format that has a value; the image ones only for an
-/// image link, and then the custom clipboard formats too.
+/// `CreateFormats`: every link format that has a value, and then the person's own; those
+/// around a picture only when their link shows one.
+///
+/// Not upstream, which had the last three kinds for a link that ends in an image's name
+/// alone. What Modlight hands out is the file's page, as a rule, next to the link of the
+/// file itself; a link may say more after a "?" (Discord's end in "a.png?ex=65"); and
+/// without a thumbnail the formats around one show a broken picture.
 pub fn create_formats(
     info: &TaskInfo,
     custom: &[(String, String)],
     parse: &dyn Fn(&str) -> String,
 ) -> Vec<FormatItem> {
-    let is_image_url = modlight_core::names::file_helpers::is_image_file(&info.result.url);
+    let shows_image = |link: &str| {
+        let file = link.split(['?', '#']).next().unwrap_or_default();
+        [link, file]
+            .into_iter()
+            .any(modlight_core::names::file_helpers::is_image_file)
+    };
+    let thumbnail = info.result.thumbnail_url.as_str();
+    let is_image_url = shows_image(&info.result.url);
+    let has_thumbnail = !thumbnail.is_empty() && (is_image_url || shows_image(thumbnail));
     let links = t(s::AfterUploadWindow_GroupLinks).to_string();
     let forums = t(s::AfterUploadWindow_GroupForums).to_string();
     let local = t(s::AfterUploadWindow_GroupLocal).to_string();
@@ -75,95 +88,82 @@ pub fn create_formats(
             &links,
             t(uploaders::LinkFormatEnum_URL),
             info.result.url.clone(),
-            false,
+            true,
         ),
         (
             &forums,
             t(uploaders::LinkFormatEnum_ForumImage),
             parse(formats::FORUM_IMAGE),
-            true,
+            is_image_url,
         ),
         (
             "HTML",
             t(uploaders::LinkFormatEnum_HTMLImage),
             parse(formats::HTML_IMAGE),
-            true,
+            is_image_url,
         ),
         (
             "Wiki",
             t(uploaders::LinkFormatEnum_WikiImage),
             parse(formats::WIKI_IMAGE),
-            true,
+            is_image_url,
         ),
         (
             &links,
             t(uploaders::LinkFormatEnum_ShortenedURL),
             info.result.shortened_url.clone(),
-            false,
+            true,
         ),
         (
             &forums,
             t(uploaders::LinkFormatEnum_ForumLinkedImage),
             parse(formats::FORUM_LINKED_IMAGE),
-            true,
+            has_thumbnail,
         ),
         (
             "HTML",
             t(uploaders::LinkFormatEnum_HTMLLinkedImage),
             parse(formats::HTML_LINKED_IMAGE),
-            true,
+            has_thumbnail,
         ),
         (
             "Wiki",
             t(uploaders::LinkFormatEnum_WikiLinkedImage),
             parse(formats::WIKI_LINKED_IMAGE),
-            true,
+            has_thumbnail,
         ),
         (
             &links,
             t(uploaders::LinkFormatEnum_ThumbnailURL),
-            info.result.thumbnail_url.clone(),
-            false,
+            thumbnail.to_string(),
+            true,
         ),
         (
             &local,
             t(uploaders::LinkFormatEnum_LocalFilePath),
             info.file_path().to_string(),
-            false,
+            true,
         ),
         (
             &local,
             t(uploaders::LinkFormatEnum_LocalFilePathUri),
             file_uri(info.file_path()),
-            false,
+            true,
         ),
     ];
-    let mut out = Vec::new();
-    for (group, description, text, image_only) in rows {
-        if image_only && !is_image_url {
-            continue;
-        }
-        if !text.is_empty() {
-            out.push(FormatItem {
-                group: group.to_string(),
-                description: description.to_string(),
-                text,
-            });
-        }
-    }
-    if is_image_url {
-        for (description, format) in custom {
-            let text = parse(format);
-            if !text.is_empty() {
-                out.push(FormatItem {
-                    group: t(s::AfterUploadWindow_GroupCustom).to_string(),
-                    description: description.clone(),
-                    text,
-                });
-            }
-        }
-    }
-    out
+    let own_group = t(s::AfterUploadWindow_GroupCustom);
+    let own = custom
+        .iter()
+        .map(|(description, format)| (own_group, description.as_str(), parse(format), true));
+    rows.into_iter()
+        .chain(own)
+        .filter(|(_, _, text, shown)| *shown && !text.is_empty())
+        .map(|(group, description, text, _)| FormatItem {
+            group: group.to_string(),
+            description: description.to_string(),
+            text,
+        })
+        .collect()
 }
 
 /// `GetLocalFilePathAsUri`: `file:///...`. Only for a file that exists: the window takes it
@@ -265,6 +265,7 @@ impl AfterUpload {
                 .request_repaint_after(std::time::Duration::from_secs(1));
         }
         background(ui, colors);
+        let escape = super::chrome::escape_is_for_the_window(ui);
         let full = ui.max_rect();
         let result_text = if !self.info.result.url.is_empty() {
             self.info.result.url.clone()
@@ -483,23 +484,10 @@ impl AfterUpload {
                 Color32::from_rgba_unmultiplied(0x20, 0x20, 0x20, 0xCC),
             );
             painter.galley(badge.min + vec2(7.0, 3.0), galley, Color32::WHITE);
-            let surface = ui.interact(
-                preview,
-                egui::Id::new(("after-upload-preview", self.key)),
-                Sense::click(),
-            );
-            egui::Popup::context_menu(&surface)
-                .frame(crate::menus::frame(colors))
-                .show(|ui| {
-                    let entries = [crate::menus::Entry::item(
-                        t(s::AfterUploadWindow_CopyPreviewImage),
-                        icons::IMAGE,
-                        crate::commands::Command::Nothing,
-                    )];
-                    if crate::menus::entries(ui, colors, &entries).is_some() {
-                        action = Some(AfterUploadAction::CopyImage);
-                    }
-                });
+            let id = egui::Id::new(("after-upload-preview", self.key));
+            let copy = t(s::AfterUploadWindow_CopyPreviewImage);
+            let asked = upload_file::surface(ui, colors, preview, id, Some(copy));
+            action = action.or(asked.map(AfterUploadAction::Picture));
         } else if has_looked {
             let note = layout(
                 ui,
@@ -578,7 +566,7 @@ impl AfterUpload {
                 .clicked()
             {
                 action = match which {
-                    0 => Some(AfterUploadAction::CopyImage),
+                    0 => Some(AfterUploadAction::Picture(OnPicture::Copy)),
                     1 => self.selected_text().map(AfterUploadAction::CopyText),
                     2 => Some(AfterUploadAction::OpenUrl(self.info.result.url.clone())),
                     3 => Some(AfterUploadAction::OpenFile(PathBuf::from(&file))),
@@ -606,7 +594,7 @@ impl AfterUpload {
             close,
         )
         .clicked()
-            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+            || escape
         {
             action = Some(AfterUploadAction::Close);
         }
@@ -616,7 +604,6 @@ impl AfterUpload {
 
 #[cfg(test)]
 mod tests {
-    use super::super::upload_file;
     use super::*;
 
     /// A picture past one texture's side (a 61 MP photo, three monitors, a long scrolling
@@ -638,6 +625,51 @@ mod tests {
         });
         assert!(harness.state().picture().is_some());
         crate::media::assert_textures_fit(&harness.ctx);
+    }
+
+    /// A picture on a host whose links have a question part had no format but the link, and
+    /// one without a thumbnail got three that show a broken picture. The link Modlight gives
+    /// is a page's unless the account wants it otherwise: its picture had none of them, and
+    /// the person's own formats were nowhere to be seen.
+    #[test]
+    fn the_formats_are_those_that_work_with_the_link() {
+        let mut info = TaskInfo::new(Default::default());
+        let custom = [("Mine".to_string(), "$url".to_string())];
+        let mut formats = |url: &str, thumbnail: &str| {
+            info.result.url = url.into();
+            info.result.thumbnail_url = thumbnail.into();
+            let formats = create_formats(&info, &custom, &|pattern| pattern.to_string());
+            let texts = formats.into_iter().map(|format| format.text);
+            texts.filter(|text| text.contains('$')).collect::<Vec<_>>()
+        };
+        let plain = [
+            formats::FORUM_IMAGE,
+            formats::HTML_IMAGE,
+            formats::WIKI_IMAGE,
+        ];
+        let linked = [
+            formats::FORUM_LINKED_IMAGE,
+            formats::HTML_LINKED_IMAGE,
+            formats::WIKI_LINKED_IMAGE,
+        ];
+        let mine = ["$url"];
+        assert_eq!(
+            formats("https://h.example/a.png?ex=65&is=1", ""),
+            [&plain[..], &mine].concat()
+        );
+        assert_eq!(
+            formats("https://h.example/a.png", "https://h.example/thumb/a"),
+            [&plain[..], &linked, &mine].concat()
+        );
+        assert_eq!(
+            formats("https://h.example/u/a", "https://h.example/u/a.png"),
+            [&linked[..], &mine].concat()
+        );
+        assert_eq!(
+            formats("https://h.example/u/b", "https://h.example/u/b.zip"),
+            mine
+        );
+        assert_eq!(formats("https://h.example/c.zip", ""), mine);
     }
 
     /// The window opens before anybody knows whether the file is there: nothing is asked of

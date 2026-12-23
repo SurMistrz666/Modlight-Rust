@@ -300,7 +300,9 @@ impl PasteWindow {
             self.model.problem.clear();
         }
 
-        // The language list, over everything.
+        // The language list, over everything. Escape closes it first, and the window only
+        // when it is not open.
+        let list_open = self.language_open;
         if self.language_open
             && let Some(language) = self.language_popup(ui, colors, language_rect)
         {
@@ -346,7 +348,7 @@ impl PasteWindow {
         {
             send = true;
         }
-        if !self.language_open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if !list_open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             outcome = Some(PasteOutcome::Cancel);
         }
         if send {

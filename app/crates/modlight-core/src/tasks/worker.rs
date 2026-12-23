@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use tokio_util::sync::CancellationToken;
 
-use crate::custom_uploader::CustomTarget;
 use crate::l10n::{Arg, format, port, s, t};
 use crate::messages;
 use crate::tasks::context::TaskContext;
@@ -427,20 +426,25 @@ impl WorkerTask {
 
     /// `Stop`.
     pub fn stop(&self, ctx: &TaskContext) {
-        let status = {
-            let mut s = self.lock();
+        let status = self.with(|s| {
             s.stop_requested = true;
-            s.status
-        };
+            let status = s.status;
+            // In one go with the look at it: the task may end at any moment, and does as
+            // soon as it hears of the stop. What has ended is not "Stopping...".
+            if matches!(status, TaskStatus::Preparing | TaskStatus::Working) {
+                s.status = TaskStatus::Stopping;
+                s.info.status = t(s::UploadTask_Stop_Stopping).to_string();
+            }
+            status
+        });
         match status {
-            TaskStatus::InQueue => self.on_task_completed(ctx),
+            TaskStatus::InQueue => {
+                self.skip_upload();
+                self.on_task_completed(ctx);
+            }
             TaskStatus::Preparing | TaskStatus::Working => {
-                self.upload_cancel.cancel();
-                self.with(|s| {
-                    s.status = TaskStatus::Stopping;
-                    s.info.status = t(s::UploadTask_Stop_Stopping).to_string();
-                });
                 ctx.channel.event(self.id, TaskEvent::StatusChanged);
+                self.upload_cancel.cancel();
             }
             _ => {}
         }
@@ -493,7 +497,7 @@ impl WorkerTask {
             if is_upload_job && ctx.is_upload_allowed() {
                 uploaded = self.do_upload_job(ctx).await;
             } else {
-                self.with(|s| s.info.result.is_url_expected = false);
+                self.skip_upload();
             }
         }
 
@@ -560,6 +564,18 @@ impl WorkerTask {
         }
     }
 
+    /// The upload does not take place, and no link is expected of it.
+    fn skip_upload(&self) {
+        self.with(|s| {
+            s.info.result.is_url_expected = false;
+            // Not upstream: the address a task was given to shorten or share is no result
+            // of it. It was told and written into the history as one.
+            if matches!(s.info.job, TaskJob::ShortenUrl | TaskJob::ShareUrl) {
+                s.info.result.url.clear();
+            }
+        });
+    }
+
     /// Where this one file is going, decided once (`CreateTaskReferenceHelper`): what
     /// the task was told, else the folder the upload settings name, else the folder My
     /// space is standing in.
@@ -618,11 +634,11 @@ impl WorkerTask {
             if !self.do_after_capture_jobs(ctx).await {
                 return false;
             }
-            self.do_file_jobs(ctx);
+            self.do_file_jobs(ctx).await;
         } else if job == TaskJob::TextUpload && text_present {
             self.do_text_jobs(ctx).await;
         } else if job == TaskJob::FileUpload && use_after_capture {
-            self.do_file_jobs(ctx);
+            self.do_file_jobs(ctx).await;
         }
 
         // `DoOCR`: the picture's text (the window, or straight to the clipboard).
@@ -883,7 +899,7 @@ impl WorkerTask {
         Some(path)
     }
 
-    fn do_file_jobs(&self, ctx: &TaskContext) {
+    async fn do_file_jobs(&self, ctx: &TaskContext) {
         let (path, settings) =
             self.with(|s| (s.info.file_path().to_string(), s.info.settings.clone()));
         let job = settings.after_capture_job;
@@ -914,7 +930,19 @@ impl WorkerTask {
                     == crate::tasks::settings::FileExistAction::Overwrite;
                 let mut modified = false;
                 for action in actions {
-                    match action.run(Path::new(&path), overwrite) {
+                    // Waited for on a thread of its own, which nothing else needs and a
+                    // closing app does not wait for: it may take as long as a person has
+                    // the picture open in another app.
+                    let input = PathBuf::from(&path);
+                    let (done, mut ran) = tokio::sync::oneshot::channel();
+                    std::thread::spawn(move || done.send(action.run(&input, overwrite)));
+                    let ended = match self.unless_ended(&mut ran).await {
+                        Some(ended) => ended,
+                        // The program goes on, the stopped task does not.
+                        None if self.stop_requested() => return,
+                        None => ran.await,
+                    };
+                    match ended.unwrap_or(Ok(None)) {
                         Ok(Some(result)) => {
                             modified = true;
                             path = result.path.to_string_lossy().into_owned();
@@ -1012,7 +1040,9 @@ impl WorkerTask {
     ///
     /// Not upstream: a new name is taken at once, with an empty file. Two captures of one
     /// second (auto capture, two hotkeys) whose names have no more than the time in them
-    /// both found the name free, and the second was written over the first.
+    /// both found the name free, and the second was written over the first. And a new name
+    /// chosen in the window is looked at like the first one: nobody said that the file
+    /// which has it already can go.
     async fn handle_exists_file(
         &self,
         path: &Path,
@@ -1020,37 +1050,39 @@ impl WorkerTask {
         ctx: &TaskContext,
     ) -> Option<PathBuf> {
         use crate::tasks::settings::FileExistAction;
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-        {
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            // Made, or a folder that cannot be written to: the write says so.
-            _ => return Some(path.to_path_buf()),
-        }
-        match settings.image_settings.file_exist_action {
-            FileExistAction::Ask => match ctx
-                .channel
-                .ask(
-                    self.id,
-                    TaskQuestion::FileExists {
-                        path: path.to_path_buf(),
-                    },
-                )
-                .await
+        let mut path = path.to_path_buf();
+        loop {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
             {
-                Some(TaskAnswer::FileExists(answer)) => answer,
-                _ => None,
-            },
-            FileExistAction::Overwrite => Some(path.to_path_buf()),
-            FileExistAction::UniqueName => Some(
-                naming::claim_file_path(path).unwrap_or_else(|_| naming::unique_file_path(path)),
-            ),
-            FileExistAction::Cancel => None,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                // Made, or a folder that cannot be written to: the write says so.
+                _ => return Some(path),
+            }
+            return match settings.image_settings.file_exist_action {
+                FileExistAction::Ask => {
+                    let question = TaskQuestion::FileExists { path: path.clone() };
+                    match ctx.channel.ask(self.id, question).await {
+                        Some(TaskAnswer::FileExists(Some(chosen))) if chosen != path => {
+                            path = chosen;
+                            continue;
+                        }
+                        Some(TaskAnswer::FileExists(answer)) => answer,
+                        _ => None,
+                    }
+                }
+                FileExistAction::Overwrite => Some(path),
+                FileExistAction::UniqueName => Some(
+                    naming::claim_file_path(&path)
+                        .unwrap_or_else(|_| naming::unique_file_path(&path)),
+                ),
+                FileExistAction::Cancel => None,
+            };
         }
     }
 
@@ -1060,11 +1092,14 @@ impl WorkerTask {
             s.info.result.url.clear();
             (url, s.info.settings.clone(), s.info.file_name.clone())
         });
-        if !settings.upload_settings.file_upload_use_name_pattern
-            && let Some(name) = ctx.api.file_name_from_server(&url).await
-        {
-            file_name = naming::sanitize_file_name(&name);
-            self.with(|s| s.info.file_name = file_name.clone());
+        if !settings.upload_settings.file_upload_use_name_pattern {
+            let name = self.unless_ended(ctx.api.file_name_from_server(&url));
+            let name = name.await.flatten().unwrap_or_default();
+            let name = naming::sanitize_file_name(&name);
+            if !name.is_empty() {
+                file_name = name;
+                self.with(|s| s.info.file_name = file_name.clone());
+            }
         }
         let folder = ctx.screenshots_folder(&settings, None);
         let Some(path) = self
@@ -1080,14 +1115,19 @@ impl WorkerTask {
             s.info.status = t(s::UploadTask_DownloadAndUpload_Downloading).to_string();
         });
         ctx.channel.event(self.id, TaskEvent::StatusChanged);
-        match ctx.api.download_url_to_file(&url, &path).await {
-            Ok(()) => {
+        let download = ctx.api.download_url_to_file(&url, &path);
+        match self.unless_ended(download).await {
+            Some(Ok(())) => {
                 if upload {
                     self.with(|s| s.data = Some(TaskData::File(path.clone())));
                 }
                 true
             }
-            Err(error) => {
+            None => {
+                drop_empty(&path);
+                false
+            }
+            Some(Err(error)) => {
                 drop_empty(&path);
                 ctx.channel.effect(TaskEffect::MessageBox {
                     text: format(
@@ -1119,7 +1159,7 @@ impl WorkerTask {
             });
             if asks || !self.hand_over_to_queue(ctx) {
                 self.keep_what_failed(ctx);
-                self.with(|s| s.info.result.is_url_expected = false);
+                self.skip_upload();
             }
             return false;
         }
@@ -1131,17 +1171,15 @@ impl WorkerTask {
                 )
             });
             if size > app.large_file_bytes() {
-                let answer = ctx
-                    .channel
-                    .ask(
-                        self.id,
-                        TaskQuestion::LargeFile {
-                            file_name: name,
-                            size,
-                        },
-                    )
-                    .await;
-                let (should_continue, dont_show_again) = match answer {
+                let question = TaskQuestion::LargeFile {
+                    file_name: name,
+                    size,
+                };
+                let answer = self.unless_ended(ctx.channel.ask(self.id, question)).await;
+                if answer.is_none() && self.left_unanswered(ctx) {
+                    return false;
+                }
+                let (should_continue, dont_show_again) = match answer.flatten() {
                     Some(TaskAnswer::LargeFile {
                         should_continue,
                         dont_show_again,
@@ -1168,7 +1206,11 @@ impl WorkerTask {
 
         let mut cancel_upload = false;
         let mut info = self.info();
-        let mut allowed = gate::allow(&info, ctx, self.id).await;
+        let answer = self.unless_ended(gate::allow(&info, ctx, self.id)).await;
+        if answer.is_none() && (self.stop_requested() || self.left_unanswered(ctx)) {
+            return false;
+        }
+        let mut allowed = answer == Some(true);
         if !allowed && info.job != TaskJob::ShortenUrl && info.custom_uploader().is_some() {
             // The account was wanted for the short link alone: the file goes to its
             // custom uploader without one.
@@ -1189,18 +1231,21 @@ impl WorkerTask {
         }
         if !allowed {
             // Nothing to upload to yet: skipped, no URL expected, no error, and the file
-            // is already on disk because the work before saw this coming.
+            // is already on disk because the work before saw this coming. Not upstream: a
+            // paste, or another text that work does not save, is kept as well.
+            self.keep_what_failed(ctx);
             cancel_upload = true;
         } else if info
             .settings
             .after_capture_job
             .has(AfterCaptureTasks::ShowBeforeUploadWindow)
         {
-            match ctx
-                .channel
-                .ask(self.id, TaskQuestion::BeforeUpload(Box::new(info)))
-                .await
-            {
+            let question = TaskQuestion::BeforeUpload(Box::new(info));
+            let answer = self.unless_ended(ctx.channel.ask(self.id, question)).await;
+            if answer.is_none() && self.left_unanswered(ctx) {
+                return false;
+            }
+            match answer.flatten() {
                 Some(TaskAnswer::BeforeUpload { accepted, settings }) => {
                     cancel_upload = !accepted;
                     self.with(|s| s.info.settings = *settings);
@@ -1210,7 +1255,7 @@ impl WorkerTask {
         }
 
         if cancel_upload {
-            self.with(|s| s.info.result.is_url_expected = false);
+            self.skip_upload();
             return false;
         }
 
@@ -1222,7 +1267,7 @@ impl WorkerTask {
                 return true;
             }
             CopyChoice::Skip => {
-                self.with(|s| s.info.result.is_url_expected = false);
+                self.skip_upload();
                 return false;
             }
         }
@@ -1279,6 +1324,29 @@ impl WorkerTask {
         }
         // A hand-over to the queue cleared the error and stopped the task: not up yet.
         !is_error && self.with(|s| !s.stop_requested && !s.info.result.url.is_empty())
+    }
+
+    /// A download, the end of a program, or the answer to a question about the upload;
+    /// `None` when the task was stopped or the app closes before it came. Not upstream,
+    /// where a stopped task waited on: it stood at "Stopping...", and its window still came
+    /// up when its turn came.
+    async fn unless_ended<T>(&self, answer: impl Future<Output = T>) -> Option<T> {
+        tokio::select! {
+            biased;
+            answer = answer => Some(answer),
+            () = self.upload_cancel.cancelled() => None,
+        }
+    }
+
+    /// Whether the app closes over a question about the upload. What was to be sent is then
+    /// kept on the disk.
+    fn left_unanswered(&self, ctx: &TaskContext) -> bool {
+        let leaving = self.with(|s| s.leaving && !s.stop_requested);
+        if leaving {
+            self.keep_what_failed(ctx);
+            self.skip_upload();
+        }
+        leaving
     }
 
     /// Not in upstream's app: a file somebody chose that the account has already is not
@@ -1355,9 +1423,10 @@ impl WorkerTask {
         }
     }
 
-    /// Not upstream: an upload that failed for good and exists nowhere but in this task
-    /// (a pasted text, a picture that was not saved) is written to the screenshots
-    /// folder, so that "Retry" has something to send. It was simply lost.
+    /// Not upstream: an upload that failed for good, or that nobody signed in for, and that
+    /// exists nowhere but in this task (a pasted text, a picture that was not saved) is
+    /// written to the screenshots folder, so that "Retry" has something to send. It was
+    /// simply lost.
     fn keep_what_failed(&self, ctx: &TaskContext) {
         let (info, data) = self.with(|s| (s.info.clone(), s.data.clone()));
         let Some(TaskData::Bytes(bytes)) = data else {
@@ -1374,7 +1443,7 @@ impl WorkerTask {
             naming::claim_file_path(&path).unwrap_or_else(|_| naming::unique_file_path(&path));
         match write_file(&path, &bytes) {
             Ok(()) => {
-                log::info!("The upload failed; its content is kept: {}", path.display());
+                log::info!("Not uploaded; the content is kept: {}", path.display());
                 self.with(|s| s.info.set_file_path(&path.to_string_lossy()));
             }
             Err(error) => log::warn!("Modlight: a failed upload could not be kept: {error}"),
@@ -1545,19 +1614,9 @@ impl WorkerTask {
                 .has(AfterUploadTasks::UseURLShortener)
                 || job == TaskJob::ShortenUrl
                 || (auto_length > 0 && result.url.chars().count() as i64 > auto_length))
+            && !self.shorten(ctx, &info, &result.url).await
         {
-            if let Some(target) = info.custom_shortener() {
-                if !self.shorten_custom(ctx, &info, target, &result.url).await {
-                    return;
-                }
-            } else {
-                let shortened =
-                    uploader::shorten(&self.own_context(ctx), &settings, &result.url).await;
-                self.with(|s| {
-                    s.info.result.shortened_url = shortened.shortened_url.clone();
-                    s.info.result.errors.add_all(&shortened.errors);
-                });
-            }
+            return;
         }
 
         if job != TaskJob::ShortenUrl
@@ -1585,8 +1644,11 @@ impl WorkerTask {
             } else {
                 naming::parse_upload_info(&info, format, ctx)
             };
-            if !text.is_empty() {
-                ctx.channel.effect(TaskEffect::CopyText(text));
+            let copy = |text| ctx.channel.effect(TaskEffect::CopyText(text));
+            match &settings.sent_together {
+                _ if text.is_empty() => {}
+                Some(others) => others.copy(self.id, text, copy),
+                None => copy(text),
             }
         }
         if settings.after_upload_job.has(AfterUploadTasks::OpenURL) {
@@ -1604,20 +1666,29 @@ impl WorkerTask {
         }
     }
 
-    /// The short link from a custom uploader. Returns whether the after-upload work goes
-    /// on. A failed "Shorten URL" is a failed task: the long address is not handed out in
-    /// its place. After an upload the upload stays what it is and the person is told.
-    async fn shorten_custom(
-        &self,
-        ctx: &TaskContext,
-        info: &TaskInfo,
-        target: CustomTarget,
-        url: &str,
-    ) -> bool {
-        let name = target.name();
+    /// The short link, from Modlight or a custom uploader. Returns whether the after-upload
+    /// work goes on. Not upstream, where the refusal was lost: a failed "Shorten URL" is a
+    /// failed task, the long address is not handed out in its place. After an upload the
+    /// upload stays what it is and the person is told.
+    async fn shorten(&self, ctx: &TaskContext, info: &TaskInfo, url: &str) -> bool {
+        let target = info.custom_shortener();
+        let title = target.as_ref().map_or_else(
+            || "Modlight".to_string(),
+            |target| format!("Modlight - {}", target.name()),
+        );
         let alone = info.job == TaskJob::ShortenUrl;
-        let (shortened, stopped) =
-            custom::shorten(ctx, self.id, info, target, url, self.upload_cancel.clone()).await;
+        let (shortened, stopped) = match target {
+            Some(target) => {
+                custom::shorten(ctx, self.id, info, target, url, self.upload_cancel.clone()).await
+            }
+            None => {
+                let ctx = self.own_context(ctx);
+                tokio::select! {
+                    shortened = uploader::shorten(&ctx, &info.settings, url) => (shortened, false),
+                    () = self.upload_cancel.cancelled() => (UploadResult::default(), true),
+                }
+            }
+        };
         let without = shortened.shortened_url.is_empty();
         self.with(|s| {
             s.info.result.shortened_url = shortened.shortened_url.clone();
@@ -1647,7 +1718,7 @@ impl WorkerTask {
         {
             ctx.channel.effect(TaskEffect::ShowNotificationTip {
                 text: error.text.clone(),
-                title: format!("Modlight - {name}"),
+                title,
                 duration_ms: Some(5000.0),
             });
         }
@@ -2068,6 +2139,172 @@ mod tests {
         assert_eq!(task.status(), TaskStatus::Stopped);
     }
 
+    /// Stop, and at the same moment the task ends on its own thread: it was set to
+    /// "Stopping..." after that, and stood there for the rest of the session, with one of the
+    /// uploads the limit allows and with every quit waiting for it.
+    #[test]
+    fn a_task_that_ends_while_it_is_stopped_has_ended() {
+        struct Ends(WorkerTask, TaskContext);
+        impl std::task::Wake for Ends {
+            fn wake(self: Arc<Self>) {
+                self.0.on_task_completed(&self.1);
+            }
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let (ctx, _receiver) = context(&runtime, profile.path());
+        let task = WorkerTask::data_upload(DataType::File, vec![1], "a.bin", Default::default());
+        task.with(|s| s.status = TaskStatus::Working);
+        // The task's thread waits for the word, and is quick.
+        let waker = Arc::new(Ends(task.clone(), ctx.clone())).into();
+        let mut word = Box::pin(task.upload_cancel.cancelled());
+        let waits = word
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(&waker));
+        assert!(waits.is_pending());
+        task.stop(&ctx);
+        assert_eq!(task.status(), TaskStatus::Stopped);
+    }
+
+    /// The same for what is asked before an upload: the task stood at "Stopping..." until
+    /// somebody answered, and after "Stop all uploads" of ten files their ten windows still
+    /// came up one after another. A closing app keeps what was not sent, too.
+    #[test]
+    fn a_stopped_upload_does_not_wait_for_what_is_asked_before_it() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        // The question comes, and then `end` in place of an answer.
+        let asked = |host: Option<&str>, before: bool, end: fn(&WorkerTask, &TaskContext)| {
+            let (ctx, receiver) = context_at(&runtime, profile.path(), host);
+            {
+                let mut app = ctx.settings.write().unwrap();
+                app.show_large_file_size_warning = if before { 0 } else { 1 };
+            }
+            let mut settings = TaskSettings::default();
+            if before {
+                settings.after_capture_job = settings
+                    .after_capture_job
+                    .with(AfterCaptureTasks::ShowBeforeUploadWindow);
+            }
+            let size = if before { 3 } else { 1_100_000 };
+            let task = WorkerTask::data_upload(DataType::File, vec![7; size], "a.bin", settings);
+            task.start(&ctx);
+            let mut question = None;
+            loop {
+                match receiver.recv_timeout(Duration::from_secs(5)) {
+                    Ok(TaskMessage::Ask {
+                        reply,
+                        question: asked,
+                        ..
+                    }) => {
+                        question = Some((asked, reply));
+                        end(&task, &ctx);
+                    }
+                    Ok(TaskMessage::Event {
+                        event: TaskEvent::TaskCompleted,
+                        ..
+                    }) => break,
+                    Ok(_) => {}
+                    Err(error) => panic!("it still waits for an answer: {error}"),
+                }
+            }
+            let (question, reply) = question.expect("a question");
+            assert!(reply.is_closed(), "the window can go");
+            (question, task)
+        };
+        let here = Some("http://127.0.0.1:9");
+        let (question, task) = asked(here, false, WorkerTask::stop);
+        assert!(matches!(question, TaskQuestion::LargeFile { .. }));
+        assert_eq!(task.status(), TaskStatus::Stopped);
+        let (question, task) = asked(here, true, WorkerTask::stop);
+        assert!(matches!(question, TaskQuestion::BeforeUpload(_)));
+        assert_eq!(task.status(), TaskStatus::Stopped);
+        let (question, task) = asked(None, true, WorkerTask::stop);
+        assert!(matches!(question, TaskQuestion::SignIn));
+        assert_eq!(task.status(), TaskStatus::Stopped);
+        for (host, before) in [(here, false), (here, true), (None, true)] {
+            let (_, task) = asked(host, before, WorkerTask::leave);
+            let kept = task.info().file_path().to_string();
+            assert!(Path::new(&kept).is_file(), "lost with the app: {kept:?}");
+        }
+    }
+
+    /// "Upload from URL" of a large file from a slow server: Stop did nothing until the
+    /// whole of it was there (or the server had said nothing for a minute).
+    #[test]
+    fn a_stopped_download_ends_at_once_and_leaves_nothing() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))
+            .unwrap();
+        let url = format!("http://{}/film.mp4", listener.local_addr().unwrap());
+        runtime.spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut asked = [0u8; 4096];
+                    let _ = stream.read(&mut asked).await;
+                    let head: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n";
+                    let _ = stream.write_all(head).await;
+                    if asked.starts_with(b"GET") {
+                        let _ = stream.write_all(b"0123456789").await;
+                    }
+                    tokio::time::sleep(Duration::from_secs(600)).await;
+                });
+            }
+        });
+        let profile = tempfile::tempdir().unwrap();
+        let (ctx, receiver) = context(&runtime, profile.path());
+        let settings = TaskSettings::default();
+        let folder = ctx.screenshots_folder(&settings, None);
+        let files = || -> Vec<_> {
+            let entries = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+            entries.map(|entry| entry.file_name()).collect()
+        };
+        let task = WorkerTask::download(&url, true, settings, &ctx).unwrap();
+        task.start(&ctx);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !files()
+            .iter()
+            .any(|f| f.to_string_lossy().ends_with(".part"))
+        {
+            assert!(Instant::now() < deadline, "no download: {:?}", files());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        task.stop(&ctx);
+        loop {
+            let wait = Duration::from_secs(5);
+            if let TaskMessage::Event {
+                event: TaskEvent::TaskCompleted,
+                ..
+            } = receiver.recv_timeout(wait).expect("it goes on")
+            {
+                break;
+            }
+        }
+        assert_eq!(task.status(), TaskStatus::Stopped);
+        assert_eq!(files(), Vec::<std::ffi::OsString>::new());
+    }
+
+    /// An address that ends in a slash or a question names no file, and "Upload from URL"
+    /// did nothing with it, without a word.
+    #[test]
+    fn an_address_without_a_file_name_is_downloaded_too() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let (ctx, _receiver) = context(&runtime, profile.path());
+        for (url, name) in [
+            ("https://example.com/", "example.com"),
+            ("https://example.com/pictures/cat/", "cat"),
+            ("https://example.com/get/?id=5&at=a/b/", "get"),
+            ("https://example.com/cat.png?w=5", "cat.png"),
+        ] {
+            let task = WorkerTask::download(url, true, TaskSettings::default(), &ctx);
+            let task = task.unwrap_or_else(|| panic!("nothing is done with {url}"));
+            assert_eq!(task.info().file_name, name, "{url}");
+        }
+    }
+
     /// "Delete file locally" removes the capture once it is safely up, and only then: an
     /// upload that failed, was refused or was cancelled leaves the file to retry. A task
     /// with no upload step deletes it as before.
@@ -2277,6 +2514,234 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].host, gone);
         assert_eq!(items[0].folder_id.as_deref(), Some("cv"));
+    }
+
+    /// An action's program held the thread it was started from, for as long as a picture is
+    /// open in Preview, say: there are four of them, and four such captures stopped every
+    /// upload, download and sign-in of the app. One was enough to keep the app from closing.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_takes_its_time_holds_up_nothing_else() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let (ctx, _receiver) = context(&runtime, profile.path());
+        let settings = TaskSettings {
+            after_capture_job: AfterCaptureTasks::SaveImageToFile
+                .with(AfterCaptureTasks::PerformActions),
+            external_programs: vec![crate::tasks::actions::ExternalProgram {
+                is_active: true,
+                path: Some("/bin/sleep".into()),
+                args: Some("5".into()),
+                ..Default::default()
+            }],
+            ..TaskSettings::default()
+        };
+        let metadata = TaskMetadata {
+            image: Some(Arc::new(image::RgbaImage::new(8, 8))),
+            ..TaskMetadata::default()
+        };
+        let [task, stopped] = ["one", "two"].map(|name| {
+            let (metadata, settings) = (metadata.clone(), settings.clone());
+            let task = WorkerTask::image_upload(metadata, settings, Some(name), &ctx);
+            task.start(&ctx);
+            while !Path::new(task.info().file_path()).is_file() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            task
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let (sender, other) = std::sync::mpsc::channel();
+        runtime.spawn(async move { sender.send(()) });
+        let ran = other.recv_timeout(Duration::from_secs(1));
+        assert!(ran.is_ok(), "the program holds the app's work up");
+        assert!(task.is_busy(), "the task itself waits for its program");
+        stopped.stop(&ctx);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while stopped.is_busy() {
+            assert!(Instant::now() < deadline, "stopped, it still waits");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(stopped.status(), TaskStatus::Stopped);
+        let closing = Instant::now();
+        drop(runtime);
+        assert!(closing.elapsed() < Duration::from_secs(2), "and its end");
+    }
+
+    /// "Shorten URL" that Modlight refused (the chosen code is taken) ended as done: the long
+    /// address was copied and shown as the link, and nobody heard of the refusal. After an
+    /// upload the file's own link stays, and the refusal is said.
+    #[test]
+    fn a_refused_short_link_is_said() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let host = stand_in_by(&runtime, |asked, _| match asked {
+            asked if asked.starts_with("POST /upload") => {
+                (200, r#"{"url":"http://127.0.0.1/u/abc"}"#)
+            }
+            _ => (409, r#"{"message":"","reason":"code-taken"}"#),
+        });
+        let (ctx, receiver) = context_at(&runtime, profile.path(), Some(&host));
+        let long = "https://example.com/a/long/address";
+        let copied = |effects: &[TaskEffect]| {
+            effects.iter().find_map(|effect| match effect {
+                TaskEffect::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+        };
+        let refusal = t(crate::l10n::uploaders::Modlight_Address_taken);
+
+        let task = WorkerTask::url_shortener(long, TaskSettings::default());
+        task.start(&ctx);
+        let effects = effects_until_end(&receiver, task.id);
+        assert_eq!(copied(&effects), None, "the long address is no short link");
+        assert_eq!(task.status(), TaskStatus::Failed);
+        let info = task.info();
+        assert!(info.result.errors.errors[0].text.starts_with(refusal));
+        assert_eq!(info.summary(), "", "and no entry in the history");
+
+        let path = profile.path().join("a.bin");
+        std::fs::write(&path, b"mine").unwrap();
+        let settings = TaskSettings {
+            after_upload_job: AfterUploadTasks::UseURLShortener
+                .with(AfterUploadTasks::CopyURLToClipboard),
+            ..TaskSettings::default()
+        };
+        let task = WorkerTask::file_upload(&path, settings, &ctx).unwrap();
+        task.start(&ctx);
+        let effects = effects_until_end(&receiver, task.id);
+        assert_eq!(task.status(), TaskStatus::Completed, "the file is up");
+        assert_eq!(copied(&effects).as_deref(), Some("http://127.0.0.1/u/abc"));
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                TaskEffect::ShowNotificationTip { text, .. } if text.starts_with(refusal)
+            )),
+            "nobody was told: {effects:?}"
+        );
+    }
+
+    /// Of several files sent in one go the clipboard was left with the link of the one that
+    /// was done last. It has them all, in the order the files came, however they ended.
+    #[test]
+    fn files_sent_together_leave_all_their_links() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let host = stand_in_by(&runtime, |_, sent| {
+            let has = |what: &[u8]| sent.windows(what.len()).any(|part| part == what);
+            match () {
+                () if has(b"first file") => (200, r#"{"url":"http://127.0.0.1/1"}"#),
+                () if has(b"second file") => (200, r#"{"url":"http://127.0.0.1/2"}"#),
+                () if has(b"third file") => (200, r#"{"url":"http://127.0.0.1/3"}"#),
+                () => (400, r#"{"message":"no"}"#),
+            }
+        });
+        let (ctx, receiver) = context_at(&runtime, profile.path(), Some(&host));
+        let send = |names: &[&str], order: &[usize]| {
+            let settings = TaskSettings {
+                sent_together: Some(Default::default()),
+                ..TaskSettings::default()
+            };
+            let tasks: Vec<_> = names
+                .iter()
+                .map(|name| {
+                    let path = profile.path().join(name);
+                    std::fs::write(&path, format!("{name} file")).unwrap();
+                    WorkerTask::file_upload(&path, settings.clone(), &ctx).unwrap()
+                })
+                .collect();
+            let mut copied = Vec::new();
+            for &index in order {
+                tasks[index].start(&ctx);
+                for effect in effects_until_end(&receiver, tasks[index].id) {
+                    if let TaskEffect::CopyText(text) = effect {
+                        copied.push(text.replace("http://127.0.0.1/", ""));
+                    }
+                }
+            }
+            copied
+        };
+        assert_eq!(
+            send(&["first", "bad", "second", "third"], &[2, 0, 1, 3]),
+            ["2", "1\n2", "1\n2\n3"]
+        );
+        assert_eq!(send(&["third"], &[0]), ["3"], "the next ones begin anew");
+    }
+
+    /// "Shorten URL" with nobody signed in, and the sign-in window closed: the task ended as
+    /// done, with a notice and an entry in the history for the long address.
+    #[test]
+    fn a_short_link_nobody_signed_in_for_is_no_result() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let (ctx, receiver) = context(&runtime, profile.path());
+        let long = "https://example.com/a/long/address";
+        let task = WorkerTask::url_shortener(long, TaskSettings::default());
+        task.start(&ctx);
+        loop {
+            match receiver.recv_timeout(Duration::from_secs(10)).unwrap() {
+                TaskMessage::Ask {
+                    question: TaskQuestion::SignIn,
+                    reply,
+                    ..
+                } => {
+                    let _ = reply.send(TaskAnswer::SignIn(false));
+                }
+                TaskMessage::Event {
+                    event: TaskEvent::TaskCompleted,
+                    ..
+                } => break,
+                TaskMessage::Ask { question, .. } => panic!("not expected: {question:?}"),
+                _ => {}
+            }
+        }
+        assert_eq!(task.info().summary(), "", "the long address is no result");
+        // Nor is it one of a task that was stopped before its turn came.
+        let task = WorkerTask::url_shortener(long, TaskSettings::default());
+        task.stop(&ctx);
+        assert_eq!(task.info().summary(), "");
+    }
+
+    /// "New paste" with nobody signed in, and the sign-in window closed: the paste was gone,
+    /// on the disk and from the list, where only its name was left.
+    #[test]
+    fn a_paste_nobody_signed_in_for_is_kept() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let (ctx, receiver) = context(&runtime, profile.path());
+        let paste = b"an hour of work".to_vec();
+        let task =
+            WorkerTask::data_upload(DataType::File, paste.clone(), "a.md", Default::default());
+        task.start(&ctx);
+        loop {
+            match receiver.recv_timeout(Duration::from_secs(10)).unwrap() {
+                TaskMessage::Ask { reply, .. } => {
+                    let _ = reply.send(TaskAnswer::SignIn(false));
+                }
+                TaskMessage::Event {
+                    event: TaskEvent::TaskCompleted,
+                    ..
+                } => break,
+                _ => {}
+            }
+        }
+        let kept = task.info().file_path().to_string();
+        assert_eq!(std::fs::read(&kept).ok(), Some(paste), "{kept:?}");
     }
 
     /// Captures of one second whose names say no more than that: each was written where the
@@ -2876,6 +3341,57 @@ mod tests {
             image::image_dimensions(&info.thumbnail_file_path).unwrap(),
             (10, 5)
         );
+    }
+
+    /// "This file already exists", and the new name typed there is another file's: that
+    /// one was written over without a word.
+    #[test]
+    fn a_new_name_that_is_taken_too_is_asked_about() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let (ctx, receiver) = context(&runtime, profile.path());
+        let mut settings = TaskSettings {
+            after_capture_job: AfterCaptureTasks::SaveImageToFile,
+            ..TaskSettings::default()
+        };
+        settings
+            .general_settings
+            .show_toast_notification_after_task_completed = false;
+        let folder = ctx.screenshots_folder(&settings, None);
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["shot.png", "invoice.png"] {
+            std::fs::write(folder.join(name), name).unwrap();
+        }
+        let metadata = TaskMetadata {
+            image: Some(Arc::new(image::RgbaImage::new(16, 8))),
+            ..TaskMetadata::default()
+        };
+        let task = WorkerTask::image_upload(metadata, settings, Some("shot"), &ctx);
+        task.start(&ctx);
+        let mut asked = Vec::new();
+        loop {
+            match receiver.recv_timeout(Duration::from_secs(10)).unwrap() {
+                TaskMessage::Event {
+                    event: TaskEvent::TaskCompleted,
+                    ..
+                } => break,
+                TaskMessage::Ask {
+                    question: TaskQuestion::FileExists { path },
+                    reply,
+                    ..
+                } => {
+                    asked.push(path.file_name().unwrap().to_string_lossy().into_owned());
+                    let name = ["invoice.png", "invoice 2.png"][asked.len() - 1];
+                    let _ = reply.send(TaskAnswer::FileExists(Some(folder.join(name))));
+                }
+                _ => {}
+            }
+        }
+        let held = std::fs::read(folder.join("invoice.png")).unwrap();
+        assert_eq!(held, b"invoice.png", "somebody's file");
+        assert_eq!(asked, ["shot.png", "invoice.png"]);
+        assert_eq!(task.info().file_name, "invoice 2.png");
+        assert!(image::image_dimensions(folder.join("invoice 2.png")).is_ok());
     }
 
     /// When the picture cannot be written where the save panel said, the panel opens

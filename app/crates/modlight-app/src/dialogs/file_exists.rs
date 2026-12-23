@@ -1,7 +1,6 @@
 //! "This file already exists" (`FileExistWindow`): 580 wide, a toolbar header, the
 //! existing path, a new name to type, and four wide buttons (use the new name,
-//! overwrite, use a unique name, cancel). Closing the window keeps the path as it was,
-//! which overwrites, exactly as upstream's window does.
+//! overwrite, use a unique name, cancel). Closing the window cancels, as Escape does.
 
 use std::path::{Path, PathBuf};
 
@@ -49,17 +48,28 @@ impl FileExists {
             .unwrap_or_default()
     }
 
+    /// The typed name. Not upstream: a slash in it is a part of it, not a folder to make or
+    /// a way out of this one, as in the after-capture window.
+    fn new_stem(&self) -> String {
+        modlight_core::names::file_helpers::sanitize_file_name_with(&self.new_name, "_")
+    }
+
     /// The typed name with the original extension, or nothing when nothing was typed.
     fn new_file_name(&self) -> String {
-        if self.new_name.is_empty() {
+        let stem = self.new_stem();
+        if stem.is_empty() {
             String::new()
         } else {
-            format!("{}{}", self.new_name, self.extension())
+            format!("{stem}{}", self.extension())
         }
     }
 
+    fn is_unchanged(&self) -> bool {
+        self.new_stem().eq_ignore_ascii_case(&self.original_stem)
+    }
+
     fn new_name_allowed(&self) -> bool {
-        !self.new_name.is_empty() && !self.new_name.eq_ignore_ascii_case(&self.original_stem)
+        !self.new_stem().is_empty() && !self.is_unchanged()
     }
 
     fn with_new_name(&self) -> PathBuf {
@@ -229,11 +239,7 @@ impl FileExists {
 
         let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
         if super::chrome::enter_is_for_the_default(ui) && !self.new_name.is_empty() {
-            choice = Some(if self.new_name.eq_ignore_ascii_case(&self.original_stem) {
-                1
-            } else {
-                0
-            });
+            choice = Some(if self.is_unchanged() { 1 } else { 0 });
         }
         if escape {
             choice = Some(3);
@@ -247,9 +253,10 @@ impl FileExists {
         }
     }
 
-    /// Closing the window without a choice keeps the original path (overwrite).
+    /// The window was closed without a choice: the file is not written. Not upstream, where
+    /// that wrote over the one that is there, which nobody had asked for.
     pub fn closed(&self) -> Option<PathBuf> {
-        Some(self.path.clone())
+        None
     }
 }
 
@@ -388,4 +395,31 @@ pub(super) fn action_button(
         }
     }
     enabled && response.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The red button of the window wrote over the file it asks about.
+    #[test]
+    fn closing_the_window_overwrites_nothing() {
+        let window = FileExists::new("/a/shot.png".into(), "/a/shot (2).png".into());
+        assert_eq!(window.closed(), None);
+    }
+
+    /// "Invoice 12/2026" typed as the new name made the folder "Invoice 12" with the file
+    /// "2026" in it, and "../x" left the folder.
+    #[test]
+    fn a_slash_in_the_new_name_makes_no_folder() {
+        let mut window = FileExists::new("/a/shot.png".into(), "/a/shot (2).png".into());
+        for (typed, wanted) in [
+            ("Invoice 12/2026", "/a/Invoice 12_2026.png"),
+            ("../x", "/a/.._x.png"),
+            ("plain", "/a/plain.png"),
+        ] {
+            window.new_name = typed.into();
+            assert_eq!(window.with_new_name(), PathBuf::from(wanted), "{typed}");
+        }
+    }
 }

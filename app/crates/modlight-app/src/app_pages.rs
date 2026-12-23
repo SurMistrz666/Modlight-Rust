@@ -853,11 +853,8 @@ fn clipboard_formats(ui: &mut Ui, ctx: &mut AppPagesCtx, b: &mut Binder) {
     let list = formats(b);
     card(ui, colors, "", true, |ui| {
         ui.spacing_mut().item_spacing.y = 5.0;
-        hint(
-            ui,
-            colors,
-            t(s::ApplicationSettingsWindow_TheseFormatsAppearUnderTheCopySubmenuInTheMainWindowContextMenu),
-        );
+        // Not upstream, whose text names a menu that its window does not have.
+        hint(ui, colors, t(port::ClipboardFormatsHint));
         ui.add_space(6.0);
         let empty = list.is_empty().then(|| {
             (
@@ -1694,7 +1691,7 @@ pub fn format_editor(
         return;
     };
     let ctx = ui.ctx().clone();
-    let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let escape = crate::dialogs::chrome::escape_is_for_the_window(ui);
     let mut done: Option<bool> = None;
     egui::Area::new(egui::Id::new("format-editor-veil"))
         .order(Order::Foreground)

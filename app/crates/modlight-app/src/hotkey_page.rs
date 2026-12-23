@@ -22,7 +22,7 @@ use modlight_core::hotkeys::{
     HotkeyCategory, HotkeyInfo, HotkeySettings, HotkeyStatus, HotkeyType, gesture,
 };
 use modlight_core::icons;
-use modlight_core::l10n::{s, t};
+use modlight_core::l10n::{port, s, t};
 
 use crate::commands::Command;
 use crate::menus::{Entry, Toggle};
@@ -769,6 +769,9 @@ fn row(
     if capture.clicked() {
         asks.push(Ask::Capture(index));
     }
+    if capturing {
+        capture.on_hover_text(t(port::HotkeyTypingHint));
+    }
     let state_rect =
         Rect::from_min_max(pos2(key_rect.right() - 32.0, key_rect.top()), key_rect.max);
     let (glyph, color, tip) = match hotkey.status {
@@ -893,7 +896,8 @@ fn reset_question(ui: &mut Ui, colors: &Colors, area: Rect, asks: &mut Vec<Ask>)
                 asks.push(Ask::CancelReset);
             }
         });
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    // The key is used up: the settings window would close with it.
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         asks.push(Ask::CancelReset);
     }
 }
@@ -915,12 +919,11 @@ fn capture_keys(ui: &mut Ui, state: &mut AppState, page: &mut HotkeyPageState) {
         seen_key = true;
         done = true;
         let escape = key.key == ESCAPE;
-        let info = if escape {
-            HotkeyInfo::default()
+        if escape {
+            state.captures.typed_over = None;
         } else {
-            binding(key)
-        };
-        state.set_hotkey_binding(index, info);
+            state.set_hotkey_binding(index, binding(key));
+        }
     }
     for event in events {
         if done {
@@ -928,6 +931,7 @@ fn capture_keys(ui: &mut Ui, state: &mut AppState, page: &mut HotkeyPageState) {
         }
         if let egui::Event::Key {
             key,
+            physical_key,
             pressed: true,
             modifiers,
             ..
@@ -935,11 +939,21 @@ fn capture_keys(ui: &mut Ui, state: &mut AppState, page: &mut HotkeyPageState) {
         {
             seen_key = true;
             if key == egui::Key::Escape {
+                state.captures.typed_over = None;
                 state.set_hotkey_binding(index, HotkeyInfo::default());
                 done = true;
                 break;
             }
-            let Some(name) = key_name(key) else {
+            // With Shift the 1 is "!" to egui, which no hotkey can be: its place says which
+            // key it is. A Mac registers a place on the keyboard, whatever the key types;
+            // Windows (which mostly tells the key itself, above) registers what it types.
+            let (place, types) = (physical_key.and_then(key_name), key_name(key));
+            let name = if cfg!(windows) {
+                types.or(place)
+            } else {
+                place.or(types)
+            };
+            let Some(name) = name else {
                 continue;
             };
             let (control, shift, alt, win) = modifier_bits(modifiers);
@@ -1052,18 +1066,8 @@ impl AppState {
                     window.hotkeys = page;
                 }
             }
-            _ => {
-                // The row's state went with the window: whatever was typed so far is
-                // finalized as `FinalizeHotkey` does (modifiers alone mean no hotkey).
-                for hotkey in &mut self.captures.hotkeys.hotkeys {
-                    if hotkey.info.is_only_modifiers() {
-                        hotkey.info = HotkeyInfo::default();
-                    }
-                }
-                self.captures.hotkeys.ignore = false;
-                self.captures.hotkeys.register_all();
-                self.save_hotkeys();
-            }
+            // The row's state went with the window.
+            _ => self.finish_typed_hotkey(),
         }
     }
 
@@ -1073,17 +1077,30 @@ impl AppState {
         }
     }
 
-    /// `StopCapture` + `FinalizeHotkey`: modifiers alone mean no hotkey; everything is
-    /// registered again and the document written.
+    /// `StopCapture`.
     fn stop_hotkey_capture(&mut self, page: &mut HotkeyPageState) {
-        let Some(index) = page.capturing.take() else {
-            return;
-        };
-        crate::platform::keys::capture(false);
-        if let Some(hotkey) = self.captures.hotkeys.hotkeys.get_mut(index)
-            && hotkey.info.is_only_modifiers()
-        {
-            hotkey.info = HotkeyInfo::default();
+        if page.capturing.take().is_some() {
+            crate::platform::keys::capture(false);
+            self.finish_typed_hotkey();
+        }
+    }
+
+    /// `FinalizeHotkey`: modifiers alone mean no hotkey; everything is registered again and
+    /// the document written. Not upstream, where a click on the button and then elsewhere left
+    /// the task without its key: Escape removes a key, and a row nothing was typed for keeps
+    /// the one it had.
+    fn finish_typed_hotkey(&mut self) {
+        let typed_over = self.captures.typed_over.take();
+        for hotkey in &mut self.captures.hotkeys.hotkeys {
+            if hotkey.info.is_only_modifiers() {
+                hotkey.info = HotkeyInfo::default();
+            }
+            if let Some((serial, before)) = typed_over
+                && serial == hotkey.serial
+                && !hotkey.info.is_valid()
+            {
+                hotkey.info = before;
+            }
         }
         self.captures.hotkeys.ignore = false;
         // While hotkeys are disabled this takes the "Disable hotkeys" key alone
@@ -1161,6 +1178,7 @@ impl AppState {
                     && hotkey.job() != job
                 {
                     hotkey.set_job(job);
+                    self.captures.hotkeys.follow_tasks();
                     self.save_hotkeys();
                 }
             }
@@ -1175,6 +1193,8 @@ impl AppState {
                     // `SetCaptureMode(true)`, and nothing registered (above).
                     self.captures.hotkeys.ignore = true;
                     self.captures.hotkeys.unregister_all(false);
+                    let hotkey = self.captures.hotkeys.hotkeys.get(index);
+                    self.captures.typed_over = hotkey.map(|h| (h.serial, h.info));
                     self.set_hotkey_binding(index, HotkeyInfo::default());
                 }
             }
@@ -1348,9 +1368,9 @@ mod tests {
         state.close_settings();
         state.end_orphaned_hotkey_capture();
         assert!(!state.captures.hotkeys.ignore);
-        // The row the capture cleared stays empty; every other key is back.
-        assert_eq!(count(&registered), 5);
-        assert!(!state.captures.hotkeys.hotkeys[1].info.is_valid());
+        // Every key is back, the one of that row too.
+        assert_eq!(count(&registered), 6);
+        assert!(state.captures.hotkeys.hotkeys[1].info.is_valid());
 
         // Another page shown while typing.
         let (mut state, registered) = state_with_hotkeys(false);
@@ -1358,9 +1378,67 @@ mod tests {
         state.show_settings(Some("application.general"));
         state.end_orphaned_hotkey_capture();
         assert!(!state.captures.hotkeys.ignore);
-        assert_eq!(count(&registered), 5);
+        assert_eq!(count(&registered), 6);
         let window = state.windows.settings.as_ref().unwrap();
         assert_eq!(window.hotkeys.capturing, None);
+    }
+
+    /// Runs one frame of the page's typing with these events.
+    fn typing(state: &mut AppState, events: Vec<egui::Event>) {
+        let mut page = std::mem::take(&mut state.windows.settings.as_mut().unwrap().hotkeys);
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut output = egui::Context::default().run_ui(input, |ui| {
+            capture_keys(ui, state, &mut page);
+        });
+        output.textures_delta.clear();
+        state.windows.settings.as_mut().unwrap().hotkeys = page;
+    }
+
+    /// Clicking the button to see what it does, and then elsewhere, took the task's key away
+    /// (as upstream does), and that was written down at once. Escape is for that.
+    #[test]
+    fn a_hotkey_nothing_was_typed_for_keeps_its_key() {
+        let (mut state, registered) = state_with_hotkeys(false);
+        let before = state.captures.hotkeys.hotkeys[1].info;
+        let click = |at: egui::Pos2| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            vec![egui::Event::PointerMoved(at), button(true), button(false)]
+        };
+        state.hotkey_page_ask(Ask::Capture(1));
+        assert!(!state.captures.hotkeys.hotkeys[1].info.is_valid());
+        typing(&mut state, click(pos2(400.0, 400.0)));
+        assert!(!state.captures.hotkeys.ignore, "a click elsewhere ends it");
+        assert_eq!(state.captures.hotkeys.hotkeys[1].info, before);
+        assert_eq!(count(&registered), 6);
+
+        // Another row's button, and the same one a second time.
+        state.hotkey_page_ask(Ask::Capture(1));
+        state.hotkey_page_ask(Ask::Capture(2));
+        assert_eq!(state.captures.hotkeys.hotkeys[1].info, before);
+        state.hotkey_page_ask(Ask::Capture(2));
+        assert_eq!(count(&registered), 6);
+
+        // Escape takes the key away.
+        state.hotkey_page_ask(Ask::Capture(1));
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        typing(&mut state, vec![escape]);
+        assert!(!state.captures.hotkeys.ignore);
+        assert!(!state.captures.hotkeys.hotkeys[1].info.is_valid());
+        assert_eq!(count(&registered), 5);
     }
 
     /// `RegisterHotkey` takes the "Disable hotkeys" key even while hotkeys are off, so
@@ -1402,6 +1480,96 @@ mod tests {
             state.captures.hotkeys.hotkeys[0].status,
             HotkeyStatus::Registered
         );
+    }
+
+    /// Two rows with one key: the first has it, the second shows it as taken. With the first
+    /// one removed the second stayed "failed", and did nothing, until the settings were
+    /// opened again.
+    #[test]
+    fn removing_a_hotkey_leaves_its_key_to_the_row_that_waited_for_it() {
+        let (mut state, _) = state_with_hotkeys(false);
+        let key = state.captures.hotkeys.hotkeys[0].info;
+        let waiting = HotkeySettings {
+            info: key,
+            ..HotkeySettings::new(HotkeyType::ScreenColorPicker, 0)
+        };
+        let index = state.captures.hotkeys.add(waiting);
+        assert_eq!(
+            state.captures.hotkeys.hotkeys[index].status,
+            HotkeyStatus::Failed
+        );
+        state.hotkey_page_ask(Ask::Select(0));
+        state.hotkey_page_ask(Ask::Remove);
+        assert_eq!(state.captures.hotkeys.hotkeys[index - 1].info, key);
+        assert_eq!(
+            state.captures.hotkeys.hotkeys[index - 1].status,
+            HotkeyStatus::Registered
+        );
+    }
+
+    /// While hotkeys are disabled only "Disable hotkeys" is taken. A row given that task
+    /// then did not work until the app restarted, and one it was taken from went on working
+    /// although hotkeys were off.
+    #[test]
+    fn a_task_chosen_while_hotkeys_are_disabled_counts_at_once() {
+        let (mut state, registered) = state_with_hotkeys(true);
+        assert_eq!(count(&registered), 1);
+        state.hotkey_page_ask(Ask::SetTask(0, HotkeyType::DisableHotkeys));
+        assert_eq!(count(&registered), 2);
+        assert_eq!(
+            state.captures.hotkeys.hotkeys[0].status,
+            HotkeyStatus::Registered
+        );
+        state.hotkey_page_ask(Ask::SetTask(0, HotkeyType::RectangleRegion));
+        assert_eq!(count(&registered), 1);
+        assert_eq!(
+            state.captures.hotkeys.hotkeys[0].status,
+            HotkeyStatus::NotConfigured
+        );
+    }
+
+    /// Cmd+Shift+1, a default of the app itself, could not be typed: egui names a key by
+    /// what it types with Shift, and "!" is no key of a hotkey. What the system takes is a
+    /// place on the keyboard, so the place is what gets bound.
+    #[test]
+    fn a_key_that_types_another_character_with_shift_can_be_bound() {
+        let typed = |key, physical_key| {
+            let (mut state, _) = state_with_hotkeys(false);
+            state.hotkey_page_ask(Ask::Capture(0));
+            let modifiers = egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            };
+            let mut page = std::mem::take(&mut state.windows.settings.as_mut().unwrap().hotkeys);
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(physical_key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let mut output = egui::Context::default().run_ui(input, |ui| {
+                capture_keys(ui, &mut state, &mut page);
+            });
+            output.textures_delta.clear();
+            state.captures.hotkeys.hotkeys[0].info.hotkey.to_value()
+        };
+        use egui::Key;
+        assert_eq!(
+            typed(Key::Exclamationmark, Key::Num1),
+            serde_json::json!("D1, Shift")
+        );
+        assert_eq!(
+            typed(Key::Questionmark, Key::Slash),
+            serde_json::json!("OemQuestion, Shift")
+        );
+        // A German keyboard: Shift+7 types "/", and what a Mac registers is still the 7.
+        if cfg!(not(windows)) {
+            assert_eq!(typed(Key::Slash, Key::Num7), serde_json::json!("D7, Shift"));
+        }
     }
 
     /// `HotkeyManager.ResetHotkeys` turns hotkeys back on when they were disabled

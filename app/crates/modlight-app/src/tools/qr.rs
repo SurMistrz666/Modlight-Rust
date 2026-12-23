@@ -374,7 +374,7 @@ impl ToolWindow for QrWindow {
             );
             if click.clicked() {
                 state.open_image_viewer_picture(
-                    (*image).clone(),
+                    image.clone(),
                     t(tl::QRCodeWindow_Image_viewer_title),
                 );
             }

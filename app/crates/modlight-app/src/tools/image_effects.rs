@@ -1695,7 +1695,7 @@ impl ImageEffectsWindow {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default()
             };
-            state.open_image_viewer_picture((**preview).clone(), &name);
+            state.open_image_viewer_picture(preview.clone(), &name);
         }
     }
 

@@ -23,7 +23,7 @@ Everything not listed behaves as upstream does. The per-screen state is in
 | Desktop notice placement (`NotificationWindow`, screen working area) | The visible frame of the main screen (menu bar and Dock excluded) | |
 | Explorer "Show in folder" | `open -R` (reveal in Finder) | Opening a file or folder is `open -- <path>`. |
 | `NetworkChange` events + `NetworkInterface.GetIsNetworkAvailable` | `getifaddrs`: an interface other than loopback that is up, running and has an address that is not link-local IPv6, read before every pass of the queue (at least every 15 s) | Nothing is sent to find out. A Mac on no network keeps tunnels (`utun`) and AirDrop's `awdl0`/`llw0` up with only `fe80::` addresses (Windows leaves tunnels out too). There is no change event: the queue's 15 s poll and its wake-ups stand in for `NetworkAvailabilityChanged`. |
-| `FileSystemWatcher` (watch folders) | FSEvents through the `notify` crate | Same filter rules, 1 s duplicate timer and "wait until the size stops changing" timing. FSEvents repeats flags and does not pair renames, so files are tracked by device, inode and birth time; a rename inside one folder is ignored, a move between folders or from outside is reported (as Windows' Deleted + Created). Folders and symlinks are never reported. On SMB volumes only this Mac's own changes are seen. A watched folder's "move to the screenshots folder" takes a unique name when the name exists instead of asking (nobody is at the window). See "Watched folders" below for what differs on both systems. |
+| `FileSystemWatcher` (watch folders) | FSEvents through the `notify` crate | Same filter rules, 1 s duplicate timer and "wait until the size stops changing" timing. FSEvents repeats flags and does not pair renames, so files are tracked by device, inode and birth time; a rename inside one folder is ignored, unless the file came under the old name and was not reported (what an app saves as "a.png.sb-1a2b" and then calls "a.png", a browser's download: upstream never uploads them), and so is a document that its program saves by putting another file in its place (that one has the birth time of the one before), a move between folders or from outside is reported (as Windows' Deleted + Created). Folders and symlinks are never reported. On SMB volumes only this Mac's own changes are seen. A watched folder's "move to the screenshots folder" takes a unique name when the name exists instead of asking (nobody is at the window). See "Watched folders" below for what differs on both systems. |
 | Clipboard (`ClipboardHelpers`) | NSPasteboard through `arboard` | Text, images and Finder file lists. Reading asks for the file list first: Finder also puts the file's icon and name on the pasteboard, which upstream's image-then-text order would upload instead of the file. A picture is read as its PNG or TIFF bytes (PNG first, as the pasteboard holds it) and decoded under the app's limits, not by arboard. QA and headless runs never read the real clipboard (macOS may ask for paste permission). |
 | Taskbar progress (`TaskbarManager`, `TaskbarProgressEnabled`) | A bar over the Dock icon (`modlight-macos/src/dock.rs`, `NSDockTile`), with the average of the uploads under way, as the task bar button shows it on Windows | The switch is called "Show progress on the Dock icon". The icon is drawn again only when the percentage changes. |
 | Inno Setup installer | `scripts/build-app.sh`: release build, `Modlight.app` with `Info.plist`, `.icns` cut from `ShareX/Modlight_Icon.ico`, signed with the Keychain's Apple Development certificate when there is one (the same signature every build, so macOS keeps the app's permissions), ad hoc otherwise (`MODLIGHT_SIGN_IDENTITY` chooses); then `Modlight-<version>-<build>-macos-<arch>.zip`, published to the server's Downloads when configured (see "Updates and publishing") | Bundle id `org.modlight.Modlight` (to confirm with the owner). The script never starts the app. A DMG and components downloaded from the Components window come with phase 3. |
@@ -31,7 +31,7 @@ Everything not listed behaves as upstream does. The per-screen state is in
 | Explorer context menu "Upload with Modlight" and "Send to" | Finder Services: `NSServices` in `Info.plist` (`uploadFiles`, any file or folder; `editPictures`, "Edit with Modlight" for pictures), provider installed at start | macOS lists the service by itself; it cannot be switched on or off from the app, so the integration page and the first-run window explain where they are and open the Services shortcuts. Files arrive through `uploadFiles:userData:error:` and go through the task flow. The Polish name is upstream's "Prześlij za pomocą Modlight" (`ServicesMenu.strings`). |
 | Files on the command line (uploaded), `-ImageEditor <file>`, the file associations of `.sxie` and `.sxcu` | "Open With" and the Dock icon: `CFBundleDocumentTypes` in `Info.plist`, `application:openURLs:` added to winit's delegate (`modlight_macos::open`) before the app starts, so a file it is started with is there in the first frame | `crates/modlight-app/src/opened.rs`: a picture opens in the image editor (more than five at once are asked about), a `.sxie` in the presets, a `.sxcu` on the custom uploaders page, anything else is uploaded. "Open With" offers Modlight for pictures only; any file can be dropped on the Dock icon. |
 | Print Screen and global hotkeys (`RegisterHotKey`) | `global-hotkey` (Carbon `RegisterEventHotKey`, no permission) | Mapping: `Control` = Cmd, `Alt` = Option, `Win` = Control, `Shift` = Shift. Print Screen, Scroll Lock and Pause are F13, F14 and F15 (their place on Apple keyboards) and are labelled so; typing F13 stores Print Screen, so a binding means the same key on Windows. Defaults avoid the system's Cmd+Shift+3/4/5/6: region Cmd+Shift+2, full screen Cmd+Shift+1, active window Cmd+Shift+7, recording Cmd+Shift+8, GIF Cmd+Shift+9. Registered in the real app only. |
-| Typing a hotkey on the shortcuts page (`IgnoreHotkeys` while capturing) | Every hotkey is unregistered while one is typed, and registered again after | A combination the system already delivers to this app as a hotkey would never arrive as a key press. The AppKit key monitor reports the keys egui makes something else of: Cmd+C, Cmd+X and Cmd+V with another modifier (copy, cut and paste, so Cmd+Shift+C could not be bound) and the number pad (its 5 was bound as the 5 above T). |
+| Typing a hotkey on the shortcuts page (`IgnoreHotkeys` while capturing) | Every hotkey is unregistered while one is typed, and registered again after | A combination the system already delivers to this app as a hotkey would never arrive as a key press. The AppKit key monitor reports the keys egui makes something else of: Cmd+C, Cmd+X and Cmd+V with another modifier (copy, cut and paste, so Cmd+Shift+C could not be bound) and the number pad (its 5 was bound as the 5 above T). With Shift a key goes by its place on the keyboard, which is what a Mac registers (Cmd+Shift+1 was "!", no key at all). A row nothing was typed for keeps its key, and Escape removes it; upstream's loses it with a click on the button and another one elsewhere. |
 | `DisableHotkeysOnFullscreen` | The active app's presentation options include full screen | |
 | GDI / DXGI capture (`Screenshot`, `CaptureHelpers`) | ScreenCaptureKit (`SCScreenshotManager`) for pictures; `CGWindowListCopyWindowInfo` for windows; CoreGraphics for displays and the pointer | Coordinates are CoreGraphics global points (top left of the main display); a picture is taken at the highest scale of the displays it covers, in sRGB (see "Colours" below). Needs Screen Recording permission; without it a capture, a tool's area, the screen colour picker or a recording asks to open System Settings → Privacy & Security → Screen & System Audio Recording (once, however often it is tried) instead of taking a black picture or doing nothing. |
 | Region capture forms (`RegionCaptureWindow`, `RegionCaptureLightForm`) | One borderless always-on-top viewport per display, raised above the menu bar and full-screen spaces (`NSWindow` level 1000, all spaces) | Same selection state machine (window and control detection, magnifier, crosshair, keyboard, multi-monitor, info text). Annotation tools from the image editor, drawn on the frozen desktop. |
@@ -367,6 +367,27 @@ own output and two Developer ID apps.
     becomes "_";
   - an auto capture counts the pictures it took, not its attempts, and stops when macOS
     refuses the screen.
+- **"This file already exists"** (`dialogs/file_exists.rs`): closing the window writes nothing,
+  where upstream's writes over the file. A new name typed there that is taken as well is asked
+  about like the first one, and a "/" in it is no folder.
+- **Stop ends a task at once** (`tasks/worker.rs`), also one that waits for an answer, for a
+  download from an address or for the program of an action. Upstream's stands at "Stopping...",
+  and its question still comes up. The program goes on; it is waited for on a thread of its own.
+- **An upload that was declined was cancelled** (Cancel before the upload, the sign-in window
+  closed, a copy that was skipped). Upstream reports a failure without a reason and lists it as
+  done. What was to be sent and is nowhere on the disk, a paste say, goes to the screenshots folder,
+  so that "Retry" has something to send. "Shorten URL" that was refused has failed, too: upstream
+  copies the long address and keeps it as the link.
+- **Files sent in one go leave all their links in the clipboard** (`SentTogether`), one per line and
+  in their order; upstream's leave the link of the one that was done last.
+- **The formats of a link are those that work with it** (`dialogs/after_upload.rs
+  create_formats`). Upstream has the person's own, and those around a picture, only for a link that
+  ends in the name of a picture; Modlight's is the file's page. The own ones are there for every
+  link, those around a picture when there is a link that shows it.
+- **The title of a window in a name** is put in when all codes are replaced
+  (`names/name_parser.rs`): a "%" in it is no code. Upstream reads "%un" out of a title as the login
+  name. On a Mac a dot that would begin the name of a file or a folder is left out: Finder does not
+  show what has one.
 - **"Cover private data"** (not upstream) in the image editor, in the options row of Blur and
   Pixelate and in the menu of the canvas. The system's text recognition reads the picture (the
   languages of "Text recognition", the app's and English, nothing leaves the computer), and what
@@ -732,7 +753,8 @@ own output and two Developer ID apps.
   status, headers and response) without the .NET stack trace section; transport errors
   are Rust's wording, and the HTTP reason phrase is the standard one for the status.
 - **Upload from URL**: a download that answers with a non-success status is an error
-  (upstream saved nothing and went on to upload a missing file).
+  (upstream saved nothing and went on to upload a missing file). An address that ends in a slash or
+  a question gives the file the last name in it; upstream does nothing with it.
 - **Task questions** (large file, file exists, before upload) open one window at a
   time, oldest first; every task waiting for a sign-in hears the answer when the sign-in
   window closes.
@@ -804,8 +826,8 @@ own output and two Developer ID apps.
 - **Watched folders wait for a file as long as it takes.** Upstream gave a new file five
   seconds to stop growing and then forgot it, so a film being exported or a large file from
   the network was never uploaded, and nothing said so. The five seconds start again whenever
-  the file grows, and a file that a program has open for writing is not finished however long
-  it pauses. A watched folder on a drive or a server that goes away is watched again when it
+  the file grows, are not over before the file was looked at often enough to be found whole, and a
+  file that a program has open for writing is not finished however long it pauses. A watched folder on a drive or a server that goes away is watched again when it
   is back, and "move to the screenshots folder" runs on a thread of its own (from another
   drive it is a copy, which stopped the windows). Such a copy has a name of its own
   (`.….modlight-copy`) until it is whole; quitting waits for the one that is being made, and

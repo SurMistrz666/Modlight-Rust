@@ -247,7 +247,13 @@ fn copy_to_free_path(
 /// last segment, sanitised.
 pub fn file_name_from_url(url: &str) -> String {
     let decoded = url_helpers::url_decode(url, 10);
-    let name = url_helpers::get_file_name(&decoded);
+    let mut name = url_helpers::get_file_name(&decoded);
+    if name.is_empty() {
+        // Not upstream, where an address that ends in a slash or a question gave no name,
+        // and nothing was done with it: the last part that has one.
+        let place = decoded.split(['?', '#']).next().unwrap_or_default();
+        name = url_helpers::get_file_name(place.trim_end_matches('/'));
+    }
     file_helpers::sanitize_file_name(&name)
 }
 

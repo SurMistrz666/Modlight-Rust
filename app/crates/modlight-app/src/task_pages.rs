@@ -1727,12 +1727,23 @@ fn naming(ui: &mut egui::Ui, ctx: &mut TaskPagesCtx, b: &mut Binder) {
             parser.window_text = Some(modlight_core::title());
             parser.process_name = Some("Modlight".into());
         }
-        parser.parse(pattern).unwrap_or_default()
+        // As `naming::file_name` does for a pattern that gives nothing.
+        let name = parser.parse(pattern).unwrap_or_default();
+        if name.is_empty() {
+            let default = modlight_core::tasks::settings::UploadSettings::default();
+            return parser
+                .parse(&default.name_format_pattern)
+                .unwrap_or_default();
+        }
+        name
     };
     // Computed when an input changes (`UpdatePreviews` runs on change), so random codes
     // do not flicker from frame to frame.
     let capture_pattern = b.str(&u("NameFormatPattern"), "%ra{10}");
-    let window_pattern = b.str(&u("NameFormatPatternActiveWindow"), "%pn_%ra{10}");
+    let mut window_pattern = b.str(&u("NameFormatPatternActiveWindow"), "%pn_%ra{10}");
+    if window_pattern.is_empty() {
+        window_pattern = capture_pattern.clone();
+    }
     let key = format!(
         "{capture_pattern}\u{1}{window_pattern}\u{1}{}\u{1}{}\u{1}{:?}\u{1}{}\u{1}{}",
         ctx.auto_increment,
@@ -3518,6 +3529,30 @@ mod tests {
             document["UploadSettings"]["CustomTimeZone"]["Id"],
             serde_json::json!("Central European Standard Time")
         );
+    }
+
+    /// The preview is the name a capture gets. Before: nothing for a pattern left empty,
+    /// where a window's capture is named by the other one, and that by the default.
+    #[test]
+    fn the_naming_preview_of_an_empty_pattern_is_the_name_it_gives() {
+        let previews = |capture: &str, window: &str| {
+            let mut document = serde_json::json!({
+                "UploadSettings": {
+                    "NameFormatPattern": capture,
+                    "NameFormatPatternActiveWindow": window
+                }
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            let pages = draw("task.upload-file-naming", &mut document);
+            let (_, capture, window) = pages.naming_preview.unwrap();
+            (capture, window)
+        };
+        let (capture, window) = previews("", "");
+        assert_eq!((capture.len(), window.len()), (10, 10));
+        assert_eq!(previews("shot", ""), ("shot".into(), "shot".into()));
+        assert_eq!(previews("shot", "%pn").1, "Modlight");
     }
 
     /// A list of the Advanced page (image and text extensions) is typed as one line with

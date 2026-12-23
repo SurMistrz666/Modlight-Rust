@@ -1121,4 +1121,13 @@ Would you like to save them before another picture takes the place of this one?<
   <data name="MySpaceFolderBack" xml:space="preserve">
     <value>Folder back where it was: {0}</value>
   </data>
+  <data name="ClipboardFormatsPageHint" xml:space="preserve">
+    <value>Your own formats for a copied link: Markdown, HTML, BBCode.</value>
+  </data>
+  <data name="ClipboardFormatsHint" xml:space="preserve">
+    <value>These formats are offered in the "After upload" window, with the link itself.</value>
+  </data>
+  <data name="HotkeyTypingHint" xml:space="preserve">
+    <value>Esc removes the shortcut, a click elsewhere keeps the one it had.</value>
+  </data>
 </root>

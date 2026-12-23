@@ -19,7 +19,7 @@ use modlight_core::tasks::host::{
 };
 use modlight_core::tasks::info::{DataType, TaskStatus};
 use modlight_core::tasks::manager::TaskManager;
-use modlight_core::tasks::settings::{AppUploadSettings, TaskSettings};
+use modlight_core::tasks::settings::{AppUploadSettings, SentTogether, TaskSettings};
 use modlight_core::tasks::upload_manager::{self, ClipboardContent};
 use modlight_core::upload::queue::{AccountSlot, QueueAccount, QueueEvent, UploadQueue};
 use modlight_core::upload::store::QueueStore;
@@ -593,7 +593,10 @@ impl AppState {
     /// `ReportFinished`: the notice in the window's corner, and the library's tile.
     fn report_finished(&mut self, state: &modlight_core::tasks::worker::TaskState) {
         let info = &state.info;
-        if !info.is_upload_job() || state.status == TaskStatus::Stopped {
+        if !info.is_upload_job()
+            || state.status == TaskStatus::Stopped
+            || crate::upload_tab::was_declined(state)
+        {
             return;
         }
         // A custom uploader has no folders, and nothing of it lands in My space.
@@ -664,13 +667,28 @@ impl AppState {
 
     // ------------------------------------------------------------------ questions
 
-    /// How many pixels make a point, of a task's picture of the screen.
-    fn task_scale(&self, task: u64) -> Option<f64> {
-        let task = self.uploads.tasks.find(task)?;
-        task.with(|s| s.info.metadata.scale)
+    /// The editor for a task's picture, with the task's own settings.
+    fn annotate_task(
+        &mut self,
+        task: u64,
+        image: Arc<image::RgbaImage>,
+        background_panel: bool,
+        reply: oneshot::Sender<TaskAnswer>,
+    ) {
+        let info = self.uploads.tasks.find(task).map(|task| task.info());
+        let (settings, scale) = match info {
+            Some(info) => (Some(info.settings), info.metadata.scale),
+            None => (None, None),
+        };
+        self.annotate_for_task(image, settings, scale, background_panel, reply);
     }
 
-    fn task_ask(&mut self, task: u64, question: TaskQuestion, reply: oneshot::Sender<TaskAnswer>) {
+    pub(crate) fn task_ask(
+        &mut self,
+        task: u64,
+        question: TaskQuestion,
+        reply: oneshot::Sender<TaskAnswer>,
+    ) {
         if matches!(question, TaskQuestion::SignIn) {
             self.show_sign_in();
         }
@@ -682,11 +700,11 @@ impl AppState {
                 return;
             }
             TaskQuestion::Annotate(image) => {
-                self.annotate_for_task(image, self.task_scale(task), false, reply);
+                self.annotate_task(task, image, false, reply);
                 return;
             }
             TaskQuestion::Beautify(image) => {
-                self.annotate_for_task(image, self.task_scale(task), true, reply);
+                self.annotate_task(task, image, true, reply);
                 return;
             }
             TaskQuestion::ImageEffects(image, settings) => {
@@ -814,18 +832,32 @@ impl AppState {
         }
     }
 
-    /// A custom uploader's question whose task was stopped: nobody waits for the answer,
-    /// so its window goes.
+    /// A question about the upload whose task was stopped: nobody waits for the answer, so
+    /// its window goes.
     fn drop_stopped_questions(&mut self) {
-        if let Some(index) = self.custom_question_at()
-            && self.uploads.asks[index].reply.is_closed()
-        {
-            self.uploads.windows.custom_question = None;
-        }
+        // A window is about the oldest question of its kind.
+        let stopped = |of_kind: fn(&TaskQuestion) -> bool| {
+            let mut asks = self.uploads.asks.iter();
+            let shown = asks.find(|ask| of_kind(&ask.question));
+            shown.is_some_and(|ask| ask.reply.is_closed())
+        };
+        let custom = stopped(is_custom_question);
+        let large = stopped(|q| matches!(q, TaskQuestion::LargeFile { .. }));
+        let before = stopped(|q| matches!(q, TaskQuestion::BeforeUpload(_)));
+        let windows = &mut self.uploads.windows;
+        windows.custom_question.take_if(|_| custom);
+        windows.large_file.take_if(|_| large);
+        windows.before_upload.take_if(|_| before);
         self.uploads.asks.retain(|ask| {
-            !((is_custom_question(&ask.question)
-                || matches!(ask.question, TaskQuestion::AlreadyThere { .. }))
-                && ask.reply.is_closed())
+            let about_upload = is_custom_question(&ask.question)
+                || matches!(
+                    ask.question,
+                    TaskQuestion::AlreadyThere { .. }
+                        | TaskQuestion::LargeFile { .. }
+                        | TaskQuestion::BeforeUpload(_)
+                        | TaskQuestion::SignIn
+                );
+            !(about_upload && ask.reply.is_closed())
         });
         let asks = &self.uploads.asks;
         self.uploads.windows.already_there.take_if(|window| {
@@ -986,11 +1018,9 @@ impl AppState {
         };
         let task = window.task;
         let answer = match outcome {
-            BeforeUploadOutcome::CopyImage => {
-                if let Some(image) = window.picture() {
-                    self.effects.push(Effect::CopyImage(image));
-                }
-                return;
+            BeforeUploadOutcome::Picture(asked) => {
+                let picture = window.picture();
+                return self.on_picture(asked, picture);
             }
             BeforeUploadOutcome::OpenSettings => {
                 self.show_settings(Some(crate::custom_uploaders_page::SECTION));
@@ -1269,10 +1299,9 @@ impl AppState {
             return;
         };
         match action {
-            AfterUploadAction::CopyImage => {
-                if let Some(image) = self.uploads.windows.after_uploads[index].picture() {
-                    self.effects.push(Effect::CopyImage(image));
-                }
+            AfterUploadAction::Picture(asked) => {
+                let picture = self.uploads.windows.after_uploads[index].picture();
+                self.on_picture(asked, picture);
             }
             AfterUploadAction::CopyText(text) => self.copy_text(&text),
             AfterUploadAction::OpenUrl(url) => self.open_url(&url),
@@ -1304,10 +1333,11 @@ impl AppState {
     // ------------------------------------------------------------------ entry points
 
     /// `UploadFile(string[])`: many files ask first, unless told not to.
-    pub fn upload_files_with(&mut self, files: Vec<PathBuf>, settings: TaskSettings) {
+    pub fn upload_files_with(&mut self, files: Vec<PathBuf>, mut settings: TaskSettings) {
         if files.is_empty() {
             return;
         }
+        settings.sent_together = Some(SentTogether::default());
         if self.needs_multi_upload_question(files.len()) {
             self.ask_multi_upload(
                 PendingFiles {
@@ -1588,7 +1618,12 @@ impl AppState {
     }
 
     pub fn clipboard_viewer_finished(&mut self, outcome: ClipboardOutcome) {
-        let Some((window, settings)) = self.uploads.windows.clipboard_upload.take() else {
+        let open = &mut self.uploads.windows.clipboard_upload;
+        if let (ClipboardOutcome::Picture(asked), Some((window, _))) = (outcome, &open) {
+            let picture = window.image.clone();
+            return self.on_picture(asked, picture);
+        }
+        let Some((window, settings)) = open.take() else {
             return;
         };
         if window.show_dont_show_again && window.dont_show_again {
@@ -1927,13 +1962,17 @@ impl AppState {
                     .cloned()
                     .unwrap_or_default();
                 let mut settings = modlight_core::hotkeys::resolve_task_settings(task, &defaults);
-                // `TaskSettingsReference`: the hotkey these are, as it is now.
-                settings.hotkey = self
-                    .captures
-                    .hotkeys
-                    .hotkeys
-                    .iter()
-                    .find(|hotkey| hotkey.task == *task)
+                // `TaskSettingsReference`: the hotkey these are, as it is now. Compared as
+                // they are stored: one whose settings were open holds copies of the defaults.
+                let stored = |task: &serde_json::Value| {
+                    let mut task = task.clone();
+                    modlight_core::hotkeys::cleanup(&mut task);
+                    task
+                };
+                let task = stored(task);
+                let mut hotkeys = self.captures.hotkeys.hotkeys.iter();
+                settings.hotkey = hotkeys
+                    .find(|hotkey| stored(&hotkey.task) == task)
                     .map(|hotkey| hotkey.serial);
                 settings
             }
@@ -2523,6 +2562,33 @@ mod tests {
         assert_eq!(folders, ["/watched/hotkey"]);
     }
 
+    /// The settings window of a hotkey fills its task with copies of the defaults, which are
+    /// not stored. Once it had been open, a file of the hotkey's watched folder was nobody's,
+    /// and "Retry" sent it with the default settings.
+    #[test]
+    fn a_watched_file_is_its_hotkeys_after_the_settings_were_open() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        state.config.set(
+            "DefaultTaskSettings",
+            json!({"UploadSettings": {"NameFormatPattern": "defaults-%i"}}),
+        );
+        let mut own = HotkeySettings::new(HotkeyType::ClipboardUpload, 0);
+        own.task["WatchFolderEnabled"] = json!(true);
+        own.task["WatchFolderList"] = json!([{"FolderPath": "/watched/hotkey"}]);
+        state.captures.hotkeys.hotkeys = vec![own];
+        let serial = state.captures.hotkeys.hotkeys[0].serial;
+        let of_the_hotkey = |state: &AppState| {
+            let entries = state.watch_folder_entries();
+            assert_eq!(entries.len(), 1);
+            state.watch_task_settings(&entries[0].1).hotkey
+        };
+        state.save_hotkeys();
+        assert_eq!(of_the_hotkey(&state), Some(serial));
+        state.open_hotkey_task_settings(0);
+        state.close_hotkey_task_settings();
+        assert_eq!(of_the_hotkey(&state), Some(serial));
+    }
+
     /// A clipboard picture goes through `RunImageTask` (`ProcessImageUpload`): when the
     /// task processes clipboard pictures, its quick task menu and after-capture window
     /// come first, as they do for a capture.
@@ -2733,6 +2799,55 @@ mod tests {
         drop(stopped);
         state.drop_stopped_questions();
         assert_eq!(window(&state), None);
+        assert!(state.uploads.asks.is_empty());
+    }
+
+    /// "Stop all uploads" with the question about the first of several files up: that window
+    /// stayed, and then those of the others came up one after another.
+    #[test]
+    fn the_questions_of_stopped_uploads_go_with_them() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        let large = || TaskQuestion::LargeFile {
+            file_name: "film.mp4".into(),
+            size: 1,
+        };
+        let info = modlight_core::tasks::info::TaskInfo::new(state.default_task_settings());
+        let mut answers = VecDeque::new();
+        for (task, question) in [
+            (1, large()),
+            (2, large()),
+            (3, TaskQuestion::BeforeUpload(Box::new(info))),
+            (4, TaskQuestion::SignIn),
+        ] {
+            let (reply, answer) = oneshot::channel();
+            state.task_ask(task, question, reply);
+            answers.push_back(answer);
+        }
+        let mut shown = |state: &mut AppState, stops: bool| {
+            if stops {
+                answers.pop_front();
+            }
+            state.drop_stopped_questions();
+            let kept = &state.uploads.windows;
+            let kept = (kept.large_file.is_some(), kept.before_upload.is_some());
+            state.open_next_ask();
+            let windows = &state.uploads.windows;
+            (
+                kept,
+                (
+                    windows.large_file.is_some(),
+                    windows.before_upload.is_some(),
+                ),
+            )
+        };
+        let none = (false, false);
+        assert_eq!(shown(&mut state, false), (none, (true, false)));
+        assert_eq!(shown(&mut state, false).0, (true, false), "still asked");
+        assert_eq!(shown(&mut state, true), (none, (true, false)), "the second");
+        assert_eq!(shown(&mut state, true), (none, (false, true)));
+        assert_eq!(shown(&mut state, true), (none, none));
+        assert_eq!(state.uploads.asks.len(), 1);
+        shown(&mut state, true);
         assert!(state.uploads.asks.is_empty());
     }
 
@@ -3111,6 +3226,96 @@ mod tests {
         );
     }
 
+    /// Runs a task the way the window does, with `answer` for its questions, until it ends.
+    fn run_task(
+        state: &mut AppState,
+        task: modlight_core::tasks::worker::WorkerTask,
+        answer: impl Fn(&mut AppState),
+    ) {
+        let ctx = state.uploads.ctx.clone();
+        let window = egui::Context::default();
+        state.uploads.tasks.start(task.clone(), &ctx);
+        loop {
+            let wait = std::time::Duration::from_secs(20);
+            match state.uploads.receiver.recv_timeout(wait).unwrap() {
+                TaskMessage::Event { task: id, event } => {
+                    state.task_event(id, event, &window);
+                    if id == task.id && event == TaskEvent::TaskCompleted {
+                        return;
+                    }
+                }
+                TaskMessage::Ask {
+                    task,
+                    question,
+                    reply,
+                } => {
+                    state.task_ask(task, question, reply);
+                    state.open_next_ask();
+                    answer(state);
+                }
+                TaskMessage::Effect(_) => {}
+            }
+        }
+    }
+
+    /// Cancel in the before-upload window, or the sign-in window closed: the notice said
+    /// "Upload failed" with no reason, and the list "Done" without a link or a way to send
+    /// it after all.
+    #[test]
+    fn an_upload_somebody_said_no_to_is_a_cancelled_one() {
+        let home = tempfile::tempdir().unwrap();
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        state.uploads.ctx.personal_folder = home.path().to_path_buf();
+        let capture = |state: &mut AppState, before: bool| {
+            let mut settings = state.default_task_settings();
+            settings.after_capture_job =
+                AfterCaptureTasks::SaveImageToFile.with(AfterCaptureTasks::UploadImageToHost);
+            if before {
+                settings.after_capture_job = settings
+                    .after_capture_job
+                    .with(AfterCaptureTasks::ShowBeforeUploadWindow);
+            }
+            let metadata = modlight_core::tasks::info::TaskMetadata {
+                image: Some(Arc::new(image::RgbaImage::new(8, 8))),
+                ..Default::default()
+            };
+            modlight_core::tasks::worker::WorkerTask::image_upload(
+                metadata,
+                settings,
+                None,
+                &state.uploads.ctx.clone(),
+            )
+        };
+        let says_cancelled = |state: &mut AppState| {
+            assert!(state.toasts.is_empty(), "{:?}", state.toasts[0].title);
+            let row = state.upload_tab.history[0].clone();
+            assert_eq!(row.state_text(), t(s::Upload_StateCanceled));
+            assert!(row.can_retry());
+            state.upload_tab.history.clear();
+        };
+
+        // Nobody is signed in, and the window is closed.
+        *state.uploads.ctx.account.write().unwrap() = None;
+        let task = capture(&mut state, false);
+        run_task(&mut state, task, |state| {
+            state.windows.sign_in = None;
+            state.answer_sign_in_asks();
+        });
+        says_cancelled(&mut state);
+
+        *state.uploads.ctx.account.write().unwrap() = Some(QueueAccount {
+            host: "http://127.0.0.1:9".into(),
+            token: "stand-in-token".into(),
+            tag: String::new(),
+            display_name: "QA".into(),
+        });
+        let task = capture(&mut state, true);
+        run_task(&mut state, task, |state| {
+            state.before_upload_finished(BeforeUploadOutcome::Cancel);
+        });
+        says_cancelled(&mut state);
+    }
+
     /// Only what did not go up can be tried again; for the rest nobody asks the disk.
     #[test]
     fn a_finished_upload_keeps_no_file_to_retry() {
@@ -3124,7 +3329,10 @@ mod tests {
             "a.bin",
             state.default_task_settings(),
         );
-        task.with(|s| s.info.set_file_path(&file.to_string_lossy()));
+        task.with(|s| {
+            s.info.set_file_path(&file.to_string_lossy());
+            s.info.result.url = "https://host.example/a".into();
+        });
         for (status, can_retry) in [
             (TaskStatus::Completed, false),
             (TaskStatus::Failed, true),
@@ -3135,6 +3343,37 @@ mod tests {
             assert_eq!(row.can_retry(), can_retry, "{status:?}");
             assert_eq!(row.retry_path.is_some(), can_retry, "{status:?}");
         }
+    }
+
+    /// An upload the waiting list gave up is nowhere but in the list. It was gone from there,
+    /// with its reason and its "Retry", as soon as the history was read again: after an item
+    /// of it was edited or deleted.
+    #[test]
+    fn a_refresh_keeps_what_the_history_does_not_have() {
+        use modlight_core::upload::queue::QueueOutcome;
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        state.upload_tab.history.clear();
+        let mut outcome = QueueOutcome {
+            item: modlight_core::upload::item::QueueItem::default(),
+            succeeded: false,
+            canceled: false,
+            reason: modlight_core::upload::item::QueueReason::Refused,
+            detail: String::new(),
+            link: String::new(),
+            view_url: String::new(),
+            raw_url: String::new(),
+            when: chrono::Utc::now(),
+        };
+        for link in ["", "https://host.example/a"] {
+            outcome.succeeded = !link.is_empty();
+            outcome.link = link.into();
+            let row = state.upload_tab.row_from_queue(&outcome);
+            state.upload_tab.insert(row);
+        }
+        assert_eq!(state.upload_tab.history.len(), 2);
+        state.upload_tab.forget_stored();
+        let left: Vec<bool> = state.upload_tab.history.iter().map(|r| r.failed).collect();
+        assert_eq!(left, [true], "the finished one is read from the history");
     }
 
     /// "Retry" sent the file to the default folder with the default settings, wherever the

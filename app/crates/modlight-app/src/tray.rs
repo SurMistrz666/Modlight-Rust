@@ -20,6 +20,7 @@ use std::sync::{Mutex, Once, PoisonError};
 #[cfg(windows)]
 use std::time::{Duration, Instant};
 
+use modlight_core::hotkeys::HotkeyType;
 use modlight_core::icons;
 use modlight_core::l10n::{Arg, format, s, t};
 use tray_icon::menu::{
@@ -30,8 +31,6 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use crate::commands::Command;
 use crate::menus::{Entry, Toggle};
 use crate::state::AppState;
-#[cfg(windows)]
-use modlight_core::hotkeys::HotkeyType;
 
 const EXIT: &str = "exit";
 /// A Mac: how long Exit waits for the window to save and close before the process
@@ -513,6 +512,9 @@ fn shows_windows(command: &Command) -> bool {
             | Command::OpenScreenshotsFolder
             | Command::Capture(..)
             | Command::StartRecording(..)
+            // These begin with a choice on the screen, too.
+            | Command::OpenScrollingCapture
+            | Command::RunJob(HotkeyType::ScreenColorPicker | HotkeyType::OCR)
             | Command::ToggleHotkeys
             | Command::ToggleShowCursor
             | Command::SetScreenshotDelay(_)
@@ -1102,6 +1104,21 @@ mod tests {
             table.begin();
         }
         assert_eq!(table.command(&settings), None);
+    }
+
+    /// The main window, shown for "Screen color picker", "OCR" or "Scrolling capture", lay
+    /// over what was to be picked, read or scrolled.
+    #[test]
+    fn what_begins_on_the_screen_shows_no_window() {
+        let job = Command::RunJob;
+        for command in [
+            job(HotkeyType::ScreenColorPicker),
+            job(HotkeyType::OCR),
+            Command::OpenScrollingCapture,
+        ] {
+            assert!(!shows_windows(&command), "{command:?}");
+        }
+        assert!(shows_windows(&job(HotkeyType::ColorPicker)));
     }
 
     /// A Mac's Exit in the menu bar extra quits through the window (`Command::Quit`, which

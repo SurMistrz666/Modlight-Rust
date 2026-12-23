@@ -16,7 +16,7 @@ use modlight_core::tasks::settings::{
 
 use super::background;
 use super::chrome::header_band;
-use super::upload_file::Seen;
+use super::upload_file::{self, OnPicture, Seen};
 use super::url_upload::compact_looks;
 use crate::theme::{Colors, Weight};
 use crate::widgets::{
@@ -54,7 +54,7 @@ pub struct BeforeUpload {
 pub enum BeforeUploadOutcome {
     Upload(Box<TaskSettings>),
     Cancel,
-    CopyImage,
+    Picture(OnPicture),
     /// The custom uploaders page: nothing is chosen there for this kind.
     OpenSettings,
 }
@@ -212,6 +212,7 @@ impl BeforeUpload {
 
     pub fn ui(&mut self, ui: &mut Ui, colors: &Colors) -> Option<BeforeUploadOutcome> {
         background(ui, colors);
+        let escape = super::chrome::escape_is_for_the_window(ui);
         let full = ui.max_rect();
         let prompt = self.prompt();
         let band = header_band(
@@ -380,23 +381,10 @@ impl BeforeUpload {
                 Color32::from_rgba_unmultiplied(0x20, 0x20, 0x20, 0xCC),
             );
             painter.galley(badge.min + vec2(7.0, 3.0), galley, Color32::WHITE);
-            let surface = ui.interact(
-                preview,
-                egui::Id::new(("before-upload-preview", self.task)),
-                Sense::click(),
-            );
-            egui::Popup::context_menu(&surface)
-                .frame(crate::menus::frame(colors))
-                .show(|ui| {
-                    let entries = [crate::menus::Entry::item(
-                        t(s::BeforeUploadWindow_CopyPreviewImage),
-                        icons::IMAGE,
-                        crate::commands::Command::Nothing,
-                    )];
-                    if crate::menus::entries(ui, colors, &entries).is_some() {
-                        outcome = Some(BeforeUploadOutcome::CopyImage);
-                    }
-                });
+            let id = egui::Id::new(("before-upload-preview", self.task));
+            let copy = t(s::BeforeUploadWindow_CopyPreviewImage);
+            let asked = upload_file::surface(ui, colors, preview, id, Some(copy));
+            outcome = outcome.or(asked.map(BeforeUploadOutcome::Picture));
         } else if has_looked {
             let text = if self.info.file_name.is_empty() {
                 t(s::BeforeUploadWindow_NoPreview).to_string()
@@ -458,7 +446,7 @@ impl BeforeUpload {
             cancel_rect,
         )
         .clicked()
-            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+            || escape
         {
             outcome = Some(BeforeUploadOutcome::Cancel);
         }

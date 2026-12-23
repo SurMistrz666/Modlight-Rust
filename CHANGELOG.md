@@ -25,6 +25,43 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   or dragged onto another folder, onto one of the path above the files, or onto "All files", which
   is the top level. "Undo" in the notice, or Cmd+Z, takes it back.
 - **Moving files can be undone**, each to the folder it was in.
+- **Files sent together leave all their links in the clipboard**, one per line, in the order they
+  were given. Only the link of the file that was done last was there.
+- **Watched folders** upload what a browser downloads into them, and what a program first saves
+  under another name (both get their real name in the end, which nobody noticed). A document that is
+  saved again is not uploaded again with every save, and a file on a slow disk is not given up.
+- **"Stop" stops at once**: a task that waits for an answer, a download from an address, the
+  program of an action. After "Stop all uploads" the questions about the other files still came up
+  one after another.
+- **The program of an action holds nothing else up.** Four pictures left open in Preview stopped
+  every upload, download and sign-in, and one was enough to keep the app from quitting.
+- **"This file already exists" overwrites only when it is told to.** Closing the window did, and so
+  did a new name that another file had already.
+- **What was not sent is not lost.** A paste was gone when the sign-in window was closed, and a
+  picture when the app quit over a question about it. They are kept in the screenshots folder, and
+  "Retry" sends them. An upload you decline is "Cancelled", no longer "Upload failed" in the notice
+  and "Done" in the list, and failed and cancelled ones stay on the Upload tab.
+- **"Shorten URL" says when it was refused.** It ended as "Done", with the long address copied.
+- **A shortcut is not lost by a click.** A click on its key and then elsewhere removed it; now the
+  key stays, and Esc removes it.
+- **Shortcuts that could not be typed can be**: Cmd+Shift+1 (one of the app's own), and
+  `/`, `;`, `\`, `[` and `]` with Shift. On a German keyboard another key was taken than the one
+  that was pressed.
+- **The image editor opened by a shortcut goes by the settings of that shortcut**, and so does
+  "Retry" for a file from its watched folder.
+- **A "%" in the title of a window is a percent sign** in the name of a capture. "50%unit" put the
+  name you sign in to this computer with into the name of a public file. And a title that begins
+  with a dot (".zshrc") no longer makes a file that Finder does not show.
+- **Your own copy formats** are offered for every link, not only for those that end in the name of a
+  picture, which Modlight's do not. Those that would show a broken picture are left out.
+- **A click on the picture opens it in the image viewer**, in the windows before and after an
+  upload, after a capture and of the clipboard.
+- **Escape closes an open list or menu**, and not the whole window around it: a paste went with it.
+- **"Upload from URL"** takes addresses that end in a slash or a question.
+- "Screen color picker", "Text recognition (OCR)" and "Scrolling capture" in the tray's menu no
+  longer bring the main window over what is to be picked, read or scrolled. "Disable hotkeys" given
+  to a shortcut while they are off works at once, and a removed shortcut leaves its key to the one
+  that waited for it.
 - **Folders inside folders stand below their own.** The list on the left and the menus showed
   them by name alone, so "Rome" out of "Holidays" stood, indented, below "Projects".
 - **New: a file in My space can be renamed**: in its menu, with the pencil in its details or with

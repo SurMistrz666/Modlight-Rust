@@ -536,6 +536,16 @@ pub(crate) fn part_path(path: &Path) -> std::path::PathBuf {
     path.with_file_name(format!(".{name}.{tag:016x}.part"))
 }
 
+/// Whether a file is a download on its way ([`part_path`]).
+pub fn is_part_path(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tag = name
+        .strip_prefix('.')
+        .and_then(|name| name.strip_suffix(".part"))
+        .and_then(|name| name.rsplit_once('.'));
+    tag.is_some_and(|(_, tag)| tag.len() == 16 && tag.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// The reason a conversion was refused (`X-Convert-Refused`), or `None` when unnamed.
 fn refusal_of(response: &reqwest::Response) -> Option<String> {
     response

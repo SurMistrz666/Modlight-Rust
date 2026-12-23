@@ -98,6 +98,8 @@ pub struct Captures {
     /// A picture is being taken on the background pool.
     pub busy: bool,
     pub hotkeys: HotkeyManager,
+    /// The key a hotkey (by its serial) had before another began to be typed for it.
+    pub typed_over: Option<(u64, modlight_core::hotkeys::HotkeyInfo)>,
     /// `HotkeyRepeatLimit` between system hotkey presses.
     pub repeat_limit: RepeatLimit,
     /// The settings of the upload windows a hotkey opened.
@@ -141,6 +143,7 @@ impl Captures {
             scheduled: Vec::new(),
             busy: false,
             hotkeys: HotkeyManager::new(Box::new(FakeBackend::default()), Vec::new(), false),
+            typed_over: None,
             repeat_limit: RepeatLimit::default(),
             upload_jobs: UploadJobs::default(),
             after_capture: VecDeque::new(),
@@ -417,7 +420,7 @@ impl AppState {
             // `TaskHelpers.OpenImageEditor`. Not upstream: no "choose an image editor"
             // first (`ShowImageEditorSelector`). The legacy editor is not ported, so both of
             // its choices opened this one.
-            ImageEditor => self.open_image_editor_window(),
+            ImageEditor => self.open_image_editor_window(settings),
             // The tools, pinning and the history windows (phase 5).
             _ => self.run_tool_job(job, settings),
         }
@@ -864,6 +867,10 @@ impl AppState {
         else {
             return;
         };
+        if let AfterCaptureOutcome::Picture(asked) = outcome {
+            let picture = self.captures.after_capture[index].0.image.clone();
+            return self.on_picture(asked, picture);
+        }
         let (_, mut pending) = self.captures.after_capture.remove(index).unwrap();
         match outcome {
             AfterCaptureOutcome::Continue {
@@ -873,7 +880,7 @@ impl AppState {
                 pending.settings = *settings;
                 self.start_image_task(pending, Some(file_name));
             }
-            AfterCaptureOutcome::Cancel => {}
+            AfterCaptureOutcome::Picture(_) | AfterCaptureOutcome::Cancel => {}
         }
     }
 

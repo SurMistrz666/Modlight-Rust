@@ -27,7 +27,12 @@
 //!   name follows at once, the file was renamed inside the watched tree. Windows reports
 //!   a rename within one folder as `Renamed`, which upstream does not listen to, and a
 //!   move from one folder of the tree to another as `Deleted` and `Created`; a new name
-//!   with no old name was moved in from outside, which is `Created` too.
+//!   with no old name was moved in from outside, which is `Created` too. Not upstream: a
+//!   file that was not reported under its old name is new under the next one, unless that
+//!   was another file's. Most programs of a Mac write "a.png.sb-1a2b" and rename it to
+//!   "a.png", browsers "a.zip.crdownload": what they put into a watched folder was never
+//!   uploaded. Nor is a document new that its program saves by putting another file in its
+//!   place, which on a Mac most do: that file has the birth time of the one before.
 //! * "Locked" on Windows means another process opened the file without sharing it,
 //!   which macOS has no equivalent of. The closest honest check is that the file can be
 //!   opened for reading. What waits for a writer to finish is the size test: bigger than
@@ -49,6 +54,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -461,7 +467,7 @@ impl Change {
 }
 
 /// Which file is at a path: a new file at the same path is another identity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct FileId {
     device: u64,
     inode: u64,
@@ -695,6 +701,9 @@ struct FileWait {
     /// `WaitWhile`'s stopwatch, which starts with the first check, a second in. Not
     /// upstream: it starts again whenever the file changes size.
     quiet_since: Option<Instant>,
+    /// The checks since then. The five seconds are not over before there were enough to
+    /// find the file whole, however long each took.
+    checks: u32,
     /// `successCount`: checks that found the size unchanged. Not upstream, which never
     /// reset it: the four are in a row, or a file written in small steps was finished as
     /// soon as four of its pauses had been seen.
@@ -710,6 +719,7 @@ impl FileWait {
         FileWait {
             due: at + WAIT_START,
             quiet_since: None,
+            checks: 0,
             unchanged: 0,
             previous_size: -1,
             last_size: None,
@@ -724,8 +734,10 @@ impl FileWait {
         self.last_size = Some(size);
         if changed || self.quiet_since.is_none() {
             self.quiet_since = Some(now);
+            self.checks = 0;
             self.unchanged = 0;
         }
+        self.checks += 1;
         let quiet = now.saturating_duration_since(self.quiet_since.unwrap_or(now));
         let readable = probe.can_read(path);
         if !readable {
@@ -737,7 +749,7 @@ impl FileWait {
             self.previous_size = size;
         }
         let settled = readable && self.unchanged >= UNCHANGED_CHECKS;
-        if !settled && quiet < WAIT_TIMEOUT {
+        if !settled && (quiet < WAIT_TIMEOUT || self.checks <= UNCHANGED_CHECKS) {
             self.due = now + WAIT_INTERVAL;
             return Step::Waiting;
         }
@@ -760,8 +772,45 @@ struct Known {
     id: FileId,
     at: Instant,
     /// It was not reported: nothing was in it, or it could not be read. A change to it is
-    /// another chance (an exporter makes the file first and fills it much later).
+    /// another chance (an exporter makes the file first and fills it much later). Nor was
+    /// one with a name the filter does not take, whose next name may be another.
     given_up: bool,
+}
+
+/// The old name of a rename whose new name may come next.
+struct RenameSource {
+    path: PathBuf,
+    at: Instant,
+    /// The file came to the folder under that name, and was not reported.
+    is_news: bool,
+}
+
+/// A path, for a set of very many.
+fn path_hash(path: &Path) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    path.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Whether a file has the time another was made at: the programs of a Mac give it to what
+/// they put in the place of a document (`replaceItemAtURL`), some nanoseconds off.
+fn is_made_with(made: Option<SystemTime>, entry: Entry) -> bool {
+    let Entry::File(FileId {
+        born: Some(born), ..
+    }) = entry
+    else {
+        return false;
+    };
+    made.is_some_and(|made| {
+        let apart = born.duration_since(made).unwrap_or_else(|e| e.duration());
+        apart < Duration::from_millis(1)
+    })
+}
+
+/// (Not upstream.) Whether a file is one the app itself is making: a copy on its way to a
+/// screenshots folder, a download.
+fn is_own(path: &Path) -> bool {
+    crate::tasks::naming::is_unfinished_copy(path) || modlight_api::library::is_part_path(path)
 }
 
 /// Everything the worker knows: upstream's duplicate timers and pending waits, and what
@@ -778,8 +827,10 @@ struct Tracker {
     /// The files handled at each path, and when; see the module documentation.
     known: HashMap<PathBuf, Known>,
     sweep_at: usize,
-    /// The old name of a rename whose new name may come next, and when it came.
-    rename_source: Option<(PathBuf, Instant)>,
+    /// The paths ([`path_hash`]) of files that are no news, there before the watch began or
+    /// handled since, and when each was made. What is saved over one of them is not new either.
+    old: HashMap<u64, Option<SystemTime>>,
+    rename_source: Option<RenameSource>,
 }
 
 impl Tracker {
@@ -793,6 +844,7 @@ impl Tracker {
             waits: HashMap::new(),
             known: HashMap::new(),
             sweep_at: REMEMBER_SWEEP_MIN,
+            old: HashMap::new(),
             rename_source: None,
         }
     }
@@ -811,8 +863,7 @@ impl Tracker {
     }
 
     fn matches(&self, path: &Path) -> bool {
-        // (Not upstream: the app's own copies on their way to a screenshots folder.)
-        !crate::tasks::naming::is_unfinished_copy(path)
+        !is_own(path)
             && path
                 .file_name()
                 .is_some_and(|name| matches_filter(&self.filter, &name.to_string_lossy()))
@@ -833,7 +884,7 @@ impl Tracker {
             && self
                 .rename_source
                 .as_ref()
-                .is_some_and(|(source, _)| *source != path)
+                .is_some_and(|source| source.path != path)
         {
             self.rename_source = None;
         }
@@ -848,6 +899,7 @@ impl Tracker {
             Change::Removed => {
                 if probe.entry(&path) == Entry::Missing {
                     self.known.remove(&path);
+                    self.old.remove(&path_hash(&path));
                 }
             }
             Change::Other => {
@@ -863,35 +915,64 @@ impl Tracker {
         let entry = probe.entry(&path);
         if entry == Entry::Missing {
             // The old name of a rename, or a file moved out of the folder.
-            self.known.remove(&path);
-            self.rename_source = Some((path, at));
+            let is_news = match self.known.remove(&path) {
+                Some(known) => known.given_up,
+                None => self.waits.contains_key(&path),
+            };
+            // The same name may come twice.
+            let before = self.rename_source.take();
+            let is_news = is_news || before.is_some_and(|s| s.path == path && s.is_news);
+            self.old.remove(&path_hash(&path));
+            self.rename_source = Some(RenameSource { path, at, is_news });
             return;
         }
-        let source = self.rename_source.take().filter(|(source, since)| {
-            *source != path && at.saturating_duration_since(*since) <= RENAME_PAIR_WINDOW
+        let source = self.rename_source.take().filter(|source| {
+            source.path != path && at.saturating_duration_since(source.at) <= RENAME_PAIR_WINDOW
         });
-        match source {
+        let old = self.old.get(&path_hash(&path));
+        let is_known = match source {
             // Renamed within one folder: FileSystemWatcher raises Renamed, which upstream
-            // does not listen to. Remembered, so its repeated flags are not news later.
-            Some((source, _)) if source.parent() == path.parent() => {
-                if let Entry::File(id) = entry
-                    && self.matches(&path)
-                {
-                    self.remember(path, id, at, false);
-                }
+            // does not listen to.
+            Some(source) if source.path.parent() == path.parent() => {
+                old.is_some() || !source.is_news
             }
-            // Moved in from outside, or from another folder of the watched tree.
-            _ => {
-                if entry != Entry::Other {
-                    self.created(at, path, entry);
-                }
-            }
+            // A document saved by a program that writes it elsewhere and then puts it in the
+            // place of the one before.
+            _ => old.is_some_and(|made| is_made_with(*made, entry)),
+        };
+        match entry {
+            // Remembered, so its repeated flags are not news later.
+            Entry::File(id) if is_known => self.remember(path, id, at, false),
+            // Moved in from outside, or from another folder of the watched tree, or given
+            // the name it was made for.
+            Entry::File(_) => self.created(at, path, entry),
+            _ => {}
         }
     }
 
     /// `fileWatcher_Created`, for a path FileSystemWatcher raises `Created` for.
     fn created(&mut self, at: Instant, path: PathBuf, entry: Entry) {
         if !self.matches(&path) {
+            let is_done = self.known.get(&path).is_some_and(|known| !known.given_up);
+            if !is_done && !is_own(&path) {
+                let id = match entry {
+                    Entry::File(id) => id,
+                    // Its next name is there already.
+                    _ => FileId::default(),
+                };
+                self.remember(path, id, at, true);
+            }
+            return;
+        }
+        // Not upstream: the word that a document was made can come when it has been saved
+        // over already (see `renamed`), or with that save. Windows gives a file that is made
+        // anew the time of the one before it, and there that says nothing.
+        let made = self.old.get(&path_hash(&path));
+        if let Entry::File(id) = entry
+            && cfg!(not(windows))
+            && made.is_some_and(|made| is_made_with(*made, entry))
+        {
+            self.remember(path, id, at, false);
             return;
         }
         self.timers.retain(|timer| !timer.is_elapsed(at));
@@ -959,6 +1040,9 @@ impl Tracker {
     }
 
     fn remember(&mut self, path: PathBuf, id: FileId, now: Instant, given_up: bool) {
+        if !given_up {
+            self.old.insert(path_hash(&path), id.born);
+        }
         let known = Known {
             id,
             at: now,
@@ -972,10 +1056,10 @@ impl Tracker {
         }
     }
 
-    /// The files already in the watch that changed shortly before it began: FSEvents
-    /// would flag them "created" at their next change, and FileSystemWatcher never
-    /// reports them. A file whose status changed after the start (one arriving while
-    /// this runs) is left out, so it is still news.
+    /// The files already in the watch. Of those that changed shortly before it began more
+    /// than the name: FSEvents would flag them "created" at their next change, and
+    /// FileSystemWatcher never reports them. A file whose status changed after the start
+    /// (one arriving while this runs) is left out, so it is still news.
     fn remember_existing(&mut self, started: SystemTime, now: Instant) {
         let mut folders = vec![self.folder.clone()];
         while let Some(folder) = folders.pop() {
@@ -998,10 +1082,11 @@ impl Tracker {
                     continue;
                 }
                 let changed = changed_at(&metadata);
-                let recent = changed
-                    .and_then(|changed| started.duration_since(changed).ok())
-                    .is_some_and(|age| age < REMEMBER_FOR);
-                if recent {
+                let age = changed.and_then(|changed| started.duration_since(changed).ok());
+                if age.is_some() {
+                    self.old.insert(path_hash(&path), metadata.created().ok());
+                }
+                if age.is_some_and(|age| age < REMEMBER_FOR) {
                     let id = file_id(&path, &metadata);
                     self.remember(path, id, now, false);
                 }
@@ -1082,6 +1167,7 @@ mod tests {
         readable: bool,
         written: bool,
         folder: bool,
+        born: Option<SystemTime>,
     }
 
     impl FakeDisk {
@@ -1092,6 +1178,7 @@ mod tests {
                 readable: true,
                 written: false,
                 folder: false,
+                born: None,
             };
             self.files.insert(PathBuf::from(path), file);
         }
@@ -1114,7 +1201,7 @@ mod tests {
                 Some(file) => Entry::File(FileId {
                     device: 1,
                     inode: file.inode,
-                    born: None,
+                    born: file.born,
                 }),
             }
         }
@@ -1493,6 +1580,159 @@ mod tests {
         );
     }
 
+    /// A browser's download, and what most programs of a Mac save, gets its own name when it
+    /// is whole: a rename within the folder. Nothing they put there was ever uploaded.
+    #[test]
+    fn a_new_file_that_gets_its_name_last_is_reported_under_it() {
+        for filter in ["", "*.png"] {
+            let mut run = Run::new(tracker(filter, false));
+            // A download that takes ten minutes.
+            run.disk.put("/w/1.crdownload", 1, 10);
+            run.disk.file("/w/1.crdownload").written = true;
+            run.event(0, Change::Created, "1.crdownload");
+            run.until(100_000, |ms, disk| {
+                disk.file("/w/1.crdownload").size = ms as i64;
+            });
+            run.disk.rename("/w/1.crdownload", "/w/a.png");
+            run.disk.file("/w/a.png").written = false;
+            run.event(100_000, Change::Renamed, "1.crdownload");
+            run.event(100_001, Change::Renamed, "a.png");
+            // The events of a quick save come when it is over.
+            run.disk.put("/w/b.png", 2, 10);
+            run.event(110_000, Change::Created, "b.png.sb-1a2b");
+            run.event(110_000, Change::Renamed, "b.png.sb-1a2b");
+            run.event(110_000, Change::Other, "b.png.sb-1a2b");
+            run.event(110_001, Change::Renamed, "b.png");
+            run.event(110_001, Change::Other, "b.png");
+            // Firefox holds the name with an empty file meanwhile.
+            run.disk.put("/w/c.png", 3, 0);
+            run.event(120_000, Change::Created, "c.png");
+            run.disk.put("/w/x.part", 4, 10);
+            run.event(120_000, Change::Created, "x.part");
+            run.disk.rename("/w/x.part", "/w/c.png");
+            run.event(120_500, Change::Renamed, "x.part");
+            run.event(120_501, Change::Renamed, "c.png");
+            // Saved again, they are not new.
+            for (ms, name, inode) in [(130_000, "a.png", 5), (130_100, "b.png", 6)] {
+                run.disk.put(&format!("/w/{name}"), inode, 20);
+                run.event(ms, Change::Created, ".tmp");
+                run.event(ms, Change::Renamed, ".tmp");
+                run.event(ms + 1, Change::Renamed, name);
+            }
+            // Nor is a file of the app's own download.
+            run.disk.put("/w/d.png", 7, 10);
+            let part = ".d.png.0123456789abcdef.part";
+            run.event(140_000, Change::Created, part);
+            run.event(140_000, Change::Renamed, part);
+            run.event(140_001, Change::Renamed, "d.png");
+            run.until(200_000, |_, _| {});
+            let reported: Vec<&str> = run.reports.iter().map(|r| r.1.as_str()).collect();
+            assert_eq!(reported, ["/w/a.png", "/w/b.png", "/w/c.png"], "{filter:?}");
+        }
+    }
+
+    /// The same by the system's own events: a picture saved the way Foundation does it, new
+    /// and over one that was there.
+    #[test]
+    fn fsevents_a_file_saved_under_another_name_first_is_reported() {
+        let base = tempfile::tempdir().unwrap();
+        let folder = base.path().join("watch");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("old.png"), b"old").unwrap();
+        let (watch, receiver) = watch(&folder, "*.png", false);
+        for name in ["old.png", "new.png"] {
+            let temporary = folder.join(format!("{name}.sb-1a2b"));
+            std::fs::write(&temporary, b"whole").unwrap();
+            std::fs::rename(&temporary, folder.join(name)).unwrap();
+        }
+        let reports = reports(&receiver, 1, QUIET);
+        drop(watch);
+        assert_eq!(reports, [(folder.join("new.png"), 5)]);
+    }
+
+    /// The programs of a Mac save a document by putting another file in its place, made at
+    /// the same time as far as the disk knows (`replaceItemAtURL`). Every save, and every
+    /// one a program does by itself, uploaded the document again.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fsevents_a_document_that_is_saved_again_is_no_news() {
+        use std::os::darwin::fs::FileTimesExt;
+        use std::os::unix::ffi::OsStrExt;
+        let base = tempfile::tempdir().unwrap();
+        let folder = base.path().join("watch");
+        std::fs::create_dir_all(&folder).unwrap();
+        let [saved, replaced] = ["a.png", "b.png"].map(|name| folder.join(name));
+        for file in [&saved, &replaced] {
+            std::fs::write(file, b"old").unwrap();
+        }
+        let made = saved.metadata().unwrap().created().unwrap();
+        let (watch, receiver) = watch(&folder, "", false);
+        let outside = base.path().join("new.png");
+        for _ in 0..2 {
+            let mut file = std::fs::File::create_new(&outside).unwrap();
+            file.write_all(b"saved").unwrap();
+            // Foundation keeps the time in a number that is some nanoseconds off.
+            let made = made + Duration::from_nanos(57);
+            file.set_times(std::fs::FileTimes::new().set_created(made))
+                .unwrap();
+            let [from, to] = [&outside, &saved]
+                .map(|path| std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap());
+            // SAFETY: two C strings that live through the call.
+            let swapped =
+                unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) };
+            assert_eq!(swapped, 0);
+            std::fs::remove_file(&outside).unwrap();
+        }
+        // Another picture of that name, put there by somebody.
+        std::fs::write(&outside, b"another").unwrap();
+        std::fs::rename(&outside, &replaced).unwrap();
+        let reports = reports(&receiver, 1, QUIET);
+        drop(watch);
+        assert_eq!(reports, [(replaced, 7)]);
+    }
+
+    /// The word that a document was made may come when another file is in its place already.
+    /// Two of six runs of the test above uploaded it again.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_document_saved_over_before_its_event_came_is_no_news() {
+        let made = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mut run = Run::new(tracker("", false));
+        run.tracker
+            .old
+            .insert(path_hash(Path::new("/w/a.txt")), Some(made));
+        run.disk.put("/w/a.txt", 2, 10);
+        run.disk.file("/w/a.txt").born = Some(made + Duration::from_nanos(57));
+        run.event(0, Change::Created, "a.txt");
+        run.event(1, Change::Renamed, "a.txt");
+        run.until(10_000, |_, _| {});
+        assert_eq!(run.reports(), []);
+        // Thrown away and made anew it is another one.
+        run.disk.put("/w/a.txt", 3, 10);
+        run.disk.file("/w/a.txt").born = Some(made + Duration::from_secs(60));
+        run.event(20_000, Change::Created, "a.txt");
+        run.until(30_000, |_, _| {});
+        assert_eq!(run.reports(), [(22_000, "/w/a.txt")]);
+    }
+
+    /// One look at the files can take long (a server, a disk that somebody writes to), and
+    /// the five seconds were over after three or four: a file that was whole was given up.
+    #[test]
+    fn slow_looks_give_no_file_up() {
+        let mut run = Run::new(tracker("", false));
+        run.disk.put("/w/a.png", 1, 10);
+        run.disk.put("/w/empty.png", 2, 0);
+        run.event(0, Change::Created, "a.png");
+        run.event(0, Change::Created, "empty.png");
+        for look in 1..8 {
+            for path in run.tracker.poll(run.at(look * 2000), &run.disk) {
+                run.reports.push((look, path.display().to_string()));
+            }
+        }
+        assert_eq!(run.reports(), [(5, "/w/a.png")]);
+        assert!(run.tracker.waits.is_empty());
+    }
+
     #[test]
     fn only_matching_files_inside_the_watch_are_reported() {
         let mut run = Run::new(tracker("*.png", false));
@@ -1507,6 +1747,7 @@ mod tests {
                 readable: true,
                 written: false,
                 folder: true,
+                born: None,
             },
         );
         run.event(0, Change::Created, "A.PNG");

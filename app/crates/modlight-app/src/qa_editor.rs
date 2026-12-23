@@ -33,7 +33,8 @@ pub fn prepare(screen: &str, state: &mut AppState) -> Option<Vec2> {
             }
         }
         "image-editor-start" => {
-            state.open_image_editor_window();
+            let settings = state.default_task_settings();
+            state.open_image_editor_window(settings);
         }
         "image-editor-effects" | "image-editor-effect-dialog" => {
             let mut scene = modlight_editor::qa::scene("editor-select")?;
@@ -51,7 +52,7 @@ pub fn prepare(screen: &str, state: &mut AppState) -> Option<Vec2> {
             // Task mode (`AnnotateImage` after a capture): Continue and Cancel, no start screen.
             let (reply, _answer) = tokio::sync::oneshot::channel();
             let image = modlight_editor::qa::sample_image(960, 600);
-            state.annotate_for_task(std::sync::Arc::new(image), None, false, reply);
+            state.annotate_for_task(std::sync::Arc::new(image), None, None, false, reply);
         }
     }
     Some(vec2(

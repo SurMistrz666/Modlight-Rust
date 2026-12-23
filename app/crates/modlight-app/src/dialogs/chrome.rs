@@ -13,6 +13,13 @@ pub fn enter_is_for_the_default(ui: &Ui) -> bool {
     ui.input(|i| i.key_pressed(egui::Key::Enter)) && ui.memory(|m| m.focused()).is_none()
 }
 
+/// Whether Escape is for the window: a list or a menu that is open in it takes the key for
+/// itself, as upstream's do. To be asked before the window's controls are drawn, for with
+/// them goes the list.
+pub fn escape_is_for_the_window(ui: &Ui) -> bool {
+    ui.input(|i| i.key_pressed(egui::Key::Escape)) && !egui::Popup::is_any_open(ui.ctx())
+}
+
 /// The header band (`Background.Toolbar`, padding 18,12): a 40 px tile with the icon in
 /// the accent colour, the heading (19 semibold, accent) and an optional line under it
 /// (an unstyled TextBlock: the global 13 px SemiBold Text.Secondary), wrapped where the
@@ -202,6 +209,70 @@ mod tests {
         let cancel = Some(LinkSettingsOutcome::Cancel);
         let cancels = (1..25).filter(|tabs| settings(*tabs) == cancel);
         assert_eq!(cancels.count(), 1, "one of the stops is Cancel");
+    }
+
+    /// Escape with a list or a menu open closed the whole window: the paste and the address
+    /// with its options were gone, the upload was cancelled.
+    #[test]
+    fn escape_closes_an_open_list_and_not_the_window() {
+        use crate::dialogs::{before_upload, paste, shorten_url};
+        use modlight_core::tasks::info::{DataType, TaskInfo};
+
+        fn escape<T: Clone + 'static>(
+            window: &mut egui_kittest::Harness<'static, Option<T>>,
+        ) -> Option<T> {
+            window.key_press(egui::Key::Escape);
+            window.run_steps(2);
+            window.state().clone()
+        }
+
+        let mut paste = paste::PasteWindow::new(Some("an hour of work".into()));
+        paste.language_open = true;
+        let mut paste = tabbed(0, move |ui, colors| paste.ui(ui, colors));
+        assert_eq!(escape(&mut paste), None, "the list of languages");
+        assert_eq!(escape(&mut paste), Some(paste::PasteOutcome::Cancel));
+
+        let mut shorten = shorten_url::ShortenUrl::new(Some("https://example.com/long"));
+        let mut shorten = tabbed(0, move |ui, colors| shorten.ui(ui, colors));
+        let expiry = egui::Id::new(("settings-combo", "shorten-expiry"));
+        egui::Popup::open_id(&shorten.ctx, expiry);
+        shorten.run_steps(2);
+        assert!(egui::Popup::is_id_open(&shorten.ctx, expiry));
+        assert_eq!(escape(&mut shorten), None, "how long the link lasts");
+        assert!(!egui::Popup::is_id_open(&shorten.ctx, expiry));
+        assert_eq!(escape(&mut shorten), Some(None));
+
+        let mut info = TaskInfo::new(Default::default());
+        info.data_type = DataType::Image;
+        info.metadata.image = Some(std::sync::Arc::new(image::RgbaImage::new(64, 32)));
+        let seen = crate::dialogs::upload_file::Seen::before(&info);
+        let mut before = before_upload::BeforeUpload::new(1, info, true);
+        before.file_seen(seen);
+        let mut before = tabbed(0, move |ui, colors| before.ui(ui, colors));
+        // A right click finds the picture somewhere in the window.
+        let opened = (0..14)
+            .flat_map(|x| (0..14).map(move |y| (x, y)))
+            .any(|(x, y)| {
+                let at = pos2(20.0 + x as f32 * 42.0, 20.0 + y as f32 * 48.0);
+                before.hover_at(at);
+                for pressed in [true, false] {
+                    before.event(egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                    before.step();
+                }
+                before.run_steps(2);
+                egui::Popup::is_any_open(&before.ctx)
+            });
+        assert!(opened, "the picture's menu");
+        assert_eq!(escape(&mut before), None, "the picture's menu");
+        assert_eq!(
+            escape(&mut before),
+            Some(before_upload::BeforeUploadOutcome::Cancel)
+        );
     }
 
     /// Whether Enter on some control of the window answers `wanted`.

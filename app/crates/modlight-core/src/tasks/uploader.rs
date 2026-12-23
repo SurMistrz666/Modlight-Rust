@@ -519,15 +519,14 @@ pub async fn shorten(ctx: &TaskContext, settings: &TaskSettings, url: &str) -> U
                 t(uploaders::Uploader_Error_message),
                 t(uploaders::Uploader_Request_URL)
             ));
-            let message = reason
-                .as_deref()
-                .and_then(short_link_reason)
-                .unwrap_or_else(|| short_link_status(status));
-            let detail = if detail.is_empty() {
-                reason.clone()
-            } else {
-                Some(detail)
+            let known = reason.as_deref().and_then(short_link_reason);
+            // The server's own words; its code for the reason only when it says nothing else.
+            let detail = match detail.is_empty() {
+                true if known.is_some() => None,
+                true => reason,
+                false => Some(detail),
             };
+            let message = known.unwrap_or_else(|| short_link_status(status));
             result
                 .errors
                 .add_first(&with_server_detail(&message, detail));

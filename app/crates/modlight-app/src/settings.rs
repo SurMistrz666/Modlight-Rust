@@ -196,7 +196,7 @@ pub static GROUPS: [Group; 11] = [
                 "application.clipboard-formats",
                 s::SettingsWindow_PageCopyFormats,
                 icons::CLIPBOARD_LIST,
-                s::SettingsWindow_HintCopyFormats,
+                port::ClipboardFormatsPageHint,
                 "clipboard formats copy formats"
             ),
             section!(
@@ -937,8 +937,10 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) -> Vec<SettingsAsk> {
         return Vec::new();
     }
     let editor_open = window.task_pages.editor.is_some() || window.app_pages.editor.is_some();
+    // Asked before the page is drawn: a list that Escape closes is closed by then.
+    let list_open = egui::Popup::is_any_open(ui.ctx());
     let mut asks = page_view(ui, state, &colors, right);
-    if !editor_open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if !editor_open && !list_open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         asks.push(SettingsAsk::Close);
     }
     asks
@@ -1689,6 +1691,7 @@ fn task_page(
                 if let Some(hotkey) = state.hotkey_mut(serial) {
                     hotkey.task = serde_json::Value::Object(object);
                 }
+                state.captures.hotkeys.follow_tasks();
                 state.save_hotkeys();
             }
         }
@@ -2406,5 +2409,101 @@ mod tests {
             modlight_core::theme::Rgba::parse(modlight_core::theme::DEFAULT_ACCENT_COLOR_HEX)
                 .unwrap()
         );
+    }
+
+    /// Escape with a list open closed the settings with it, and so did Escape on the question
+    /// about resetting the hotkeys. While a hotkey is typed it clears the key.
+    #[test]
+    fn escape_closes_what_is_open_on_a_page_before_the_window() {
+        fn window(section: &'static str) -> egui_kittest::Harness<'static, (AppState, usize)> {
+            let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+            state.show_settings(Some(section));
+            // The first pass runs before the app's fonts are in.
+            let ready = std::rc::Rc::new(std::cell::Cell::new(false));
+            let fonts_in = ready.clone();
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(vec2(1000.0, 800.0))
+                .build_ui_state(
+                    move |ui, (state, closed): &mut (AppState, usize)| {
+                        if ready.get() {
+                            let asks = super::ui(ui, state);
+                            let close = |ask: &&SettingsAsk| matches!(ask, SettingsAsk::Close);
+                            *closed += asks.iter().filter(close).count();
+                        }
+                    },
+                    (state, 0),
+                );
+            harness.ctx.set_fonts(crate::theme::fonts());
+            harness.step();
+            fonts_in.set(true);
+            harness.run_steps(3);
+            harness
+        }
+        let escape = |window: &mut egui_kittest::Harness<'static, (AppState, usize)>| {
+            window.key_press(egui::Key::Escape);
+            window.run_steps(2);
+            window.state().1
+        };
+
+        let mut theme = window("application.theme");
+        let skins = egui::Id::new(("settings-combo", "skin"));
+        egui::Popup::open_id(&theme.ctx, skins);
+        theme.run_steps(2);
+        assert!(egui::Popup::is_id_open(&theme.ctx, skins));
+        assert_eq!(escape(&mut theme), 0, "the list");
+        assert!(!egui::Popup::is_id_open(&theme.ctx, skins));
+        assert_eq!(escape(&mut theme), 1);
+
+        // The editor of an action, with the menu of its arguments open: what was typed into
+        // it was gone.
+        use crate::task_editors::{ActionEditor, TaskEditor};
+        let pages =
+            |window: &AppState| window.windows.settings.as_ref().unwrap().task_pages.clone();
+        let mut actions = window("task.actions");
+        let editor = Some(TaskEditor::Action(ActionEditor::new(None, None)));
+        let settings = actions.state_mut().0.windows.settings.as_mut();
+        settings.unwrap().task_pages.editor = editor;
+        actions.run_steps(3);
+        let arguments = actions.ctx.read_response(egui::Id::new("action-args"));
+        let at = arguments.unwrap().rect.center();
+        for pressed in [true, false] {
+            actions.event(egui::Event::PointerMoved(at));
+            actions.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            actions.run_steps(2);
+        }
+        assert!(egui::Popup::is_any_open(&actions.ctx), "$input and $output");
+        assert_eq!(escape(&mut actions), 0);
+        assert!(!egui::Popup::is_any_open(&actions.ctx));
+        assert!(pages(&actions.state().0).editor.is_some());
+        assert_eq!(escape(&mut actions), 0);
+        assert!(pages(&actions.state().0).editor.is_none());
+
+        let mut keys = window(crate::hotkey_page::HOTKEYS_SECTION);
+        let page = |keys: &mut egui_kittest::Harness<'static, (AppState, usize)>,
+                    change: fn(&mut crate::hotkey_page::HotkeyPageState)| {
+            change(
+                &mut keys
+                    .state_mut()
+                    .0
+                    .windows
+                    .settings
+                    .as_mut()
+                    .unwrap()
+                    .hotkeys,
+            );
+            keys.run_steps(2);
+        };
+        page(&mut keys, |page| page.confirm_reset = true);
+        assert_eq!(escape(&mut keys), 0, "the question about the reset");
+        page(&mut keys, |page| page.confirm_reset = false);
+        page(&mut keys, |page| page.capturing = Some(0));
+        assert_eq!(escape(&mut keys), 0, "a hotkey being typed");
+        page(&mut keys, |page| page.capturing = None);
+        assert_eq!(escape(&mut keys), 1);
     }
 }

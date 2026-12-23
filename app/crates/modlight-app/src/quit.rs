@@ -55,6 +55,7 @@ impl AppState {
             || self.editors_ask()
             || self.uploads.moving().is_some()
             || self.uploads_now()
+            || self.uploads_ask()
     }
 
     fn editors_ask(&self) -> bool {
@@ -70,15 +71,30 @@ impl AppState {
     /// Whether a task is at work. One that waits for an answer does not end by itself, and
     /// a QA screen's are drawings.
     fn uploads_now(&self) -> bool {
-        let asks = |id: u64| self.uploads.asks.iter().any(|ask| ask.task == id);
+        let waits = |id: u64| {
+            let mut asks = self.uploads.asks.iter();
+            asks.any(|ask| ask.task == id && !ask.reply.is_closed())
+        };
         let mut tasks = self.uploads.tasks.tasks.iter();
-        !self.env.qa && tasks.any(|task| task.is_busy() && !asks(task.id))
+        !self.env.qa && tasks.any(|task| task.is_busy() && !waits(task.id))
+    }
+
+    /// Whether a task waits for an answer.
+    fn uploads_ask(&self) -> bool {
+        !self.env.qa && !self.uploads.asks.is_empty()
     }
 
     /// Whether the quit still waits for uploads ([`UPLOADS_END`]).
     fn uploads_hold(&mut self, quitting: &mut Quitting) -> bool {
         if !self.uploads_now() {
-            return false;
+            if quitting.left || !self.uploads_ask() {
+                return false;
+            }
+            // Nobody answers any more: what the questions are about is put away at once.
+            quitting.left = true;
+            quitting.uploads = Instant::now().checked_sub(UPLOADS_END);
+            self.uploads.tasks.leave_all(&self.uploads.ctx);
+            return true;
         }
         let Some(since) = quitting.uploads else {
             quitting.uploads = Some(Instant::now());
@@ -337,6 +353,56 @@ mod tests {
         assert!(!state.quit_step(false, &ctx));
         *state.quitting.as_mut().unwrap().uploads.as_mut().unwrap() -= UPLOADS_LEAVE;
         assert!(state.quit_step(false, &ctx));
+    }
+
+    /// The app closes over a question about an upload ("Before upload"): what was to be sent
+    /// and is nowhere on the disk was lost with the window.
+    #[test]
+    fn quitting_keeps_what_an_unanswered_question_is_about() {
+        use modlight_core::tasks::host::TaskMessage;
+        use modlight_core::tasks::info::DataType;
+        use modlight_core::tasks::settings::{AfterCaptureTasks, TaskSettings};
+        use modlight_core::tasks::worker::WorkerTask;
+        let ctx = egui::Context::default();
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let home = tempfile::tempdir().unwrap();
+        state.uploads.ctx.personal_folder = home.path().to_path_buf();
+        let account = modlight_core::upload::queue::QueueAccount {
+            host: "http://127.0.0.1:9".into(),
+            token: "test".into(),
+            tag: "test".into(),
+            display_name: "Test".into(),
+        };
+        *state.uploads.ctx.account.write().unwrap() = Some(account);
+        let settings = TaskSettings {
+            after_capture_job: AfterCaptureTasks::ShowBeforeUploadWindow,
+            ..TaskSettings::default()
+        };
+        let tasks = state.uploads.ctx.clone();
+        let task = WorkerTask::data_upload(DataType::File, b"mine".to_vec(), "a.bin", settings);
+        state.uploads.tasks.start(task.clone(), &tasks);
+        while state.uploads.asks.is_empty() {
+            let wait = Duration::from_secs(10);
+            if let TaskMessage::Ask {
+                task,
+                question,
+                reply,
+            } = state.uploads.receiver.recv_timeout(wait).unwrap()
+            {
+                state.task_ask(task, question, reply);
+            }
+        }
+        state.env.qa = false;
+        assert!(state.quit_has_to_wait());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut asked = true;
+        while !state.quit_step(std::mem::take(&mut asked), &ctx) {
+            assert!(Instant::now() < deadline, "the question holds the app");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!task.is_busy());
+        let kept = task.info().file_path().to_string();
+        assert_eq!(std::fs::read(&kept).ok().as_deref(), Some(&b"mine"[..]));
     }
 
     /// An update starts its helper as the app closes, not at the button: the helper waits

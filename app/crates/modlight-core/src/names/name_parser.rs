@@ -4,7 +4,8 @@
 //!
 //! The codes are replaced in upstream's order, which matters: `%mon2` before `%mon`,
 //! `%yy` before `%y`, `%width` before `%w`, `%unix` before `%un`, the `{n}` forms before
-//! the plain ones, and the window title (`%t`) first, so codes in a title expand too.
+//! the plain ones. The window title (`%t`) goes first; unlike upstream, what is in it is
+//! no code ([`PERCENT_IN_TITLE`]).
 //! Upstream's `string.IndexOf` (used by `ReplaceAll` and `ForEachBetween`) compares with
 //! the current culture, which skips zero-width characters; here every search is
 //! ordinal, the difference only shows with such characters inside a code.
@@ -34,6 +35,11 @@ use super::url_helpers::get_valid_url;
 const HEXADECIMAL_LOWER: &str = "0123456789abcdef";
 /// `Helpers.Hexadecimal.ToUpperInvariant()`, what `%rX` draws from.
 const HEXADECIMAL_UPPER: &str = "0123456789ABCDEF";
+
+/// Stands for a `%` of the window title or the process name until every code is replaced
+/// (no text holds this character). Not upstream, where "What does %s mean" got the seconds
+/// into its name and an `%i` in a title counted.
+const PERCENT_IN_TITLE: &str = "\u{FDD0}";
 
 /// `NameParserType`: what the result is for, which decides how it is cleaned up.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -604,11 +610,11 @@ impl NameParser {
             if self.max_title_length > 0 {
                 window_text = truncate(&window_text, self.max_title_length);
             }
-            sb = sb.replace("%t", &window_text);
+            sb = self.insert_title(&sb, "%t", &window_text);
         }
 
         if let Some(process_name) = &self.process_name {
-            sb = sb.replace("%pn", &self.sanitize_input(process_name));
+            sb = self.insert_title(&sb, "%pn", &self.sanitize_input(process_name));
         }
 
         let width = positive_or_empty(self.image_width);
@@ -715,6 +721,7 @@ impl NameParser {
         result = replace_all(&result, "%guid", || Ok(new_guid()))?;
         result = replace_all(&result, "%GUID", || Ok(new_guid().to_uppercase()))?;
         result = replace_all(&result, "%remoji", || Ok(random_emoji()))?;
+        result = result.replace(PERCENT_IN_TITLE, "%");
 
         result = match self.parser_type {
             NameParserType::FileName => sanitize_file_name(&result),
@@ -746,6 +753,33 @@ impl NameParser {
             NameParserType::FileName | NameParserType::FilePath => sanitize_file_name(&input),
             _ => input,
         }
+    }
+
+    /// Puts a window title or a process name in the place of its code.
+    ///
+    /// Not upstream: on a Mac a name that begins with a dot is one Finder does not show, so
+    /// the dot of ".zshrc - Edited" is left out where it would begin the file's or a
+    /// folder's name.
+    fn insert_title(&self, pattern: &str, code: &str, title: &str) -> String {
+        let title = title.replace('%', PERCENT_IN_TITLE);
+        let is_name = matches!(
+            self.parser_type,
+            NameParserType::FileName | NameParserType::FilePath
+        );
+        let shown = if is_name && cfg!(not(windows)) {
+            title.trim_start_matches('.')
+        } else {
+            &title
+        };
+        let mut out = String::with_capacity(pattern.len() + title.len());
+        let mut rest = pattern;
+        while let Some((before, after)) = rest.split_once(code) {
+            out.push_str(before);
+            let begins_name = out.trim_start().is_empty() || out.ends_with('/');
+            out.push_str(if begins_name { shown } else { &title });
+            rest = after;
+        }
+        out + rest
     }
 
     /// One `%rf{path}`: a random line of a text file, or what went wrong.
@@ -1161,10 +1195,6 @@ mod tests {
         assert_eq!(p.parse("%pn_%t").unwrap(), "Fire_fox_My__Window_x");
         p.max_title_length = 4;
         assert_eq!(p.parse("%t").unwrap(), "My__");
-        // Codes inside the title expand: it is replaced first.
-        p.max_title_length = 0;
-        p.window_text = Some("Report %y".to_string());
-        assert_eq!(p.parse("%t").unwrap(), "Report_2026");
         // Paths keep their separators but not ones from the title.
         let mut p = parser(NameParserType::FilePath);
         p.window_text = Some("a/b".to_string());
@@ -1173,6 +1203,40 @@ mod tests {
         let mut p = parser(NameParserType::Text);
         p.window_text = Some(" a/b c ".to_string());
         assert_eq!(p.parse("[%t]").unwrap(), "[a/b_c]");
+    }
+
+    /// Before: "What_does_09_mean", the user's login name for "%un", and an `%i` in a title
+    /// counted.
+    #[test]
+    fn a_per_cent_sign_in_a_title_is_no_code() {
+        let mut p = parser(NameParserType::FileName);
+        p.process_name = Some("100%d".to_string());
+        for title in ["What does %s mean", "%i %un", "%ra{3} %rf{a.txt}", "50%"] {
+            p.window_text = Some(title.to_string());
+            assert_eq!(
+                p.parse("%t_%pn_%y").unwrap(),
+                format!("{}_100%d_2026", title.replace(' ', "_")),
+            );
+        }
+        assert_eq!(p.auto_increment_number, 0);
+        assert_eq!(p.parse("%t_%i").unwrap(), "50%_1");
+    }
+
+    /// Finder shows no file and no folder whose name begins with a dot. Before: the capture
+    /// of an editor's window with ".zshrc" in it was saved, and nowhere to be seen.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_title_does_not_hide_the_file() {
+        let mut p = parser(NameParserType::FileName);
+        p.window_text = Some(".zshrc - Edited".to_string());
+        assert_eq!(p.parse("%t_%y").unwrap(), "zshrc_-_Edited_2026");
+        assert_eq!(p.parse(" %t").unwrap(), "zshrc_-_Edited");
+        assert_eq!(p.parse("%y_%t").unwrap(), "2026_.zshrc_-_Edited");
+        // Somebody who wants that types it.
+        assert_eq!(p.parse(".%y").unwrap(), ".2026");
+        let mut p = parser(NameParserType::FilePath);
+        p.window_text = Some("..env".to_string());
+        assert_eq!(p.parse("~/.shots/%t/a%t").unwrap(), "~/.shots/env/a..env");
     }
 
     #[test]

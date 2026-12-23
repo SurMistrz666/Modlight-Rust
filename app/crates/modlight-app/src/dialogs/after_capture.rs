@@ -18,6 +18,7 @@ use modlight_core::tasks::settings::{
 
 use super::background;
 use super::chrome::header_band;
+use super::upload_file::{self, OnPicture};
 use super::url_upload::compact_looks;
 use crate::theme::{Colors, Weight};
 use crate::widgets::{
@@ -36,6 +37,7 @@ pub enum AfterCaptureOutcome {
         settings: Box<TaskSettings>,
         file_name: String,
     },
+    Picture(OnPicture),
     Cancel,
 }
 
@@ -572,6 +574,10 @@ impl AfterCapture {
                 Color32::from_rgba_unmultiplied(0x20, 0x20, 0x20, 0xCC),
             );
             painter.galley(badge.min + vec2(7.0, 3.0), galley, Color32::WHITE);
+            let id = egui::Id::new(("after-capture-preview", self.key));
+            let copy = t(s::AfterCaptureWindow_CopyPreviewImage);
+            let asked = upload_file::surface(ui, colors, preview, id, Some(copy));
+            outcome = outcome.or(asked.map(AfterCaptureOutcome::Picture));
         } else {
             let text = self
                 .file

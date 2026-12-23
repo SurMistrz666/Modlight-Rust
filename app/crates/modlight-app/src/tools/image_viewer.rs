@@ -142,11 +142,11 @@ impl ImageViewerWindow {
     }
 
     /// `LoadEncodedImage`: a picture without a file.
-    pub fn load_picture(&mut self, image: RgbaImage, name: Option<&str>) -> bool {
+    pub fn load_picture(&mut self, image: Arc<RgbaImage>, name: Option<&str>) -> bool {
         if image.width() == 0 || image.height() == 0 {
             return false;
         }
-        self.current = Some(Arc::new(image));
+        self.current = Some(image);
         self.texture = None;
         self.fit();
         self.images.clear();
@@ -529,7 +529,7 @@ impl AppState {
     }
 
     /// `ShowImage(imageData, displayName)`.
-    pub fn open_image_viewer_picture(&mut self, image: RgbaImage, name: &str) {
+    pub fn open_image_viewer_picture(&mut self, image: Arc<RgbaImage>, name: &str) {
         let screen = self.viewer_screen();
         let mut window = ImageViewerWindow::empty(0, screen);
         if window.load_picture(image, Some(name)) {
@@ -588,7 +588,7 @@ mod tests {
     #[test]
     fn a_picture_without_a_file() {
         let mut viewer = ImageViewerWindow::empty(1, Rect::NOTHING);
-        assert!(viewer.load_picture(RgbaImage::new(5, 6), Some("QR code")));
+        assert!(viewer.load_picture(Arc::new(RgbaImage::new(5, 6)), Some("QR code")));
         assert_eq!(viewer.status, "QR code  |  5 × 6");
         assert!(!viewer.can_navigate());
     }

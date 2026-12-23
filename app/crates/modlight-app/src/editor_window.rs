@@ -12,9 +12,9 @@ use std::sync::Arc;
 use egui::{ViewportBuilder, ViewportCommand, ViewportId, vec2};
 use image::RgbaImage;
 use modlight_core::messages;
-use modlight_core::tasks::TaskAnswer;
 use modlight_core::tasks::info::TaskMetadata;
 use modlight_core::tasks::settings::ImageFormat;
+use modlight_core::tasks::{TaskAnswer, TaskSettings};
 use modlight_editor::editor::private_data::PrivateData;
 use modlight_editor::editor::{Editor, EditorConfig, Request, TaskResult};
 use modlight_editor::effects::ParamValue;
@@ -38,6 +38,8 @@ pub struct EditorSession {
     pub editor: Editor,
     pub view: EditorView,
     finish: Option<Finish>,
+    /// The settings of the hotkey or the task it was opened for; `None`: the default ones.
+    settings: Option<TaskSettings>,
     /// How many pixels make a point, of a picture of the screen.
     scale: Option<f64>,
     /// The window asked to close and the editor agreed (`CloseRequested`).
@@ -105,11 +107,7 @@ fn overwrite(
 /// `ImageHelpers.SaveImage` by the file's extension (`GetImageFormat`: png, jpg, jpeg,
 /// jpe, jfif, gif, bmp, tif, tiff; PNG for anything else). Not upstream: `.webp` is a WebP
 /// (lossless), not a PNG with that name.
-pub fn encode_for_path(
-    image: &RgbaImage,
-    path: &Path,
-    settings: &modlight_core::tasks::TaskSettings,
-) -> Vec<u8> {
+pub fn encode_for_path(image: &RgbaImage, path: &Path, settings: &TaskSettings) -> Vec<u8> {
     let ext = extension(path);
     if ext == "webp" {
         return modlight_core::tasks::image::webp(image);
@@ -257,6 +255,7 @@ impl AppState {
             editor,
             view,
             finish: Some(finish),
+            settings: None,
             scale: None,
             closed: false,
             title: String::new(),
@@ -266,9 +265,12 @@ impl AppState {
         });
     }
 
-    /// `TaskHelpers.OpenImageEditor` after the selector: the start screen.
-    pub fn open_image_editor_window(&mut self) {
+    /// `TaskHelpers.OpenImageEditor(taskSettings)` after the selector: the start screen.
+    pub fn open_image_editor_window(&mut self, settings: TaskSettings) {
         self.open_editor(None, None, false, false, Finish::RunImageTask);
+        if let Some(session) = self.windows.editors.sessions.last_mut() {
+            session.settings = Some(settings).filter(|settings| settings.hotkey.is_some());
+        }
     }
 
     /// `AnnotateImageFromFile`.
@@ -300,11 +302,12 @@ impl AppState {
     }
 
     /// `TaskHelpers.AnnotateImage(…, taskMode: true)` (and `BeautifyImage` with the
-    /// Background panel open): the task waits until the window closes. `scale`: how many
-    /// pixels make a point, of a picture of the screen.
+    /// Background panel open): the task waits until the window closes. `settings` are the
+    /// task's; `scale`: how many pixels make a point, of a picture of the screen.
     pub fn annotate_for_task(
         &mut self,
         image: Arc<RgbaImage>,
+        settings: Option<TaskSettings>,
         scale: Option<f64>,
         background_panel: bool,
         reply: oneshot::Sender<TaskAnswer>,
@@ -317,6 +320,7 @@ impl AppState {
             Finish::Task(reply),
         );
         if let Some(session) = self.windows.editors.sessions.last_mut() {
+            session.settings = settings;
             session.scale = scale;
         }
     }
@@ -357,7 +361,10 @@ impl AppState {
 
     fn editor_request(&mut self, key: u64, request: Request) {
         let headless = self.env.qa || self.mode != crate::app::Mode::Normal;
-        let settings = self.default_task_settings();
+        let settings = self
+            .session(key)
+            .and_then(|s| s.settings.clone())
+            .unwrap_or_else(|| self.default_task_settings());
         match request {
             Request::CopyImage => {
                 let Some(image) = self.session(key).and_then(|s| s.editor.snapshot()) else {
@@ -786,7 +793,9 @@ impl AppState {
             }
             Some(Finish::RunImageTask) => {
                 if let Some(image) = result {
-                    let settings = self.default_task_settings();
+                    let settings = session
+                        .settings
+                        .unwrap_or_else(|| self.default_task_settings());
                     self.run_image_task(crate::capture_flow::PendingImage {
                         metadata: TaskMetadata {
                             image: Some(Arc::new(image)),
@@ -1030,6 +1039,57 @@ mod tests {
         assert!(!s.closed, "an automatic copy must not close the editor");
         assert_eq!(s.editor.task_result, TaskResult::None);
         assert!(s.editor.notification.is_none());
+    }
+
+    /// The editor of a hotkey (or of a capture made with one) works with that hotkey's
+    /// settings: its folder and format, and its after-capture tasks for the picture that
+    /// comes out. Everything went by the default settings.
+    #[test]
+    fn the_editor_keeps_the_settings_it_was_opened_with() {
+        use modlight_core::tasks::settings::AfterCaptureTasks;
+        let picture = RgbaImage::from_pixel(40, 30, image::Rgba([1, 2, 3, 255]));
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let mut settings = state.default_task_settings();
+        settings.hotkey = Some(7);
+        settings.override_screenshots_folder = true;
+        settings.screenshots_folder = Some(dir.path().to_string_lossy().into_owned());
+        settings.image_settings.image_format = ImageFormat::BMP;
+        settings.after_capture_job = AfterCaptureTasks::SaveImageToFile;
+        let saved = |state: &mut AppState, key| {
+            state.session(key).unwrap().editor.request(Request::Save);
+            state.editor_requests(key);
+            let session = state.session(key).unwrap();
+            PathBuf::from(session.editor.image_file_path.clone().unwrap())
+        };
+
+        // The "Image editor" hotkey.
+        state.execute_job(
+            modlight_core::hotkeys::HotkeyType::ImageEditor,
+            settings.clone(),
+        );
+        let key = state.windows.editors.sessions.last().unwrap().key;
+        let session = state.session(key).unwrap();
+        session.editor.close_modal();
+        session.editor.load_image(picture.clone(), None);
+        let path = saved(&mut state, key);
+        assert!(path.starts_with(dir.path()), "{path:?}");
+        assert_eq!(extension(&path), "bmp");
+        state.session(key).unwrap().editor.task_result = TaskResult::Continue;
+        let before = state.uploads.tasks.tasks.len();
+        state.close_editor(key);
+        let task = &state.uploads.tasks.tasks[before];
+        assert_eq!(
+            task.info().settings.after_capture_job,
+            AfterCaptureTasks::SaveImageToFile
+        );
+
+        // "Annotate image" of a capture made with the hotkey.
+        let (reply, _answer) = oneshot::channel();
+        state.annotate_for_task(Arc::new(picture), Some(settings), None, false, reply);
+        let key = state.windows.editors.sessions.last().unwrap().key;
+        let path = saved(&mut state, key);
+        assert!(path.starts_with(dir.path()), "{path:?}");
     }
 
     /// The picture's text is read on another thread, and the answer finds its editor.

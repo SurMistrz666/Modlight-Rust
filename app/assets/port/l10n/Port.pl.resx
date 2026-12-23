@@ -1121,4 +1121,13 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="MySpaceFolderBack" xml:space="preserve">
     <value>Folder wrócił na swoje miejsce: {0}</value>
   </data>
+  <data name="ClipboardFormatsPageHint" xml:space="preserve">
+    <value>Własne formaty kopiowanego linku: Markdown, HTML, BBCode.</value>
+  </data>
+  <data name="ClipboardFormatsHint" xml:space="preserve">
+    <value>Te formaty są do wyboru w oknie „Po przesłaniu”, razem z samym linkiem.</value>
+  </data>
+  <data name="HotkeyTypingHint" xml:space="preserve">
+    <value>Esc usuwa skrót, kliknięcie obok zostawia dotychczasowy.</value>
+  </data>
 </root>
