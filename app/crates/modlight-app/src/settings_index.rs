@@ -60,7 +60,7 @@ pub fn polish_words(section: &str) -> &'static str {
         "account.storage" => "miejsce dysk limit folder domyślny",
         "task.capture-region" => "obszar zaznaczanie wycinek lupa celownik",
         "task.capture" => "zrzut ekranu okno kursor opóźnienie cień",
-        "task.image" => "format jakość obraz zdjęcie",
+        "task.image" => "format jakość obraz zdjęcie zamazywanie cenzura hasła",
         "task.image-effects" => "efekty znak wodny filtry",
         "task.image-thumbnail" => "miniatury podgląd",
         "task.upload-file-naming" => "nazwy plików wzorzec numerowanie",
@@ -182,6 +182,10 @@ static SETTINGS: &[(&str, &[Part])] = &[
     (
         "task.image",
         &[
+            Part {
+                title: Some(port::PrivateDataTitle),
+                rows: &[port::CoverCaptures],
+            },
             Part {
                 title: Some(s::TaskSettingsWindow_ImageQuality),
                 rows: &[s::TaskSettingsWindow_ImageFormat, s::TaskSettingsWindow_PNGBitDepth, s::TaskSettingsWindow_JPEGQuality, s::TaskSettingsWindow_GIFQuality, s::TaskSettingsWindow_IfFileExists],

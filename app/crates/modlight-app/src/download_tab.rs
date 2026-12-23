@@ -511,6 +511,7 @@ impl AppState {
             ..NotificationActionButton::new(*action)
         };
         let config = NotificationConfig {
+            covered: None,
             duration_ms: general.toast_window_duration * 1000.0,
             fade_ms: general.toast_window_fade_duration * 1000.0,
             placement: general.toast_window_placement,

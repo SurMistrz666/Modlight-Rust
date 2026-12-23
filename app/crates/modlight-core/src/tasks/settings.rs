@@ -473,6 +473,9 @@ pub struct ImageSettings {
     pub thumbnail_height: i64,
     pub thumbnail_name: String,
     pub thumbnail_check_size: bool,
+    /// Not upstream: what the text of a capture gives away is covered before anything is
+    /// done with it.
+    pub cover_private_data: bool,
 }
 
 impl Default for ImageSettings {
@@ -494,6 +497,7 @@ impl Default for ImageSettings {
             thumbnail_height: 0,
             thumbnail_name: "-thumbnail".into(),
             thumbnail_check_size: false,
+            cover_private_data: false,
         }
     }
 }

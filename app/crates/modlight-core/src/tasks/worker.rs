@@ -677,7 +677,55 @@ impl WorkerTask {
         });
     }
 
+    /// Not upstream: what the text of a capture gives away is covered before anything else is
+    /// done (`ImageSettings::cover_private_data`), so that no window, file, program or server
+    /// gets the picture as it was. One that could not be read, or whose task was stopped before
+    /// it was, is saved on this computer and goes nowhere.
+    async fn cover_private_data(&self, ctx: &TaskContext) {
+        let image = self.with(|s| {
+            let wanted = s.info.settings.image_settings.cover_private_data;
+            let image = s
+                .image
+                .clone()
+                .filter(|_| wanted && s.info.metadata.captured)?;
+            let doing = t(port::PrivateDataLooking).to_string();
+            Some((image, std::mem::replace(&mut s.info.status, doing)))
+        });
+        let Some((image, before)) = image else {
+            return;
+        };
+        ctx.channel.event(self.id, TaskEvent::StatusChanged);
+        let question = TaskQuestion::CoverPrivateData(image);
+        let answer = self.unless_ended(ctx.channel.ask(self.id, question));
+        let found = match answer.await.flatten() {
+            Some(TaskAnswer::Covered(found)) => found,
+            _ => Err(String::new()),
+        };
+        match found {
+            Ok(Some((covered, kinds))) => {
+                self.picture_changed(&covered);
+                self.with(|s| {
+                    s.info.metadata.image = Some(covered);
+                    s.info.metadata.covered = Some(kinds);
+                });
+            }
+            Ok(None) => {}
+            Err(error) => self.with(|s| {
+                s.info.settings.after_capture_job = AfterCaptureTasks::SaveImageToFile;
+                let text = format(t(port::PrivateDataNotCovered), &[Arg::from(error)]);
+                s.info.result.errors.add(text.trim_end());
+            }),
+        }
+        self.with(|s| {
+            if s.status == TaskStatus::Preparing {
+                s.info.status = before;
+            }
+        });
+        ctx.channel.event(self.id, TaskEvent::StatusChanged);
+    }
+
     async fn do_after_capture_jobs(&self, ctx: &TaskContext) -> bool {
+        self.cover_private_data(ctx).await;
         let Some(image) = self.lock().image.clone() else {
             return true;
         };
@@ -3042,6 +3090,112 @@ mod tests {
         }
     }
 
+    /// With "Cover private data in captures" nothing gets a capture as it was: neither the
+    /// editor nor the clipboard nor a file. One whose text could not be read is saved and goes
+    /// nowhere, and so is one that was stopped meanwhile.
+    #[test]
+    fn a_capture_is_covered_before_anything_is_done_with_it() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let picture = |shade| {
+            Arc::new(image::RgbaImage::from_pixel(
+                40,
+                20,
+                image::Rgba([shade; 4]),
+            ))
+        };
+        let covered = || Ok(Some((picture(200), "e-mail".to_string())));
+        // What the reader answers (`None`: "Stop" is pressed), whether it is a capture; which
+        // pictures were shown and copied, how it ended.
+        type Read = Option<Result<Option<(Arc<image::RgbaImage>, String)>, String>>;
+        let cases: [(Read, bool, &[u8], TaskStatus); 5] = [
+            (Some(covered()), true, &[200, 200], TaskStatus::Completed),
+            (Some(Ok(None)), true, &[100, 100], TaskStatus::Completed),
+            (Some(Err("no engine".into())), true, &[], TaskStatus::Failed),
+            (None, true, &[], TaskStatus::Stopped),
+            (Some(covered()), false, &[100, 100], TaskStatus::Completed),
+        ];
+        for (i, (read, captured, wanted, status)) in cases.into_iter().enumerate() {
+            let profile = tempfile::tempdir().unwrap();
+            let (ctx, receiver) = context(&runtime, profile.path());
+            let mut settings = TaskSettings {
+                after_capture_job: AfterCaptureTasks::AnnotateImage
+                    .with(AfterCaptureTasks::CopyImageToClipboard)
+                    .with(AfterCaptureTasks::SaveImageToFile)
+                    .with(AfterCaptureTasks::DeleteFile)
+                    .with(AfterCaptureTasks::UploadImageToHost),
+                ..TaskSettings::default()
+            };
+            settings.image_settings.cover_private_data = true;
+            settings.image_settings.image_auto_use_jpeg = false;
+            let metadata = TaskMetadata {
+                image: Some(picture(100)),
+                captured,
+                ..TaskMetadata::default()
+            };
+            let task = WorkerTask::image_upload(metadata, settings, Some("shot"), &ctx);
+            // Nobody is signed in, so it is saved whatever else is asked for.
+            task.start(&ctx);
+            let mut seen = Vec::new();
+            let mut looked = false;
+            loop {
+                match receiver.recv_timeout(Duration::from_secs(10)).unwrap() {
+                    TaskMessage::Event {
+                        event: TaskEvent::TaskCompleted,
+                        ..
+                    } => break,
+                    TaskMessage::Ask {
+                        question, reply, ..
+                    } => {
+                        let answer = match question {
+                            TaskQuestion::CoverPrivateData(given) => {
+                                assert_eq!(given.get_pixel(0, 0).0[0], 100, "case {i}");
+                                assert_eq!(task.info().status, t(port::PrivateDataLooking));
+                                looked = true;
+                                match &read {
+                                    Some(read) => TaskAnswer::Covered(read.clone()),
+                                    None => {
+                                        task.stop(&ctx);
+                                        // Answered too late.
+                                        std::mem::forget(reply);
+                                        continue;
+                                    }
+                                }
+                            }
+                            TaskQuestion::Annotate(image) => {
+                                seen.push(image.get_pixel(0, 0).0[0]);
+                                TaskAnswer::Annotated(Some(image))
+                            }
+                            TaskQuestion::SignIn => TaskAnswer::SignIn(false),
+                            other => panic!("not expected: {other:?}"),
+                        };
+                        let _ = reply.send(answer);
+                    }
+                    TaskMessage::Effect(TaskEffect::CopyImage(image, _)) => {
+                        seen.push(image.get_pixel(0, 0).0[0]);
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(looked, captured, "case {i}");
+            assert_eq!(seen, wanted, "case {i}");
+            let info = task.info();
+            let saved = image::open(info.file_path()).unwrap().to_rgba8();
+            let shade = wanted.first().copied().unwrap_or(100);
+            assert_eq!(saved.get_pixel(0, 0).0[0], shade, "case {i}");
+            let whole = (task.status(), info.is_upload_job());
+            // Without an account an upload ends as "Stopped"; what matters is that it was tried.
+            assert_eq!(whole.1, !wanted.is_empty(), "case {i}");
+            if wanted.is_empty() {
+                assert_eq!(whole.0, status, "case {i}");
+            }
+            let kinds = info.metadata.covered.as_deref();
+            assert_eq!(
+                kinds,
+                (captured && wanted == [200, 200]).then_some("e-mail")
+            );
+        }
+    }
+
     /// "Scan QR code" and "Save thumbnail image to file" are tasks of their own: without
     /// "Save image to file" (or an upload) beside them they did nothing, and said nothing.
     #[test]
@@ -3184,7 +3338,7 @@ mod tests {
                 image: Some(Arc::new(image::RgbaImage::new(16, 8))),
                 window_title: Some(title.clone()),
                 process_name: Some("Safari".into()),
-                scale: None,
+                ..TaskMetadata::default()
             };
             let task = WorkerTask::image_upload(metadata, settings, Some("shot"), &ctx);
             task.start(&ctx);

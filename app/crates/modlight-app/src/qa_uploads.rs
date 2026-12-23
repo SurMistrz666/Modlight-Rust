@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use chrono::Duration as Span;
 use egui::{Ui, Vec2, vec2};
 use image::RgbaImage;
-use modlight_core::l10n::{s, t, uploaders};
+use modlight_core::l10n::{port, s, t, uploaders};
 use modlight_core::tasks::host::{MessageIcon, NotificationConfig};
 use modlight_core::tasks::info::{DataType, TaskInfo, TaskJob, TaskStatus};
 use modlight_core::tasks::settings::TaskSettings;
@@ -319,7 +319,7 @@ pub fn prepare(screen: &str, state: &mut AppState, picture: Option<RgbaImage>) -
             ));
             vec2(message::WIDTH, 160.0)
         }
-        "notification-upload" => {
+        "notification-upload" | "notification-covered" => {
             let general = settings.general_settings.clone();
             let config = NotificationConfig {
                 duration_ms: general.toast_window_duration * 1000.0,
@@ -341,6 +341,10 @@ pub fn prepare(screen: &str, state: &mut AppState, picture: Option<RgbaImage>) -
                 ),
                 text: LINK.into(),
                 url: LINK.into(),
+                covered: (screen == "notification-covered").then(|| {
+                    let kinds = [port::PrivateEmail, port::PrivateCard, port::PrivateSecret];
+                    kinds.map(t).join(", ")
+                }),
             };
             let notice = crate::notification::Notification::task(config, 0.0);
             let size = notice.window_size();
@@ -436,12 +440,14 @@ pub fn draw(screen: &str, ui: &mut Ui, state: &mut AppState) -> Option<Option<f3
             let _ = w.ui(ui, &colors);
             w.content_height
         }),
-        "notification-upload" => state.windows.notification.as_mut().map(|n| {
-            ui.painter()
-                .rect_filled(ui.max_rect(), 0.0, colors.background_main());
-            let _ = n.ui(ui, &colors, 1.0);
-            n.window_size().y
-        }),
+        "notification-upload" | "notification-covered" => {
+            state.windows.notification.as_mut().map(|n| {
+                ui.painter()
+                    .rect_filled(ui.max_rect(), 0.0, colors.background_main());
+                let _ = n.ui(ui, &colors, 1.0);
+                n.window_size().y
+            })
+        }
         _ => return None,
     };
     Some(height)
@@ -471,5 +477,6 @@ pub fn is_dialog(screen: &str) -> bool {
             | "already-there"
             | "message-box"
             | "notification-upload"
+            | "notification-covered"
     )
 }

@@ -231,6 +231,10 @@ pub struct TaskMetadata {
     pub process_name: Option<String>,
     /// How many pixels make a point, of a picture of the screen; nothing is known of others.
     pub scale: Option<f64>,
+    /// Straight from the screen: nobody has worked on it yet.
+    pub captured: bool,
+    /// What was covered in it (`ImageSettings::cover_private_data`), in words.
+    pub covered: Option<String>,
 }
 
 /// `TaskInfo`.

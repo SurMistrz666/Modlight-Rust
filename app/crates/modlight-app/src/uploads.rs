@@ -724,6 +724,14 @@ impl AppState {
                 self.image_effects_for_task(image, *settings, reply);
                 return;
             }
+            TaskQuestion::CoverPrivateData(image) => {
+                let reader = self.private_data_reader();
+                self.rt.spawn_blocking(move || {
+                    let _ = reply.send(TaskAnswer::Covered(reader.cover(&image)));
+                    |_: &mut AppState, _: &egui::Context| {}
+                });
+                return;
+            }
             TaskQuestion::AlreadyThere { .. } if self.uploads.same_for_copies.is_some() => {
                 let choice = self
                     .uploads
@@ -815,7 +823,8 @@ impl AppState {
             | TaskQuestion::SaveAs { .. }
             | TaskQuestion::Annotate(_)
             | TaskQuestion::Beautify(_)
-            | TaskQuestion::ImageEffects(..) => {}
+            | TaskQuestion::ImageEffects(..)
+            | TaskQuestion::CoverPrivateData(_) => {}
             TaskQuestion::CustomUploaderInput {
                 uploader,
                 host,
@@ -1224,6 +1233,27 @@ impl AppState {
                 }
             }
         }
+    }
+
+    /// "Copy" in a window that shows a capture as it was taken: what goes to the clipboard is
+    /// covered as what a task saves and sends is (`ImageSettings::cover_private_data`).
+    pub(crate) fn copy_covered(&mut self, picture: Arc<image::RgbaImage>, scale: Option<f64>) {
+        let reader = self.private_data_reader();
+        self.rt.spawn_blocking(move || {
+            let found = reader.cover(&picture);
+            move |state: &mut AppState, _ctx: &egui::Context| match found {
+                Ok(Some((covered, kinds))) => {
+                    state.effects.push(Effect::CopyImage(covered, scale));
+                    let text = format(t(port::CoveredIn), &[Arg::from(kinds)]);
+                    state.show_notification_tip(&text, "Modlight", None);
+                }
+                Ok(None) => state.effects.push(Effect::CopyImage(picture, scale)),
+                Err(error) => {
+                    let text = format(t(port::PrivateDataFailed), &[Arg::from(error)]);
+                    state.show_error(&text);
+                }
+            }
+        });
     }
 
     /// `CopyImageToClipboard`: the file on disk first, the picture in memory as the
@@ -2668,6 +2698,7 @@ mod tests {
             title: "Modlight".into(),
             text: text.into(),
             url: "https://files.example.com/a/report".into(),
+            covered: None,
         }
     }
 

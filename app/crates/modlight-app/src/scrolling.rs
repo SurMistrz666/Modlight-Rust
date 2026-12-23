@@ -799,6 +799,7 @@ pub fn upload(state: &mut AppState) {
         metadata: TaskMetadata {
             image: Some(result),
             scale,
+            captured: true,
             ..TaskMetadata::default()
         },
         settings,
@@ -822,7 +823,12 @@ pub fn action(state: &mut AppState, action: ScrollingAction) {
             if let Some(window) = &state.scrolling
                 && let Some(result) = window.result.clone()
             {
-                state.effects.push(Effect::CopyImage(result, window.scale));
+                let scale = window.scale;
+                if window.settings.image_settings.cover_private_data {
+                    state.copy_covered(result, scale);
+                } else {
+                    state.effects.push(Effect::CopyImage(result, scale));
+                }
             }
         }
         ScrollingAction::Options => {

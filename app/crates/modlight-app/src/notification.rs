@@ -6,7 +6,7 @@
 use egui::{Color32, Id, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use modlight_core::config::ToastSettings;
 use modlight_core::icons;
-use modlight_core::l10n::{helpers, s, t};
+use modlight_core::l10n::{Arg, format, helpers, port, s, t};
 
 use crate::dialogs::upload_file;
 use crate::media::Preview;
@@ -126,6 +126,8 @@ pub struct Notification {
     pub area: Option<Rect>,
     /// The picture of a finished capture (`NotificationWindowConfig.Image`).
     pub preview: Option<Preview>,
+    /// Not upstream: what was covered in that picture. It is too small there to be seen.
+    pub covered: Option<String>,
     /// What a click on the card does, per button.
     pub left_click: ToastAction,
     pub right_click: ToastAction,
@@ -179,6 +181,7 @@ impl Notification {
             card_size: vec2(400.0, 100.0),
             area: None,
             preview: None,
+            covered: None,
             left_click: ToastAction::CloseNotification,
             right_click: ToastAction::CloseNotification,
             middle_click: ToastAction::CloseNotification,
@@ -225,6 +228,7 @@ impl Notification {
             card_size: vec2(400.0, 100.0),
             area: None,
             preview,
+            covered: config.covered,
             left_click: action(config.left_click),
             right_click: action(config.right_click),
             middle_click: action(config.middle_click),
@@ -634,6 +638,32 @@ impl Notification {
         let hovered = self.pointer_inside;
         let mut outcome = None;
 
+        if let Some(covered) = self.covered.as_deref().filter(|_| !hovered) {
+            let text = format(t(port::CoveredIn), &[Arg::from(covered)]);
+            let row = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 26.0), inner.max);
+            let round = egui::CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: corner,
+                se: corner,
+            };
+            let painter = painter.with_clip_rect(row.intersect(painter.clip_rect()));
+            painter.rect_filled(row, round, colors.background_popup().gamma_multiply(0.92));
+            let icon = Rect::from_min_size(row.min, vec2(30.0, row.height()));
+            paint_icon(
+                ui,
+                &painter,
+                icon.center(),
+                icons::EYE_OFF,
+                14.0,
+                colors.text(),
+            );
+            let room = row.width() - icon.width() - 10.0;
+            let line = trimmed(&text, 12.0, Weight::SemiBold, colors.text(), room, 1);
+            let line = layout(ui, line);
+            let at = pos2(icon.right(), row.center().y - line.size().y / 2.0);
+            painter.galley(at, line, colors.text());
+        }
         if hovered {
             // The caption: popup colour at 92%, 12,12,32,12 margins, two lines each.
             let text_w = inner.width() - 12.0 - 32.0;

@@ -14,6 +14,11 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   Cmd+K looks for pictures too ("Look for ... in the image history"). The system reads them on this
   computer while a history window is open, and what it read stays here. "Find pictures by the text
   on them" in the settings of the history switches it off and deletes it.
+- **New: captures without private data.** "Cover private data in captures", on the page "Format and
+  quality" of the settings, pixelates e-mail addresses, telephone, card, account and document
+  numbers, passwords and keys before a capture is saved, copied or sent, and the notice says what
+  was covered. This computer reads the text. A capture it cannot read is saved and goes nowhere.
+  Off at first; one hotkey can have it alone.
 - **New: an open history window shows new captures and uploads by itself.** Until now they were in it
   after F5 only. What is selected stays selected, and a list that is scrolled down stays where it is.
 - **New: downloads go on after the app was closed.** The list of the Download tab is kept: what ran

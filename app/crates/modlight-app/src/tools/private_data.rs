@@ -1,6 +1,9 @@
 //! Not upstream: where a picture's private data is, for the editor to cover
 //! (`Request::FindPrivateData`): its text read by the system's engine, piece by piece when
-//! the picture is long, and searched by [`modlight_tools::private_data`].
+//! the picture is long, and searched by [`modlight_tools::private_data`]. The captures of
+//! whoever wants that are covered here at once (`TaskQuestion::CoverPrivateData`).
+
+use std::sync::Arc;
 
 use image::RgbaImage;
 use modlight_core::l10n::{Key, port, t};
@@ -73,6 +76,17 @@ impl PrivateDataReader {
             found.into_iter().map(|(_, p)| p).collect(),
             kinds.join(", "),
         ))
+    }
+
+    /// The picture with all that covered, and what it was in words; `None` when there is
+    /// nothing. For a capture that goes out without anybody looking at it.
+    pub fn cover(&self, image: &RgbaImage) -> Result<Option<(Arc<RgbaImage>, String)>, String> {
+        super::boxes::caught(|| {
+            let (places, kinds) = self.find(image)?;
+            let covered = modlight_editor::editor::private_data::covered(image, &places);
+            Ok(covered.map(|picture| (Arc::new(picture), kinds)))
+        })
+        .unwrap_or_else(|_| Err(t(port::PrivateDataBroke).to_string()))
     }
 
     /// All there is to read, a line of the picture on each.
@@ -298,5 +312,16 @@ mod tests {
             let (left, kinds) = reader.find(&covered).unwrap();
             assert!(left.is_empty(), "{left:?} {kinds}");
         }
+
+        // As a capture is covered, without an editor to look at.
+        let started = std::time::Instant::now();
+        let (covered, kinds) = reader.cover(&image).unwrap().expect("something to cover");
+        println!("A capture: {kinds}, {:.1?}", started.elapsed());
+        assert_eq!(covered.dimensions(), image.dimensions());
+        if let Ok(out) = std::env::var("MODLIGHT_OCR_OUT") {
+            covered.save(format!("{out}-capture.png")).unwrap();
+        }
+        let (left, kinds) = reader.find(&covered).unwrap();
+        assert!(left.is_empty(), "{left:?} {kinds}");
     }
 }

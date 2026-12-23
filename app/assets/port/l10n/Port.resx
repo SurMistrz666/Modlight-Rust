@@ -1283,4 +1283,25 @@ Would you like to save them before another picture takes the place of this one?<
   <data name="EmojiGroupFlags" xml:space="preserve">
     <value>Flags</value>
   </data>
+  <data name="PrivateDataTitle" xml:space="preserve">
+    <value>Private data</value>
+  </data>
+  <data name="CoverCaptures" xml:space="preserve">
+    <value>Cover private data in captures</value>
+  </data>
+  <data name="CoverCapturesHint" xml:space="preserve">
+    <value>E-mail addresses, telephone, card, account and document numbers, passwords and keys are pixelated before a capture is saved, copied or sent. This computer reads the text, which takes about a second. What it cannot read it does not find, so look the picture over before you share it.</value>
+  </data>
+  <data name="CoverCapturesEverywhere" xml:space="preserve">
+    <value>Switched on for every capture, on the Image page of the default settings.</value>
+  </data>
+  <data name="CoveredIn" xml:space="preserve">
+    <value>Covered: {0}</value>
+  </data>
+  <data name="PrivateDataNotCovered" xml:space="preserve">
+    <value>The capture was only saved on this computer. Its text could not be read, so it may show private data. {0}</value>
+  </data>
+  <data name="PrivateDataBroke" xml:space="preserve">
+    <value>The reading was broken off.</value>
+  </data>
 </root>

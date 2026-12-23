@@ -413,6 +413,16 @@ own output and two Developer ID apps.
   asks to look the picture over: what the engine does not read is not found.
   `modlight-tools/src/private_data.rs` has the rules, `modlight-editor/src/editor/private_data.rs`
   the covering. The menu of the canvas scrolls in a window lower than it.
+- **"Cover private data in captures"** (not upstream), on the page "Format and quality" of the
+  settings, off at first. The same search, over every capture of the screen (region, window, screen,
+  scrolling and auto capture) before anything is done with it: the task asks for it first
+  (`TaskQuestion::CoverPrivateData`, `ImageSettings.CoverPrivateData`), so the editor, the clipboard,
+  the file, the actions and the server get the pixelated picture. Its notice says what was covered.
+  A capture whose text cannot be read, or whose task is stopped meanwhile, is only saved on the
+  computer, and the task says why. "Copy" in the window after the capture and in the one of the
+  scrolling capture, which show it as it was taken, copies it covered. Switched on in the defaults it
+  holds for every hotkey, also for one with image settings of its own; one hotkey can have it alone.
+  Recordings, pinned pictures and what the other tools take from the screen are not looked at.
 - **An upload that waits in the queue** has its row there alone. Upstream lists it as
   "Cancelled" too, with a "Retry" that sends the file a second time.
 - **"Retry" on the Upload tab** sends the file into the folder it was meant for and with the

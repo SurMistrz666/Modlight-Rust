@@ -47,6 +47,8 @@ pub struct NotificationConfig {
     pub title: String,
     pub text: String,
     pub url: String,
+    /// Not upstream: what was covered in the picture (`TaskMetadata::covered`).
+    pub covered: Option<String>,
 }
 
 /// A text that may be a secret (what a custom uploader asks for or shows): its `Debug`
@@ -194,6 +196,9 @@ pub enum TaskQuestion {
     /// preset applied, after the Image effects window when the task asks for it. The
     /// answer is `Annotated`; `None` (an effect left no picture) ends the task.
     ImageEffects(Arc<image::RgbaImage>, Box<TaskSettings>),
+    /// Not upstream: the capture's text read, and what it gives away (addresses, numbers,
+    /// passwords) covered. The answer is `Covered`.
+    CoverPrivateData(Arc<image::RgbaImage>),
     /// A custom uploader's `{inputbox}`: one line of text. The answer is
     /// `CustomUploaderInput`; closing the window cancels the upload.
     /// `title` and `default` are the uploader's own words and can say anything: the window
@@ -242,6 +247,9 @@ pub enum TaskAnswer {
     /// The annotated picture (or the one image effects made), or `None` when the editor
     /// was closed without it.
     Annotated(Option<Arc<image::RgbaImage>>),
+    /// The covered picture and what was covered in it, in words; `Ok(None)` when there was
+    /// nothing. `Err`: why its text could not be read.
+    Covered(Result<Option<(Arc<image::RgbaImage>, String)>, String>),
     /// The text, or `None` when the window was closed.
     CustomUploaderInput(Option<PrivateText>),
     /// Which of the values, or `None` when the window was closed.

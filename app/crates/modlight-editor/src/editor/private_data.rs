@@ -10,7 +10,7 @@ use crate::geom::{Point, Rect};
 use crate::model::{Annotation, EditorTool, EffectKind};
 use crate::ui::icons;
 
-use super::{Editor, NOTIFICATION_DURATION, Notification, Request, input, tools};
+use super::{Editor, EditorConfig, NOTIFICATION_DURATION, Notification, Request, input, tools};
 
 /// How long "looking" stays: reading a large picture takes seconds, the first one of a day
 /// longer (the system prepares its engine).
@@ -26,6 +26,14 @@ pub struct PrivateData {
     pub places: Vec<Place>,
     /// The kinds of them, in words.
     pub kinds: String,
+}
+
+/// The picture with these places pixelated for good; `None` when there is nothing to cover. For
+/// a capture that nobody opens in the editor.
+pub fn covered(image: &RgbaImage, places: &[Place]) -> Option<RgbaImage> {
+    let mut editor = Editor::new(Default::default(), EditorConfig::default());
+    editor.load_image(image.clone(), None);
+    (editor.cover_places(EffectKind::Pixelate, places) > 0).then(|| editor.snapshot())?
 }
 
 impl Editor {

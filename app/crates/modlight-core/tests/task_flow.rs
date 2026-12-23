@@ -319,6 +319,10 @@ impl Host {
                             self.questions.push("beautify".into());
                             TaskAnswer::Annotated(Some(image))
                         }
+                        TaskQuestion::CoverPrivateData(_) => {
+                            self.questions.push("cover private data".into());
+                            TaskAnswer::Covered(Ok(None))
+                        }
                         TaskQuestion::ImageEffects(image, _) => {
                             self.questions.push("image effects".into());
                             TaskAnswer::Annotated(Some(image))

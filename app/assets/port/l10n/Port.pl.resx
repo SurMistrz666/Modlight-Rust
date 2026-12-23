@@ -1283,4 +1283,25 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="EmojiGroupFlags" xml:space="preserve">
     <value>Flagi</value>
   </data>
+  <data name="PrivateDataTitle" xml:space="preserve">
+    <value>Dane prywatne</value>
+  </data>
+  <data name="CoverCaptures" xml:space="preserve">
+    <value>Zakrywaj dane prywatne na zrzutach</value>
+  </data>
+  <data name="CoverCapturesHint" xml:space="preserve">
+    <value>Adresy e-mail, telefony, numery kart, kont i dokumentów, hasła i klucze zostają zamazane, zanim zrzut zostanie zapisany, skopiowany lub wysłany. Tekst odczytuje ten komputer, trwa to około sekundy. Czego nie odczyta, tego nie znajdzie, więc przejrzyj obraz, zanim go udostępnisz.</value>
+  </data>
+  <data name="CoverCapturesEverywhere" xml:space="preserve">
+    <value>Włączone dla wszystkich zrzutów, na stronie Obraz ustawień domyślnych.</value>
+  </data>
+  <data name="CoveredIn" xml:space="preserve">
+    <value>Zakryto: {0}</value>
+  </data>
+  <data name="PrivateDataNotCovered" xml:space="preserve">
+    <value>Zrzut został tylko zapisany na tym komputerze. Nie udało się odczytać z niego tekstu, więc mogą być na nim widoczne dane prywatne. {0}</value>
+  </data>
+  <data name="PrivateDataBroke" xml:space="preserve">
+    <value>Odczytywanie zostało przerwane.</value>
+  </data>
 </root>

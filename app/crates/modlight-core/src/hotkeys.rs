@@ -814,6 +814,15 @@ pub fn resolve_task_settings(task: &Value, defaults: &Value) -> crate::tasks::Ta
             }
         }
     }
+    // Not upstream: "Cover private data in captures" of the defaults holds for every capture.
+    // A hotkey with image settings of its own, for a JPEG or a smaller picture, says nothing
+    // of it, and would send out what somebody believes to be covered.
+    let covers = defaults.pointer("/ImageSettings/CoverPrivateData");
+    if covers == Some(&json!(true))
+        && let Some(Value::Object(image)) = merged.get_mut("ImageSettings")
+    {
+        image.insert("CoverPrivateData".into(), json!(true));
+    }
     if task
         .get("OverrideScreenshotsFolder")
         .and_then(Value::as_bool)
@@ -1437,6 +1446,23 @@ mod tests {
             crate::tasks::settings::ImageFormat::JPEG,
             "image settings are not overridden"
         );
+    }
+
+    /// "Cover private data in captures", switched on for all, is not switched off by a hotkey
+    /// that has image settings of its own for another reason. One hotkey can have it alone.
+    #[test]
+    fn covering_private_data_holds_for_every_hotkey() {
+        let covers = |default: bool, own: Value| {
+            let defaults = json!({ "ImageSettings": { "CoverPrivateData": default } });
+            let task = json!({ "UseDefaultImageSettings": false, "ImageSettings": own });
+            let settings = resolve_task_settings(&task, &defaults);
+            settings.image_settings.cover_private_data
+        };
+        assert!(covers(true, json!({ "ImageFormat": "JPEG" })));
+        assert!(covers(true, json!({ "CoverPrivateData": false })));
+        assert!(covers(true, Value::Null));
+        assert!(covers(false, json!({ "CoverPrivateData": true })));
+        assert!(!covers(false, json!({ "ImageFormat": "JPEG" })));
     }
 
     /// `GetSafeTaskSettings` copies a hotkey that does not run on the defaults, so its

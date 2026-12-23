@@ -76,6 +76,7 @@ pub const SCREENS: &[&str] = &[
     "already-there",
     "message-box",
     "notification-upload",
+    "notification-covered",
     "tab-create-problem",
     "capture-menu",
     "region-capture",

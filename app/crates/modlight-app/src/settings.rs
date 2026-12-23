@@ -1688,8 +1688,12 @@ fn task_page(
         .get("NameParserAutoIncrementNumber")
         .and_then(serde_json::Value::as_i64)
         .unwrap_or(0);
+    let defaults = state.config.get("DefaultTaskSettings");
+    let covers = defaults.and_then(|d| d.pointer("/ImageSettings/CoverPrivateData"));
+    let covers_everywhere = covers.and_then(serde_json::Value::as_bool) == Some(true);
     let mut ctx = TaskPagesCtx {
         colors,
+        covers_everywhere,
         is_default: target == TaskTarget::Defaults,
         state: &mut pages,
         asks: Vec::new(),

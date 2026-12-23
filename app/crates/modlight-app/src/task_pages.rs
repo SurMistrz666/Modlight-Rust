@@ -18,6 +18,7 @@ use crate::settings_kit::{
     list_row, number, override_card, row, text,
 };
 use crate::theme::{Colors, Weight};
+use crate::widgets::checkbox_weighted;
 
 /// The Dock plays the task bar's part on a Mac.
 #[cfg(windows)]
@@ -125,6 +126,8 @@ pub struct TaskPagesCtx<'a> {
     pub auto_increment_changed: bool,
     /// `DevMode`: the recorder's higher frame rate limits.
     pub dev_mode: bool,
+    /// Not upstream: the defaults cover private data, and with them every capture.
+    pub covers_everywhere: bool,
     /// Whether file and folder pickers may open (never in automated runs).
     pub dialogs: bool,
 }
@@ -649,6 +652,7 @@ fn image(ui: &mut egui::Ui, ctx: &mut TaskPagesCtx, b: &mut Binder) {
     );
     let on = group_enabled(b, ctx, "UseDefaultImageSettings");
     let i = |m: &'static str| ["ImageSettings", m];
+    private_data(ui, ctx, b, on);
     card(
         ui,
         colors,
@@ -771,6 +775,30 @@ fn image(ui: &mut egui::Ui, ctx: &mut TaskPagesCtx, b: &mut Binder) {
                 t(s::TaskSettingsWindow_AdjustJPEGQualityAutomaticallyToKeepImageSizeNearTheSpecifiedSize),
             );
         });
+        },
+    );
+}
+
+/// Not upstream: every capture without what its text gives away.
+fn private_data(ui: &mut egui::Ui, ctx: &mut TaskPagesCtx, b: &mut Binder, on: bool) {
+    let colors = ctx.colors;
+    // For every capture already: a hotkey has nothing to choose.
+    let everywhere = !ctx.is_default && ctx.covers_everywhere;
+    card(
+        ui,
+        colors,
+        t(port::PrivateDataTitle),
+        on && !everywhere,
+        |ui| {
+            let label = t(port::CoverCaptures);
+            if everywhere {
+                checkbox_weighted(ui, colors, &mut true, Some(label), false, Weight::Normal);
+                hint(ui, colors, t(port::CoverCapturesEverywhere));
+            } else {
+                let path = ["ImageSettings", "CoverPrivateData"];
+                check(ui, colors, b, &path, false, label);
+                hint(ui, colors, t(port::CoverCapturesHint));
+            }
         },
     );
 }
@@ -3477,6 +3505,7 @@ mod tests {
                     auto_increment: &mut auto_increment,
                     auto_increment_changed: false,
                     dev_mode: false,
+                    covers_everywhere: false,
                     dialogs: false,
                 };
                 let mut binder = Binder::new(&mut root);
@@ -3607,6 +3636,7 @@ mod tests {
                         auto_increment: &mut auto_increment,
                         auto_increment_changed: false,
                         dev_mode: false,
+                        covers_everywhere: false,
                         dialogs: false,
                     };
                     let mut binder = Binder::new(root);

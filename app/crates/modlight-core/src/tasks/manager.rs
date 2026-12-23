@@ -297,6 +297,7 @@ impl TaskManager {
                                 ),
                                 text,
                                 url: info.result.to_string(),
+                                covered: info.metadata.covered.clone(),
                             },
                         )));
                     }

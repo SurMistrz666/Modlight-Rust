@@ -30,16 +30,18 @@ both directions. The only intended differences are security and bug fixes, liste
 
 ### Server
 
-- Web panel: library, folders, trash (with an undo), duplicate finder, short links, pastes,
-  profile, API tokens, administration (accounts, quotas, disk, mail, registration).
+- Web panel: library, folders in folders, trash, moving and deleting with an undo, duplicate
+  finder, short links, QR codes, pastes, profile, API tokens, administration (accounts, quotas,
+  disk, mail, registration, a log of what was done).
 - Uploads: ShareX-compatible `POST /upload` streamed with constant memory, and resumable
   uploads over tus 1.0 (`/api/files`) for the panel (Uppy) and the desktop app.
 - Works with the real ShareX too, as an option: the panel generates its configurations for
   uploads and for short links, each with a token limited to that
   ([`server/docs/SHAREX.md`](server/docs/SHAREX.md)).
 - Storage on local disk or any S3-compatible service.
-- Public file pages, galleries and albums with ZIP download; previews for Discord, Telegram,
-  Slack and other link unfurlers (Open Graph, oEmbed, rendered cards).
+- Public file pages, galleries and albums to look through and to download as a ZIP; previews for
+  Discord, Telegram, Slack and other link unfurlers (Open Graph, oEmbed, rendered cards).
+- The page of a ZIP shows what is in it, and single files of it can be opened or downloaded.
 - Media processing with the same libvips and FFmpeg versions as the original: thumbnails,
   animated previews, timeline scrubbing, posters, "download as" conversions between image,
   video and audio formats, DOCX rendering.
@@ -55,13 +57,17 @@ both directions. The only intended differences are security and bug fixes, liste
 - Sign-in through the browser (loopback, RFC 8252); the token is stored in the Keychain.
 - Your library as tiles: thumbnails, animated previews, a details drawer with every link
   format, drag and drop between folders and from Finder, trash.
+- Cmd+K: one field for commands, settings, folders and pictures.
 - Uploads with live progress, speed and time left; an offline queue, which also takes what is
   under way when the app is closed; large files resume where they stopped.
 - Screen capture: full screen, monitor, window, region (with on-the-spot annotation), last
-  region, auto capture, scrolling capture; global hotkeys.
+  region, auto capture, scrolling capture; global hotkeys. Captures are found again by the text
+  on them, and e-mail addresses, card numbers and passwords on them can be covered. Both are
+  read by the system's text recognition, on your computer.
 - Screen recording to video and GIF (ScreenCaptureKit + FFmpeg). A recording survives a
   crash, a full disk and a microphone that is unplugged.
-- Video downloads with yt-dlp (YouTube, TikTok, X); components are downloaded on demand and
+- Video downloads with yt-dlp (YouTube, TikTok, X), single videos or chosen ones of a playlist
+  or channel, in a queue that goes on after a restart; components are downloaded on demand and
   verified against pinned SHA-256 digests.
 - The ShareX image editor: arrows, shapes, text, speech balloons, step numbers, blur,
   pixelate, highlight, magnify, spotlight, emoji, crop, cut-out, undo/redo (of moves, sizes

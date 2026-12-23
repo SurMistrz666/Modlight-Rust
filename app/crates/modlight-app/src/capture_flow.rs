@@ -25,6 +25,7 @@ use modlight_core::tasks::worker::WorkerTask;
 use crate::app::Mode;
 use crate::dialogs::after_capture::{AfterCapture, AfterCaptureOutcome};
 use crate::dialogs::message::MessageBox;
+use crate::dialogs::upload_file::OnPicture;
 use crate::region_overlay::{OverlayPurpose, RegionOverlay};
 use crate::state::{AppState, Effect};
 
@@ -791,7 +792,10 @@ impl AppState {
         self.play_task_sound(NotificationSound::Capture, &settings);
         let settings = capture::after_capture_settings(&captured, &settings);
         self.run_image_task(PendingImage {
-            metadata: captured.metadata,
+            metadata: TaskMetadata {
+                captured: true,
+                ..captured.metadata
+            },
             settings,
             file: None,
             skip_quick_menu: false,
@@ -874,7 +878,13 @@ impl AppState {
         if let AfterCaptureOutcome::Picture(asked) = outcome {
             let (window, pending) = &self.captures.after_capture[index];
             let (picture, scale) = (window.image.clone(), pending.metadata.scale);
-            return self.on_picture(asked, picture, scale);
+            let covers = pending.settings.image_settings.cover_private_data;
+            return match (asked, picture) {
+                (OnPicture::Copy, Some(picture)) if covers && pending.metadata.captured => {
+                    self.copy_covered(picture, scale);
+                }
+                (asked, picture) => self.on_picture(asked, picture, scale),
+            };
         }
         let (_, mut pending) = self.captures.after_capture.remove(index).unwrap();
         match outcome {
@@ -1348,6 +1358,7 @@ impl AppState {
                         metadata: TaskMetadata {
                             image: Some(Arc::new(picture)),
                             scale: Some(scale),
+                            captured: true,
                             ..TaskMetadata::default()
                         },
                         settings,
@@ -1602,6 +1613,7 @@ pub fn hotkey_problem(state: &AppState) -> Option<String> {
 mod tests {
     use super::*;
     use modlight_core::capture::source::{CaptureSource, ScreenInfo, WindowCapture, WindowInfo};
+    use modlight_core::l10n::port;
 
     /// A registration like macOS's: one per app. While another one lives, a new one takes
     /// no key (Carbon refuses a second handler, and `GlobalHotKeyManager::new` fails).
@@ -1688,6 +1700,99 @@ mod tests {
             );
             assert!(folder.join(wanted).is_file());
         }
+    }
+
+    /// "Cover private data in captures": the clipboard, the file and the notice get a capture
+    /// without the address on it, and so does who presses "Copy" in the window that shows it as
+    /// it was taken. A picture of another kind stays as it is.
+    #[test]
+    fn a_capture_goes_out_without_its_private_data() {
+        use modlight_core::tasks::TaskStatus;
+        let until = |state: &mut AppState, done: &dyn Fn(&AppState) -> bool| {
+            let window = egui::Context::default();
+            let started = std::time::Instant::now();
+            while !done(state) {
+                assert!(started.elapsed().as_secs() < 30);
+                for completion in state.rt.drain() {
+                    completion(state, &window);
+                }
+                state.pump_uploads(&window);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        // Two lines of strokes. The address is in the first one, about 48 to 120 across.
+        let taken = Arc::new(image::RgbaImage::from_fn(400, 60, |x, y| {
+            let mark = x % 5 == 0 && (6..24).contains(&(y % 30));
+            image::Rgba(if mark { [0, 0, 0, 255] } else { [255; 4] })
+        }));
+        let covered = |picture: &image::RgbaImage| {
+            let same = |x: u32, y: u32| picture.get_pixel(x, y) == taken.get_pixel(x, y);
+            assert!((0..400).all(|x| same(x, 40)), "the line without an address");
+            assert!((0..40).all(|x| same(x, 12)), "what stands before it");
+            !(60..110).all(|x| same(x, 12))
+        };
+        let profile = tempfile::tempdir().unwrap();
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        state.uploads.ctx.personal_folder = profile.path().to_path_buf();
+        state.tools.qa_ocr_text = Some("Write to ola@example.com\nThe weather is fine".into());
+        let mut settings = state.default_task_settings();
+        settings.image_settings.cover_private_data = true;
+        settings.after_capture_job =
+            AfterCaptureTasks::CopyImageToClipboard.with(AfterCaptureTasks::SaveImageToFile);
+        let metadata = TaskMetadata {
+            image: Some(taken.clone()),
+            scale: Some(2.0),
+            ..TaskMetadata::default()
+        };
+        let captured = || Captured {
+            metadata: metadata.clone(),
+            modified: false,
+            kind: CaptureKind::Fullscreen,
+        };
+        let on_the_clipboard = |effect: &Effect| matches!(effect, Effect::CopyImage(..));
+        let copied = |state: &mut AppState| {
+            let mut effects = std::mem::take(&mut state.effects);
+            effects.retain(on_the_clipboard);
+            match &effects[..] {
+                [Effect::CopyImage(picture, Some(2.0))] => covered(picture),
+                other => panic!("{} pictures copied", other.len()),
+            }
+        };
+        let done = |state: &AppState| {
+            let task = state.uploads.tasks.tasks.last().unwrap();
+            let copied = state.effects.iter().any(on_the_clipboard);
+            copied && task.status() == TaskStatus::Completed
+        };
+
+        state.after_capture(captured(), settings.clone());
+        until(&mut state, &done);
+        assert!(copied(&mut state));
+        let info = state.uploads.tasks.tasks.last().unwrap().info();
+        assert!(covered(&image::open(info.file_path()).unwrap().to_rgba8()));
+        until(&mut state, &|state| state.windows.notification.is_some());
+        let notice = state.windows.notification.take().unwrap();
+        assert_eq!(notice.covered.as_deref(), Some(t(port::PrivateEmail)));
+
+        // By hand, out of the window after the capture.
+        let mut asks = settings.clone();
+        asks.after_capture_job = AfterCaptureTasks::ShowAfterCaptureWindow;
+        state.after_capture(captured(), asks);
+        let key = state.captures.after_capture[0].0.key;
+        state.after_capture_finished(key, AfterCaptureOutcome::Picture(OnPicture::Copy));
+        until(&mut state, &|state| {
+            state.effects.iter().any(on_the_clipboard)
+        });
+        assert!(copied(&mut state));
+
+        // Out of the clipboard, or out of a tool.
+        state.run_image_task(PendingImage {
+            metadata,
+            settings,
+            file: None,
+            skip_quick_menu: false,
+        });
+        until(&mut state, &done);
+        assert!(!copied(&mut state));
     }
 
     /// "Toggle tray menu" answered that it comes later.
