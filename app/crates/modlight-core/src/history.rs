@@ -410,10 +410,24 @@ impl HistoryStore {
     /// `Load`: every row, in the table's order. One unreadable value fails the whole
     /// read, as it does upstream.
     pub fn load(&self) -> Result<Vec<HistoryItem>, HistoryError> {
+        self.read("SELECT * FROM History;", [])
+    }
+
+    /// Not upstream: the rows stored after the one with this id, in their order. No id is
+    /// given twice.
+    pub fn load_after(&self, id: i64) -> Result<Vec<HistoryItem>, HistoryError> {
+        self.read("SELECT * FROM History WHERE Id > ? ORDER BY Id;", [id])
+    }
+
+    fn read(
+        &self,
+        query: &str,
+        parameters: impl rusqlite::Params,
+    ) -> Result<Vec<HistoryItem>, HistoryError> {
         let connection = self.connection();
-        let mut statement = connection.prepare("SELECT * FROM History;")?;
+        let mut statement = connection.prepare(query)?;
         let columns = Columns::find(&statement)?;
-        let mut rows = statement.query([])?;
+        let mut rows = statement.query(parameters)?;
         let mut items = Vec::new();
         while let Some(row) = rows.next()? {
             items.push(columns.read(row)?);
@@ -1305,6 +1319,11 @@ mod tests {
         let mut item = uploaded("shared.png");
         writer.append_item(&mut item).unwrap();
         assert_eq!(reader.load().unwrap(), vec![item.clone()]);
+        let mut later = [uploaded("b.png"), uploaded("c.png")];
+        writer.append(&mut later).unwrap();
+        assert_eq!(reader.load_after(item.id).unwrap(), later);
+        assert!(reader.load_after(later[1].id).unwrap().is_empty());
+        reader.delete(&later).unwrap();
         reader.delete(&[item]).unwrap();
         assert!(writer.load().unwrap().is_empty());
     }

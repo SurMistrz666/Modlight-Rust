@@ -145,6 +145,8 @@ pub enum TaskEffect {
     ShowQrCode(String),
     /// `TaskHelpers.PrintImage(image)` (`SendImageToPrinter`, phase 5).
     PrintImage(Arc<image::RgbaImage>),
+    /// Not upstream: an entry came into the history, for its windows that are open.
+    HistoryGrew,
     /// The large-file warning's "don't show again".
     DisableLargeFileWarning,
     /// The name parser's counter moved (`NameParserAutoIncrementNumber`).

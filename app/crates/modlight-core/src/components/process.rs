@@ -20,6 +20,19 @@ pub use unix::{GroupGuard, kill_all, kill_group};
 #[cfg(windows)]
 pub use windows::{GroupGuard, kill_all};
 
+/// Give the programs this app started a moment to end, after they were asked to: what is left
+/// of them is killed as the app exits.
+pub fn wait_for_all(moment: std::time::Duration) {
+    #[cfg(unix)]
+    use unix::any_runs;
+    #[cfg(windows)]
+    use windows::any_runs;
+    let asked = std::time::Instant::now();
+    while any_runs() && asked.elapsed() < moment {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// `CREATE_NO_WINDOW`: a console program started by this GUI app gets no console window.
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -34,6 +47,11 @@ mod unix {
 
     extern "C" fn kill_all_at_exit() {
         kill_all();
+    }
+
+    pub(super) fn any_runs() -> bool {
+        let running = RUNNING.lock();
+        running.is_ok_and(|set| set.as_ref().is_some_and(|set| !set.is_empty()))
     }
 
     /// Kill every process group this app started and has not seen end.
@@ -127,6 +145,11 @@ mod windows {
 
     /// The jobs of the children still running, as handle values.
     static RUNNING: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
+
+    pub(super) fn any_runs() -> bool {
+        let running = RUNNING.lock();
+        running.is_ok_and(|set| set.as_ref().is_some_and(|set| !set.is_empty()))
+    }
 
     /// Terminate every job this app made and has not seen end.
     pub fn kill_all() {

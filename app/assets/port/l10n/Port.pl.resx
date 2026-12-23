@@ -1151,13 +1151,13 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="QuitStopsConversion" xml:space="preserve">
     <value>Trwa jeszcze konwersja wideo. Aby ją przerwać i zamknąć Modlight, zakończ go jeszcze raz.</value>
   </data>
-  <data name="QuitStopsDownloads" xml:space="preserve">
-    <value>Kolejka pobierania nie jest skończona, a po zamknięciu Modlight nie zostanie zachowana. Aby przerwać pobieranie i zamknąć Modlight, zakończ go jeszcze raz.</value>
-  </data>
   <data name="ImageHistoryShowMore" xml:space="preserve">
     <value>Pokaż więcej (pozostało: {0})</value>
   </data>
   <data name="ImageEffectsNotApplied" xml:space="preserve">
     <value>Efektów obrazu „{0}” nie da się zastosować do obrazu {1} x {2} pikseli, więc został bez nich. Sprawdź efekty, które przycinają obraz lub zmieniają jego rozmiar.</value>
+  </data>
+  <data name="DownloadsGoOn" xml:space="preserve">
+    <value>Pobieranie rusza od miejsca, w którym stanęło</value>
   </data>
 </root>

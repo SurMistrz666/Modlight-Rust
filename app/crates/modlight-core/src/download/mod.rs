@@ -6,6 +6,7 @@ pub mod cookies;
 pub mod error;
 pub mod format;
 pub mod item;
+pub mod kept;
 pub mod link;
 pub mod run;
 pub mod tool;
@@ -162,12 +163,16 @@ pub fn scratch_folder_for_row() -> std::path::PathBuf {
 pub const SCRATCH_LIFETIME: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
 /// Yesterday's Modlight-only downloads, whose uploads finished long ago. Not upstream:
-/// `waiting`, the files the upload queue still has to send (for up to two weeks), stay.
+/// `waiting` stay, the files the upload queue still has to send (for up to two weeks), and
+/// the folders of downloads that are not done.
 pub fn sweep_scratch(folder: &std::path::Path, waiting: &[std::path::PathBuf]) {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;
     };
     for entry in entries.flatten() {
+        if waiting.contains(&entry.path()) {
+            continue;
+        }
         // Of the entry itself: a link is neither a file nor a folder of ours.
         let Ok(meta) = entry.metadata() else {
             continue;
@@ -183,7 +188,7 @@ pub fn sweep_scratch(folder: &std::path::Path, waiting: &[std::path::PathBuf]) {
             if old {
                 let _ = std::fs::remove_dir(entry.path());
             }
-        } else if old && meta.is_file() && !waiting.contains(&entry.path()) {
+        } else if old && meta.is_file() {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -292,6 +297,8 @@ mod tests {
             file
         };
         let (old, waits, new) = (row("a", true), row("b", true), row("c", false));
+        // Paused two days ago.
+        let paused = row("e", true);
         // One that a download is about to write into.
         let begun = root.path().join("d");
         std::fs::create_dir(&begun).unwrap();
@@ -301,8 +308,13 @@ mod tests {
             .unwrap()
             .set_modified(then)
             .unwrap();
-        sweep_scratch(root.path(), std::slice::from_ref(&waits));
+        let folder = paused.parent().unwrap().to_path_buf();
+        sweep_scratch(root.path(), &[waits.clone(), folder]);
         assert!(!old.exists() && waits.is_file() && new.is_file() && begun.is_dir());
+        assert!(
+            paused.is_file(),
+            "a download that is not done goes on from it"
+        );
         #[cfg(unix)]
         assert!(!old.parent().unwrap().exists(), "an old, empty folder goes");
     }

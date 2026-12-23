@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 
 use super::Destination;
-use super::format::DownloadFormat;
+use super::format::{AudioFormat, DownloadFormat, MediaKind, Quality};
+use super::kept::{KeptRow, Stand};
 use super::link::DownloadLink;
 use super::run::{self, FormatResult, Outcome, Progress};
 use crate::format::local_size;
@@ -135,6 +136,99 @@ impl DownloadItem {
             delivered: 0,
             unfinished: None,
         }
+    }
+
+    /// What is kept of the row for the next time the app runs; nothing of one that is done.
+    pub fn kept(&self) -> Option<KeptRow> {
+        let stopping = self.cancel.as_ref().is_some_and(|c| c.is_cancelled());
+        let state = match self.state {
+            State::Completed | State::Canceled => return None,
+            State::Failed => Stand::Failed,
+            State::Paused => Stand::Paused,
+            // Asked for, and yt-dlp is still ending.
+            _ if stopping && self.pausing => Stand::Paused,
+            _ if stopping => return None,
+            _ => Stand::Waiting,
+        };
+        let failed = state == Stand::Failed && !self.updating_tool;
+        Some(KeptRow {
+            url: self.link.url.clone(),
+            state,
+            destination: self.destination.name().into(),
+            media_kind: self.format.kind.name().into(),
+            quality: self.format.quality.name().into(),
+            audio_format: self.format.audio_format.name().into(),
+            folder: self.folder.clone(),
+            scratch: self.folder_is_scratch,
+            title: self.title.clone(),
+            // Not of one that runs: it would be written several times in a second.
+            percent: if self.state == State::Paused {
+                self.percent
+            } else {
+                0.0
+            },
+            reason: if failed {
+                self.detail.clone()
+            } else {
+                String::new()
+            },
+            needs_sign_in: self.needs_sign_in,
+            needs_update: self.needs_update,
+            runs: self.runs,
+            files: self.files.clone(),
+            delivered: self.delivered,
+            unfinished: self.unfinished.clone(),
+        })
+    }
+
+    /// The row that was kept, or `None` when this version makes nothing of it. `label` is
+    /// what a format is called.
+    fn brought_back(
+        id: u64,
+        row: KeptRow,
+        label: &impl Fn(&DownloadFormat) -> String,
+    ) -> Option<DownloadItem> {
+        fn named<T: Copy>(all: &[T], name: fn(T) -> &'static str, text: &str) -> Option<T> {
+            all.iter().copied().find(|value| name(*value) == text)
+        }
+        let format = DownloadFormat::new(
+            named(&MediaKind::ALL, MediaKind::name, &row.media_kind)?,
+            named(&Quality::ALL, Quality::name, &row.quality)?,
+            named(&AudioFormat::ALL, AudioFormat::name, &row.audio_format)?,
+        );
+        let mut item = DownloadItem::new(
+            id,
+            DownloadLink::parse(&row.url)?,
+            row.folder,
+            row.scratch,
+            named(&Destination::ALL, Destination::name, &row.destination)?,
+            format,
+            &label(&format),
+        );
+        item.named(&row.title);
+        match row.state {
+            Stand::Waiting => {}
+            Stand::Paused => {
+                item.state = State::Paused;
+                item.detail = t(s::Download_StatePaused).to_string();
+                item.percent = row.percent;
+            }
+            Stand::Failed => {
+                item.state = State::Failed;
+                item.needs_sign_in = row.needs_sign_in;
+                item.needs_update = row.needs_update;
+                item.detail = if row.reason.is_empty() {
+                    t(s::Download_ErrorUnknown).to_string()
+                } else {
+                    row.reason
+                };
+            }
+        }
+        item.runs = row.runs;
+        item.delivered = row.delivered.min(row.files.len());
+        item.files = row.files;
+        item.unfinished = row.unfinished;
+        Some(item)
     }
 
     pub fn is_active(&self) -> bool {
@@ -299,6 +393,12 @@ impl DownloadItem {
         if !found.is_empty() {
             self.title = found.to_string();
         }
+    }
+
+    /// yt-dlp is about to write this file: what is left of it goes with a row that is
+    /// canceled, also when the app was closed in between.
+    pub fn announced(&mut self, path: PathBuf) {
+        self.unfinished = Some(path);
     }
 
     /// yt-dlp has picked a format: say what it is, and whether it is what was asked for.
@@ -506,6 +606,20 @@ impl DownloadQueue {
         self.next_id
     }
 
+    /// What is kept of the list for the next time the app runs.
+    pub fn kept(&self) -> Vec<KeptRow> {
+        self.items.iter().filter_map(DownloadItem::kept).collect()
+    }
+
+    /// The rows of the last time, below those that came since.
+    pub fn bring_back(&mut self, rows: Vec<KeptRow>, label: impl Fn(&DownloadFormat) -> String) {
+        for row in rows {
+            self.next_id += 1;
+            let item = DownloadItem::brought_back(self.next_id, row, &label);
+            self.items.extend(item);
+        }
+    }
+
     pub fn get_mut(&mut self, id: u64) -> Option<&mut DownloadItem> {
         self.items.iter_mut().find(|i| i.id == id)
     }
@@ -527,11 +641,6 @@ impl DownloadQueue {
 
     pub fn has_finished(&self) -> bool {
         self.items.iter().any(DownloadItem::is_finished)
-    }
-
-    /// Whether a row still runs, waits or is paused.
-    pub fn has_unfinished(&self) -> bool {
-        !self.items.iter().all(DownloadItem::is_finished)
     }
 
     /// The next row to start, or `None` while one is running (`Pump`).
@@ -605,6 +714,127 @@ mod tests {
             );
         }
         queue
+    }
+
+    /// The list was gone with the app, the links and what had come of them.
+    #[test]
+    fn the_list_comes_back_as_it_was() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut queue = queue_with(8);
+        let row = |queue: &mut DownloadQueue, id: u64, change: &dyn Fn(&mut DownloadItem)| {
+            change(queue.get_mut(id).unwrap())
+        };
+        let stopped = Outcome {
+            canceled: true,
+            title: Some("Film".into()),
+            announced: Some("/d/Film [2].mp4".into()),
+            ..Outcome::default()
+        };
+        // 1 runs, 2 is paused half way, 3 and 4 are being paused and canceled, 5 failed with
+        // two of its files sent, 6 is done, 7 was canceled, 8 waits.
+        row(&mut queue, 1, &|item| {
+            item.start();
+            item.named("Runs");
+            item.announced("/d/Runs [1].mp4".into());
+        });
+        row(&mut queue, 2, &|item| {
+            item.start();
+            let half = Progress {
+                percent: 50.0,
+                total: 10,
+                downloaded: 5,
+                ..Progress::default()
+            };
+            item.apply(&half, false);
+            item.pause();
+            item.finish(&stopped, false);
+        });
+        row(&mut queue, 3, &|item| {
+            item.start();
+            item.pause();
+        });
+        row(&mut queue, 4, &|item| {
+            item.start();
+            item.cancel();
+        });
+        row(&mut queue, 5, &|item| {
+            item.destination = Destination::Both;
+            item.start();
+            let sent = item.finish(
+                &Outcome {
+                    error: "No.".into(),
+                    needs_sign_in: true,
+                    file_path: Some("/d/b.mp4".into()),
+                    more_files: vec!["/d/a.mp4".into()],
+                    ..Outcome::default()
+                },
+                false,
+            );
+            assert_eq!(sent.len(), 2);
+        });
+        row(&mut queue, 6, &|item| {
+            item.start();
+            item.finish(
+                &Outcome {
+                    success: true,
+                    file_path: Some("/d/c.mp4".into()),
+                    ..Outcome::default()
+                },
+                false,
+            );
+        });
+        row(&mut queue, 7, &|item| item.cancel());
+        crate::download::kept::write(profile.path(), &queue.kept());
+
+        let mut back = DownloadQueue::default();
+        back.enqueue(
+            DownloadLink::parse("https://youtu.be/new").unwrap(),
+            "/d".into(),
+            false,
+            Destination::Disk,
+            queue.items[0].format,
+            "1080p",
+        );
+        let rows = crate::download::kept::read(profile.path());
+        back.bring_back(rows, |format| format!("{:?}", format.quality));
+        let is = |item: &DownloadItem| (item.link.url.clone(), item.state, item.title.clone());
+        let film = |id: u64| format!("https://youtu.be/{}", id - 1);
+        assert_eq!(
+            back.items[1..].iter().map(is).collect::<Vec<_>>(),
+            [
+                (film(8), State::Queued, film(8)),
+                (film(5), State::Failed, film(5)),
+                (film(3), State::Paused, film(3)),
+                (film(2), State::Paused, "Film".into()),
+                (film(1), State::Queued, "Runs".into()),
+            ]
+        );
+        let [_, _, failed, _, paused, runs] = &mut back.items[..] else {
+            panic!("six rows");
+        };
+        assert_eq!(runs.format_text, "H1080");
+        assert_eq!(runs.unfinished, Some("/d/Runs [1].mp4".into()));
+        assert_eq!((paused.percent, paused.can_resume()), (50.0, true));
+        assert!(failed.can_sign_in() && failed.detail.contains("No."));
+        // What was sent before is not sent again.
+        failed.retry();
+        failed.start();
+        let sent = failed.finish(
+            &Outcome {
+                success: true,
+                file_path: Some("/d/c.mp4".into()),
+                more_files: vec!["/d/a.mp4".into(), "/d/b.mp4".into()],
+                ..Outcome::default()
+            },
+            false,
+        );
+        assert_eq!(sent, [Delivery::Upload("/d/c.mp4".into())]);
+        assert_eq!(back.next_to_start(), Some(runs_id(&back)));
+    }
+
+    /// The row at the bottom, which has waited longest.
+    fn runs_id(queue: &DownloadQueue) -> u64 {
+        queue.items.last().unwrap().id
     }
 
     #[test]

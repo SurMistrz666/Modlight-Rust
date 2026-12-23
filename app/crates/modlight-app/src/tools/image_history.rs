@@ -526,6 +526,21 @@ impl HistoryHost for ImageHistoryWindow {
         }
     }
 
+    /// Also with none, when pictures were read since: those with the words come in.
+    fn add(&mut self, state: &mut AppState, items: Vec<HistoryItem>) {
+        let anchor = self.anchor.and_then(|i| self.item_at(i));
+        let anchor = anchor.map(|item| item.id);
+        self.data.items.splice(0..0, items);
+        self.look(state);
+        let (shown, all) = (self.loaded, self.filtered.len());
+        self.loaded = 0;
+        self.load_next_batch();
+        self.loaded = self.loaded.max(shown).min(all);
+        self.anchor = anchor.and_then(|id| {
+            (0..self.loaded).find(|i| self.item_at(*i).is_some_and(|item| item.id == id))
+        });
+    }
+
     fn others_deleted(&mut self, state: &mut AppState) {
         let mut selected = std::mem::take(&mut self.selected);
         self.deleted(state, None);
@@ -597,8 +612,9 @@ impl ToolWindow for ImageHistoryWindow {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));
         }
-        if state.pictures_read_since(&self.data.found, ui.ctx()) {
-            self.look_again(state);
+        shared::take_in(self, ui, state, self.offset());
+        if state.pictures_read_since(&self.data.found, ui) {
+            self.add(state, Vec::new());
         }
         kit::fill(ui, &colors);
         let modal_open = self.data.modal.is_some();
@@ -771,21 +787,9 @@ impl ImageHistoryWindow {
         self.data.found.look(&self.search, state);
     }
 
-    /// The same when pictures were read since: those with the words come in, and the rest
-    /// stays as it is, chosen and in its place.
-    fn look_again(&mut self, state: &AppState) {
-        let anchor = self
-            .anchor
-            .and_then(|i| self.item_at(i))
-            .map(|item| item.id);
-        self.look(state);
-        let (shown, all) = (self.loaded, self.filtered.len());
-        self.loaded = 0;
-        self.load_next_batch();
-        self.loaded = self.loaded.max(shown).min(all);
-        self.anchor = anchor.and_then(|id| {
-            (0..self.loaded).find(|i| self.item_at(*i).is_some_and(|item| item.id == id))
-        });
+    /// Where the grid keeps how far it is scrolled.
+    fn offset(&self) -> Id {
+        Id::new(("image-history-offset", self.key))
     }
 
     /// The thumbnail rows (only the visible ones are laid out).
@@ -811,6 +815,7 @@ impl ImageHistoryWindow {
                 t(hl::ImageHistoryWindow_NoItemsMatchCurrentFilter)
             };
             shared::state_message(ui, &colors, rect, icons::IMAGES, text, false);
+            ui.data_mut(|d| d.insert_temp(self.offset(), 0.0_f32));
             return;
         }
         let card = self.card_size();
@@ -833,7 +838,7 @@ impl ImageHistoryWindow {
         if let Some(row) = self.scroll_to_row.take() {
             let offset = area
                 .ctx()
-                .data(|d| d.get_temp::<f32>(Id::new(("image-history-offset", self.key))))
+                .data(|d| d.get_temp::<f32>(self.offset()))
                 .unwrap_or(0.0);
             let top = row as f32 * card.y;
             if row == 0 && self.selected.is_empty() {
@@ -1042,8 +1047,7 @@ impl ImageHistoryWindow {
         });
         self.data.found = found;
         let offset = output.state.offset.y;
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(Id::new(("image-history-offset", self.key)), offset));
+        ui.data_mut(|d| d.insert_temp(self.offset(), offset));
         self.request_thumbs(state, ui, &visible);
         // Thumbnails far from the screen go (`Unrealize`), keeping memory bounded.
         if self.thumbs.len() > 400 {

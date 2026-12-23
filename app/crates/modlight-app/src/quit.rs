@@ -4,8 +4,8 @@
 //! recording is finished, then a watched file that is on its way to the screenshots folder
 //! gets there, then uploads have a moment to end and the rest of them is left to the offline
 //! queue, then the app closes. "Cancel" in an editor cancels the quit. A video that is being
-//! converted may take an hour more, and so may the downloads: the app says so and goes on
-//! running, and closes over them when it is asked again.
+//! converted may take an hour more: the app says so and goes on running, and closes over it
+//! when it is asked again. Downloads are not waited for: they go on the next time.
 
 use std::time::{Duration, Instant};
 
@@ -23,8 +23,8 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const UPLOADS_END: Duration = Duration::from_secs(3);
 const UPLOADS_LEAVE: Duration = Duration::from_secs(3);
 
-/// How long the word that a video is being converted, or that downloads are not finished,
-/// holds: asked to quit once more in this time, the app stops them and closes.
+/// How long the word that a video is being converted holds: asked to quit once more in this
+/// time, the app stops it and closes.
 const PUT_OFF: Duration = Duration::from_secs(60);
 
 /// A quit that waits for something.
@@ -65,32 +65,19 @@ impl AppState {
             // Also when the person was told already: only a quit through the window gives
             // ffmpeg the time to finish the file it is stopped in.
             || self.tools.work()
-            || self.downloads_wait()
     }
 
-    /// Whether the quit is put off this time because of a conversion or a download.
+    /// Whether the quit is put off this time because of a conversion.
     fn puts_off(&mut self) -> bool {
         let told = self.quit_put_off.take();
-        let text = if self.tools.work() {
-            port::QuitStopsConversion
-        } else if self.downloads_wait() {
-            port::QuitStopsDownloads
-        } else {
-            return false;
-        };
-        if told.is_some_and(|told| told.elapsed() < PUT_OFF) {
+        if !self.tools.work() || told.is_some_and(|told| told.elapsed() < PUT_OFF) {
             return false;
         }
         self.quit_put_off = Some(Instant::now());
         self.updates.keep_this_version();
-        self.show_notification_tip(t(text), "Modlight", Some(8000.0));
+        let text = t(port::QuitStopsConversion);
+        self.show_notification_tip(text, "Modlight", Some(8000.0));
         true
-    }
-
-    /// Whether the Download tab has rows that are not finished: nothing keeps them once the
-    /// app is closed, the paused ones neither.
-    fn downloads_wait(&self) -> bool {
-        !self.env.qa && self.downloads.queue.has_unfinished()
     }
 
     fn editors_ask(&self) -> bool {
@@ -336,36 +323,6 @@ mod tests {
         encodes(&mut state, true);
         assert!(state.quit_step(true, &ctx), "asked again");
         assert!(state.tools.windows.is_empty(), "closing it stops ffmpeg");
-    }
-
-    /// Links waiting in the Download tab, or one half way: the app closed over them without a
-    /// word, and the list was empty when it was opened again.
-    #[test]
-    fn quitting_over_downloads_is_asked_for_twice() {
-        use modlight_core::download::{
-            AudioFormat, Destination, DownloadFormat, DownloadLink, MediaKind, Quality,
-        };
-        let ctx = egui::Context::default();
-        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
-        let id = state.downloads.queue.enqueue(
-            DownloadLink::parse("https://vimeo.com/76979871").unwrap(),
-            "/tmp".into(),
-            false,
-            Destination::Disk,
-            DownloadFormat::new(MediaKind::Video, Quality::Best, AudioFormat::M4a),
-            "Best",
-        );
-        assert!(!state.quit_has_to_wait(), "a QA screen's are drawings");
-        state.env.qa = false;
-        assert!(state.quit_has_to_wait());
-        assert!(!state.quit_step(true, &ctx), "closed over the download");
-        assert!(!state.quit_step(false, &ctx));
-        assert!(state.quitting.is_none(), "the app goes on running");
-        assert!(state.quit_step(true, &ctx), "asked again");
-
-        state.downloads.queue.get_mut(id).unwrap().cancel();
-        assert!(!state.quit_has_to_wait());
-        assert!(state.quit_step(true, &ctx), "nothing is left to do");
     }
 
     /// What a tool window keeps when it closes was lost when the app closed first: the last

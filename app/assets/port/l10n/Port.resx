@@ -1151,13 +1151,13 @@ Would you like to save them before another picture takes the place of this one?<
   <data name="QuitStopsConversion" xml:space="preserve">
     <value>A video is still being converted. To stop the conversion and close Modlight, quit once more.</value>
   </data>
-  <data name="QuitStopsDownloads" xml:space="preserve">
-    <value>The download queue is not finished, and it is not kept. To stop the downloads and close Modlight, quit once more.</value>
-  </data>
   <data name="ImageHistoryShowMore" xml:space="preserve">
     <value>Show more ({0} left)</value>
   </data>
   <data name="ImageEffectsNotApplied" xml:space="preserve">
     <value>The image effects "{0}" cannot be applied to a picture of {1} x {2} pixels, so it was left without them. Check the effects that crop or resize.</value>
+  </data>
+  <data name="DownloadsGoOn" xml:space="preserve">
+    <value>Downloads go on where they stopped</value>
   </data>
 </root>

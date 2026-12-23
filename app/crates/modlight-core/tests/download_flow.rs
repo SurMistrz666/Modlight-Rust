@@ -232,6 +232,7 @@ fn a_fake_yt_dlp_run_is_read_queued_and_uploaded() {
                 RunEvent::Progress(p) => item.apply(p, false),
                 RunEvent::Title(t) => item.named(t),
                 RunEvent::Format(f) => item.chose(f),
+                RunEvent::Announced(path) => item.announced(path.clone()),
             }
         }
         assert_eq!(item.format_text, "720p");

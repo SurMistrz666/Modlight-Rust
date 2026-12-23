@@ -403,7 +403,15 @@ mod tests {
     }
 
     /// Click where `text` stands in the window.
-    pub fn click_on<W>(harness: &mut Drawn<W>, text: &str) {
+    pub fn click_on<S>(harness: &mut egui_kittest::Harness<'static, S>, text: &str) {
+        click_with(harness, egui::PointerButton::Primary, text);
+    }
+
+    pub fn click_with<S>(
+        harness: &mut egui_kittest::Harness<'static, S>,
+        button: egui::PointerButton,
+        text: &str,
+    ) {
         let at = harness.output().shapes.iter().find_map(|clipped| {
             let egui::Shape::Text(shape) = &clipped.shape else {
                 return None;
@@ -417,7 +425,7 @@ mod tests {
         for pressed in [true, false] {
             harness.event(egui::Event::PointerButton {
                 pos: at,
-                button: egui::PointerButton::Primary,
+                button,
                 pressed,
                 modifiers: egui::Modifiers::NONE,
             });

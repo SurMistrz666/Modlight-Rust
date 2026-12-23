@@ -202,6 +202,11 @@ impl HistoryWindow {
         }
     }
 
+    /// Where the list keeps how far it is scrolled.
+    fn offset(&self) -> Id {
+        Id::new(("history-list-offset", self.key))
+    }
+
     fn item_at(&self, row: usize) -> Option<&HistoryItem> {
         self.filtered.get(row).and_then(|i| self.data.items.get(*i))
     }
@@ -613,6 +618,12 @@ impl HistoryHost for HistoryWindow {
 
     /// `ApplyFilterAsync` (plus the type and host lists after a load).
     fn refilter(&mut self, state: &mut AppState) {
+        self.preview_for = None;
+        self.add(state, Vec::new());
+    }
+
+    fn add(&mut self, state: &mut AppState, items: Vec<HistoryItem>) {
+        self.data.items.splice(0..0, items);
         let (types, hosts) = logic::types_and_hosts(&self.data.items);
         if types != self.types {
             self.adv.kind = self
@@ -624,7 +635,6 @@ impl HistoryHost for HistoryWindow {
         }
         self.hosts = hosts;
         self.look(state);
-        self.preview_for = None;
         self.update_preview(state);
     }
 
@@ -699,7 +709,8 @@ impl ToolWindow for HistoryWindow {
                     .request_repaint_after(std::time::Duration::from_millis(50));
             }
         }
-        if state.pictures_read_since(&self.data.found, ui.ctx()) {
+        shared::take_in(self, ui, state, self.offset());
+        if state.pictures_read_since(&self.data.found, ui) {
             self.look(state);
             self.update_preview(state);
         }
@@ -1045,6 +1056,7 @@ impl HistoryWindow {
                 t(hl::HistoryWindow_NoItemsMatchCurrentFilters)
             };
             shared::state_message(ui, &colors, body, icons::HISTORY, text, false);
+            ui.data_mut(|d| d.insert_temp(self.offset(), 0.0_f32));
             return;
         }
         self.page = ((body.height() / 34.0) as usize).max(1);
@@ -1058,7 +1070,7 @@ impl HistoryWindow {
             let top = row as f32 * 34.0;
             let offset = area
                 .ctx()
-                .data(|d| d.get_temp::<f32>(Id::new(("history-list-offset", self.key))))
+                .data(|d| d.get_temp::<f32>(self.offset()))
                 .unwrap_or(0.0);
             let visible = body.height();
             if top < offset {
@@ -1155,12 +1167,7 @@ impl HistoryWindow {
             }
         });
         self.data.found = found;
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(
-                Id::new(("history-list-offset", self.key)),
-                output.state.offset.y,
-            )
-        });
+        ui.data_mut(|d| d.insert_temp(self.offset(), output.state.offset.y));
         if let Some((row, modifiers)) = clicked {
             self.click_row(state, row, modifiers);
         }

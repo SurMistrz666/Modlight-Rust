@@ -14,6 +14,11 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   Cmd+K looks for pictures too ("Look for ... in the image history"). The system reads them on this
   computer while a history window is open, and what it read stays here. "Find pictures by the text
   on them" in the settings of the history switches it off and deletes it.
+- **New: an open history window shows new captures and uploads by itself.** Until now they were in it
+  after F5 only. What is selected stays selected, and a list that is scrolled down stays where it is.
+- **New: downloads go on after the app was closed.** The list of the Download tab is kept: what ran
+  or waited goes on by itself at the next start, from where it stopped, also after a crash; what was
+  paused stays paused, and what failed can be tried again. The list was empty every time.
 - **"Copy > Text" in the menu of a picture** copies what is written on it. It did nothing. Text
   files of an older Windows are copied too, and what cannot be read is said to be.
 - **Two open history windows no longer undo each other's edits.** A tag given in one was gone after
@@ -23,9 +28,9 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   uploads went into none without a word, and an edit that was refused looked done.
 - **A capture is not lost to its image effects.** "Cancel" in their window put them on the picture all
   the same, and effects that left nothing of it (a crop larger than the capture) ended the task.
-- **Quitting does not drop a video that is being converted, or downloads.** The app says what is not
-  done and stays; quit once more and it stops them. It hung unseen until ffmpeg was through. The
-  options of the tool windows that are open are kept.
+- **Quitting does not drop a video that is being converted.** The app says so and stays; quit once
+  more and it stops the conversion. It hung unseen until ffmpeg was through. The options of the tool
+  windows that are open are kept.
 - **Windows for reading and analyzing pictures keep each other's options**: a key or a service added
   in one was gone when another one was closed. Two color pickers share their recent colors.
 - **Search among the favorites**: with "Favorites" on, the search of the history did nothing.

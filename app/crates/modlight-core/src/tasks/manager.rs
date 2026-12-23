@@ -367,14 +367,17 @@ impl TaskManager {
         let channel = ctx.channel.clone();
         ctx.runtime.spawn_blocking(move || {
             let mut items = [item];
-            if let Err(error) = history.append(&mut items) {
-                log::warn!("Modlight: the history could not be written: {error}");
-                channel.effect(TaskEffect::MessageBox {
-                    text: error.to_string(),
-                    title: "Modlight".into(),
-                    icon: crate::tasks::host::MessageIcon::Error,
-                });
-            }
+            channel.effect(match history.append(&mut items) {
+                Ok(_) => TaskEffect::HistoryGrew,
+                Err(error) => {
+                    log::warn!("Modlight: the history could not be written: {error}");
+                    TaskEffect::MessageBox {
+                        text: error.to_string(),
+                        title: "Modlight".into(),
+                        icon: crate::tasks::host::MessageIcon::Error,
+                    }
+                }
+            });
         });
     }
 

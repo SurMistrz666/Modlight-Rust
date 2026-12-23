@@ -35,6 +35,8 @@ pub struct Reading {
     busy: bool,
     /// One more whenever the history was read: an answer from before that is late.
     round: u64,
+    /// The round whose pictures were looked up.
+    looked_up: u64,
     /// One more with every text that came: a window with a search looks again.
     pub news: u64,
 }
@@ -86,17 +88,19 @@ impl Found {
 impl AppState {
     /// For a history window that is drawn: the reading goes on. True when the window is to
     /// look again for what it was asked, because pictures were read since.
-    pub(super) fn pictures_read_since(&mut self, found: &Found, ctx: &egui::Context) -> bool {
+    pub(super) fn pictures_read_since(&mut self, found: &Found, ui: &egui::Ui) -> bool {
         self.read_next_picture();
         if found.search.is_none() || found.seen == self.tools.texts.news {
             return false;
         }
         // Not with every single one: they come several in a second.
         let wait = found.at + 0.5 - self.time;
-        if wait > 0.0 {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        if wait <= 0.0 && super::history::rows_may_move(ui) {
+            return true;
         }
-        wait <= 0.0
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(wait.max(0.2)));
+        false
     }
 
     fn picture_texts_file(&self) -> PathBuf {
@@ -220,9 +224,12 @@ impl AppState {
                 if reading.round != round {
                     return;
                 }
+                reading.looked_up = round;
+                let new = std::mem::take(&mut reading.waiting);
                 match found {
                     Ok((store, known, mut waiting)) => {
                         waiting.reverse();
+                        waiting.extend(new);
                         reading.store = Some(store);
                         reading.known = known;
                         reading.waiting = waiting;
@@ -234,11 +241,27 @@ impl AppState {
         });
     }
 
+    /// These came into the list of a window since, the newest first.
+    pub(super) fn read_new_pictures(&mut self, items: &[HistoryItem]) {
+        let reads = self.reads_pictures() && !self.env.qa;
+        let reading = &mut self.tools.texts;
+        if !reads || (reading.store.is_none() && reading.looked_up == reading.round) {
+            return;
+        }
+        for path in items.iter().rev().map(|item| &item.file_path) {
+            let had = reading.known.contains_key(path) || reading.waiting.contains(path);
+            if is_picture_file(path) && !had {
+                reading.waiting.push(path.clone());
+            }
+        }
+    }
+
     /// Reads the next picture. A window asks for it whenever it is drawn, so that nothing
     /// is read while none is open.
     fn read_next_picture(&mut self) {
         let reading = &mut self.tools.texts;
-        let Some(store) = reading.store.clone().filter(|_| !reading.busy) else {
+        let ready = !reading.busy && reading.looked_up == reading.round;
+        let Some(store) = reading.store.clone().filter(|_| ready) else {
             return;
         };
         let Some(path) = reading.waiting.pop() else {
@@ -400,6 +423,22 @@ mod tests {
             (2, 1),
             "the .txt is no picture"
         );
+
+        // One that is captured while the window is open is read as well.
+        state.tools.texts.known = texts;
+        let path = folder.path().join("Screenshot 3.png");
+        std::fs::copy(folder.path().join("Screenshot 2.png"), &path).unwrap();
+        let history = state.uploads.tasks.history.clone().unwrap();
+        let mut item = HistoryItem {
+            file_name: "Screenshot 3.png".into(),
+            file_path: path.to_string_lossy().into_owned(),
+            ..items[1].clone()
+        };
+        history.append_item(&mut item).unwrap();
+        state.history_grew();
+        let mut state = draw(state, |state| names(state).len() == 3);
+        assert_eq!(names(&mut state)[0], "Screenshot 3.png");
+        assert_eq!(state.tools.texts.left(), 0);
     }
 
     /// Switched off, the texts are gone from the disk and no picture is read.

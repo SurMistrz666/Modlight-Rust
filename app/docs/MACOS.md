@@ -640,6 +640,11 @@ own output and two Developer ID apps.
   - a file that was in the folder already is called that (yt-dlp leaves a file with the right
     name alone, whatever quality was asked for); every download that is only uploaded has a
     temporary folder of its own;
+  - the list outlives the app (`download/kept.rs`): the rows that are not done are in
+    `Downloads.json` of the profile from the moment they are in the list. At the next start what
+    ran or waited goes on by itself, from its half-finished file, once the computer is on a
+    network; a paused one stays paused, a failed one keeps "Try again". Upstream's list goes with
+    the app;
   - "Cancel" deletes the unfinished files of that download; a pause keeps them. yt-dlp is asked
     to end and killed two seconds later, so that it takes its unpacked copy away (not on
     Windows, where there is no such question);
@@ -764,12 +769,12 @@ own output and two Developer ID apps.
   time the app runs. A capture that waits for its turn is saved and queued. A custom uploader
   resumes nothing: what it was sending is kept in the screenshots folder if it has no file.
   A task that waits for an answer is not waited for (`tasks/worker.rs leave`, `quit.rs`).
-- **Quitting over a video conversion or unfinished downloads is asked for twice**
-  (`quit.rs` `puts_off`). The first time a notice says what is not done, and the app goes on; a
-  second time within a minute stops ffmpeg, which still finishes the file it is in, and closes.
-  Upstream closes its windows and hangs unseen until ffmpeg is through, and drops the
-  downloads. The tool windows close as with their own button then (`tools::close_all`), so
-  their options are kept and a capture that waits for the Image effects window goes on.
+- **Quitting over a video conversion is asked for twice** (`quit.rs` `puts_off`). The first
+  time a notice says that it is not done, and the app goes on; a second time within a minute
+  stops ffmpeg, which still finishes the file it is in, and closes. Upstream closes its windows
+  and hangs unseen until ffmpeg is through. The tool windows close as with their own button then
+  (`tools::close_all`), so their options are kept and a capture that waits for the Image effects
+  window goes on. Downloads are not waited for: they go on the next time (above).
 - **Error texts** keep upstream's shape (the readable sentence, then the request URL,
   status, headers and response) without the .NET stack trace section; transport errors
   are Rust's wording, and the HTTP reason phrase is the standard one for the status.
@@ -960,6 +965,10 @@ own output and two Developer ID apps.
   and F5 opens it again. "Favorites" narrows a search (upstream's shows all of them, whatever
   is searched for), also in "Advanced". With "Load the next batch near the end" off, a button
   shows the next pictures. "Copy > Text" reads files of an older Windows, too.
+- **New entries come into an open history window by themselves**; upstream shows them after F5.
+  Only what was stored since is read (`HistoryStore::load_after`), and it goes in at the top once
+  no row would move away from under a finger or an open menu (`tools/history.rs` `take_in`). A
+  window that is scrolled down shows them when it is back at the top.
 - **A picture of the history is found by the text on it** (not upstream, which searches names
   and tags). The words may be in any order and partly in the name; the list shows the line it was
   found by in place of the link, and the image history over the foot of the picture. The system

@@ -1100,6 +1100,7 @@ impl AppState {
             TaskEffect::ScanQrCodeIn(image) => self.open_qr_code_scan_of(image),
             TaskEffect::ShowQrCode(text) => self.open_qr_code(Some(text)),
             TaskEffect::PrintImage(image) => self.print_image((*image).clone()),
+            TaskEffect::HistoryGrew => self.history_grew(),
             TaskEffect::DisableLargeFileWarning => {
                 self.config
                     .set("ShowLargeFileSizeWarning", serde_json::json!(0));

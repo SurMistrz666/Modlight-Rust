@@ -11,13 +11,14 @@ use egui::{Align2, Color32, Id, Order, Rect, Sense, Stroke, StrokeKind, Ui, pos2
 use modlight_core::components;
 use modlight_core::download::cookies::YouTubeCookies;
 use modlight_core::download::item::{Delivery, DownloadItem, DownloadQueue, State};
+use modlight_core::download::kept::{self, KeptRow};
 use modlight_core::download::run::{self, FormatResult, Progress, RunEvent, RunSpec};
 use modlight_core::download::tool::{SearchPlaces, ToolPaths};
 use modlight_core::download::{
     AudioFormat, Destination, DownloadFormat, DownloadLink, MediaKind, Quality, settings,
 };
 use modlight_core::icons;
-use modlight_core::l10n::{Arg, format, s, t};
+use modlight_core::l10n::{Arg, format, port, s, t};
 
 use crate::components_window::AfterClose;
 use crate::state::AppState;
@@ -33,7 +34,11 @@ struct Live {
     progress: Option<Progress>,
     title: Option<String>,
     format: Option<FormatResult>,
+    announced: Option<PathBuf>,
 }
+
+/// How often the rows of the last time look for a network, in seconds.
+const LOOK_FOR_NETWORK: f64 = 5.0;
 
 /// The tab's state.
 #[derive(Default)]
@@ -56,6 +61,10 @@ pub struct DownloadTab {
     /// A download waits for the components window to close (ffmpeg was offered).
     waiting_for_components: bool,
     scratch_swept: bool,
+    /// The list as `Downloads.json` has it; None until that was read.
+    kept: Option<Vec<KeptRow>>,
+    /// Rows from the last time wait for a network: when to look for one again.
+    look_for_network: Option<f64>,
     /// The address field should take the focus.
     focus_url: bool,
 }
@@ -99,30 +108,90 @@ impl AppState {
         if !self.downloads.scratch_swept && self.mode != crate::app::Mode::Shot {
             self.downloads.scratch_swept = true;
             let waiting = self.uploads.ctx.queue.snapshot();
-            let waiting: Vec<PathBuf> = waiting
+            let mut waiting: Vec<PathBuf> = waiting
                 .into_iter()
                 .map(|item| item.source_path.into())
                 .collect();
+            let rows = self.downloads.queue.kept().into_iter();
+            waiting.extend(rows.filter(|row| row.scratch).map(|row| row.folder));
             self.rt.spawn_blocking(move || {
                 let folder = modlight_core::download::scratch_folder();
                 modlight_core::download::sweep_scratch(&folder, &waiting);
                 |_: &mut AppState, _: &egui::Context| {}
             });
         }
-        self.downloads_pump();
+        if self.downloads.look_for_network.is_none() {
+            self.downloads_pump();
+        }
     }
 
     fn current_format(&self) -> DownloadFormat {
         settings::current_format(&self.config)
     }
 
-    /// The label of the entry in force: "Best available", "1080p", "MP3".
-    fn current_format_label(&self) -> String {
-        let format = self.current_format();
-        if format.is_audio() {
-            audio_label(format.audio_format).to_string()
-        } else {
-            video_label(format.quality)
+    /// Not upstream: the list as it was when the app was closed. What ran then or waited for
+    /// its turn goes on, once there is a network (the app may have started with the computer).
+    pub fn downloads_bring_back(&mut self) {
+        if self.env.qa {
+            // The rows of a picture are drawings.
+            return;
+        }
+        let rows = kept::read(&self.env.profile);
+        let queue = &mut self.downloads.queue;
+        queue.bring_back(rows, format_label);
+        self.downloads.kept = Some(queue.kept());
+        if queue.next_to_start().is_some() {
+            self.downloads_refresh_tools();
+            self.downloads.look_for_network = Some(self.time);
+        }
+    }
+
+    /// Every frame: the rows of the last time go on, and the list is kept as it is now.
+    fn downloads_follow(&mut self, ctx: &egui::Context, online: impl Fn() -> bool) {
+        if let Some(at) = self.downloads.look_for_network {
+            let wait = if self.time < at {
+                at - self.time
+            } else if online() {
+                0.0
+            } else {
+                LOOK_FOR_NETWORK
+            };
+            if wait > 0.0 {
+                self.downloads.look_for_network = Some(self.time + wait);
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+            } else {
+                self.downloads.look_for_network = None;
+                self.downloads_go_on();
+            }
+        }
+        self.downloads_keep();
+    }
+
+    fn downloads_go_on(&mut self) {
+        self.downloads_pump();
+        let items = &self.downloads.queue.items;
+        // None without yt-dlp: they wait for it, as new ones do.
+        let Some(first) = items.iter().find(|item| item.is_active()) else {
+            return;
+        };
+        let title = first.title.clone();
+        let more = items.iter().filter(|i| i.state == State::Queued).count();
+        let detail = match more {
+            0 => title,
+            more => format!("{title} (+{more})"),
+        };
+        let icon = icons::ARROW_DOWN_TO_LINE;
+        self.notice(icon, t(port::DownloadsGoOn), &detail, false);
+    }
+
+    fn downloads_keep(&mut self) {
+        let Some(kept) = &mut self.downloads.kept else {
+            return;
+        };
+        let rows = self.downloads.queue.kept();
+        if *kept != rows {
+            kept::write(&self.env.profile, &rows);
+            *kept = rows;
         }
     }
 
@@ -193,8 +262,8 @@ impl AppState {
                 }
             }
         };
-        let label = self.current_format_label();
         let format = self.current_format();
+        let label = format_label(&format);
         self.downloads
             .queue
             .enqueue(link, folder, scratch, destination, format, &label);
@@ -248,6 +317,7 @@ impl AppState {
                     RunEvent::Progress(p) => entry.progress = Some(p),
                     RunEvent::Title(title) => entry.title = Some(title),
                     RunEvent::Format(f) => entry.format = Some(f),
+                    RunEvent::Announced(path) => entry.announced = Some(path),
                 }
             }
             waker();
@@ -274,6 +344,9 @@ impl AppState {
                 }
                 if let Some(format) = live.format {
                     item.chose(&format);
+                }
+                if let Some(path) = live.announced {
+                    item.announced(path);
                 }
                 if let Some(progress) = live.progress {
                     item.apply(&progress, binary);
@@ -545,9 +618,16 @@ impl AppState {
         };
     }
 
-    /// Stop everything: the app is going away.
+    /// Stop everything: the app is going away. What is not done goes on the next time.
     pub fn downloads_shutdown(&mut self) {
+        self.downloads_keep();
+        self.downloads.kept = None;
+        let active = self.downloads.queue.items.iter().any(|i| i.is_active());
         self.downloads.queue.shutdown();
+        if active {
+            // yt-dlp clears up what it unpacked only when it ends by itself.
+            components::process::wait_for_all(std::time::Duration::from_secs(1));
+        }
         crate::platform::webview::close_youtube_sign_in();
     }
 }
@@ -566,13 +646,15 @@ pub fn after_components(state: &mut AppState, then: AfterClose, _satisfied: bool
     }
 }
 
-/// Every frame in the real app: the sign-in window's answer, and tools that changed.
-pub fn tick(state: &mut AppState) {
+/// Every frame in the real app: the sign-in window's answer, tools that changed, and what
+/// is kept of the list.
+pub fn tick(ctx: &egui::Context, state: &mut AppState) {
     state.downloads_poll_sign_in();
     if std::mem::take(&mut state.downloads.refresh_tools_soon) {
         state.downloads_refresh_tools();
         state.downloads_pump();
     }
+    state.downloads_follow(ctx, crate::platform::network::network_available);
 }
 
 // ------------------------------------------------------------------ texts
@@ -588,6 +670,15 @@ pub fn audio_label(audio: AudioFormat) -> &'static str {
     match audio {
         AudioFormat::Mp3 => t(s::Download_AudioMp3),
         AudioFormat::M4a => t(s::Download_AudioM4a),
+    }
+}
+
+/// The label of an entry: "Best available", "1080p", "MP3".
+fn format_label(format: &DownloadFormat) -> String {
+    if format.is_audio() {
+        audio_label(format.audio_format).to_string()
+    } else {
+        video_label(format.quality)
     }
 }
 
@@ -2184,38 +2275,156 @@ mod tests {
         )
     }
 
+    /// A yt-dlp in the profile that does `work` in `$folder`.
+    #[cfg(unix)]
+    fn stand_in(profile: &std::path::Path, work: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let tools = profile.join(components::TOOLS_FOLDER);
+        std::fs::create_dir_all(&tools).unwrap();
+        let tool = tools.join(modlight_core::download::tool::YT_DLP_FILE_NAME);
+        std::fs::write(
+            &tool,
+            format!(
+                "#!/bin/sh\nprevious=\"\"\nfor a in \"$@\"; do\n  if [ \"$previous\" = \"-P\" ]; then \
+                 folder=\"$a\"; fi\n  previous=\"$a\"\ndone\n{work}\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        tool
+    }
+
+    /// Frames of the app until `done`.
+    #[cfg(unix)]
+    fn until(app: &mut AppState, done: impl Fn(&mut AppState) -> bool) {
+        let ctx = egui::Context::default();
+        let start = std::time::Instant::now();
+        while !done(app) {
+            assert!(start.elapsed().as_secs() < 60, "it takes too long");
+            for completion in app.rt.drain() {
+                completion(app, &ctx);
+            }
+            app.downloads_apply_live();
+            app.downloads_follow(&ctx, || true);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// The list was gone with the app, and a download half way with it.
+    #[cfg(unix)]
+    #[test]
+    fn downloads_go_on_after_the_app_was_closed() {
+        let profile = tempfile::tempdir().unwrap();
+        let folder = profile.path().join("Downloads");
+        let states = |app: &AppState| -> Vec<(State, String)> {
+            let rows = app.downloads.queue.items.iter();
+            rows.map(|row| (row.state, row.title.clone())).collect()
+        };
+        let opened = || {
+            let mut app = app(profile.path());
+            app.env.qa = false;
+            app.downloads_bring_back();
+            app
+        };
+        // The first run stops half way.
+        stand_in(
+            profile.path(),
+            "echo '@MT|Half a film'\necho \"@MP|$folder/half.mp4\"\n\
+             echo half > \"$folder/half.mp4.part\"\nexec sleep 100",
+        );
+        let mut first = opened();
+        first.downloads_refresh_tools();
+        let film = row(&mut first, &folder);
+        let paused = row(&mut first, &folder);
+        row(&mut first, &folder);
+        first.downloads.queue.get_mut(paused).unwrap().pause();
+        first.downloads_pump();
+        until(&mut first, |app| {
+            app.downloads.queue.get(film).unwrap().title == "Half a film"
+                && folder.join("half.mp4.part").exists()
+        });
+        first.downloads_shutdown();
+        // What the end of the run says is not for the list any more.
+        until(&mut first, |app| {
+            app.downloads.queue.get(film).unwrap().state == State::Canceled
+        });
+        drop(first);
+        assert!(folder.join("half.mp4.part").exists());
+
+        // The second one goes on, once there is a network.
+        stand_in(
+            profile.path(),
+            "[ -f \"$folder/half.mp4.part\" ] && mv \"$folder/half.mp4.part\" \"$folder/half.mp4\"\n\
+             echo '@ML|finished|1|1|NA|NA|NA'\necho \"@MF|$folder/half.mp4\"",
+        );
+        let mut second = opened();
+        let link = "https://vimeo.com/76979871".to_string();
+        let waits = [
+            (State::Queued, link.clone()),
+            (State::Paused, link.clone()),
+            (State::Queued, "Half a film".to_string()),
+        ];
+        assert_eq!(states(&second), waits);
+        let ctx = egui::Context::default();
+        second.downloads_follow(&ctx, || false);
+        second.downloads_shown();
+        second.time += LOOK_FOR_NETWORK / 2.0;
+        second.downloads_follow(&ctx, || true);
+        assert_eq!(states(&second), waits, "not before the next look");
+        assert!(second.toasts.is_empty());
+        second.time += LOOK_FOR_NETWORK;
+        second.downloads_follow(&ctx, || true);
+        assert!(second.downloads.queue.items[2].is_active());
+        let notice = &second.toasts.first().unwrap();
+        assert_eq!(notice.title, t(port::DownloadsGoOn));
+        assert_eq!(notice.detail, "Half a film (+1)");
+        until(&mut second, |app| {
+            let rows = &app.downloads.queue.items;
+            rows[0].is_finished() && rows[2].is_finished()
+        });
+        let done = (State::Completed, "half.mp4".to_string());
+        assert_eq!(
+            states(&second),
+            [done.clone(), (State::Paused, link.clone()), done]
+        );
+        second.downloads_shutdown();
+
+        // What is done does not come back, and one that is paused stays so.
+        let mut third = opened();
+        assert_eq!(states(&third), [(State::Paused, link)]);
+        third.downloads_follow(&ctx, || true);
+        assert!(third.toasts.is_empty() && third.downloads.queue.next_to_start().is_none());
+        let paused = third.downloads.queue.items[0].id;
+        third.downloads.queue.get_mut(paused).unwrap().cancel();
+        third.downloads_follow(&ctx, || true);
+        assert!(!profile.path().join(kept::FILE_NAME).exists());
+
+        // The rows of a picture are drawings.
+        let mut drawn = app(profile.path());
+        drawn.downloads_bring_back();
+        row(&mut drawn, &folder);
+        drawn.downloads_follow(&ctx, || true);
+        assert!(!profile.path().join(kept::FILE_NAME).exists());
+    }
+
     /// yt-dlp moved after it was found (uninstalled, installed anew elsewhere): every
     /// waiting row was started with the old path and failed, one after the other.
     #[cfg(unix)]
     #[test]
     fn a_yt_dlp_that_went_away_is_looked_for_again() {
-        use std::os::unix::fs::PermissionsExt;
-        use std::time::{Duration, Instant};
         let profile = tempfile::tempdir().unwrap();
-        let tools = profile.path().join(components::TOOLS_FOLDER);
-        std::fs::create_dir_all(&tools).unwrap();
-        let tool = tools.join(modlight_core::download::tool::YT_DLP_FILE_NAME);
-        std::fs::write(
-            &tool,
-            "#!/bin/sh\nprevious=\"\"\nfor a in \"$@\"; do\n  if [ \"$previous\" = \"-P\" ]; then \
-             folder=\"$a\"; fi\n  previous=\"$a\"\ndone\necho \"@ML|finished|1|1|NA|NA|NA\"\n\
-             echo v > \"$folder/clip.mp4\"\necho \"@MF|$folder/clip.mp4\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let tool = stand_in(
+            profile.path(),
+            "echo '@ML|finished|1|1|NA|NA|NA'\necho v > \"$folder/clip.mp4\"\n\
+             echo \"@MF|$folder/clip.mp4\"",
+        );
         let mut app = app(profile.path());
         app.downloads.tools.yt_dlp = Some(profile.path().join("gone").join("yt-dlp"));
         let id = row(&mut app, &profile.path().join("Downloads"));
         app.downloads_pump();
-        let ctx = egui::Context::default();
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while app.downloads.queue.get(id).unwrap().is_active() {
-            assert!(Instant::now() < deadline);
-            for completion in app.rt.drain() {
-                completion(&mut app, &ctx);
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        until(&mut app, |app| {
+            !app.downloads.queue.get(id).unwrap().is_active()
+        });
         let item = app.downloads.queue.get(id).unwrap();
         assert_eq!(item.state, State::Completed, "{}", item.detail);
         assert_eq!(app.downloads.tools.yt_dlp, Some(tool));

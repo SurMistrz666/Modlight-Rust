@@ -151,6 +151,18 @@ pub struct HistoryData {
     load_version: u64,
     /// How often rows were changed or deleted, here or in another window.
     changes: u64,
+    news: News,
+}
+
+/// Not upstream, where F5 shows them: entries that came into History.db since the window
+/// read it.
+#[derive(Default)]
+struct News {
+    /// There are some.
+    told: bool,
+    reading: bool,
+    /// Read and not in the list yet, the oldest first.
+    items: Vec<HistoryItem>,
 }
 
 impl HistoryData {
@@ -167,6 +179,7 @@ impl HistoryData {
             found: Default::default(),
             load_version: 0,
             changes: 0,
+            news: News::default(),
         }
     }
 
@@ -200,7 +213,7 @@ impl HistoryData {
     fn put(&mut self, items: &[HistoryItem]) {
         self.changes += 1;
         let new: HashMap<i64, &HistoryItem> = items.iter().map(|item| (item.id, item)).collect();
-        for item in &mut self.items {
+        for item in self.items.iter_mut().chain(&mut self.news.items) {
             if let Some(new) = new.get(&item.id) {
                 item.clone_from(new);
             }
@@ -210,6 +223,7 @@ impl HistoryData {
     fn remove(&mut self, gone: &HashSet<i64>) {
         self.changes += 1;
         self.items.retain(|item| !gone.contains(&item.id));
+        self.news.items.retain(|item| !gone.contains(&item.id));
     }
 }
 
@@ -295,6 +309,8 @@ pub trait HistoryHost: super::ToolWindow {
     /// Another window deleted entries, but not all that are selected here: those left stay
     /// selected.
     fn others_deleted(&mut self, state: &mut AppState);
+    /// New entries, the newest first, go in front of the others; what is selected stays so.
+    fn add(&mut self, state: &mut AppState, items: Vec<HistoryItem>);
     /// The selected rows, in the window's order.
     fn selected_ids(&self) -> Vec<i64>;
     /// The rows as the window lists them now (for the viewer's neighbours).
@@ -371,6 +387,77 @@ pub fn refresh<W: HistoryHost>(window: &mut W, state: &mut AppState) {
             });
         }
     });
+}
+
+/// Whether rows may take other places now: not under a finger, between the clicks of a
+/// double click, nor below the menu of one of them.
+pub fn rows_may_move(ui: &Ui) -> bool {
+    let quiet =
+        |pointer: &egui::PointerState| !pointer.any_down() && pointer.time_since_last_click() > 0.5;
+    !egui::Popup::is_any_open(ui.ctx()) && ui.input(|i| quiet(&i.pointer))
+}
+
+/// What came into History.db since the window read it goes into its list. The new entries
+/// are at the top: a window that is scrolled down (`offset`) shows them when it is back there.
+pub fn take_in<W: HistoryHost>(window: &mut W, ui: &Ui, state: &mut AppState, offset: Id) {
+    let key = window.key();
+    let data = window.data();
+    if data.news.told
+        && data.loaded
+        && !data.news.reading
+        && let Some(store) = data.store.clone()
+    {
+        data.news.told = false;
+        data.news.reading = true;
+        let ids = data
+            .items
+            .iter()
+            .chain(&data.news.items)
+            .map(|item| item.id);
+        let newest = ids.max().unwrap_or(0);
+        let (changes, looks_for_files) = (data.changes, data.looks_for_files);
+        state.rt.spawn_blocking(move || {
+            let read = store.load_after(newest);
+            let missing = match &read {
+                Ok(items) if looks_for_files => logic::missing_files(items),
+                _ => HashSet::new(),
+            };
+            move |state: &mut AppState, _ctx: &egui::Context| {
+                super::with_window::<W, _>(state, key, |window, _| {
+                    let data = window.data();
+                    data.news.reading = false;
+                    match read {
+                        // It may have been about one of them.
+                        Ok(_) if data.changes != changes => data.news.told = true,
+                        Ok(items) => {
+                            data.load_error = None;
+                            data.missing.extend(missing);
+                            data.news.items.extend(items);
+                        }
+                        Err(error) => log::warn!("The history could not be read: {error}"),
+                    }
+                });
+            }
+        });
+    }
+    let at_top = ui.data(|d| d.get_temp::<f32>(offset)).unwrap_or(0.0) < 1.0;
+    if data.news.items.is_empty() || data.modal.is_some() || !at_top {
+        return;
+    }
+    if !rows_may_move(ui) {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(300));
+        return;
+    }
+    let mut items = std::mem::take(&mut data.news.items);
+    // Read once more meanwhile (F5).
+    let known: HashSet<i64> = data.items.iter().map(|item| item.id).collect();
+    items.retain(|item| !known.contains(&item.id));
+    items.reverse();
+    if !items.is_empty() {
+        state.read_new_pictures(&items);
+        window.add(state, items);
+    }
 }
 
 fn exists(path: &str) -> bool {
@@ -811,6 +898,8 @@ fn import<W: HistoryHost>(window: &mut W, state: &mut AppState) {
                 if result.is_ok() && count > 0 {
                     state.refresh_upload_history();
                     refresh(window, state);
+                    // The others.
+                    state.history_grew();
                 }
             });
         }
@@ -1924,6 +2013,18 @@ pub fn track_window(ui: &Ui, state: &mut modlight_tools::settings::WindowState, 
 }
 
 impl AppState {
+    /// Entries came into History.db: the windows that show it take them in.
+    pub fn history_grew(&mut self) {
+        for hosted in &mut self.tools.windows {
+            let window = hosted.window.as_any_mut();
+            if let Some(window) = window.downcast_mut::<HistoryWindow>() {
+                window.data.news.told = true;
+            } else if let Some(window) = window.downcast_mut::<ImageHistoryWindow>() {
+                window.data.news.told = true;
+            }
+        }
+    }
+
     /// History.db, when the app opened it.
     pub fn history_store(&self) -> Option<Arc<HistoryStore>> {
         self.uploads.tasks.history.clone()
@@ -2351,6 +2452,173 @@ mod tests {
             window.qa_load(state, items)
         });
         (list, pictures)
+    }
+
+    /// The window with this key, in an app whose work goes on behind it.
+    fn at_work<W: HistoryHost + 'static>(
+        state: AppState,
+        key: u64,
+    ) -> egui_kittest::Harness<'static, AppState> {
+        let mut harness = crate::media::render(state, move |ui, state: &mut AppState| {
+            state.time = ui.input(|i| i.time);
+            state.pump_uploads(ui.ctx());
+            for done in state.rt.drain() {
+                done(state, ui.ctx());
+            }
+            super::super::with_window::<W, _>(state, key, |window, state| window.ui(ui, state));
+        });
+        harness.run_steps(4);
+        harness
+    }
+
+    /// Draw it until it is so.
+    fn until<W: HistoryHost + 'static>(
+        harness: &mut egui_kittest::Harness<'static, AppState>,
+        key: u64,
+        what: &str,
+        done: impl Fn(&mut W) -> bool,
+    ) {
+        let started = std::time::Instant::now();
+        while !super::super::with_window::<W, _>(harness.state_mut(), key, |w, _| done(w)).unwrap()
+        {
+            assert!(started.elapsed().as_secs() < 60, "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            harness.step();
+        }
+    }
+
+    /// An entry that came while a window was open was in it after F5 only (upstream too). It
+    /// comes in at the top; what is selected stays selected, and no row moves away from under
+    /// the menu that is open for it, nor in a list that is scrolled down.
+    #[test]
+    fn new_entries_come_into_the_open_windows() {
+        fn follows<W: HistoryHost + 'static>(
+            state: AppState,
+            store: &HistoryStore,
+            key: u64,
+        ) -> AppState {
+            use super::super::tests::{click_on, click_with};
+            let [.., second, top] = &store.load().unwrap()[..] else {
+                panic!("two entries");
+            };
+            let add = |harness: &mut egui_kittest::Harness<'static, AppState>| {
+                let mut item = [numbered(store.load().unwrap().len() + 1)];
+                store.append(&mut item).unwrap();
+                harness.state_mut().history_grew();
+                item[0].id
+            };
+            let scroll = |harness: &mut egui_kittest::Harness<'static, AppState>, by: f32| {
+                harness.event(egui::Event::PointerMoved(pos2(300.0, 400.0)));
+                harness.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, by),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.run_steps(8);
+            };
+            let first = |id: i64| move |window: &mut W| window.listed_ids()[0] == id;
+            let waits = |window: &mut W| window.data().news.items.len() == 1;
+            let selected = |window: &mut W| window.selected_ids() == [second.id];
+            let mut harness = at_work::<W>(state, key);
+            click_on(&mut harness, &second.file_name);
+            until::<W>(&mut harness, key, "the click", selected);
+            let new = add(&mut harness);
+            until::<W>(&mut harness, key, "the new entry", first(new));
+            until::<W>(&mut harness, key, "still selected", selected);
+
+            let menu = egui::PointerButton::Secondary;
+            click_with(&mut harness, menu, &top.file_name);
+            assert!(egui::Popup::is_any_open(&harness.ctx));
+            let newer = add(&mut harness);
+            until::<W>(&mut harness, key, "read", waits);
+            harness.run_steps(8);
+            until::<W>(&mut harness, key, "below the menu", first(new));
+            harness.key_press(egui::Key::Escape);
+            until::<W>(&mut harness, key, "the menu is closed", first(newer));
+
+            scroll(&mut harness, -500.0);
+            let newest = add(&mut harness);
+            until::<W>(&mut harness, key, "read", waits);
+            harness.run_steps(8);
+            until::<W>(&mut harness, key, "scrolled down", first(newer));
+            scroll(&mut harness, 2000.0);
+            until::<W>(&mut harness, key, "at the top again", first(newest));
+
+            // Deleted before it was ever listed here.
+            scroll(&mut harness, -500.0);
+            let gone = add(&mut harness);
+            until::<W>(&mut harness, key, "read", waits);
+            let state = harness.state_mut();
+            super::super::with_window::<W, _>(state, key, |window, _| {
+                window.data().remove(&HashSet::from([gone]))
+            });
+            scroll(&mut harness, 2000.0);
+            until::<W>(&mut harness, key, "deleted", first(newest));
+            store.delete(&store.load_after(newest).unwrap()).unwrap();
+            harness.into_state()
+        }
+
+        fn numbered(n: usize) -> HistoryItem {
+            HistoryItem {
+                file_name: format!("{n}.png"),
+                file_path: format!("/nowhere/{n}.png"),
+                kind: "Image".into(),
+                date_time: Some(chrono::Utc::now()),
+                ..HistoryItem::default()
+            }
+        }
+
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let folder = tempfile::tempdir().unwrap();
+        let store = Arc::new(HistoryStore::open(folder.path().join("History.db")).unwrap());
+        store
+            .append(&mut (1..=60).map(numbered).collect::<Vec<_>>())
+            .unwrap();
+        let (list, pictures) = two_windows(&mut state, &store);
+        let state = follows::<HistoryWindow>(state, &store, list);
+        // The other one has not been drawn meanwhile, and takes them all in at once.
+        let mut harness = at_work::<ImageHistoryWindow>(state, pictures);
+        until::<ImageHistoryWindow>(&mut harness, pictures, "all of them", |window| {
+            window.listed_ids()[..4] == [63, 62, 61, 60] && window.data.news.items.is_empty()
+        });
+        follows::<ImageHistoryWindow>(harness.into_state(), &store, pictures);
+    }
+
+    /// The whole way of an entry: from a capture that is saved to the window that is open.
+    #[test]
+    fn a_capture_is_listed_in_the_open_history() {
+        use modlight_core::tasks::info::TaskMetadata;
+        use modlight_core::tasks::settings::AfterCaptureTasks;
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let folder = tempfile::tempdir().unwrap();
+        state.uploads.ctx.personal_folder = folder.path().to_path_buf();
+        let (window, _) = one_entry(&mut state, folder.path(), "before.png");
+        let store = window.data.store.clone().unwrap();
+        state.uploads.tasks.history = Some(store.clone());
+        let (list, _) = two_windows(&mut state, &store);
+        let mut harness = at_work::<HistoryWindow>(state, list);
+        let state = harness.state_mut();
+        let mut settings = state.default_task_settings();
+        settings.after_capture_job = AfterCaptureTasks::SaveImageToFile;
+        state.run_image_task(crate::capture_flow::PendingImage {
+            metadata: TaskMetadata {
+                image: Some(Arc::new(image::RgbaImage::new(8, 8))),
+                ..TaskMetadata::default()
+            },
+            settings,
+            file: None,
+            skip_quick_menu: true,
+        });
+        until::<HistoryWindow>(&mut harness, list, "the capture", |window| {
+            window.listed_ids().len() == 2
+        });
+        let listed = store.load().unwrap().pop().unwrap();
+        assert!(
+            Path::new(&listed.file_path).starts_with(folder.path()),
+            "{}",
+            listed.file_path
+        );
     }
 
     /// Each window has its rows from when it was opened, and an edit writes the whole row: a

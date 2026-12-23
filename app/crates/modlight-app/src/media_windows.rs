@@ -13,6 +13,7 @@ use crate::state::AppState;
 pub fn on_start(state: &mut AppState) {
     crate::components_window::on_startup(state);
     crate::update_window::on_startup(state);
+    state.downloads_bring_back();
 }
 
 /// A window centred on the screen (`WindowStartupLocation="CenterScreen"`) as it opens;
@@ -45,7 +46,7 @@ fn builder(
 
 /// Every frame of the real and the QA window.
 pub fn viewports(ctx: &egui::Context, state: &mut AppState) {
-    crate::download_tab::tick(state);
+    crate::download_tab::tick(ctx, state);
 
     if let Some(window) = state.components.window.as_mut() {
         let viewport = ViewportId::from_hash_of("components");

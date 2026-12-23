@@ -67,6 +67,8 @@ pub enum RunEvent {
     Progress(Progress),
     Title(String),
     Format(FormatResult),
+    /// The name of the file it is about to fetch.
+    Announced(PathBuf),
 }
 
 /// What became of a run.
@@ -245,10 +247,11 @@ impl LineReader {
         }
         if let Some(value) = line.strip_prefix(PREDICTED_PATH_MARKER) {
             let value = value.trim();
-            if !value.is_empty() {
-                self.predicted_path = Some(PathBuf::from(value));
+            if value.is_empty() {
+                return None;
             }
-            return None;
+            self.predicted_path = Some(PathBuf::from(value));
+            return self.predicted_path.clone().map(RunEvent::Announced);
         }
         if let Some(payload) = line.strip_prefix(RESOLUTION_MARKER) {
             let mut fields = payload.split('|');
