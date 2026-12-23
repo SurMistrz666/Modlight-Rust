@@ -15,6 +15,8 @@ use modlight_core::components::install::{self, InstallOutcome};
 #[cfg(unix)]
 use modlight_core::components::updates::{self, UpdateOutcome};
 use modlight_core::components::{self, ComponentSource, net};
+#[cfg(unix)]
+use modlight_core::download::error::Standing;
 use sha2::Digest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -31,6 +33,8 @@ enum Answer {
     Short { bytes: Vec<u8>, claim: usize },
     /// Sends these bytes and then nothing at all, holding the connection open.
     Stall(Vec<u8>),
+    /// Takes the request and never says a word.
+    Silent,
     /// Only the yt-dlp update's test (Unix) asks for a bare status now.
     #[cfg_attr(not(unix), allow(dead_code))]
     Status(u16),
@@ -154,6 +158,10 @@ impl Stub {
                 format!("HTTP/1.1 200 OK\r\nContent-Length: {claim}\r\nConnection: close\r\n\r\n"),
                 &bytes,
             ),
+            Some(Answer::Silent) => {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                return;
+            }
             Some(Answer::Stall(bytes)) => {
                 let head = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -259,6 +267,73 @@ async fn a_silent_connection_is_called_dead() {
     let result = fetch(&url, &dir.path().join("s.part"), 2000).await;
     assert_eq!(result.outcome, DownloadOutcome::Offline);
     assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+/// A server (or a proxy) that takes the request and never answers: only the body was
+/// watched, so the download stood at 0 % for ever, and every later one waited behind it.
+#[tokio::test]
+async fn a_server_that_never_answers_is_called_dead_too() {
+    let stub = Stub::start().await;
+    let url = stub.set("/silent.bin", Answer::Silent);
+    let dir = tempfile::tempdir().unwrap();
+    let started = std::time::Instant::now();
+    let result = fetch(&url, &dir.path().join("s.part"), 2000).await;
+    assert_eq!(result.outcome, DownloadOutcome::Offline);
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+/// The 1 GB model broke off near its end on a disk that has room for the rest: the
+/// check asked for room for the whole file again, so it could never be finished.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_resumed_download_needs_room_only_for_the_rest() {
+    let profile = tempfile::tempdir().unwrap();
+    let yt = components::find(components::YT_DLP).unwrap();
+    let free = install::free_space(profile.path()).unwrap() as i64;
+    let source = ComponentSource {
+        // Refused before anything is asked for: the check of the disk comes first.
+        url: "http://example.invalid/yt-dlp".into(),
+        sha256: "a".repeat(64),
+        size: free + (1 << 30),
+        version: "2026.09.01".into(),
+    };
+    let cancel = CancellationToken::new();
+    let result = install::replace(profile.path(), yt, &source, None, &cancel).await;
+    assert_eq!(result.outcome, InstallOutcome::NoSpace, "nothing here yet");
+    let staging = profile.path().join("Tools").join(install::STAGING_FOLDER);
+    let part = staging.join(install::part_name(yt, &source.sha256));
+    let file = std::fs::File::create(&part).unwrap();
+    file.set_len(source.size as u64 - 10).unwrap();
+    let result = install::replace(profile.path(), yt, &source, None, &cancel).await;
+    assert_eq!(result.outcome, InstallOutcome::Refused, "{result:?}");
+}
+
+/// A yt-dlp that took too long over its first start (it unpacks itself) was "a copy that
+/// does not say which build it is" until Modlight was started again, and so never updated.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_version_that_could_not_be_read_is_asked_for_again() {
+    let profile = tempfile::tempdir().unwrap();
+    let tools = profile.path().join("Tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let tool = tools.join("yt-dlp");
+    let started = profile.path().join("started-once");
+    std::fs::write(
+        &tool,
+        format!(
+            "#!/bin/sh\nif [ -e '{0}' ]; then echo 2026.08.19; else : > '{0}'; exit 1; fi\n",
+            started.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let yt = components::find(components::YT_DLP).unwrap();
+    assert_eq!(updates::installed_version(profile.path(), yt).await, "");
+    assert_eq!(
+        updates::installed_version(profile.path(), yt).await,
+        "2026.08.19"
+    );
 }
 
 #[tokio::test]
@@ -631,5 +706,31 @@ async fn yt_dlp_follows_its_publisher_only_on_two_agreeing_digests() {
     updates::forget_versions();
     let result = updates::update(profile.path(), yt, None, true, &cancel).await;
     assert_eq!(result.outcome, UpdateOutcome::VersionUnknown);
+
+    // The yt-dlp in use is not ours (Homebrew's, found on the PATH). "Update and try
+    // again" on a download that failed answered "could not be updated", every time: now
+    // the person who asks gets Modlight's own copy, which is looked for first. Nothing
+    // automatic does that.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let brew = elsewhere.path().join("bin").join("yt-dlp");
+    std::fs::create_dir_all(brew.parent().unwrap()).unwrap();
+    std::fs::write(&brew, "#!/bin/sh\necho 2025.01.15\n").unwrap();
+    std::fs::set_permissions(&brew, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The row said that the publisher could not be reached, without having asked.
+    let facts = modlight_core::download::version_check::facts(elsewhere.path(), &brew).await;
+    assert_eq!(facts.standing, Standing::Behind, "{facts:?}");
+    assert_eq!(
+        (facts.installed.as_str(), facts.latest.as_str()),
+        ("2025.01.15", "2026.10.02")
+    );
+    let result = updates::update(elsewhere.path(), yt, None, true, &cancel).await;
+    assert_eq!(result.outcome, UpdateOutcome::NotOurs);
+    assert!(!components::is_installed(elsewhere.path(), yt));
+    let result = updates::update(elsewhere.path(), yt, None, false, &cancel).await;
+    assert_eq!(result.outcome, UpdateOutcome::Updated, "{result:?}");
+    assert_eq!(
+        std::fs::read(elsewhere.path().join("Tools").join("yt-dlp")).unwrap(),
+        newer
+    );
     net::testing::set_github_api(None);
 }

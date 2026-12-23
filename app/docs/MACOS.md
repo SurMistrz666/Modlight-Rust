@@ -102,7 +102,7 @@ Everything not listed behaves as upstream does. The per-screen state is in
 | `ChildProcessJob` | Process group per child, killed as a group on cancel and at exit | A crash leaves children to finish on their own. |
 | Tool search: beside the exe, `Tools`, PATH | Same, plus Homebrew, MacPorts and `~/.local/bin` | An app opened from Finder inherits only the system PATH. |
 | Bundled QuickJS | Not bundled; found in `Tools` or the search above | |
-| WebView2 with its own profile for the YouTube sign-in | `WKWebView` in a native window, non-persistent data store, Safari's product token in the user agent | Cookies go to a Netscape jar (folder 0700, file 0600) passed to yt-dlp only for YouTube links. Google may refuse an embedded browser: a real-window check. |
+| WebView2 with its own profile for the YouTube sign-in | `WKWebView` in a native window, non-persistent data store, Safari's product token in the user agent | Cookies go to a Netscape jar (folder 0700, file 0600); for a YouTube link yt-dlp gets a copy of it, which comes back at the end of the run unless somebody signed out or in meanwhile (upstream hands over the jar itself, and yt-dlp wrote the session back after "Sign out"). Google may refuse an embedded browser: a real-window check. |
 | Update: Inno Setup `.exe` downloaded and run | The build zip from the Downloads of the server the app is signed in to, verified, unpacked, checked to be signed by the same developer, and put in place of the running `Modlight.app` by a helper once the app has quit | See "Updates and publishing" below. |
 
 ## Updates and publishing
@@ -525,6 +525,52 @@ own output and two Developer ID apps.
   machine sent in between. The port hashes a canonical form (members sorted by name,
   integral numbers without a point); a marker written by an earlier build is recognised
   by its old digest. `modlight-core/src/sync/document.rs`, tests `tests/settings_sync.rs`.
+- **What the settings sync carries** (the same file and tests), where it does more than
+  upstream's, or less:
+  - a setting taken out on one computer (by a reset or an older backup) is taken out on the
+    others that were in step with the account. This app's settings file holds what was set
+    and nothing else, so nothing said that it had gone: the others kept it, took it for a
+    change of their own and sent it back. A computer that joins still adds what it has;
+  - the default task settings travel with their pages (General, Image, Capture, Upload,
+    Tools, Advanced). In the Windows app's file they carry switches that say "use the
+    default settings", of the defaults themselves; upstream believes them and has never sent
+    the pages. A document without them (the Windows app's, this one's up to 0.12) changes
+    nothing on the pages here;
+  - of those pages stay on their computer: the camera, the microphone and a custom FFmpeg
+    command, the custom area and window, and where the switch for them is on the actions,
+    which are programs by their paths. A hotkey's own travel, as upstream's;
+  - a round waits not only for the settings window but also for a hotkey's own and for the
+    editor of the quick task menu.
+- **A skin this build does not know** (the website is updated first) stays the account's.
+  Upstream noted it as confirmed, took the skin on the screen for one picked here and sent
+  that over it at the next start. One picked and taken back while the first is on its way is
+  sent too.
+- **Uploads that wait go with their account.** After a new tag chosen on the website they wait
+  under the new one (upstream: for ever, for an account nobody can sign in to), and those the
+  server refused because of a revoked token go on once the person has signed in again.
+- **The Download tab**, where upstream loses files or says what is not so
+  (`modlight-core/src/download/`):
+  - an address with several files (a post with three videos, an album) sends all of them, and
+    after a failure those that did come down; upstream sent the last one, or none;
+  - the address of a YouTube playlist or channel is its first video, as the tab says ("one
+    link is one file"); it fetched everything there is into one row;
+  - a file that was in the folder already is called that (yt-dlp leaves a file with the right
+    name alone, whatever quality was asked for); every download that is only uploaded has a
+    temporary folder of its own;
+  - "Cancel" deletes the unfinished files of that download; a pause keeps them. yt-dlp is asked
+    to end and killed two seconds later, so that it takes its unpacked copy away (not on
+    Windows, where there is no such question);
+  - "Update and try again" with a yt-dlp from elsewhere (Homebrew) installs the app's own and
+    leaves the other alone; one that has moved is looked for again;
+  - yt-dlp's publisher is asked once a day, not once a start.
+- **Components**: a server that takes the request and never answers is given up after a minute;
+  an interrupted download needs room only for the rest; the window serves every feature that
+  asked for something, each by its own component, and comes to the front; "Check now" says when
+  it checked and when nobody answered.
+- **"Sign out" does not wait** for a sign-in window that is waiting for the browser: it ends that
+  wait. (It did nothing, and Settings showed the account as gone.)
+- **A backup that could not be made** leaves the one it was to replace, and a settings file that
+  cannot be read is an error, not a backup without it.
 - **Encrypted files** (not upstream; the server's `docs/ENCRYPTION.md`, section 6). An
   account can keep its files encrypted on the server; reading their contents then needs
   a grant that the file password buys (`POST /api/encryption/unlock`). The app asks

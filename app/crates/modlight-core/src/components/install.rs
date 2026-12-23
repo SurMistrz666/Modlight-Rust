@@ -171,11 +171,15 @@ async fn install_core(
     if let Err(error) = std::fs::create_dir_all(&staging) {
         return InstallResult::new(InstallOutcome::InstallFailed, error.to_string());
     }
-    if let Some(space) = check_space(&folder, source.size.max(0) as u64 + SPACE_HEADROOM) {
-        return space;
-    }
     let part = staging.join(part_name(component, &source.sha256));
     discard_other_parts(&staging, component, &part);
+    // Not upstream, which asks for room for the whole file every time: what an earlier
+    // attempt fetched is on the disk already, and only the rest still has to fit.
+    let fetched = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+    let missing = (source.size.max(0) as u64).saturating_sub(fetched);
+    if let Some(space) = check_space(&folder, missing + SPACE_HEADROOM) {
+        return space;
+    }
     log::info!(
         "Components: fetching {} {} from {}",
         component.id,

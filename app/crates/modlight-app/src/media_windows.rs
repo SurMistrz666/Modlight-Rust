@@ -47,8 +47,12 @@ fn builder(
 pub fn viewports(ctx: &egui::Context, state: &mut AppState) {
     crate::download_tab::tick(state);
 
-    if state.components.window.is_some() {
+    if let Some(window) = state.components.window.as_mut() {
         let viewport = ViewportId::from_hash_of("components");
+        if std::mem::take(&mut window.come_forward) {
+            ctx.send_viewport_cmd_to(viewport, ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd_to(viewport, ViewportCommand::Focus);
+        }
         let builder = builder(
             ctx,
             viewport,

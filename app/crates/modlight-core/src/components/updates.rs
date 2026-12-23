@@ -132,7 +132,8 @@ pub async fn check(component: &Component) -> FetchResult {
 }
 
 /// Which build is actually on this computer, by asking the binary (`InstalledVersionAsync`).
-/// Cached against the file itself; anything that is not a version is no answer.
+/// Cached against the file itself; anything that is not a version is no answer, and no
+/// answer is not remembered.
 pub async fn installed_version(profile: &Path, component: &Component) -> String {
     if component.version_arguments.is_empty() {
         // Nothing to ask, so the pin is the answer.
@@ -171,7 +172,11 @@ pub async fn installed_version(profile: &Path, component: &Component) -> String 
         .map(|a| a.to_string())
         .collect();
     let version = ask_version(&path, &arguments, VERSION_TIMEOUT).await;
-    if let Ok(mut map) = VERSIONS.lock() {
+    // Not upstream, which keeps an empty answer too: one first start slower than the
+    // limit, and this copy would "not say which build it is" for the rest of the run.
+    if !version.is_empty()
+        && let Ok(mut map) = VERSIONS.lock()
+    {
         map.get_or_insert_with(HashMap::new)
             .insert(stamp, version.clone());
     }
@@ -229,6 +234,11 @@ pub async fn ask_version(path: &Path, arguments: &[String], timeout: Duration) -
 /// `only_when_newer` is true for anything automatic: a build is installed only when the
 /// version on the disk can be read AND the published one is strictly newer. The manual
 /// button passes false.
+///
+/// Not upstream: a person who asks while there is no copy of ours gets one. The Download
+/// tab also works with a yt-dlp from elsewhere (Homebrew's, on the PATH), and its "Update
+/// and try again" could only answer that nothing was updated. Ours is looked for first,
+/// and the other one stays as it is.
 pub async fn update(
     profile: &Path,
     component: &Component,
@@ -239,10 +249,11 @@ pub async fn update(
     if !component.tracks_updates() {
         return UpdateResult::new(UpdateOutcome::NotTracked, "", "");
     }
-    if !is_installed(profile, component) {
+    let here = is_installed(profile, component);
+    if !here && only_when_newer {
         return UpdateResult::new(UpdateOutcome::NotOurs, "", "");
     }
-    if !is_managed(profile, component) {
+    if here && !is_managed(profile, component) {
         let path = super::installed_path_of(profile, component)
             .map(|p| p.display().to_string())
             .unwrap_or_default();

@@ -60,10 +60,17 @@ impl AppState {
         if self.credential().as_ref() != Some(credential) {
             return;
         }
-        if !self.options.skin.eq_ignore_ascii_case(based_on) {
+        let picked_meanwhile = !self.options.skin.eq_ignore_ascii_case(based_on);
+        if picked_meanwhile {
             change.skin = None;
         }
         self.apply_theme_change(&change, ctx);
+        // Not upstream: a pick back to the skin the account was known to hold sent nothing,
+        // and the account now holds the other one. (An open settings window sends its pick
+        // when it closes.)
+        if picked_meanwhile && self.windows.settings.is_none() {
+            self.push_skin();
+        }
     }
 
     fn apply_theme_change(&mut self, change: &ThemeChange, ctx: &egui::Context) {
@@ -98,7 +105,14 @@ impl AppState {
         // What the round decides from: an Adopt is applied only if this is still what the
         // machine holds when the answer comes back.
         let planned_from = document::digest(Some(&local));
-        let marker = self.config.cloud_marker();
+        let marker = document::marker(&self.config);
+        if marker != self.config.cloud_marker() {
+            // The note an earlier build left, in today's words from now on.
+            self.config.set_cloud_marker(&marker);
+            if let Err(error) = self.config.save() {
+                log::warn!("Modlight: settings could not be saved: {error}");
+            }
+        }
         let mut sync = self.sync.clone();
         let backup = self.config.backup_folder();
         let api = self.api.clone();
@@ -144,7 +158,11 @@ impl AppState {
             return;
         }
         self.sync = sync;
-        let editor_open = self.windows.settings.is_some();
+        // `IsEditorOpen`: the settings window, or a hotkey's own (the same window there).
+        // Not upstream: the quick task menu's editor too, which writes its whole list.
+        let editor_open = self.windows.settings.is_some()
+            || self.windows.hotkey_task.is_some()
+            || self.captures.quick_task_editor.is_some();
         let adopted = matches!(report.apply, SyncApply::Adopt { .. });
         // Not upstream (`Adopt` checks only for an open settings window): a setting changed
         // here while the round was out (a tray toggle, a "don't show again") is a local
@@ -309,11 +327,156 @@ mod tests {
         assert_eq!(next.action, SyncAction::Push, "the next round sends it");
     }
 
+    /// A hotkey's own settings window and the quick task menu's editor edit what an adopt
+    /// replaces, as the settings window does. The first closed by itself in the middle of
+    /// an edit (its hotkey was another one now), the second wrote the list it had been
+    /// opened with over the one that had just come in.
+    #[test]
+    fn a_round_waits_for_every_window_that_edits_the_settings() {
+        let ctx = egui::Context::default();
+        let mut app = state(&Look::default(), true);
+        app.start_hotkeys();
+        app.config.set("Language", json!("English"));
+        let current = app.credential().unwrap();
+        let round = |app: &mut AppState| {
+            let planned_from = document::digest(Some(&document::build(&app.config)));
+            let adopt = adopt_report("Polish");
+            app.settings_round_done(&current, SyncState::default(), adopt, &planned_from, &ctx);
+            app.config.cloud_marker().version == 7
+        };
+        app.open_hotkey_task_settings(0);
+        assert!(app.windows.hotkey_task.is_some());
+        assert!(!round(&mut app));
+        assert!(app.windows.hotkey_task.is_some(), "it closed by itself");
+        app.close_hotkey_task_settings();
+
+        app.open_quick_task_menu_editor();
+        assert!(!round(&mut app));
+        app.captures.quick_task_editor = None;
+        assert_eq!(app.config.get("Language"), Some(&json!("English")));
+
+        assert!(round(&mut app), "nothing is open now");
+        assert_eq!(app.config.get("Language"), Some(&json!("Polish")));
+    }
+
+    /// The settings another machine reset are the ones this machine holds afterwards: it
+    /// has nothing to send back. (The document's own part: `settings_sync.rs`.)
+    #[test]
+    fn a_reset_that_arrives_leaves_nothing_to_send() {
+        use modlight_core::sync::account_key;
+        let ctx = egui::Context::default();
+        let mut app = state(&Look::default(), true);
+        app.start_hotkeys();
+        app.config.set("UploadLimit", json!(2));
+        app.config.set("ShowTray", json!(false));
+        app.library_panel = !app.library_panel;
+        app.save_hotkeys();
+        let current = app.credential().unwrap();
+        let digest = |app: &AppState| document::digest(Some(&document::build(&app.config)));
+        let marker = CloudMarker {
+            account: account_key(&current.host, &app.account.account().tag),
+            version: 6,
+            digest: digest(&app),
+        };
+        app.config.set_cloud_marker(&marker);
+
+        let mut reset = state(&Look::default(), true);
+        reset.config = modlight_core::config::AppConfig::in_memory();
+        reset.apply_settings_document(None);
+        reset.save_hotkeys();
+        let theirs = document::build(&reset.config);
+        let report = SyncReport {
+            apply: SyncApply::Adopt {
+                document: theirs.clone(),
+                marker: CloudMarker {
+                    version: 7,
+                    digest: document::digest(Some(&theirs)),
+                    ..marker
+                },
+            },
+            ..adopt_report("")
+        };
+        let planned_from = digest(&app);
+        app.settings_round_done(&current, SyncState::default(), report, &planned_from, &ctx);
+        assert_eq!(app.config.get("UploadLimit"), None);
+        assert!(app.config.show_tray());
+        app.save_config();
+        assert_eq!(digest(&app), app.config.cloud_marker().digest);
+    }
+
     fn adopted(skin: &str) -> ThemeChange {
         ThemeChange {
             skin: Some(skin.into()),
             skin_confirmed: Some(skin.into()),
         }
+    }
+
+    /// A skin is tried on and taken back while its answer is still out. The way back sent
+    /// nothing (the account was last known to hold that very skin), so the account kept the
+    /// one that was only tried, until the next start of the app.
+    #[test]
+    fn a_skin_taken_back_while_the_push_is_out_is_sent_too() {
+        use std::io::{Read, Write};
+        let ctx = egui::Context::default();
+        let mut app = state(&Look::default(), true);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        app.account = AccountStore::in_memory(
+            StoredAccount {
+                host: origin,
+                tag: "alex".into(),
+                ..StoredAccount::default()
+            },
+            "a-token-0123456789",
+        );
+        // Answers with the skin it was sent, and hands the skins out in order.
+        let (sent, skins) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = String::new();
+                let mut buffer = [0u8; 4096];
+                while !request.ends_with('}') {
+                    let n = stream.read(&mut buffer).unwrap();
+                    request.push_str(&String::from_utf8_lossy(&buffer[..n]));
+                }
+                let body = &request[request.find('{').unwrap()..];
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                sent.send(body.to_string()).unwrap();
+            }
+        });
+        app.options.set_skin("paper");
+        app.options.skin_confirmed = "paper".into();
+        app.options.set_skin("deco");
+        app.push_skin();
+        app.options.set_skin("paper");
+        app.push_skin();
+        let wait = std::time::Duration::from_secs(10);
+        assert_eq!(skins.recv_timeout(wait).unwrap(), r#"{"theme":"deco"}"#);
+        let deadline = Instant::now() + wait;
+        while app.options.skin_confirmed == "paper" && Instant::now() < deadline {
+            for completion in app.rt.drain() {
+                completion(&mut app, &ctx);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            skins
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .as_deref(),
+            Ok(r#"{"theme":"paper"}"#)
+        );
+        while app.options.skin_confirmed != "paper" && Instant::now() < deadline {
+            for completion in app.rt.drain() {
+                completion(&mut app, &ctx);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(app.options.skin_confirmed, "paper");
     }
 
     /// The account's skin arrives (`ModlightTheme.SyncAsync`, at start and at sign-in).
@@ -329,9 +492,10 @@ mod tests {
         let old = app.credential().unwrap();
 
         // Another account signed in meanwhile: the first account's skin is not this one's.
+        // (Its server is a closed port: the pick below is sent nowhere.)
         app.account = AccountStore::in_memory(
             StoredAccount {
-                host: old.host.clone(),
+                host: "http://127.0.0.1:9".into(),
                 tag: "sam".into(),
                 ..StoredAccount::default()
             },

@@ -148,6 +148,16 @@ pub fn scratch_folder() -> std::path::PathBuf {
     std::env::temp_dir().join(crate::APP_NAME).join("Downloads")
 }
 
+/// The folder one such download writes into. Not upstream, which puts them all into
+/// [`scratch_folder`]: yt-dlp leaves a file with the right name alone, so the same video
+/// asked for again in another quality within a day went up in the old one.
+pub fn scratch_folder_for_row() -> std::path::PathBuf {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    scratch_folder().join(format!("{:x}", now.as_nanos()))
+}
+
 /// How long such a copy may linger (`scratchLifetime`).
 pub const SCRATCH_LIFETIME: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
@@ -158,14 +168,22 @@ pub fn sweep_scratch(folder: &std::path::Path, waiting: &[std::path::PathBuf]) {
         return;
     };
     for entry in entries.flatten() {
-        let old = entry
-            .metadata()
+        // Of the entry itself: a link is neither a file nor a folder of ours.
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let old = meta
+            .modified()
             .ok()
-            .filter(|m| m.is_file())
-            .and_then(|m| m.modified().ok())
             .and_then(|m| std::time::SystemTime::now().duration_since(m).ok())
             .is_some_and(|age| age > SCRATCH_LIFETIME);
-        if old && !waiting.contains(&entry.path()) {
+        if meta.is_dir() {
+            // A row's folder (`scratch_folder_for_row`): it goes when it is empty.
+            sweep_scratch(&entry.path(), waiting);
+            if old {
+                let _ = std::fs::remove_dir(entry.path());
+            }
+        } else if old && meta.is_file() && !waiting.contains(&entry.path()) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -249,5 +267,43 @@ mod tests {
         sweep_scratch(folder.path(), &waiting);
         assert!(!sent.exists(), "what was sent long ago goes");
         assert!(waits.is_file(), "what the queue still has to send stays");
+    }
+
+    /// Every download has a folder of its own now, and the sweep has to look into them.
+    #[test]
+    fn the_sweep_clears_the_folders_of_the_downloads_too() {
+        use std::time::{Duration, SystemTime};
+        assert_ne!(scratch_folder_for_row(), scratch_folder_for_row());
+        assert_eq!(
+            scratch_folder_for_row().parent(),
+            Some(scratch_folder().as_path())
+        );
+        let root = tempfile::tempdir().unwrap();
+        let then = SystemTime::now() - Duration::from_secs(48 * 3600);
+        let row = |name: &str, old: bool| {
+            let folder = root.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            let file = folder.join("clip.mp4");
+            std::fs::write(&file, b"a video").unwrap();
+            if old {
+                let open = std::fs::File::options().write(true).open(&file).unwrap();
+                open.set_modified(then).unwrap();
+            }
+            file
+        };
+        let (old, waits, new) = (row("a", true), row("b", true), row("c", false));
+        // One that a download is about to write into.
+        let begun = root.path().join("d");
+        std::fs::create_dir(&begun).unwrap();
+        // A folder's own time can only be set on Unix.
+        #[cfg(unix)]
+        std::fs::File::open(old.parent().unwrap())
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+        sweep_scratch(root.path(), std::slice::from_ref(&waits));
+        assert!(!old.exists() && waits.is_file() && new.is_file() && begun.is_dir());
+        #[cfg(unix)]
+        assert!(!old.parent().unwrap().exists(), "an old, empty folder goes");
     }
 }

@@ -10,10 +10,10 @@ use tokio_util::sync::CancellationToken;
 use super::Destination;
 use super::format::DownloadFormat;
 use super::link::DownloadLink;
-use super::run::{FormatResult, Outcome, Progress};
+use super::run::{self, FormatResult, Outcome, Progress};
 use crate::format::local_size;
 use crate::icons;
-use crate::l10n::{Arg, format, s, t};
+use crate::l10n::{Arg, format, port, s, t};
 
 /// Where one queued download has got to (`DownloadState`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +67,14 @@ pub struct DownloadItem {
     /// This stop is a pause.
     pausing: bool,
     cancel: Option<CancellationToken>,
+    /// Runs begun so far.
+    runs: u32,
+    /// Every file this row has brought, over all its runs, and how many of them have been
+    /// handed on already.
+    files: Vec<PathBuf>,
+    delivered: usize,
+    /// The name of the file being fetched, which its unfinished halves begin with.
+    unfinished: Option<PathBuf>,
 }
 
 /// A local file's size the way the rest of the app spells it, or empty for nothing.
@@ -122,6 +130,10 @@ impl DownloadItem {
             updating_tool: false,
             pausing: false,
             cancel: None,
+            runs: 0,
+            files: Vec::new(),
+            delivered: 0,
+            unfinished: None,
         }
     }
 
@@ -210,6 +222,7 @@ impl DownloadItem {
         if self.is_active() {
             return None;
         }
+        self.runs += 1;
         self.pausing = false;
         self.needs_sign_in = false;
         self.needs_update = false;
@@ -340,11 +353,24 @@ impl DownloadItem {
         };
     }
 
-    /// The run ended. Returns what the tab must do with the file, if anything.
-    pub fn finish(&mut self, outcome: &Outcome, binary: bool) -> Option<Delivery> {
+    /// The run ended. Returns what the tab must do with what it brought.
+    ///
+    /// Not upstream, which knows one file per row: an address can hold several (a post
+    /// with three videos, an album), all of which came down while only the last one was
+    /// sent. What a run finished before it failed goes too, and once.
+    pub fn finish(&mut self, outcome: &Outcome, binary: bool) -> Vec<Delivery> {
         self.cancel = None;
         if let Some(title) = &outcome.title {
             self.named(title);
+        }
+        // A run that ended before it had a name (no network) leaves the older one.
+        if outcome.success || outcome.announced.is_some() {
+            self.unfinished.clone_from(&outcome.announced);
+        }
+        for file in outcome.more_files.iter().chain(&outcome.file_path) {
+            if !self.files.contains(file) {
+                self.files.push(file.clone());
+            }
         }
         if outcome.canceled {
             if self.pausing {
@@ -353,10 +379,10 @@ impl DownloadItem {
                 self.detail = t(s::Download_StatePaused).to_string();
                 self.speed_text.clear();
                 self.eta_text.clear();
-                return None;
+                return Vec::new();
             }
             self.stopped(t(s::Download_StateCanceled), State::Canceled);
-            return None;
+            return Vec::new();
         }
         let Some(path) = outcome.file_path.clone().filter(|_| outcome.success) else {
             self.needs_sign_in = outcome.needs_sign_in;
@@ -366,40 +392,73 @@ impl DownloadItem {
             } else {
                 outcome.error.clone()
             };
+            let reason = if self.files.is_empty() {
+                reason
+            } else {
+                format(
+                    t(port::DownloadSomeMissing),
+                    &[Arg::from(self.files.len()), Arg::from(reason)],
+                )
+            };
             self.stopped(&reason, State::Failed);
-            return None;
+            // What stays here is in its folder; what was meant for the server goes there.
+            return self.uploads();
         };
         self.file_path = Some(path.clone());
         self.percent = 100.0;
         self.speed_text.clear();
         self.eta_text.clear();
         self.size_text = size(
-            std::fs::metadata(&path)
+            self.files
+                .iter()
+                .filter_map(|file| std::fs::metadata(file).ok())
                 .map(|m| m.len() as i64)
-                .unwrap_or(0),
+                .sum(),
             binary,
         );
-        self.title = path
-            .file_name()
+        self.title = self
+            .files
+            .first()
+            .and_then(|file| file.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        if self.files.len() > 1 {
+            self.title += &format!(" (+{})", self.files.len() - 1);
+        }
+        if outcome.already_there && self.runs == 1 {
+            // Not upstream, whose row says "1080p" over a file that was there before in
+            // any quality at all: yt-dlp leaves a file with the right name alone.
+            self.note = t(port::DownloadAlreadyThere).to_string();
+        }
         let folder = self.folder.display().to_string();
-        let delivery = match self.destination {
+        self.state = State::Completed;
+        match self.destination {
             Destination::Disk => {
                 self.detail = format(t(s::Download_SavedTo), &[Arg::from(folder)]);
-                Delivery::Saved(path)
+                vec![Delivery::Saved(path)]
             }
             Destination::Both => {
                 self.detail = format(t(s::Download_SavedAndSent), &[Arg::from(folder)]);
-                Delivery::Upload(path)
+                self.uploads()
             }
             Destination::Modlight => {
                 self.detail = t(s::Download_Sent).to_string();
-                Delivery::Upload(path)
+                self.uploads()
             }
-        };
-        self.state = State::Completed;
-        Some(delivery)
+        }
+    }
+
+    /// The files that still have to go to the server.
+    fn uploads(&mut self) -> Vec<Delivery> {
+        if self.destination == Destination::Disk {
+            return Vec::new();
+        }
+        let from = std::mem::replace(&mut self.delivered, self.files.len());
+        self.files[from..]
+            .iter()
+            .cloned()
+            .map(Delivery::Upload)
+            .collect()
     }
 
     /// The upload could not even be handed over.
@@ -488,6 +547,29 @@ impl DownloadQueue {
         for item in &mut self.items {
             if item.can_sign_in() {
                 item.retry();
+            }
+        }
+    }
+
+    /// Delete what the cancelled rows left half done. Not upstream, whose cancel leaves
+    /// it: gigabytes under names nobody asked for, in a folder of the person's, that
+    /// nothing will ever finish. Another row for the same address goes on from them.
+    pub fn discard_canceled(&mut self) {
+        for at in 0..self.items.len() {
+            if self.items[at].state != State::Canceled {
+                continue;
+            }
+            let Some(announced) = self.items[at].unfinished.take() else {
+                continue;
+            };
+            let item = &self.items[at];
+            let wanted = self.items.iter().any(|other| {
+                !other.is_finished()
+                    && other.link.url == item.link.url
+                    && other.folder == item.folder
+            });
+            if !wanted {
+                run::discard_unfinished(&announced);
             }
         }
     }
@@ -640,10 +722,10 @@ mod tests {
             );
             assert_eq!(item.state, State::Completed);
             assert_eq!(item.title, "video [x].mp4");
-            match delivery {
-                Some(Delivery::Upload(_)) => assert!(upload),
-                Some(Delivery::Saved(_)) => assert!(!upload),
-                None => panic!("nothing delivered"),
+            match delivery.as_slice() {
+                [Delivery::Upload(_)] => assert!(upload),
+                [Delivery::Saved(_)] => assert!(!upload),
+                other => panic!("delivered {other:?}"),
             }
             assert_eq!(item.can_reveal(), destination != Destination::Modlight);
         }

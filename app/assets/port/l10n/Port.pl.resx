@@ -923,6 +923,12 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="ActionFailed" xml:space="preserve">
     <value>Akcja „{0}” zakończyła się błędem ({1}). Plik zostaje bez zmian.</value>
   </data>
+  <data name="DownloadAlreadyThere" xml:space="preserve">
+    <value>Ten plik był już w folderze, więc nic nie zostało pobrane. Aby dostać inną jakość, przenieś go albo zmień mu nazwę i spróbuj ponownie.</value>
+  </data>
+  <data name="DownloadSomeMissing" xml:space="preserve">
+    <value>Nie wszystko się pobrało (pliki do tej pory: {0}). {1}</value>
+  </data>
   <data name="CoverPrivateData" xml:space="preserve">
     <value>Zakryj dane prywatne</value>
   </data>

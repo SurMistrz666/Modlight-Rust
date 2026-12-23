@@ -86,6 +86,13 @@ mod unix {
             self.group
         }
 
+        /// Ask the leader to end by itself, so it can clear up what it made; the caller
+        /// gives it a moment and then kills what is left. Whether it could be asked.
+        pub fn ask_to_end(&self) -> bool {
+            // SAFETY: plain syscall on a child we started and have not waited for yet.
+            self.group > 0 && unsafe { libc::kill(self.group, libc::SIGTERM) } == 0
+        }
+
         /// Kill the group now (cancel, pause, a deadline).
         pub fn kill(&self) {
             kill_group(self.group);
@@ -204,6 +211,11 @@ mod windows {
         /// The child's process id.
         pub fn group(&self) -> i32 {
             self.pid as i32
+        }
+
+        /// There is no such question to a process without a console or a window.
+        pub fn ask_to_end(&self) -> bool {
+            false
         }
 
         /// Kill the child and everything it started (cancel, pause, a deadline).

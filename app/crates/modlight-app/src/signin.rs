@@ -417,8 +417,11 @@ impl AppState {
         }
     }
 
-    /// A token landed: theme, settings, the strip and the library all hear about it.
+    /// A token landed: theme, settings, the strip, the library and the uploads that wait
+    /// all hear about it.
     pub fn signed_in(&mut self, ctx: &egui::Context) {
+        self.sync_account_slot();
+        self.uploads.queue.signed_in();
         self.sync.refused = false;
         self.schedule.signed_in(std::time::Instant::now());
         self.sync_skin();
@@ -429,9 +432,6 @@ impl AppState {
 
     /// Forget the account here; the token stays valid on the server (`SignOut`).
     pub fn sign_out(&mut self) {
-        if self.windows.sign_in.as_ref().is_some_and(|w| w.busy) {
-            return;
-        }
         if let Err(error) = self.account.sign_out() {
             log::warn!("Modlight: the token could not be removed from the keychain: {error}");
         }
@@ -444,6 +444,14 @@ impl AppState {
         self.strip.in_flight = None;
         self.space_refresh_account();
         if let Some(window) = self.windows.sign_in.as_mut() {
+            // Asked for in the tray or in Settings, for in the window the link waits. What
+            // the window waits for is about the account that goes, or would sign in again.
+            if let Some(cancel) = window.cancel.take() {
+                cancel.cancel();
+            }
+            window.generation = next_generation();
+            window.busy = false;
+            window.confirm_code.clear();
             window.clear_account();
             window.set_status(t(s::SignInWindow_SignedOut), Tone::Neutral);
         }
@@ -1031,6 +1039,37 @@ mod tests {
             "another window's answer"
         );
         assert!(state.windows.sign_in.as_ref().unwrap().busy);
+    }
+
+    /// "Sign out" in the tray and in Settings did nothing while the sign-in window waited
+    /// (for the browser, or for the server's word on the stored account), and Settings
+    /// showed the account as gone all the same.
+    #[test]
+    fn signing_out_does_not_wait_for_the_sign_in_window() {
+        let ctx = egui::Context::default();
+        let mut app = state(&Look::default(), true);
+        let mut window = SignInWindow::new("https://files.example.com");
+        window.show_stored(&app);
+        window.generation = next_generation();
+        window.busy = true;
+        let cancel = CancellationToken::new();
+        window.cancel = Some(cancel.clone());
+        let asked = window.generation;
+        app.windows.sign_in = Some(window);
+        app.run(crate::commands::Command::SignOut, &ctx);
+        assert!(!app.account.is_signed_in());
+        let window = app.windows.sign_in.as_ref().unwrap();
+        assert!(!window.signed_in && !window.busy);
+        assert_eq!(window.status, t(s::SignInWindow_SignedOut));
+        // What the window waited for would have signed in again.
+        assert!(cancel.is_cancelled());
+        let late = SignedIn {
+            origin: "https://files.example.com".into(),
+            token: "stand-in-token".into(),
+            account: admin_info("T"),
+        };
+        app.finish_sign_in(asked, Ok(late), &ctx);
+        assert!(!app.account.is_signed_in());
     }
 
     /// The account card's quota is the server's: an absurd `used` must not overflow the

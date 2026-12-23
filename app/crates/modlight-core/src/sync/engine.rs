@@ -101,6 +101,15 @@ pub async fn run_round(
         &remote.settings,
         marker.version == remote.version,
     );
+    // Not upstream: the server's copy may be another writer's, who leaves out something
+    // this machine holds (`document::says_no_more`). Unchanged since it was adopted, this
+    // machine is in step with it: neither a document to adopt again nor a change to send.
+    let remote_digest =
+        if confirmed_digest == local_digest && document::says_no_more(local, &remote.settings) {
+            local_digest.clone()
+        } else {
+            remote_digest
+        };
     let verdict = document::read_schema(remote.version, &remote.settings);
 
     if verdict == SchemaVerdict::Unknown {
@@ -135,8 +144,10 @@ pub async fn run_round(
     report.plan = Some(decided.clone());
 
     match decided.action {
-        SyncAction::Nothing => {}
-        SyncAction::Confirm => {
+        // A marker an earlier build wrote is brought into today's form: its digest does not
+        // change with the pages that build left out.
+        SyncAction::Nothing if marker.digest == local_digest => {}
+        SyncAction::Nothing | SyncAction::Confirm => {
             report.apply = SyncApply::Remember(CloudMarker {
                 account: account_key,
                 version: remote.version,
@@ -264,13 +275,26 @@ pub fn apply_report(config: &mut AppConfig, apply: &SyncApply, editor_open: bool
             if editor_open {
                 return false;
             }
-            document::apply_app(config, document.get("app").and_then(Value::as_object));
+            let before = config.cloud_marker();
+            let app = document.get("app").and_then(Value::as_object);
+            // Known to this account and adopting: there was nothing here it did not have.
+            if before.version > 0 && before.account == marker.account {
+                document::forget_what_is_gone(config, app);
+            }
+            document::apply_app(config, app);
             if let Some(hotkeys) =
                 document::read_hotkeys(document.get("hotkeys").and_then(Value::as_object))
             {
                 document::apply_hotkeys(config, hotkeys);
             }
-            config.set_cloud_marker(marker);
+            // What this machine holds besides may be nothing the other writer sends: then
+            // it is no change of this machine to push (see `run_round`).
+            let held = document::build(config);
+            let mut marker = marker.clone();
+            if document::says_no_more(&held, document) {
+                marker.digest = document::digest(Some(&held));
+            }
+            config.set_cloud_marker(&marker);
             true
         }
     }

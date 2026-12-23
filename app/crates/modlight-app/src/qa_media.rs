@@ -367,7 +367,7 @@ pub fn prepare(screen: &str, state: &mut AppState) -> Option<Vec2> {
                         t(s::Components_RequiredHeadline),
                         &[feature.into(), t(s::Components_FFmpeg).into()],
                     ),
-                    then: Vec::new(),
+                    ..Default::default()
                 });
                 vec2(
                     crate::components_window::WIDTH,

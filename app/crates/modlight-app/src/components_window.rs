@@ -58,8 +58,10 @@ pub struct ComponentsWindow {
     pub required: Option<String>,
     /// "The Download tab needs FFmpeg", or empty.
     pub headline: String,
-    /// What to do once it closes.
-    pub then: Vec<AfterClose>,
+    /// What to do once it closes, each with the component it waits for.
+    pub then: Vec<(&'static str, AfterClose)>,
+    /// Asked for again while it was open: it comes to the front (`window.Activate()`).
+    pub come_forward: bool,
 }
 
 /// One row (`ComponentRowViewModel`).
@@ -163,6 +165,9 @@ pub struct Components {
     pub rows: Vec<Row>,
     pub window: Option<ComponentsWindow>,
     pub checking: bool,
+    /// When "Check now" was last answered. Not in the settings, where the time says when
+    /// the next automatic check is due: that one also installs what it finds.
+    checked_at: Option<chrono::DateTime<chrono::Utc>>,
     /// The version reading and the scheduled check ran (`StartAsync`).
     pub started: bool,
     /// Rows "Install what is missing" still has to start, in order.
@@ -184,6 +189,7 @@ impl Default for Components {
                 .collect(),
             window: None,
             checking: false,
+            checked_at: None,
             started: false,
             missing_chain: Vec::new(),
             removing: None,
@@ -322,9 +328,11 @@ fn describe_update(result: &UpdateResult) -> String {
     }
 }
 
-/// `LastCheckText`: local time, date and hour (`"g"`).
+/// `LastCheckText`: local time, date and hour (`"g"`). Not upstream: "Check now" counts
+/// too; upstream went on saying "Not checked yet" beside the button just pressed.
 fn last_check_text(state: &AppState) -> String {
-    match component_settings::last_update_check(&state.config) {
+    let scheduled = component_settings::last_update_check(&state.config);
+    match scheduled.max(state.components.checked_at) {
         None => t(s::Components_NeverChecked).to_string(),
         Some(at) => format(
             t(s::Components_LastCheck),
@@ -813,13 +821,25 @@ pub fn require(
         &[Arg::from(t(feature)), Arg::from(component.display_name())],
     );
     match state.components.window.as_mut() {
-        // One window: a second request means "let me see it".
-        Some(window) => window.then.push(then),
+        // One window: a second request means "let me see it". Not upstream: it says what
+        // is needed now, and the same thing asked for again (a hotkey pressed twice)
+        // happens once; a second recording would have stopped the first.
+        Some(window) => {
+            window.required = Some(component.id.to_string());
+            window.headline = headline;
+            window.come_forward = true;
+            window.then.retain(|(_, waiting)| match (waiting, &then) {
+                (AfterClose::Recording(..), AfterClose::Recording(..)) => false,
+                (waiting, then) => waiting != then,
+            });
+            window.then.push((component.id, then));
+        }
         None => {
             state.components.window = Some(ComponentsWindow {
                 required: Some(component.id.to_string()),
                 headline,
-                then: vec![then],
+                then: vec![(component.id, then)],
+                come_forward: false,
             });
         }
     }
@@ -828,11 +848,12 @@ pub fn require(
 
 /// `ShowAll`: the full list in the window, with an optional headline.
 pub fn show_all(state: &mut AppState, headline: Option<&str>) {
-    if state.components.window.is_none() {
+    if let Some(window) = state.components.window.as_mut() {
+        window.come_forward = true;
+    } else {
         state.components.window = Some(ComponentsWindow {
-            required: None,
             headline: headline.unwrap_or("").to_string(),
-            then: Vec::new(),
+            ..ComponentsWindow::default()
         });
     }
 }
@@ -851,11 +872,10 @@ pub fn window_closed(state: &mut AppState) {
         }
     }
     state.components.missing_chain.clear();
-    let satisfied = window
-        .required
-        .as_deref()
-        .is_none_or(|id| components::installed_path(&state.env.profile, id).is_some());
-    for then in window.then {
+    for (id, then) in window.then {
+        // Not upstream, which asks about the component the window was opened for first,
+        // whichever feature is waiting.
+        let satisfied = components::installed_path(&state.env.profile, id).is_some();
         match then {
             AfterClose::Recording(output, method, settings) => {
                 if satisfied {
@@ -956,11 +976,31 @@ pub fn on_startup(state: &mut AppState) {
     if state.mode != crate::app::Mode::Normal {
         return;
     }
-    let plan = scheduled_plan(state);
+    daily_check(state, updates::STARTUP_DELAY, LOOK_AGAIN);
+}
+
+/// How often it is looked whether the last check is a day old. An hour rather than a day:
+/// a timer stands still while the computer sleeps, the clock does not.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// After `after`, and from then on every `again`, ask what is published if that is due,
+/// by the settings of that moment. Not upstream, which asks once after the start and then
+/// whenever this list is opened: the app runs for weeks in the menu bar, and the page
+/// promises "once a day".
+fn daily_check(state: &mut AppState, after: std::time::Duration, again: std::time::Duration) {
     state.rt.spawn(async move {
-        tokio::time::sleep(updates::STARTUP_DELAY).await;
-        let report = updates::run_scheduled(&profile, &plan).await;
-        move |state: &mut AppState, _ctx: &egui::Context| scheduled_done(state, &report)
+        tokio::time::sleep(after).await;
+        move |state: &mut AppState, _ctx: &egui::Context| {
+            let profile = state.env.profile.clone();
+            let plan = scheduled_plan(state);
+            state.rt.spawn(async move {
+                let report = updates::run_scheduled(&profile, &plan).await;
+                move |state: &mut AppState, _ctx: &egui::Context| {
+                    scheduled_done(state, &report);
+                    daily_check(state, again, again);
+                }
+            });
+        }
     });
 }
 
@@ -1170,9 +1210,11 @@ fn check_now(state: &mut AppState) {
     let profile = state.env.profile.clone();
     state.rt.spawn(async move {
         let mut versions = Vec::new();
+        let mut answers = Vec::new();
         for component in components::catalog() {
             if component.tracks_updates() {
-                let _ = updates::check(component).await;
+                let fetch = updates::check(component).await;
+                answers.push((component.id, fetch.status == tool_release::FetchStatus::Ok));
             }
             if components::is_installed(&profile, component) {
                 versions.push((
@@ -1183,6 +1225,23 @@ fn check_now(state: &mut AppState) {
         }
         move |state: &mut AppState, _ctx: &egui::Context| {
             state.components.checking = false;
+            // Not upstream, which says nothing of a check that got no answer.
+            for (id, answered) in answers {
+                if answered {
+                    state.components.checked_at = Some(state.env.now());
+                }
+                if let Some(row) = state.components.row_mut(id)
+                    && !row.is_busy()
+                    && !row.updating
+                {
+                    row.failed = !answered;
+                    row.message = if answered {
+                        String::new()
+                    } else {
+                        t(s::Components_UpdateCheckFailed).to_string()
+                    };
+                }
+            }
             for (id, version) in versions {
                 if let Some(row) = state.components.row_mut(id) {
                     row.installed_version = version;
@@ -1258,4 +1317,168 @@ fn button_here(
 ) -> egui::Response {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     button_at(&mut child, colors, look, content, enabled, rect)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    use modlight_core::components::net::testing;
+    use modlight_core::recording::ScreenRecordOutput;
+
+    use super::*;
+    use crate::capture_flow::RecordStartMethod;
+
+    fn app(profile: &std::path::Path) -> AppState {
+        let mut app = crate::qa::state(&crate::qa::Look::default(), false);
+        app.env.profile = profile.to_path_buf();
+        app
+    }
+
+    fn drain_until(app: &mut AppState, done: impl Fn(&AppState) -> bool) {
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done(app) {
+            assert!(Instant::now() < deadline, "nothing came back");
+            for completion in app.rt.drain() {
+                completion(app, &ctx);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The window was up for yt-dlp when the recording hotkey found no ffmpeg: it stayed
+    /// where it was and said nothing of ffmpeg, and with ffmpeg installed there the
+    /// recording did not start, for the window asked whether yt-dlp had come.
+    #[test]
+    fn each_feature_hears_about_its_own_component() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut app = app(profile.path());
+        assert!(!require(
+            &mut app,
+            components::YT_DLP,
+            s::Components_FeatureDownload,
+            AfterClose::DownloadRefresh,
+        ));
+        let settings = app.default_task_settings();
+        // Pressed twice, as one does when nothing seems to happen.
+        for _ in 0..2 {
+            app.start_screen_recording(
+                ScreenRecordOutput::FFmpeg,
+                RecordStartMethod::Region,
+                settings.clone(),
+            );
+        }
+        assert!(!app.captures.busy, "there is no ffmpeg yet");
+        let window = app.components.window.clone().unwrap();
+        assert_eq!(
+            window.then.len(),
+            2,
+            "one recording, however often asked for"
+        );
+        assert_eq!(window.required.as_deref(), Some(components::FFMPEG));
+        assert!(window.headline.contains("FFmpeg"), "{}", window.headline);
+        let tools = profile.path().join(components::TOOLS_FOLDER);
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::write(
+            tools.join(modlight_core::download::tool::FFMPEG_FILE_NAME),
+            b"x",
+        )
+        .unwrap();
+        window_closed(&mut app);
+        assert!(app.captures.busy, "the recording asks for its area");
+    }
+
+    /// The publisher was asked 45 seconds after the start and never again, in an app that
+    /// runs for weeks; the page says "once a day".
+    #[test]
+    fn the_daily_check_comes_round_again() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut app = app(profile.path());
+        // Nothing is installed here, so nobody is asked; what counts is that it goes on.
+        daily_check(&mut app, Duration::ZERO, Duration::from_millis(1));
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        // Two for every round: the time is up, the answers are here.
+        let mut steps = 0;
+        while steps < 6 {
+            assert!(Instant::now() < deadline, "it stopped after {steps} steps");
+            for completion in app.rt.drain() {
+                completion(&mut app, &ctx);
+                steps += 1;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// A publisher on 127.0.0.1 with one release.
+    fn publisher() -> String {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let base = origin.clone();
+        std::thread::spawn(move || {
+            let digest = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut head = Vec::new();
+                let mut buffer = [0u8; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buffer) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buffer[..n]),
+                    }
+                }
+                let asset = components::find(components::YT_DLP)
+                    .and_then(|c| c.update_asset)
+                    .unwrap();
+                let body = if head.starts_with(b"GET /repos/") {
+                    format!(
+                        r#"{{"tag_name":"2026.10.02","draft":false,"prerelease":false,"assets":[
+                        {{"name":"SHA2-256SUMS","size":100,"digest":null,"browser_download_url":"{base}/dl/SHA2-256SUMS"}},
+                        {{"name":"{asset}","size":5,"digest":"sha256:{digest}","browser_download_url":"{base}/dl/{asset}"}}]}}"#
+                    )
+                } else {
+                    format!("{digest}  {asset}\n")
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        origin
+    }
+
+    /// "Check now" was answered, and the line beside the button went on saying "Not
+    /// checked yet" (or the day of the last automatic check); when nothing answered,
+    /// nothing said so either.
+    #[test]
+    fn check_now_says_when_it_checked_and_when_it_could_not() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut app = app(profile.path());
+        let never = t(s::Components_NeverChecked);
+        // Nobody listens on this port any more.
+        let gone = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let nobody = format!("http://{}", gone.local_addr().unwrap());
+        drop(gone);
+        testing::set_github_api(Some(&nobody));
+        check_now(&mut app);
+        drain_until(&mut app, |app| !app.components.checking);
+        let row = app.components.row_mut(components::YT_DLP).unwrap().clone();
+        assert_eq!(row.message, t(s::Components_UpdateCheckFailed));
+        assert!(row.failed);
+        assert_eq!(last_check_text(&app), never);
+
+        testing::set_github_api(Some(&publisher()));
+        check_now(&mut app);
+        drain_until(&mut app, |app| !app.components.checking);
+        testing::set_github_api(None);
+        let row = app.components.row_mut(components::YT_DLP).unwrap().clone();
+        assert_eq!(row.message, "");
+        assert!(!row.failed);
+        assert_ne!(last_check_text(&app), never);
+    }
 }

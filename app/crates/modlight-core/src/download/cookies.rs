@@ -417,11 +417,92 @@ impl YouTubeCookies {
     }
 
     /// Throw the sign-in away. The macOS sign-in window keeps no browser profile on disk
-    /// (a non-persistent web data store), so the jar is the whole of it.
+    /// (a non-persistent web data store), so the jar is the whole of it, and the copy a
+    /// running download has of it (or one that was cut off left).
     pub fn sign_out(&self) {
         let _ = std::fs::remove_file(self.file_path());
+        discard_lent(&self.folder, |_| true);
         forget_state();
         log::info!("Download: YouTube sign-in cleared.");
+    }
+}
+
+/// What the name of a run's own copy of the jar begins with, the process follows.
+const LENT_PREFIX: &str = "cookies-run-";
+
+/// Delete the copies in `folder` whose name after the prefix `gone` says yes to.
+fn discard_lent(folder: &Path, gone: impl Fn(&str) -> bool) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.strip_prefix(LENT_PREFIX).is_some_and(&gone) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The jar as one run gets it: a copy beside it, gone when this is dropped.
+///
+/// yt-dlp writes the cookies back to the file it was given when it ends, carrying what
+/// the session was refreshed to, and that is part of what keeps the sign-in alive. Not
+/// upstream, which gives it the jar itself: whoever signed out while a download ran was
+/// signed in again at its end, and whoever signed in anew had the old session back.
+pub struct LentJar {
+    jar: PathBuf,
+    copy: PathBuf,
+    /// What the jar held when it was lent.
+    held: Vec<u8>,
+}
+
+impl LentJar {
+    pub fn lend(jar: &Path) -> std::io::Result<LentJar> {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let held = std::fs::read(jar)?;
+        let ours = format!("{}-", std::process::id());
+        if let Some(folder) = jar.parent() {
+            // Left by a Modlight that was closed in the middle of a download.
+            discard_lent(folder, |rest| !rest.starts_with(&ours));
+        }
+        let number = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let copy = jar.with_file_name(format!("{LENT_PREFIX}{ours}{number}.txt"));
+        let lent = LentJar {
+            jar: jar.to_path_buf(),
+            copy,
+            held,
+        };
+        // Born 0600; on Windows the folder passes its rule on.
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(&lent.copy)?.write_all(&lent.held)?;
+        Ok(lent)
+    }
+
+    /// The file to hand to yt-dlp.
+    pub fn path(&self) -> &Path {
+        &self.copy
+    }
+
+    /// The run has ended by itself: its cookies go into the jar, if that still is the
+    /// one they came from.
+    pub fn give_back(self) {
+        let same = std::fs::read(&self.jar).is_ok_and(|now| now == self.held);
+        let refreshed = std::fs::metadata(&self.copy).is_ok_and(|m| m.len() > 0);
+        if same && refreshed {
+            if let Err(error) = std::fs::rename(&self.copy, &self.jar) {
+                log::warn!("YouTube sign-in: the refreshed cookies were not kept: {error}");
+            }
+            forget_state();
+        }
+    }
+}
+
+impl Drop for LentJar {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.copy);
     }
 }
 

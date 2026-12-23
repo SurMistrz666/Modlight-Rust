@@ -601,6 +601,50 @@ impl UploadQueue {
         self.wake();
     }
 
+    /// Somebody signed in: what stopped because the server refused this account's old
+    /// token goes on. Not upstream, where its row went on asking for the sign-in that had
+    /// just been made.
+    pub fn signed_in(&self) {
+        let Some(account) = self.shared.account.read().unwrap().clone() else {
+            return;
+        };
+        let now = self.now();
+        let mut changed = false;
+        for item in self.lock().items.iter_mut() {
+            if item.state == QueueState::Blocked
+                && item.reason == QueueReason::TokenRejected
+                && matches(item, &account)
+            {
+                item.state = QueueState::Waiting;
+                item.reason = QueueReason::None;
+                item.detail.clear();
+                item.next_attempt_utc = now;
+                changed = true;
+            }
+        }
+        if changed {
+            self.persist();
+            self.emit(QueueEvent::Changed);
+            self.wake();
+        }
+    }
+
+    /// The account signed in here goes by another tag now (it was changed on the
+    /// website): what waits under the old one goes with it. Not upstream, where it waited
+    /// for ever for an account nobody can sign in to any more.
+    pub fn account_renamed(&self, was: &QueueAccount, tag: &str) {
+        let mut changed = false;
+        for item in self.lock().items.iter_mut() {
+            if !item.account_tag.is_empty() && matches(item, was) {
+                item.account_tag = tag.to_string();
+                changed = true;
+            }
+        }
+        if changed {
+            self.persist();
+        }
+    }
+
     /// Stop one queued upload for good (`Cancel`). An item in flight is left to the
     /// worker, which reports the cancellation when the transfer stops; any other is
     /// reported cancelled at once.

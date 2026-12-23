@@ -38,6 +38,10 @@ pub fn default_file_name(version: &str) -> String {
 }
 
 /// `Export(archivePath, settings, history)`: the files are read from `profile`.
+///
+/// Not upstream, whose failure (a full disk, a file that cannot be read) cost the person the
+/// backup they were replacing as well: that one is put back. And a file that is there but
+/// cannot be read is an error, not a backup without it.
 pub fn export(profile: &Path, archive: &Path, settings: bool, history: bool) -> Result<(), String> {
     let mut names: Vec<&str> = Vec::new();
     if settings {
@@ -47,20 +51,37 @@ pub fn export(profile: &Path, archive: &Path, settings: bool, history: bool) -> 
     if history {
         names.push(HISTORY_FILE_NAME);
     }
-    let file = std::fs::File::create(archive).map_err(|e| e.to_string())?;
-    let mut zip = zip::ZipWriter::new(file);
+    let mut files: Vec<(&str, Vec<u8>)> = Vec::new();
+    for name in names {
+        match std::fs::read(profile.join(name)) {
+            Ok(bytes) => files.push((name, bytes)),
+            // Never written (no hotkeys changed yet).
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{name}: {error}")),
+        }
+    }
+    let replaces = archive.exists();
+    let before = std::fs::read(archive).ok();
+    let written = write_archive(archive, &files);
+    if written.is_err() {
+        let _ = match before {
+            Some(before) => std::fs::write(archive, before),
+            None if !replaces => std::fs::remove_file(archive),
+            None => Ok(()),
+        };
+    }
+    written.map_err(|e| e.to_string())
+}
+
+fn write_archive(archive: &Path, files: &[(&str, Vec<u8>)]) -> std::io::Result<()> {
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(archive)?);
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
-    for name in names {
-        let path = profile.join(name);
-        // A file that was never written (no hotkeys changed yet) is simply not there.
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        zip.start_file(name, options).map_err(|e| e.to_string())?;
-        zip.write_all(&bytes).map_err(|e| e.to_string())?;
+    for (name, bytes) in files {
+        zip.start_file(*name, options)?;
+        zip.write_all(bytes)?;
     }
-    zip.finish().map_err(|e| e.to_string())?;
+    zip.finish()?;
     Ok(())
 }
 
@@ -559,6 +580,43 @@ mod tests {
             b"{\"ShowTray\":false}"
         );
         assert!(!to.path().join(HISTORY_FILE_NAME).exists());
+    }
+
+    /// The settings could not be read, and the backup was made without them: over the good
+    /// one of last week, with "Backup exported" for an answer.
+    #[cfg(unix)]
+    #[test]
+    fn an_export_that_fails_leaves_the_backup_there_was() {
+        use std::os::unix::fs::PermissionsExt;
+        let profile = tempfile::tempdir().unwrap();
+        let settings = profile.path().join(APPLICATION_CONFIG_FILE);
+        std::fs::write(&settings, b"{}").unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let archive = folder.path().join("last-week.sxb");
+        export(profile.path(), &archive, true, true).unwrap();
+        let last_week = std::fs::read(&archive).unwrap();
+
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let error = export(profile.path(), &archive, true, true).unwrap_err();
+        assert!(error.starts_with(APPLICATION_CONFIG_FILE), "{error}");
+        assert_eq!(std::fs::read(&archive).unwrap(), last_week);
+
+        // One that cannot be written at all leaves nothing behind, and nothing is lost.
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let taken = folder.path().join("a folder");
+        std::fs::create_dir(&taken).unwrap();
+        assert!(export(profile.path(), &taken, true, true).is_err());
+        assert!(taken.is_dir());
+        assert!(
+            export(
+                profile.path(),
+                &folder.path().join("no/such.sxb"),
+                true,
+                true
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
     }
 
     #[test]

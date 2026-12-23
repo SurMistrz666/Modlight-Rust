@@ -161,11 +161,20 @@ async fn attempt(
         _ = cancel.cancelled() => {
             return Attempt::Done(DownloadResult::new(DownloadOutcome::Cancelled, ""));
         }
-        response = request.send() => response,
+        // Not upstream, which watches the body only: a server or a proxy that takes the
+        // request and never answers would hold this download, and every one queued
+        // behind it, until Modlight is closed.
+        response = tokio::time::timeout(stall, request.send()) => response,
     };
     let mut response = match response {
-        Ok(response) => response,
-        Err(error) => {
+        Ok(Ok(response)) => response,
+        Err(_) => {
+            return Attempt::Done(DownloadResult::new(
+                DownloadOutcome::Offline,
+                t(s::Components_ErrorStalled),
+            ));
+        }
+        Ok(Err(error)) => {
             let outcome = if error.is_status() {
                 DownloadOutcome::HttpFailed
             } else {

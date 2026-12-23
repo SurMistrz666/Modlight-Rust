@@ -215,7 +215,13 @@ pub fn on_startup(state: &mut AppState) {
             |_: &mut AppState, _: &egui::Context| {}
         });
     }
-    if !auto_check(state) || state.updates.scheduled {
+    arm(state);
+}
+
+/// Arm the timer if the setting asks for it and it is not armed yet: at the start, when
+/// the person ticks it, and when other settings take the place of these.
+pub fn arm(state: &mut AppState) {
+    if state.mode != crate::app::Mode::Normal || !auto_check(state) || state.updates.scheduled {
         return;
     }
     state.updates.scheduled = true;
@@ -1042,6 +1048,22 @@ pub(crate) mod tests {
             "no check ran after the setting went off"
         );
         assert!(!app.updates.checking);
+    }
+
+    /// Switched on by a reset, a restored backup or the account's settings: the page
+    /// showed the tick and nobody asked until the next start.
+    #[test]
+    fn the_checks_begin_with_the_settings_that_switch_them_on() {
+        let mut app = state(&Look::default(), false);
+        app.mode = crate::app::Mode::Normal;
+        // Nothing of the computer the test runs on is put away.
+        app.updates.cleaned = true;
+        app.config.set("AutoCheckUpdate", serde_json::json!(false));
+        on_startup(&mut app);
+        assert!(!app.updates.scheduled);
+        app.config.set("AutoCheckUpdate", serde_json::json!(true));
+        app.apply_settings_document(None);
+        assert!(app.updates.scheduled);
     }
 
     /// Signed out, the timer asks nobody and waits for its next round.

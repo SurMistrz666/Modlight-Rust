@@ -171,7 +171,8 @@ impl Machine {
     /// One round as the app runs it: build, ask, apply (no settings window open).
     async fn round(&mut self, api: &Api, credential: &Credential) -> Option<SyncAction> {
         let local = document::build(&self.config);
-        let marker = self.config.cloud_marker();
+        let marker = document::marker(&self.config);
+        self.config.set_cloud_marker(&marker);
         let report = run_round(
             api,
             credential,
@@ -342,6 +343,365 @@ async fn a_marker_from_an_earlier_build_does_not_push_over_a_newer_document() {
         json!("Polish")
     );
     assert_eq!(second.config.get("Language"), Some(&json!("Polish")));
+}
+
+/// A profile the C# app wrote, or one that took a document of its: every member is there,
+/// and the default task settings carry switches that mean nothing in them.
+fn settings_of_the_csharp_app() -> Value {
+    let mut all = Map::new();
+    for member in document::APP_MEMBERS {
+        all.insert((*member).to_string(), json!(1));
+    }
+    all.insert("Language".into(), json!("English"));
+    all.insert(
+        "DefaultTaskSettings".into(),
+        json!({
+            "UseDefaultGeneralSettings": true,
+            "GeneralSettings": {"PlaySoundAfterCapture": true},
+            "UseDefaultImageSettings": true,
+            "ImageSettings": {"ImageJPEGQuality": 90},
+            "UseDefaultCaptureSettings": true,
+            "CaptureSettings": {"FFmpegOptions": {"CLIPath": "/ffmpeg"}, "ShowCursor": true}
+        }),
+    );
+    Value::Object(all)
+}
+
+/// Both machines ask in turn, and nobody has anything left to send.
+async fn both_are_quiet(first: &mut Machine, second: &mut Machine, api: &Api, to: &Credential) {
+    for _ in 0..3 {
+        for machine in [&mut *first, &mut *second] {
+            let action = machine.round(api, to).await;
+            assert!(
+                matches!(action, Some(SyncAction::Nothing | SyncAction::Confirm)),
+                "{action:?}"
+            );
+        }
+    }
+}
+
+/// The settings are reset on one computer while a second one is in step with it. The
+/// reset's document holds hardly a member, and the second computer kept every setting the
+/// document did not name, took them for a change of its own and sent them back: a quarter
+/// of an hour later the reset was undone on both.
+#[tokio::test]
+async fn a_reset_on_one_machine_is_not_undone_by_the_other() {
+    let (api, credential, row) = stand_in().await;
+    let mut chosen = settings();
+    chosen["UploadLimit"] = json!(2);
+    let mut first = Machine::new(chosen);
+    let mut second = Machine::new(json!({
+        "DefaultTaskSettings": {
+            "OverrideScreenshotsFolder": true,
+            "ScreenshotsFolder": "/Users/x/Work",
+            "GeneralSettings": {"UseCustomCaptureSound": true, "CustomCaptureSoundPath": "/a.wav"}
+        },
+        "ScreenRecordRegion": "1, 2, 3, 4"
+    }));
+    assert_eq!(first.round(&api, &credential).await, Some(SyncAction::Seed));
+    assert_eq!(
+        second.round(&api, &credential).await,
+        Some(SyncAction::Adopt)
+    );
+    assert_eq!(second.config.get("UploadLimit"), Some(&json!(2)));
+    both_are_quiet(&mut first, &mut second, &api, &credential).await;
+
+    // `reload_settings_files`: the defaults, and the note of what was in common.
+    let in_common = first.config.cloud_marker();
+    first.config = AppConfig::in_memory();
+    first.config.set("Language", json!("Polish"));
+    first.config.set_cloud_marker(&in_common);
+    assert_eq!(first.round(&api, &credential).await, Some(SyncAction::Push));
+    assert_eq!(
+        second.round(&api, &credential).await,
+        Some(SyncAction::Adopt)
+    );
+    assert_eq!(second.config.get("Language"), Some(&json!("Polish")));
+    assert_eq!(second.config.get("UploadLimit"), None, "the default again");
+    assert_eq!(
+        second.config.get("DefaultTaskSettings"),
+        Some(&json!({
+            "OverrideScreenshotsFolder": true,
+            "ScreenshotsFolder": "/Users/x/Work",
+            "GeneralSettings": {"UseCustomCaptureSound": true, "CustomCaptureSoundPath": "/a.wav"}
+        })),
+        "what never travels stays"
+    );
+    assert_eq!(
+        second.config.get("ScreenRecordRegion"),
+        Some(&json!("1, 2, 3, 4"))
+    );
+    both_are_quiet(&mut first, &mut second, &api, &credential).await;
+    assert_eq!(
+        row.lock().unwrap().settings["app"],
+        json!({"Language": "Polish"}),
+        "the account holds the reset settings"
+    );
+}
+
+/// The first time an installation meets the account, what it holds and the account's
+/// document does not name stays, and becomes the account's.
+#[tokio::test]
+async fn a_machine_that_joins_keeps_what_the_account_does_not_name() {
+    let (api, credential, row) = stand_in().await;
+    let mut first = Machine::new(json!({"Language": "Polish"}));
+    let mut second = Machine::new(json!({"Language": "English", "UploadLimit": 2}));
+    assert_eq!(first.round(&api, &credential).await, Some(SyncAction::Seed));
+    assert_eq!(
+        second.round(&api, &credential).await,
+        Some(SyncAction::Adopt)
+    );
+    assert_eq!(second.config.get("Language"), Some(&json!("Polish")));
+    assert_eq!(second.config.get("UploadLimit"), Some(&json!(2)));
+    assert_eq!(
+        second.round(&api, &credential).await,
+        Some(SyncAction::Push)
+    );
+    assert_eq!(
+        first.round(&api, &credential).await,
+        Some(SyncAction::Adopt)
+    );
+    both_are_quiet(&mut first, &mut second, &api, &credential).await;
+    assert_eq!(
+        row.lock().unwrap().settings["app"],
+        json!({"Language": "Polish", "UploadLimit": 2})
+    );
+}
+
+/// The General, Image, Capture, Upload, Actions, Tools and Advanced pages of the default
+/// task settings, on an installation that has the C# app's settings: its default task
+/// settings say "use the default settings" of themselves, so their pages were left out of
+/// every document, and a change made on them never reached the other computer.
+#[tokio::test]
+async fn the_pages_of_the_default_task_travel_after_the_csharp_app() {
+    let (api, credential, row) = stand_in().await;
+    let mut first = Machine::new(settings_of_the_csharp_app());
+    let mut second = Machine::new(json!({}));
+    assert_eq!(first.round(&api, &credential).await, Some(SyncAction::Seed));
+    second.round(&api, &credential).await;
+    both_are_quiet(&mut first, &mut second, &api, &credential).await;
+
+    first.config.values_mut()["DefaultTaskSettings"]["ImageSettings"]["ImageJPEGQuality"] =
+        json!(55);
+    assert_eq!(first.round(&api, &credential).await, Some(SyncAction::Push));
+    let sent = row.lock().unwrap().settings["app"]["DefaultTaskSettings"].clone();
+    assert_eq!(sent["ImageSettings"], json!({"ImageJPEGQuality": 55}));
+    assert_eq!(
+        sent["CaptureSettings"],
+        json!({"ShowCursor": true, "FFmpegOptions": {}}),
+        "without this machine's ffmpeg"
+    );
+    assert_eq!(
+        second.round(&api, &credential).await,
+        Some(SyncAction::Adopt)
+    );
+    assert_eq!(
+        second.config.get("DefaultTaskSettings").unwrap()["ImageSettings"],
+        json!({"ImageJPEGQuality": 55})
+    );
+    both_are_quiet(&mut first, &mut second, &api, &credential).await;
+}
+
+/// With those pages would go the microphone, the camera, an area of the screen and a window
+/// of one computer, and the programs of its actions by their paths: on the other one a
+/// recording that does not start, and its own actions gone. They stay where they are.
+#[tokio::test]
+async fn devices_and_programs_stay_on_their_machine() {
+    let (api, credential, row) = stand_in().await;
+    let of = |microphone: &str, program: &str| {
+        let mut all = settings_of_the_csharp_app();
+        let defaults = all["DefaultTaskSettings"].as_object_mut().unwrap();
+        defaults["CaptureSettings"] = json!({
+            "ShowCursor": true,
+            "CaptureCustomRegion": microphone,
+            "CaptureCustomWindow": program,
+            "FFmpegOptions": {
+                "CLIPath": program, "VideoSource": microphone, "AudioSource": microphone,
+                "UseCustomCommands": true, "CustomCommands": program, "x264_CRF": 28
+            }
+        });
+        defaults.insert("UseDefaultActions".into(), json!(true));
+        defaults.insert("ExternalPrograms".into(), json!([{"Path": program}]));
+        all
+    };
+    let (mac, pc) = (
+        of("MacBook Microphone", "/Applications/A.app"),
+        of("Realtek", "C:\\b.exe"),
+    );
+    let mut first = Machine::new(mac.clone());
+    let mut second = Machine::new(pc.clone());
+    first.round(&api, &credential).await;
+    second.round(&api, &credential).await;
+    both_are_quiet(&mut first, &mut second, &api, &credential).await;
+    first.config.values_mut()["DefaultTaskSettings"]["CaptureSettings"]["FFmpegOptions"]["x264_CRF"] =
+        json!(20);
+    assert_eq!(first.round(&api, &credential).await, Some(SyncAction::Push));
+    assert_eq!(
+        second.round(&api, &credential).await,
+        Some(SyncAction::Adopt)
+    );
+    both_are_quiet(&mut first, &mut second, &api, &credential).await;
+    for (machine, before) in [(&first, mac), (&second, pc)] {
+        let mut expected = before["DefaultTaskSettings"].clone();
+        expected["CaptureSettings"]["FFmpegOptions"]["x264_CRF"] = json!(20);
+        assert_eq!(
+            machine.config.get("DefaultTaskSettings"),
+            Some(&expected),
+            "only the quality came over"
+        );
+    }
+    let sent = Value::Object(row.lock().unwrap().settings.clone()).to_string();
+    for own in ["Microphone", "Realtek", "A.app", "b.exe", "VideoSource"] {
+        assert!(!sent.contains(own), "{own} was sent");
+    }
+
+    // A build up to 0.12 still sends its devices: they are not taken, and not answered.
+    {
+        let mut row = row.lock().unwrap();
+        let mut theirs = Value::Object(row.settings.clone());
+        theirs["app"]["Language"] = json!("Polish");
+        theirs["app"]["DefaultTaskSettings"]["CaptureSettings"]["FFmpegOptions"]["AudioSource"] =
+            json!("Headset");
+        row.settings = theirs.as_object().unwrap().clone();
+        row.version += 1;
+    }
+    let puts = row.lock().unwrap().puts;
+    for machine in [&mut first, &mut second] {
+        let action = machine.round(&api, &credential).await;
+        assert_eq!(action, Some(SyncAction::Adopt));
+    }
+    both_are_quiet(&mut first, &mut second, &api, &credential).await;
+    assert_eq!(first.config.get("Language"), Some(&json!("Polish")));
+    let capture = &first.config.get("DefaultTaskSettings").unwrap()["CaptureSettings"];
+    assert_eq!(
+        capture["FFmpegOptions"]["AudioSource"],
+        json!("MacBook Microphone")
+    );
+    assert_eq!(row.lock().unwrap().puts, puts);
+}
+
+/// The first round after an update from a build that sent the devices of the default task:
+/// its marker names the document with them. No change of this machine either.
+#[tokio::test]
+async fn an_update_does_not_take_the_devices_for_a_change() {
+    let (api, credential, row) = stand_in().await;
+    let values = json!({
+        "Language": "English",
+        "DefaultTaskSettings": {
+            "CaptureSettings": {"ShowCursor": false, "FFmpegOptions": {"AudioSource": "Headset"}}
+        }
+    });
+    let mut machine = Machine::new(values.clone());
+    machine.round(&api, &credential).await;
+    let before = json!({"schema": document::SCHEMA, "app": values});
+    let today = machine.config.cloud_marker();
+    let mut marker = today.clone();
+    marker.digest = document::digest(before.as_object());
+    assert_ne!(marker, today);
+    machine.config.set_cloud_marker(&marker);
+    assert_eq!(document::marker(&machine.config), today);
+    // Another machine sent a change before this one was updated.
+    {
+        let mut row = row.lock().unwrap();
+        row.settings["app"]["Language"] = json!("Polish");
+        row.version += 1;
+    }
+    assert_eq!(
+        machine.round(&api, &credential).await,
+        Some(SyncAction::Adopt)
+    );
+    assert_eq!(machine.config.get("Language"), Some(&json!("Polish")));
+    assert_eq!(row.lock().unwrap().puts, 1, "only the seed was written");
+
+    // A real change made before the update is one still.
+    machine.config.set_cloud_marker(&marker);
+    machine.config.set("UploadLimit", json!(3));
+    assert_eq!(document::marker(&machine.config), marker);
+}
+
+/// The C# app and this one up to 0.12 leave those pages out of what they send. Their
+/// document changes nothing on the pages here, and is not answered with another push:
+/// the two would send in turn for ever.
+#[tokio::test]
+async fn a_document_without_the_default_pages_is_taken_and_left_alone() {
+    let (api, credential, row) = stand_in().await;
+    let mut machine = Machine::new(settings_of_the_csharp_app());
+    machine.round(&api, &credential).await;
+
+    let mut theirs = Value::Object(row.lock().unwrap().settings.clone());
+    theirs["app"]["Language"] = json!("Polish");
+    for page in ["GeneralSettings", "ImageSettings", "CaptureSettings"] {
+        let defaults = theirs["app"]["DefaultTaskSettings"].as_object_mut();
+        defaults.unwrap().remove(page);
+    }
+    {
+        let mut row = row.lock().unwrap();
+        row.settings = theirs.as_object().unwrap().clone();
+        row.version += 1;
+    }
+    assert_eq!(
+        machine.round(&api, &credential).await,
+        Some(SyncAction::Adopt)
+    );
+    assert_eq!(machine.config.get("Language"), Some(&json!("Polish")));
+    let defaults = machine.config.get("DefaultTaskSettings").unwrap().clone();
+    assert_eq!(defaults["ImageSettings"], json!({"ImageJPEGQuality": 90}));
+    for round in 0..3 {
+        let action = machine.round(&api, &credential).await;
+        assert_eq!(action, Some(SyncAction::Nothing), "round {round}");
+    }
+
+    // A page changed here is a change to send all the same.
+    machine.config.values_mut()["DefaultTaskSettings"]["ImageSettings"]["ImageJPEGQuality"] =
+        json!(55);
+    assert_eq!(
+        machine.round(&api, &credential).await,
+        Some(SyncAction::Push)
+    );
+}
+
+/// The first round after an update from a build that left those pages out: its marker names
+/// the document without them. It is no change of this machine, which would be pushed over
+/// whatever another one sent meanwhile.
+#[tokio::test]
+async fn an_update_does_not_take_the_default_pages_for_a_change() {
+    let (api, credential, row) = stand_in().await;
+    let mut machine = Machine::new(settings_of_the_csharp_app());
+    machine.round(&api, &credential).await;
+    let mut before = Value::Object(row.lock().unwrap().settings.clone());
+    for page in ["GeneralSettings", "ImageSettings", "CaptureSettings"] {
+        let defaults = before["app"]["DefaultTaskSettings"].as_object_mut();
+        defaults.unwrap().remove(page);
+    }
+    let before = before.as_object().unwrap().clone();
+    let mut marker = machine.config.cloud_marker();
+    marker.digest = document::digest(Some(&before));
+    machine.config.set_cloud_marker(&marker);
+    row.lock().unwrap().settings = before.clone();
+
+    // Nothing moved: nothing is sent, and the marker is today's from now on.
+    assert_eq!(
+        machine.round(&api, &credential).await,
+        Some(SyncAction::Nothing)
+    );
+    assert_eq!(
+        machine.config.cloud_marker().digest,
+        document::digest(Some(&document::build(&machine.config)))
+    );
+
+    // Another machine sent a change before this one was updated.
+    machine.config.set_cloud_marker(&marker);
+    {
+        let mut row = row.lock().unwrap();
+        row.settings["app"]["Language"] = json!("Polish");
+        row.version += 1;
+    }
+    assert_eq!(
+        machine.round(&api, &credential).await,
+        Some(SyncAction::Adopt)
+    );
+    assert_eq!(machine.config.get("Language"), Some(&json!("Polish")));
+    assert_eq!(row.lock().unwrap().puts, 1, "only the seed was written");
 }
 
 /// The reference server on 127.0.0.1:8420 (`docs/PORT.md` section 4), with the QA

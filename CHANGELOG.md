@@ -17,6 +17,34 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   Look it over before you share it: what the system's text recognition misses stays visible.
 - **The menu of the editor's canvas scrolls** in a window lower than the menu; its last lines were
   out of reach.
+- **"Reset settings" stays reset.** With two computers on one account the other one sent the old
+  values back within a quarter of an hour; the same after restoring a backup. And the pages of
+  the default task settings (General, Image, Capture, Upload, Tools, Advanced) travel between
+  computers whose settings came from the Windows app: they never did. After this update the next
+  change on one computer brings its pages to the others. Microphone, camera, a custom FFmpeg
+  command, the custom area and window and the actions stay on their computer.
+- **Download tab.** A link with several files uploads all of them, not the last one alone, and
+  after a failure those that came down. A YouTube playlist or channel is its first video, as the
+  tab promises, not everything there is. The same video in another quality says that the file was
+  there already (the row said "1080p, Completed" and sent the old copy). "Cancel" clears the
+  unfinished files away. "Update and try again" works with a yt-dlp from Homebrew. yt-dlp is
+  checked once a day, not once a start.
+- **Signing out of YouTube is final**: at the end of a running download yt-dlp wrote the session
+  back.
+- **"Sign out" signs out while the sign-in window waits** for the browser; it did nothing, and
+  Settings showed the account as gone.
+- **Uploads that wait** go on after signing in again with a new token, and follow the account to a
+  new tag chosen on the website; they waited for ever.
+- **Components.** A server that never answers no longer holds a download, and every one after it,
+  until the app is closed. An interrupted download goes on when the disk has room for the rest. A
+  recording starts once FFmpeg is there, also when the window was open for something else.
+  "Check now" says when it checked, or that nobody answered.
+- **"Automatically check for updates"** works at once when a reset, a backup or another computer
+  switched it on.
+- **A skin** tried on and taken back at once stayed on the account, and one that this version does
+  not know was overwritten at the next start.
+- **An export that fails keeps the old backup**, and settings that cannot be read are an error, not
+  a backup without them.
 
 ### Server and panel
 

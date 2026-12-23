@@ -10,7 +10,7 @@
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, CloudMarker};
 
 /// The shape of the document. A client meeting a newer schema does nothing at all.
 pub const SCHEMA: i64 = 1;
@@ -116,6 +116,18 @@ const GENERAL_SOUND_PATHS: &[&str] = &[
 /// Where ffmpeg is on one machine.
 const FFMPEG_PATHS: &[&str] = &["OverrideCLIPath", "CLIPath"];
 
+/// Not upstream: members of the default task's `CaptureSettings` that name an area of one
+/// machine's screens or one of its windows, and of its `FFmpegOptions` that name its devices
+/// or are a command written for them. A microphone that is not there is a recording that does
+/// not start. (Upstream never sends these: see [`build`]. A hotkey's travel, as upstream's.)
+const CAPTURE_PLACES: &[&str] = &["CaptureCustomRegion", "CaptureCustomWindow"];
+const FFMPEG_DEVICES: &[&str] = &[
+    "VideoSource",
+    "AudioSource",
+    "UseCustomCommands",
+    "CustomCommands",
+];
+
 /// Sections that do not travel while their switch says "use the defaults".
 const DEFAULTED_SECTIONS: &[(&str, &str)] = &[
     ("UseDefaultGeneralSettings", "GeneralSettings"),
@@ -129,6 +141,29 @@ const DEFAULTED_SECTIONS: &[(&str, &str)] = &[
 
 /// Everything this machine would send.
 pub fn build(config: &AppConfig) -> Map<String, Value> {
+    let mut document = with_places(config);
+    if let Some(app) = document.get_mut("app").and_then(Value::as_object_mut) {
+        strip_places(app);
+    }
+    document
+}
+
+/// The note of what this machine and the account last had in common, in today's words.
+///
+/// Builds up to 0.12 sent the devices of the default task too ([`strip_places`]). When the
+/// note names what this machine holds with them, nothing has changed here since: read as a
+/// change, the first round after the update would push over whatever another machine sent.
+pub fn marker(config: &AppConfig) -> CloudMarker {
+    let mut marker = config.cloud_marker();
+    let then = with_places(config);
+    if confirmed_digest(&marker.digest, &then, &Map::new(), false) == digest(Some(&then)) {
+        marker.digest = digest(Some(&build(config)));
+    }
+    marker
+}
+
+/// [`build`], still with what [`strip_places`] takes out of it.
+fn with_places(config: &AppConfig) -> Map<String, Value> {
     let mut app = Map::new();
     for member in APP_MEMBERS {
         if let Some(value) = config.get(member) {
@@ -136,7 +171,17 @@ pub fn build(config: &AppConfig) -> Map<String, Value> {
         }
     }
     if let Some(Value::Object(defaults)) = app.get_mut("DefaultTaskSettings") {
-        normalize_task_settings(defaults);
+        // Not upstream: with their sections. The C# app writes its switches here too, and
+        // they are on: "use the defaults" of the defaults, which means nothing. Read as a
+        // hotkey's, they left out every page of the default task but its lists of tasks, on
+        // any installation that has the C# app's settings or took a document of its.
+        //
+        // The actions stay out where they always did: they are programs by their paths, and
+        // a list takes the place of a list, so a Mac's would wipe those of a PC.
+        if uses_defaults(defaults, "UseDefaultActions") {
+            defaults.remove("ExternalPrograms");
+        }
+        strip_machine_members(defaults);
     }
 
     let mut document = Map::new();
@@ -162,11 +207,19 @@ pub fn build(config: &AppConfig) -> Map<String, Value> {
 /// Strip a TaskSettings node to what may travel, and to one canonical form.
 pub fn normalize_task_settings(task: &mut Map<String, Value>) {
     for (flag, member) in DEFAULTED_SECTIONS {
-        if task.get(*flag) == Some(&Value::Bool(true)) {
+        if uses_defaults(task, flag) {
             task.remove(*member);
         }
     }
+    strip_machine_members(task);
+}
 
+fn uses_defaults(task: &Map<String, Value>, flag: &str) -> bool {
+    task.get(flag) == Some(&Value::Bool(true))
+}
+
+/// What of a TaskSettings node belongs to one machine, or is secret.
+fn strip_machine_members(task: &mut Map<String, Value>) {
     for member in TASK_SETTINGS_PATHS {
         task.remove(*member);
     }
@@ -187,6 +240,25 @@ pub fn normalize_task_settings(task: &mut Map<String, Value>) {
 
     if let Some(Value::Object(tools)) = task.get_mut("ToolsSettings") {
         tools.retain(|name, _| TOOLS_MEMBERS.contains(&name.as_str()));
+    }
+}
+
+/// Take out of an `app` document what of its default task belongs to one machine besides
+/// ([`CAPTURE_PLACES`], [`FFMPEG_DEVICES`]).
+fn strip_places(app: &mut Map<String, Value>) {
+    let Some(Value::Object(capture)) = app
+        .get_mut("DefaultTaskSettings")
+        .and_then(|task| task.get_mut("CaptureSettings"))
+    else {
+        return;
+    };
+    for member in CAPTURE_PLACES {
+        capture.remove(*member);
+    }
+    if let Some(Value::Object(ffmpeg)) = capture.get_mut("FFmpegOptions") {
+        for member in FFMPEG_DEVICES {
+            ffmpeg.remove(*member);
+        }
     }
 }
 
@@ -282,17 +354,74 @@ pub fn confirmed_digest(
     if marker_digest.is_empty() || marker_digest == digest(Some(local)) {
         return marker_digest.to_string();
     }
-    let local_as_stored = match jsonb_order(&Value::Object(local.clone())) {
-        Value::Object(map) => map,
-        _ => Map::new(),
-    };
-    if marker_digest == legacy_digest(local) || marker_digest == legacy_digest(&local_as_stored) {
-        return digest(Some(local));
+    // Up to 0.12 the default task settings were built without their sections.
+    let without_sections = without_default_sections(local, None);
+    for local_then in [local, &without_sections] {
+        let as_stored = match jsonb_order(&Value::Object(local_then.clone())) {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
+        if marker_digest == digest(Some(local_then))
+            || marker_digest == legacy_digest(local_then)
+            || marker_digest == legacy_digest(&as_stored)
+        {
+            return digest(Some(local));
+        }
     }
     if remote_is_the_confirmed_version && marker_digest == legacy_digest(remote) {
         return digest(Some(remote));
     }
     marker_digest.to_string()
+}
+
+/// `document` without the sections of the default task settings whose switch says "use the
+/// defaults": the C# app and this one up to 0.12 do not send them. With `sent`, a document
+/// of theirs, only those it leaves out.
+fn without_default_sections(
+    document: &Map<String, Value>,
+    sent: Option<&Map<String, Value>>,
+) -> Map<String, Value> {
+    fn defaults(document: &Map<String, Value>) -> Option<&Map<String, Value>> {
+        document.get("app")?.get("DefaultTaskSettings")?.as_object()
+    }
+    let sent = sent.and_then(defaults);
+    let mut document = document.clone();
+    if let Some(Value::Object(task)) = document
+        .get_mut("app")
+        .and_then(|app| app.get_mut("DefaultTaskSettings"))
+    {
+        for (flag, member) in DEFAULTED_SECTIONS {
+            if uses_defaults(task, flag) && !sent.is_some_and(|sent| sent.contains_key(*member)) {
+                task.remove(*member);
+            }
+        }
+    }
+    document
+}
+
+/// Whether `local` says no more than `remote`: the same settings, but for the sections the
+/// writer of `remote` leaves out ([`without_default_sections`]), the devices of its machine
+/// ([`strip_places`]) and objects with nothing in them (what is left of a node whose other
+/// members stay on this machine).
+pub fn says_no_more(local: &Map<String, Value>, remote: &Map<String, Value>) -> bool {
+    fn without_empty(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(name, value)| (name.clone(), without_empty(value)))
+                    .filter(|(_, value)| value.as_object().is_none_or(|map| !map.is_empty()))
+                    .collect(),
+            ),
+            other => canonical(other),
+        }
+    }
+    let local = without_default_sections(local, Some(remote));
+    let mut remote = remote.clone();
+    if let Some(app) = remote.get_mut("app").and_then(Value::as_object_mut) {
+        strip_places(app);
+    }
+    // Objects are equal whatever the order of their members.
+    without_empty(&Value::Object(local)) == without_empty(&Value::Object(remote))
 }
 
 /// How many bytes the document would occupy on the server.
@@ -323,6 +452,9 @@ pub fn apply_app(config: &mut AppConfig, remote_app: Option<&Map<String, Value>>
     let Some(remote_app) = remote_app else {
         return false;
     };
+    // The devices of a machine whose build still sends them.
+    let mut remote_app = remote_app.clone();
+    strip_places(&mut remote_app);
     for member in APP_MEMBERS {
         let Some(remote) = remote_app.get(*member) else {
             continue;
@@ -338,6 +470,67 @@ pub fn apply_app(config: &mut AppConfig, remote_app: Option<&Map<String, Value>>
         config.set(member, merged);
     }
     true
+}
+
+/// Not upstream: put back to its default what this machine holds and the adopted `app`
+/// document does not. Only for a machine in step with the account until now: what it holds
+/// was the account's, so another machine took it out.
+///
+/// The C# app writes every member it has, so there a setting put back to its default travels
+/// as a value. This app's settings hold what was set and nothing else: after a reset, or a
+/// backup from before a setting was touched, the member is not there at all. The merge kept
+/// the old value here, which then read as a change of this machine and was sent back: the
+/// reset was undone on every computer.
+pub fn forget_what_is_gone(config: &mut AppConfig, remote_app: Option<&Map<String, Value>>) {
+    let Some(remote_app) = remote_app else {
+        return;
+    };
+    // A document with every member may be the C# app's, which drops what it does not know
+    // inside of them (the settings only this app has).
+    let whole = APP_MEMBERS
+        .iter()
+        .all(|member| remote_app.contains_key(*member));
+    if whole {
+        return;
+    }
+    let mut document = build(config);
+    let Some(Value::Object(travels)) = document.remove("app") else {
+        return;
+    };
+    for (member, value) in &travels {
+        forget(config.values_mut(), member, value, remote_app.get(member));
+    }
+}
+
+/// Take `member` out of `ours` when `theirs` has it no more; `travels` is what of it goes
+/// into a document. An object loses only that, and keeps what stays on this machine.
+fn forget(ours: &mut Map<String, Value>, member: &str, travels: &Value, theirs: Option<&Value>) {
+    if let (Some(Value::Object(own)), Value::Object(travels)) = (ours.get_mut(member), travels) {
+        let theirs = match theirs {
+            None => None,
+            Some(Value::Object(theirs)) => Some(theirs),
+            // Another kind of value: the merge replaces it.
+            Some(_) => return,
+        };
+        for (name, value) in travels {
+            // A section left out is not one that is gone ([`without_default_sections`]).
+            let left_out = theirs.is_some_and(|theirs| {
+                let mut sections = DEFAULTED_SECTIONS.iter();
+                !theirs.contains_key(name)
+                    && sections
+                        .any(|(flag, section)| section == name && uses_defaults(theirs, flag))
+            });
+            if !left_out {
+                forget(own, name, value, theirs.and_then(|theirs| theirs.get(name)));
+            }
+        }
+        if theirs.is_some() || !own.is_empty() {
+            return;
+        }
+    }
+    if theirs.is_none() {
+        ours.remove(member);
+    }
 }
 
 /// The hotkeys document of an adopted settings document, when it carries a list.
@@ -433,7 +626,7 @@ fn restore_stripped(task: &mut Map<String, Value>, ours: &Map<String, Value>) {
         }
     }
     for (flag, member) in DEFAULTED_SECTIONS {
-        if task.get(*flag) == Some(&Value::Bool(true)) {
+        if uses_defaults(task, flag) {
             copy(task, ours, &[*member]);
         }
     }
@@ -530,7 +723,14 @@ mod tests {
                 "ImageSettings": {"ImageFormat": "PNG"}
             }
         }));
-        let document = build(&config);
+        let mut config = config;
+        let hotkey = json!({"Hotkeys": [{"TaskSettings": {
+            "UseDefaultImageSettings": true,
+            "ImageSettings": {"ImageFormat": "JPEG"},
+            "ScreenshotsFolder": "/Users/x/Work"
+        }}]});
+        config.set_hotkeys(hotkey.as_object().unwrap().clone());
+        let mut document = build(&config);
         let text = serde_json::to_string(&document).unwrap();
         for secret in [
             "secret", "sk-x", "/Users/x", "/a.wav", "/ffmpeg", "terminal", "\"abc\"",
@@ -542,9 +742,10 @@ mod tests {
         assert_eq!(app["Language"], json!("Polish"));
         assert_eq!(app["ModlightLibraryPanel"], json!(true));
         let task = app["DefaultTaskSettings"].as_object().unwrap();
-        assert!(
-            !task.contains_key("ImageSettings"),
-            "a section that uses the defaults is dropped"
+        assert_eq!(
+            task["ImageSettings"],
+            json!({"ImageFormat": "PNG"}),
+            "the defaults have no other defaults to use"
         );
         assert_eq!(
             task["GeneralSettings"],
@@ -558,10 +759,79 @@ mod tests {
             task["ToolsSettings"],
             json!({"PinToScreenOptions": {"Opacity": 1}})
         );
+        assert_eq!(
+            document.remove("hotkeys"),
+            Some(json!({"Hotkeys": [{"TaskSettings": {"UseDefaultImageSettings": true}}]})),
+            "a hotkey's section that uses the defaults is dropped"
+        );
         assert!(
-            !document.contains_key("hotkeys"),
+            !build(&AppConfig::in_memory()).contains_key("hotkeys"),
             "no hotkeys document, no hotkeys member"
         );
+    }
+
+    /// What another machine took out is taken out here, and nothing else: not what never
+    /// travels, not a page its writer leaves out, and nothing inside of a document that has
+    /// every member (the C# app's, which drops the settings only this app has).
+    #[test]
+    fn what_is_gone_from_the_account_is_forgotten() {
+        let here = json!({
+            "UploadLimit": 2,
+            "ShowTray": false,
+            "RecentColors": ["Red"],
+            "ScreenRecordRegion": "1, 2, 3, 4",
+            "DefaultTaskSettings": {
+                "AfterCaptureJob": "SaveImageToFile",
+                "ScreenshotsFolder": "/Users/x/Work",
+                "UseDefaultImageSettings": true,
+                "ImageSettings": {"ImageFormat": "PNG"},
+                "GeneralSettings": {"PlaySoundAfterCapture": true, "ToastWindowDuration": 5},
+                "CaptureSettings": {"FFmpegOptions": {"CLIPath": "/ffmpeg", "VideoCodec": "x264"}, "ShowCursor": false},
+                "ToolsSettings": {"AIOptions": {"OpenAIAPIKey": "sk-x"}, "PinToScreenOptions": {"Opacity": 1}}
+            }
+        });
+        let forget = |remote: Value| {
+            let mut config = config_with(here.clone());
+            forget_what_is_gone(&mut config, remote.as_object());
+            Value::Object(config.values().clone())
+        };
+        assert_eq!(
+            forget(json!({"UploadLimit": 5})),
+            json!({
+                "UploadLimit": 2,
+                "ScreenRecordRegion": "1, 2, 3, 4",
+                "DefaultTaskSettings": {
+                    "ScreenshotsFolder": "/Users/x/Work",
+                    "CaptureSettings": {"FFmpegOptions": {"CLIPath": "/ffmpeg"}},
+                    "ToolsSettings": {"AIOptions": {"OpenAIAPIKey": "sk-x"}}
+                }
+            })
+        );
+        let mut expected = here.clone();
+        expected.as_object_mut().unwrap().remove("RecentColors");
+        let defaults = expected["DefaultTaskSettings"].as_object_mut().unwrap();
+        defaults.remove("AfterCaptureJob");
+        defaults["GeneralSettings"] = json!({"PlaySoundAfterCapture": true});
+        let theirs = json!({
+            "UploadLimit": 2,
+            "ShowTray": null,
+            "DefaultTaskSettings": {
+                "UseDefaultImageSettings": true,
+                "GeneralSettings": {"PlaySoundAfterCapture": false},
+                "CaptureSettings": 3,
+                "ToolsSettings": {"PinToScreenOptions": {"Opacity": 1}}
+            }
+        });
+        assert_eq!(forget(theirs), expected);
+
+        let mut whole = Map::new();
+        for member in APP_MEMBERS {
+            whole.insert((*member).to_string(), json!({}));
+        }
+        assert_eq!(forget(Value::Object(whole)), here);
+        let mut config = config_with(here.clone());
+        forget_what_is_gone(&mut config, None);
+        assert_eq!(Value::Object(config.values().clone()), here);
     }
 
     #[test]

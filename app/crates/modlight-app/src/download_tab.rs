@@ -180,7 +180,7 @@ impl AppState {
         let destination = settings::destination(&self.config);
         let scratch = destination == Destination::Modlight;
         let folder = if scratch {
-            modlight_core::download::scratch_folder()
+            modlight_core::download::scratch_folder_for_row()
         } else {
             match chosen.or_else(|| {
                 let fixed = settings::folder(&self.config);
@@ -206,6 +206,12 @@ impl AppState {
 
     /// `Pump`: start the next waiting row if nothing is running.
     pub fn downloads_pump(&mut self) {
+        // Gone since it was found: looked for again (`YtDlpTool.Rescan`) before a row is
+        // blamed for it, and without one the rows wait for it as they do without any.
+        let found = self.downloads.tools.yt_dlp.as_ref();
+        if found.is_some_and(|tool| !tool.is_file()) {
+            self.downloads_refresh_tools();
+        }
         if self.mode == crate::app::Mode::Shot || !self.downloads.tool_ready() {
             return;
         }
@@ -279,15 +285,18 @@ impl AppState {
     fn downloads_finished(&mut self, id: u64, outcome: run::Outcome) {
         self.downloads_apply_live();
         let binary = settings::binary_units(&self.config);
-        let delivery = self
+        let deliveries = self
             .downloads
             .queue
             .get_mut(id)
-            .and_then(|item| item.finish(&outcome, binary));
-        match delivery {
-            Some(Delivery::Saved(path)) => self.download_saved_notice(&path),
-            Some(Delivery::Upload(path)) => self.download_upload(id, &path),
-            None => {}
+            .map(|item| item.finish(&outcome, binary))
+            .unwrap_or_default();
+        self.downloads.queue.discard_canceled();
+        for delivery in deliveries {
+            match delivery {
+                Delivery::Saved(path) => self.download_saved_notice(&path),
+                Delivery::Upload(path) => self.download_upload(id, &path),
+            }
         }
         self.downloads_pump();
     }
@@ -488,42 +497,52 @@ impl AppState {
                 },
             };
             move |state: &mut AppState, _ctx: &egui::Context| {
-                use components::updates::UpdateOutcome;
-                if result.installed() {
-                    state.downloads_refresh_tools();
-                }
-                let Some(item) = state.downloads.queue.get_mut(id) else {
-                    return;
-                };
-                item.updating_tool = false;
-                if result.installed() {
-                    item.detail = format(
-                        t(s::Download_UpdatedTool),
-                        &[Arg::from(result.version.as_str())],
-                    );
-                    item.retry();
-                    state.downloads_pump();
-                    return;
-                }
-                item.detail = match result.outcome {
-                    UpdateOutcome::AlreadyCurrent => format(
-                        t(s::Download_UpdateToolCurrent),
-                        &[Arg::from(result.version.as_str())],
-                    ),
-                    UpdateOutcome::CheckFailed => t(s::Download_UpdateToolOffline).to_string(),
-                    UpdateOutcome::NotOurs if !result.detail.is_empty() => format(
-                        t(s::Download_UpdateToolNotOurs),
-                        &[Arg::from(result.detail.as_str())],
-                    ),
-                    UpdateOutcome::Cancelled => t(s::Download_UpdateToolFailedPlain).to_string(),
-                    _ if !result.detail.is_empty() => format(
-                        t(s::Download_UpdateToolFailed),
-                        &[Arg::from(result.detail.as_str())],
-                    ),
-                    _ => t(s::Download_UpdateToolFailedPlain).to_string(),
-                };
+                state.download_tool_updated(id, &result)
             }
         });
+    }
+
+    /// What came of fetching a newer yt-dlp for the row `id`.
+    fn download_tool_updated(&mut self, id: u64, result: &components::updates::UpdateResult) {
+        use components::updates::UpdateOutcome;
+        if result.installed() {
+            self.downloads_refresh_tools();
+        }
+        let Some(item) = self.downloads.queue.get_mut(id) else {
+            return;
+        };
+        item.updating_tool = false;
+        if !item.is_failed() {
+            // Not upstream: tried again in the meantime. What the row says now is about
+            // that run, and "could not be updated" over a finished download is not true.
+            return;
+        }
+        if result.installed() {
+            item.detail = format(
+                t(s::Download_UpdatedTool),
+                &[Arg::from(result.version.as_str())],
+            );
+            item.retry();
+            self.downloads_pump();
+            return;
+        }
+        item.detail = match result.outcome {
+            UpdateOutcome::AlreadyCurrent => format(
+                t(s::Download_UpdateToolCurrent),
+                &[Arg::from(result.version.as_str())],
+            ),
+            UpdateOutcome::CheckFailed => t(s::Download_UpdateToolOffline).to_string(),
+            UpdateOutcome::NotOurs if !result.detail.is_empty() => format(
+                t(s::Download_UpdateToolNotOurs),
+                &[Arg::from(result.detail.as_str())],
+            ),
+            UpdateOutcome::Cancelled => t(s::Download_UpdateToolFailedPlain).to_string(),
+            _ if !result.detail.is_empty() => format(
+                t(s::Download_UpdateToolFailed),
+                &[Arg::from(result.detail.as_str())],
+            ),
+            _ => t(s::Download_UpdateToolFailedPlain).to_string(),
+        };
     }
 
     /// Stop everything: the app is going away.
@@ -2083,6 +2102,7 @@ fn handle(state: &mut AppState, asks: Vec<Ask>) {
                 if let Some(item) = state.downloads.queue.get_mut(id) {
                     item.cancel();
                 }
+                state.downloads.queue.discard_canceled();
                 state.downloads_pump();
             }
             Ask::Remove(id) => {
@@ -2139,4 +2159,107 @@ fn button_here(
 ) -> egui::Response {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     button_at(&mut child, colors, look, content, enabled, rect)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(profile: &std::path::Path) -> AppState {
+        let mut app = crate::qa::state(&crate::qa::Look::default(), false);
+        app.env.profile = profile.to_path_buf();
+        // The queue stands still in a picture.
+        app.mode = crate::app::Mode::Qa;
+        app
+    }
+
+    fn row(app: &mut AppState, folder: &std::path::Path) -> u64 {
+        app.downloads.queue.enqueue(
+            DownloadLink::parse("https://vimeo.com/76979871").unwrap(),
+            folder.to_path_buf(),
+            false,
+            Destination::Disk,
+            DownloadFormat::new(MediaKind::Video, Quality::Best, AudioFormat::M4a),
+            "Best",
+        )
+    }
+
+    /// yt-dlp moved after it was found (uninstalled, installed anew elsewhere): every
+    /// waiting row was started with the old path and failed, one after the other.
+    #[cfg(unix)]
+    #[test]
+    fn a_yt_dlp_that_went_away_is_looked_for_again() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+        let profile = tempfile::tempdir().unwrap();
+        let tools = profile.path().join(components::TOOLS_FOLDER);
+        std::fs::create_dir_all(&tools).unwrap();
+        let tool = tools.join(modlight_core::download::tool::YT_DLP_FILE_NAME);
+        std::fs::write(
+            &tool,
+            "#!/bin/sh\nprevious=\"\"\nfor a in \"$@\"; do\n  if [ \"$previous\" = \"-P\" ]; then \
+             folder=\"$a\"; fi\n  previous=\"$a\"\ndone\necho \"@ML|finished|1|1|NA|NA|NA\"\n\
+             echo v > \"$folder/clip.mp4\"\necho \"@MF|$folder/clip.mp4\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut app = app(profile.path());
+        app.downloads.tools.yt_dlp = Some(profile.path().join("gone").join("yt-dlp"));
+        let id = row(&mut app, &profile.path().join("Downloads"));
+        app.downloads_pump();
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while app.downloads.queue.get(id).unwrap().is_active() {
+            assert!(Instant::now() < deadline);
+            for completion in app.rt.drain() {
+                completion(&mut app, &ctx);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let item = app.downloads.queue.get(id).unwrap();
+        assert_eq!(item.state, State::Completed, "{}", item.detail);
+        assert_eq!(app.downloads.tools.yt_dlp, Some(tool));
+    }
+
+    /// "Update and try again" takes a while, and "Try again" is beside it: what came of
+    /// the update was written over the row that had long finished.
+    #[test]
+    fn a_late_answer_about_the_downloader_leaves_a_finished_row_alone() {
+        use components::updates::{UpdateOutcome, UpdateResult};
+        let profile = tempfile::tempdir().unwrap();
+        let mut app = app(profile.path());
+        let id = row(&mut app, profile.path());
+        let offline = UpdateResult {
+            outcome: UpdateOutcome::CheckFailed,
+            version: String::new(),
+            detail: String::new(),
+        };
+        let item = app.downloads.queue.get_mut(id).unwrap();
+        item.start();
+        let failed = run::Outcome {
+            error: "HTTP Error 403".into(),
+            ..run::Outcome::default()
+        };
+        item.finish(&failed, false);
+        app.download_tool_updated(id, &offline);
+        let item = app.downloads.queue.get_mut(id).unwrap();
+        assert_eq!(item.detail, t(s::Download_UpdateToolOffline));
+
+        item.updating_tool = true;
+        item.retry();
+        item.start();
+        let clip = profile.path().join("clip.mp4");
+        std::fs::write(&clip, b"v").unwrap();
+        let done = run::Outcome {
+            success: true,
+            file_path: Some(clip),
+            ..run::Outcome::default()
+        };
+        item.finish(&done, false);
+        let detail = item.detail.clone();
+        app.download_tool_updated(id, &offline);
+        let item = app.downloads.queue.get(id).unwrap();
+        assert_eq!((item.state, &item.detail), (State::Completed, &detail));
+        assert!(!item.updating_tool);
+    }
 }

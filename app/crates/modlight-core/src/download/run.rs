@@ -5,7 +5,7 @@
 //! the RAW numeric fields, and `--print` with markers of our own. Where the file went is
 //! `--print after_move:%(filepath)s`, the only answer that is always true. Arguments are
 //! a vector, never a string, with `--` before the URL; there is no `--exec`. Pausing is
-//! stopping: the process group is killed and the identical command resumes from
+//! stopping: the process group is ended and the identical command resumes from
 //! yt-dlp's own `.part` file.
 
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use std::time::SystemTime;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio_util::sync::CancellationToken;
 
-use super::cookies::YouTubeCookies;
+use super::cookies::{LentJar, YouTubeCookies};
 use super::error::{self, VersionFacts};
 use super::format::{DownloadFormat, resolution_from};
 use super::link::DownloadLink;
@@ -33,6 +33,8 @@ pub const RESOLUTION_MARKER: &str = "@MR|";
 const NOT_AVAILABLE: &str = "NA";
 /// Diagnosis lines kept: a fragmented download can warn once per fragment.
 const MAX_ERROR_LINES: usize = 200;
+/// How long a stopped yt-dlp may take to clear up before it is killed.
+const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How far along one download is. Every field is a fact yt-dlp just reported.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -74,6 +76,14 @@ pub struct Outcome {
     /// We stopped it: a cancel, or a pause.
     pub canceled: bool,
     pub file_path: Option<PathBuf>,
+    /// What came down before `file_path`, in order: one address can hold several files
+    /// (a post with three videos, an album). A run that failed or was stopped half way
+    /// names those it finished.
+    pub more_files: Vec<PathBuf>,
+    /// Nothing was fetched: the file was in the folder before this run.
+    pub already_there: bool,
+    /// The name yt-dlp announced, which its unfinished files begin with.
+    pub announced: Option<PathBuf>,
     pub title: Option<String>,
     /// Ready to put in front of a person. Empty on success.
     pub error: String,
@@ -117,6 +127,14 @@ pub fn build_arguments(spec: &RunSpec) -> Vec<String> {
     .iter()
     .map(|a| a.to_string())
     .collect();
+    // Not upstream, which leaves it at `--no-playlist`: that one is about a video's
+    // address with a list in it. The address of a list (a playlist's page, a channel's)
+    // fetched every video there is, against what the tab promises: one link is one file.
+    // Only here, because elsewhere a "list" can be one post with several videos.
+    if spec.link.is_youtube {
+        out.push("--playlist-items".into());
+        out.push("1".into());
+    }
     if let Some(cookies) = &spec.cookies {
         out.push("--cookies".into());
         out.push(cookies.to_string_lossy().into_owned());
@@ -179,6 +197,8 @@ pub struct LineReader {
     has_ffmpeg: bool,
     /// Bytes belonging to streams that have already finished this run.
     completed_bytes: i64,
+    /// A stream has reported progress: something was fetched at all.
+    fetched: bool,
     pub title: Option<String>,
     pub final_paths: Vec<PathBuf>,
     pub predicted_path: Option<PathBuf>,
@@ -191,6 +211,7 @@ impl LineReader {
             format,
             has_ffmpeg,
             completed_bytes: 0,
+            fetched: false,
             title: None,
             final_paths: Vec::new(),
             predicted_path: None,
@@ -261,6 +282,7 @@ impl LineReader {
         // The figures are the site's (a `Content-Length` yt-dlp passes on): summed
         // saturating, so an absurd one cannot overflow.
         if status == "finished" {
+            self.fetched = true;
             self.completed_bytes = self.completed_bytes.saturating_add(downloaded);
             return Some(Progress {
                 percent: 100.0,
@@ -274,6 +296,7 @@ impl LineReader {
         if status != "downloading" {
             return None;
         }
+        self.fetched = true;
         let done = self.completed_bytes.saturating_add(downloaded);
         let whole = self.completed_bytes.saturating_add(total);
         let percent = if whole > 0 {
@@ -339,6 +362,17 @@ impl LineReader {
             .find(|l| !l.is_empty() && !starts_with_ignore_case(l, "WARNING:"))
             .map(str::to_string)
             .unwrap_or_default()
+    }
+
+    /// The files yt-dlp says it finished, in its order.
+    pub fn finished_files(&self) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = Vec::new();
+        for path in &self.final_paths {
+            if !files.contains(path) && path.is_file() {
+                files.push(path.clone());
+            }
+        }
+        files
     }
 
     /// Which file this run produced: yt-dlp's after-move path, then the predicted name
@@ -420,8 +454,45 @@ fn newest(candidates: &[PathBuf], not_before: SystemTime) -> Option<PathBuf> {
     best.map(|(path, _)| path)
 }
 
+/// Delete what is left of a download that was stopped for good: `announced` is the name
+/// yt-dlp said it would write. Only its own unfinished files go; the finished one, what
+/// else carries the name (subtitles), and the halves of other downloads stay.
+pub fn discard_unfinished(announced: &Path) {
+    let (Some(folder), Some(stem)) = (announced.parent(), announced.file_stem()) else {
+        return;
+    };
+    let prefix = format!("{}.", stem.to_string_lossy());
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.strip_prefix(&prefix).is_some_and(is_unfinished)
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Whether what follows the title and the id is one of yt-dlp's names for a file that is
+/// not done: "mp4.part", "f137.mp4.part-Frag12", "mp4.ytdl", "temp.mp4" (being joined),
+/// "f137.mp4" (a stream waiting to be joined with the sound).
+fn is_unfinished(rest: &str) -> bool {
+    let rest = rest.to_ascii_lowercase();
+    let stream = |format: &str| {
+        format
+            .strip_prefix('f')
+            .is_some_and(|id| id.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    rest.ends_with(".part")
+        || rest.contains(".part-frag")
+        || rest.ends_with(".ytdl")
+        || rest.starts_with("temp.")
+        || rest
+            .split_once('.')
+            .is_some_and(|(format, _)| stream(format))
+}
+
 /// Run yt-dlp for `spec`. `events` hears progress, the title and the chosen format as
-/// they arrive; cancelling `cancel` kills the process group and answers `canceled`.
+/// they arrive; cancelling `cancel` ends the process group and answers `canceled`.
 pub async fn run(
     spec: &RunSpec,
     profile: &Path,
@@ -441,7 +512,18 @@ pub async fn run(
         };
     }
     let started = SystemTime::now();
-    let arguments = build_arguments(spec);
+    // The run's own copy of the jar. One that could not be made is no reason to go
+    // without the sign-in: the jar itself then, as upstream.
+    let lent = spec.cookies.as_deref().and_then(|jar| {
+        LentJar::lend(jar)
+            .inspect_err(|error| log::warn!("YouTube sign-in: the cookies were not lent: {error}"))
+            .ok()
+    });
+    let mut asked = spec.clone();
+    if let Some(lent) = &lent {
+        asked.cookies = Some(lent.path().to_path_buf());
+    }
+    let arguments = build_arguments(&asked);
     let mut command = process::command(&spec.tool, &arguments);
     command
         .current_dir(&spec.folder)
@@ -475,6 +557,12 @@ pub async fn run(
         status = child.wait() => status.ok(),
         _ = cancel.cancelled() => {
             if let Some(guard) = &guard {
+                // Not upstream: asked first, killed after a moment. yt-dlp unpacks itself
+                // into the temporary folder at every start and takes that away only when
+                // it ends by itself, so every pause left tens of MB there.
+                if guard.ask_to_end() {
+                    let _ = tokio::time::timeout(STOP_GRACE, child.wait()).await;
+                }
                 guard.kill();
             }
             // Only once the process is gone: a resume must not race its own leftovers.
@@ -490,12 +578,19 @@ pub async fn run(
         &mut *reader.lock().unwrap(),
         LineReader::new(spec.format, false),
     );
+    let mut files = reader.finished_files();
     if cancel.is_cancelled() {
         return Outcome {
             canceled: true,
+            file_path: files.pop(),
+            more_files: files,
+            announced: reader.predicted_path,
             title: reader.title,
             ..Outcome::default()
         };
+    }
+    if let Some(lent) = lent {
+        lent.give_back();
     }
     let success = status.is_some_and(|s| s.success());
     if !success {
@@ -515,7 +610,7 @@ pub async fn run(
         );
         let kind = error::classify(&raw);
         let version = if error::wants_version_check(kind) {
-            super::version_check::facts(profile).await
+            super::version_check::facts(profile, &spec.tool).await
         } else {
             VersionFacts::unchecked()
         };
@@ -523,6 +618,9 @@ pub async fn run(
         let signed_in = YouTubeCookies::new(profile).is_signed_in();
         let failure = error::describe(kind, &raw, spec.link.is_youtube, signed_in, &version);
         return Outcome {
+            file_path: files.pop(),
+            more_files: files,
+            announced: reader.predicted_path,
             title: reader.title,
             error: failure.message,
             needs_sign_in: failure.needs_sign_in,
@@ -530,10 +628,15 @@ pub async fn run(
             ..Outcome::default()
         };
     }
-    match reader.resolve_file(&spec.folder, started) {
+    if files.is_empty() {
+        files.extend(reader.resolve_file(&spec.folder, started));
+    }
+    match files.pop() {
         Some(file) => Outcome {
             success: true,
             file_path: Some(file),
+            more_files: files,
+            already_there: !reader.fetched,
             title: reader.title,
             ..Outcome::default()
         },
@@ -612,6 +715,41 @@ mod tests {
             ]
         );
         assert!(args.contains(&"--no-playlist".to_string()));
+    }
+
+    /// "One link is one file: a playlist address fetches the video it points at, not the
+    /// whole list" - and the address of a playlist, or of a channel, fetched all of it
+    /// into one row, which then named (and sent) the last file.
+    #[test]
+    fn a_youtube_list_is_one_file_and_a_post_elsewhere_is_all_of_it() {
+        let items = |link: &str| {
+            let args = build_arguments(&spec(link, None, None));
+            args.iter()
+                .position(|a| a == "--playlist-items")
+                .map(|at| args[at + 1].clone())
+        };
+        let one = Some("1".to_string());
+        assert_eq!(items("https://www.youtube.com/playlist?list=PL1"), one);
+        assert_eq!(items("https://www.youtube.com/@somebody"), one);
+        assert_eq!(items("https://x.com/somebody/status/1"), None);
+    }
+
+    #[test]
+    fn only_yt_dlps_own_halves_count_as_unfinished() {
+        for name in [
+            "mp4.part",
+            "f137.mp4.part",
+            "f137.mp4.part-Frag12",
+            "f137.mp4.part-Frag12.part",
+            "f137.mp4.ytdl",
+            "f251-drc.webm",
+            "temp.mp4",
+        ] {
+            assert!(is_unfinished(name), "{name}");
+        }
+        for name in ["mp4", "fr.vtt", "final.mp4", "info.json", "partial.mp4"] {
+            assert!(!is_unfinished(name), "{name}");
+        }
     }
 
     #[test]

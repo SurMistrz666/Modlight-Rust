@@ -217,10 +217,10 @@ fn a_fake_yt_dlp_run_is_read_queued_and_uploaded() {
     assert_eq!(arguments[arguments.len() - 2], "--");
     assert_eq!(arguments[arguments.len() - 1], link.url);
     let at = |flag: &str| arguments.iter().position(|a| a == flag).unwrap();
-    assert_eq!(
-        PathBuf::from(&arguments[at("--cookies") + 1]),
-        jar.file_path()
-    );
+    // A copy of the jar beside it, gone with the run.
+    let lent = PathBuf::from(&arguments[at("--cookies") + 1]);
+    assert_eq!(lent.parent(), Some(jar.folder()));
+    assert!(lent != jar.file_path() && !lent.exists());
     assert_eq!(arguments[at("--ffmpeg-location") + 1], "/opt/fake/ffmpeg");
     assert!(!arguments.iter().any(|a| a.starts_with("--exec")));
 
@@ -243,7 +243,7 @@ fn a_fake_yt_dlp_run_is_read_queued_and_uploaded() {
         );
     }
     let delivery = queue.get_mut(id).unwrap().finish(&outcome, false);
-    assert_eq!(delivery, Some(Delivery::Upload(file.clone())));
+    assert_eq!(delivery, [Delivery::Upload(file.clone())]);
     assert_eq!(queue.get(id).unwrap().state, State::Completed);
 
     // The upload through the task flow, when the reference server is there.
@@ -337,6 +337,320 @@ fn a_cancelled_run_stops_at_once() {
     });
     assert!(outcome.canceled);
     assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+/// A yt-dlp of `body`, a shell script that finds what it was given in `$folder` and
+/// `$cookies`.
+fn script(dir: &Path, body: &str) -> PathBuf {
+    let tool = dir.join("yt-dlp");
+    std::fs::write(
+        &tool,
+        format!(
+            r#"#!/bin/sh
+previous=""
+for a in "$@"; do
+  if [ "$previous" = "-P" ]; then folder="$a"; fi
+  if [ "$previous" = "--cookies" ]; then cookies="$a"; fi
+  previous="$a"
+done
+{body}
+"#
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    tool
+}
+
+/// A row of the queue for `link`, and its next run, the way the tab does both.
+struct Row {
+    rt: tokio::runtime::Runtime,
+    work: tempfile::TempDir,
+    queue: DownloadQueue,
+    link: DownloadLink,
+}
+
+impl Row {
+    fn new(link: &str, destination: Destination) -> Row {
+        let work = tempfile::tempdir().unwrap();
+        let link = DownloadLink::parse(link).unwrap();
+        let mut queue = DownloadQueue::default();
+        queue.enqueue(
+            link.clone(),
+            work.path().join("Downloads"),
+            destination == Destination::Modlight,
+            destination,
+            DownloadFormat::new(MediaKind::Video, Quality::H1080, AudioFormat::M4a),
+            "1080p",
+        );
+        Row {
+            rt: runtime(),
+            work,
+            queue,
+            link,
+        }
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.work.path().join("Downloads")
+    }
+
+    fn item(&mut self) -> &mut modlight_core::download::item::DownloadItem {
+        self.queue.get_mut(1).unwrap()
+    }
+
+    /// Run the row with this yt-dlp; `while_running` happens once a file called
+    /// "started" is in the working folder.
+    fn run(&mut self, body: &str, while_running: impl FnOnce(&mut Self)) -> Vec<Delivery> {
+        let tool = script(self.work.path(), body);
+        let jar = YouTubeCookies::new(self.work.path());
+        let spec = spec(
+            &tool,
+            &self.link.url,
+            &self.folder(),
+            jar.file_for(&self.link),
+        );
+        let cancel = self.item().start().expect("the row starts");
+        let profile = self.work.path().to_path_buf();
+        let running = self
+            .rt
+            .spawn(async move { run::run(&spec, &profile, Arc::new(|_| {}), &cancel).await });
+        let started = self.work.path().join("started");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !started.exists() && !running.is_finished() {
+            assert!(Instant::now() < deadline, "yt-dlp did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        while_running(self);
+        let outcome = self.rt.block_on(running).unwrap();
+        let _ = std::fs::remove_file(started);
+        let deliveries = self.item().finish(&outcome, false);
+        self.queue.discard_canceled();
+        deliveries
+    }
+
+    /// What is in the row's folder, by name.
+    fn files(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.folder())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+fn session(value: &str) -> NetscapeCookie {
+    NetscapeCookie {
+        domain: ".youtube.com".into(),
+        path: "/".into(),
+        name: "SID".into(),
+        value: value.into(),
+        secure: true,
+        expires_unix: 0,
+    }
+}
+
+/// yt-dlp writes the cookies back when it ends. It had the jar itself, so whoever signed
+/// out of YouTube while a download ran was signed in again a minute later, although the
+/// panel says that signing out deletes the session; and signing in anew was undone.
+#[test]
+fn the_end_of_a_download_does_not_undo_a_sign_out() {
+    let body = r#"
+: > "$folder/../started"
+while [ ! -e "$folder/../go" ]; do sleep 0.05; done
+grep -q lent "$cookies" || echo "ERROR: these are not the cookies of the start"
+echo v > "$folder/clip.mp4"
+echo "@ML|finished|1|1|NA|NA|NA"
+echo "@MF|$folder/clip.mp4"
+printf '# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\trefreshed\n' > "$cookies"
+"#;
+    type Meanwhile = fn(&YouTubeCookies);
+    let cases: [(&str, Meanwhile, Option<&str>); 3] = [
+        ("nothing", |_| {}, Some("refreshed")),
+        ("signed out", |jar| jar.sign_out(), None),
+        (
+            "signed in anew",
+            |jar| {
+                jar.save(&[session("anew")]).unwrap();
+            },
+            Some("anew"),
+        ),
+    ];
+    for (what, meanwhile, expected) in cases {
+        let mut row = Row::new("https://youtu.be/x", Destination::Disk);
+        let jar = YouTubeCookies::new(row.work.path());
+        jar.save(&[session("lent")]).unwrap();
+        let theirs = jar.clone();
+        row.run(body, move |row| {
+            meanwhile(&theirs);
+            std::fs::write(row.work.path().join("go"), b"").unwrap();
+        });
+        assert_eq!(row.item().state, State::Completed, "{what}");
+        let kept = std::fs::read_to_string(jar.file_path()).ok();
+        assert_eq!(jar.is_signed_in(), expected.is_some(), "{what}");
+        match expected {
+            Some(value) => assert!(kept.unwrap().contains(value), "{what}"),
+            None => assert_eq!(kept, None, "{what}"),
+        }
+        let left = std::fs::read_dir(jar.folder()).unwrap().count();
+        assert_eq!(left, usize::from(expected.is_some()), "{what}: a copy left");
+    }
+}
+
+/// A post with three videos: all of them came down, the last one was sent, and the
+/// others were swept away with the temporary folder a day later.
+#[test]
+fn every_file_of_one_address_is_sent() {
+    let mut row = Row::new("https://x.com/somebody/status/1", Destination::Modlight);
+    let sent = row.run(
+        r#"
+for n in 1 2 3; do
+  echo "@MP|$folder/clip $n.mp4"
+  echo "@ML|finished|1|1|NA|NA|NA"
+  echo "video" > "$folder/clip $n.mp4"
+  echo "@MF|$folder/clip $n.mp4"
+done
+"#,
+        |_| {},
+    );
+    let folder = row.folder();
+    let all = ["clip 1.mp4", "clip 2.mp4", "clip 3.mp4"];
+    assert_eq!(sent, all.map(|name| Delivery::Upload(folder.join(name))));
+    assert_eq!(row.item().title, "clip 1.mp4 (+2)");
+    assert_eq!(row.item().size_text, "18 B");
+}
+
+/// An album with one track that cannot be had: yt-dlp fetches the others and ends with an
+/// error, and nothing at all was sent, however often it was tried again.
+#[test]
+fn what_came_down_before_a_failure_is_sent_once() {
+    let mut row = Row::new("https://soundcloud.com/a/sets/b", Destination::Both);
+    let one = r#"
+echo "one" > "$folder/one.mp3"
+echo "@MF|$folder/one.mp3"
+"#;
+    let failed = format!("{one}\necho 'ERROR: [soundcloud] two: Private video' >&2\nexit 1");
+    let sent = row.run(&failed, |_| {});
+    let folder = row.folder();
+    assert_eq!(sent, [Delivery::Upload(folder.join("one.mp3"))]);
+    assert_eq!(row.item().state, State::Failed);
+    assert!(row.item().can_retry());
+    assert!(row.item().detail.contains('1'), "{}", row.item().detail);
+    // Again, and this time the rest comes too: only that is sent.
+    row.item().retry();
+    let two = r#"
+echo "two" > "$folder/two.mp3"
+echo "@MF|$folder/two.mp3"
+"#;
+    let sent = row.run(&format!("{one}{two}"), |_| {});
+    assert_eq!(sent, [Delivery::Upload(folder.join("two.mp3"))]);
+    assert_eq!(row.item().state, State::Completed);
+}
+
+/// Fetched in 360p while ffmpeg was missing, then asked for again in 1080p: yt-dlp left
+/// the file alone and the row said "1080p", done.
+#[test]
+fn a_file_that_was_there_before_is_not_passed_off_as_fetched() {
+    let there = r#"
+echo "@MP|$folder/clip [x].mp4"
+echo "@MR|1080|1920"
+echo "video" > "$folder/clip [x].mp4"
+echo "@MF|$folder/clip [x].mp4"
+"#;
+    let mut row = Row::new("https://youtu.be/x", Destination::Disk);
+    row.run(there, |_| {});
+    assert_eq!(row.item().state, State::Completed);
+    assert!(!row.item().note.is_empty(), "nothing was fetched");
+
+    // The same words about a file this row did fetch, before it was stopped, are wrong.
+    let mut row = Row::new("https://youtu.be/x", Destination::Disk);
+    row.run(
+        r#"
+echo "@ML|downloading|1|2|NA|NA|NA"
+: > "$folder/../started"
+sleep 30
+"#,
+        |row| row.item().pause(),
+    );
+    assert_eq!(row.item().state, State::Paused);
+    row.item().resume();
+    row.run(there, |_| {});
+    assert_eq!(row.item().state, State::Completed);
+    assert_eq!(row.item().note, "");
+}
+
+/// "Cancel" on a big download left its halves in the person's folder for good. A pause
+/// keeps them: that is what it is for.
+#[test]
+fn a_cancelled_download_leaves_no_halves_behind() {
+    let body = r#"
+for name in "clip [x].f137.mp4" "clip [x].f140.m4a.part" "clip [x].f140.m4a.part-Frag3" \
+  "clip [x].f140.m4a.ytdl" "clip [x].en.vtt" "clip [y].mp4.part"; do
+  echo half > "$folder/$name"
+done
+echo "@MP|$folder/clip [x].mp4"
+: > "$folder/../started"
+sleep 30
+"#;
+    let mine = ["clip [x].en.vtt", "clip [y].mp4.part"];
+    let mut row = Row::new("https://youtu.be/x", Destination::Disk);
+    row.run(body, |row| row.item().cancel());
+    assert_eq!(row.item().state, State::Canceled);
+    assert_eq!(row.files(), mine);
+
+    let mut row = Row::new("https://youtu.be/x", Destination::Disk);
+    row.run(body, |row| row.item().pause());
+    assert_eq!(row.item().state, State::Paused);
+    assert_eq!(row.files().len(), 6);
+    row.item().cancel();
+    row.queue.discard_canceled();
+    assert_eq!(row.item().state, State::Canceled);
+    assert_eq!(row.files(), mine);
+
+    // The same address once more, instead of "Resume": that row goes on from the halves,
+    // so they are not the paused one's to throw away.
+    let mut row = Row::new("https://youtu.be/x", Destination::Disk);
+    row.run(body, |row| row.item().pause());
+    let (link, folder, format) = (row.link.clone(), row.folder(), row.item().format);
+    let again = row
+        .queue
+        .enqueue(link, folder, false, Destination::Disk, format, "1080p");
+    row.item().cancel();
+    row.queue.discard_canceled();
+    assert_eq!(row.files().len(), 6);
+    row.queue.get_mut(again).unwrap().cancel();
+}
+
+/// yt-dlp is one file that unpacks itself into the temporary folder and clears that when
+/// it ends; killed outright it left tens of MB there with every pause.
+#[test]
+fn a_stopped_yt_dlp_may_clear_up_after_itself() {
+    let mut row = Row::new("https://youtu.be/x", Destination::Disk);
+    let unpacked = row.work.path().join("_MEI123");
+    row.run(
+        r#"
+trap 'rm -rf "$folder/../_MEI123"; exit 143' TERM
+mkdir "$folder/../_MEI123"
+: > "$folder/../started"
+sleep 30 &
+wait
+"#,
+        |row| row.item().pause(),
+    );
+    assert_eq!(row.item().state, State::Paused);
+    assert!(!unpacked.exists());
+    // One that does not listen is killed all the same.
+    let since = Instant::now();
+    row.item().resume();
+    row.run(
+        "trap '' TERM\n: > \"$folder/../started\"\nwhile :; do sleep 0.1; done",
+        |row| row.item().cancel(),
+    );
+    assert_eq!(row.item().state, State::Canceled);
+    assert!(since.elapsed() < Duration::from_secs(10));
 }
 
 /// Upload `file` through `UploadManager.UploadFile` as the tab does, wait for it, read

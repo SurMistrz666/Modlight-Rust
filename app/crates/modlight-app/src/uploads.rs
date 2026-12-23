@@ -469,6 +469,14 @@ impl AppState {
             && let Ok(mut slot) = self.uploads.account.write()
         {
             let changed = slot.is_some() != wanted.is_some();
+            if let (Some(was), Some(now)) = (slot.as_ref(), wanted.as_ref())
+                && (&was.host, &was.token) == (&now.host, &now.token)
+                && !now.tag.is_empty()
+                && was.tag != now.tag
+            {
+                // One token is one account, whatever it is called today.
+                self.uploads.queue.account_renamed(was, &now.tag);
+            }
             *slot = wanted;
             if changed {
                 self.uploads.queue.wake();
@@ -3434,5 +3442,118 @@ mod tests {
         let source = include_str!("app.rs");
         assert!(source.contains("state.push(crate::commands::Command::PasteToMySpace)"));
         assert!(!source.contains("Command::ClipboardUpload"));
+    }
+
+    /// The tag was changed on the website while an upload waited for the network. The app
+    /// learnt the new one, took the upload for another account's and kept it for ever:
+    /// nobody can sign in under the old tag any more.
+    #[test]
+    fn what_waits_goes_with_the_account_to_its_new_tag() {
+        use modlight_core::account::{AccountStore, StoredAccount};
+        use modlight_core::upload::queue::TakeOver;
+        let profile = tempfile::tempdir().unwrap();
+        let env = crate::state::Env {
+            profile: profile.path().to_path_buf(),
+            ..crate::qa::state(&crate::qa::Look::default(), true).env
+        };
+        let account = AccountStore::in_memory(
+            StoredAccount {
+                host: "https://files.example.com".into(),
+                tag: "alex".into(),
+                ..StoredAccount::default()
+            },
+            "stand-in-token",
+        );
+        let config = modlight_core::config::AppConfig::in_memory();
+        let mut state = crate::state::AppState::new(env, config, account);
+        state.sync_account_slot();
+        let waiting = |account: Option<QueueAccount>| TakeOver {
+            file_name: "a.txt".into(),
+            data: Some(b"some text".to_vec()),
+            account,
+            ..TakeOver::default()
+        };
+        assert!(state.uploads.queue.try_take_over(waiting(None)));
+        let sam = QueueAccount {
+            host: "https://files.example.com".into(),
+            token: "another".into(),
+            tag: "sam".into(),
+            display_name: "Sam".into(),
+        };
+        assert!(state.uploads.queue.try_take_over(waiting(Some(sam))));
+
+        let credential = state.credential().unwrap();
+        let info = modlight_api::AccountInfo {
+            tag: Some("alexandra".into()),
+            ..Default::default()
+        };
+        state.note_account(&credential, &info);
+        state.sync_account_slot();
+        let tags = |state: &crate::state::AppState| -> Vec<String> {
+            let items = state.uploads.queue.snapshot();
+            items.into_iter().map(|item| item.account_tag).collect()
+        };
+        assert_eq!(tags(&state), ["alexandra", "sam"]);
+    }
+
+    /// A token was revoked while an upload waited, and its row said "The server did not
+    /// accept this account. Sign in again". One did, and the row stayed as it was, saying
+    /// the same.
+    #[test]
+    fn signing_in_again_sets_free_what_the_old_token_stopped() {
+        use modlight_core::account::{AccountStore, StoredAccount};
+        use modlight_core::upload::item::{QueueReason, QueueState};
+        use modlight_core::upload::queue::TakeOver;
+        use std::io::{Read, Write};
+        // A server that accepts nobody.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let _ = stream.read(&mut [0u8; 4096]);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        let profile = tempfile::tempdir().unwrap();
+        let env = crate::state::Env {
+            profile: profile.path().to_path_buf(),
+            ..crate::qa::state(&crate::qa::Look::default(), true).env
+        };
+        let account = |tag: &str, token: &str| {
+            let stored = StoredAccount {
+                host: host.clone(),
+                tag: tag.into(),
+                ..StoredAccount::default()
+            };
+            AccountStore::in_memory(stored, token)
+        };
+        let config = modlight_core::config::AppConfig::in_memory();
+        let mut state = crate::state::AppState::new(env, config, account("alex", "revoked"));
+        state.mode = crate::app::Mode::Shot;
+        state.sync_account_slot();
+        let queue = state.uploads.queue.clone();
+        assert!(queue.try_take_over(TakeOver {
+            file_name: "a.txt".into(),
+            data: Some(b"some text".to_vec()),
+            ..TakeOver::default()
+        }));
+        let item = || queue.snapshot().remove(0);
+        queue.send_now(&item().id);
+        state.rt.handle().block_on(queue.pump());
+        assert_eq!(item().state, QueueState::Blocked);
+        assert_eq!(item().reason, QueueReason::TokenRejected);
+
+        // Somebody else's sign-in is not the one it waits for.
+        let ctx = egui::Context::default();
+        state.account = account("sam", "another");
+        state.signed_in(&ctx);
+        assert_eq!(item().state, QueueState::Blocked);
+        state.account = account("alex", "fresh");
+        state.signed_in(&ctx);
+        assert_eq!(item().state, QueueState::Waiting);
+        assert_eq!(item().reason, QueueReason::None);
     }
 }

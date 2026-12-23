@@ -3,8 +3,12 @@
 //! Runs only on a download that failed with yt-dlp blaming itself. Unknown is a
 //! first-class answer: a laptop on a train cannot reach GitHub. A definite answer stands
 //! for an hour, "could not find out" for ten minutes; one check at a time.
+//!
+//! Not upstream: the copy asked is the one that ran, which can be somebody else's (found
+//! on the PATH). Upstream knows only the component, and said of any other copy that its
+//! publisher could not be reached, without having tried.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -15,7 +19,7 @@ const GOOD_FOR: Duration = Duration::from_secs(3600);
 const RETRY_AFTER: Duration = Duration::from_secs(600);
 const DEADLINE: Duration = Duration::from_secs(20);
 
-static CACHED: Mutex<Option<(VersionFacts, Instant)>> = Mutex::new(None);
+static CACHED: Mutex<Option<(PathBuf, VersionFacts, Instant)>> = Mutex::new(None);
 static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Drop the remembered answer: the file it was about has been replaced.
@@ -25,9 +29,12 @@ pub fn forget() {
     }
 }
 
-fn fresh() -> Option<VersionFacts> {
+fn fresh(tool: &Path) -> Option<VersionFacts> {
     let cached = CACHED.lock().ok()?;
-    let (facts, at) = cached.as_ref()?;
+    let (asked, facts, at) = cached.as_ref()?;
+    if asked != tool {
+        return None;
+    }
     let limit = if facts.standing == Standing::Unknown {
         RETRY_AFTER
     } else {
@@ -36,14 +43,14 @@ fn fresh() -> Option<VersionFacts> {
     (at.elapsed() < limit).then(|| facts.clone())
 }
 
-/// What is installed, what is published, and which is newer. Never fails: every path
-/// that is not a real comparison is `VersionFacts::unchecked()`.
-pub async fn facts(profile: &Path) -> VersionFacts {
+/// What `tool` is, what is published, and which is newer. Never fails: every path that
+/// is not a real comparison is `VersionFacts::unchecked()`.
+pub async fn facts(profile: &Path, tool: &Path) -> VersionFacts {
     let _guard = GATE.lock().await;
-    if let Some(facts) = fresh() {
+    if let Some(facts) = fresh(tool) {
         return facts;
     }
-    let facts = tokio::time::timeout(DEADLINE, measure(profile))
+    let facts = tokio::time::timeout(DEADLINE, measure(profile, tool))
         .await
         .unwrap_or_default();
     log::info!(
@@ -61,7 +68,7 @@ pub async fn facts(profile: &Path) -> VersionFacts {
         facts.standing
     );
     if let Ok(mut cached) = CACHED.lock() {
-        *cached = Some((facts.clone(), Instant::now()));
+        *cached = Some((tool.to_path_buf(), facts.clone(), Instant::now()));
     }
     facts
 }
@@ -80,14 +87,21 @@ pub fn standing_of(installed: &str, latest: &str) -> Standing {
     }
 }
 
-async fn measure(profile: &Path) -> VersionFacts {
+async fn measure(profile: &Path, tool: &Path) -> VersionFacts {
     let Some(component) = components::find(components::YT_DLP) else {
         return VersionFacts::unchecked();
     };
-    if !components::is_installed(profile, component) {
-        return VersionFacts::unchecked();
-    }
-    let installed = updates::installed_version(profile, component).await;
+    let ours = components::installed_path_of(profile, component);
+    let installed = if ours.as_deref() == Some(tool) {
+        updates::installed_version(profile, component).await
+    } else {
+        let arguments: Vec<String> = component
+            .version_arguments
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
+        updates::ask_version(tool, &arguments, updates::VERSION_TIMEOUT).await
+    };
     if installed.is_empty() {
         return VersionFacts::unchecked();
     }

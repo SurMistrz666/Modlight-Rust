@@ -923,6 +923,12 @@ Would you like to save them before another picture takes the place of this one?<
   <data name="ActionFailed" xml:space="preserve">
     <value>Action "{0}" ended with an error ({1}). The file stays as it was.</value>
   </data>
+  <data name="DownloadAlreadyThere" xml:space="preserve">
+    <value>This file was in the folder already, so nothing was fetched. To get another quality, move or rename it and try again.</value>
+  </data>
+  <data name="DownloadSomeMissing" xml:space="preserve">
+    <value>Not all of it came down (files so far: {0}). {1}</value>
+  </data>
   <data name="CoverPrivateData" xml:space="preserve">
     <value>Cover private data</value>
   </data>
