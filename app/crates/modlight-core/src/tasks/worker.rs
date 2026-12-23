@@ -88,6 +88,19 @@ pub struct TaskState {
     pub file_is_source: bool,
 }
 
+impl TaskState {
+    /// The Modlight folder the upload is aimed at; `None`: the account's default.
+    pub fn aimed_at(&self) -> Option<String> {
+        let settings = &self.info.settings;
+        let configured = &settings.upload_settings.modlight_folder_id;
+        settings
+            .modlight_folder_id
+            .clone()
+            .or_else(|| configured.clone().filter(|folder| !folder.is_empty()))
+            .or_else(|| self.shown_folder.clone())
+    }
+}
+
 /// One task, as the task list holds it.
 #[derive(Clone)]
 pub struct WorkerTask {
@@ -567,20 +580,7 @@ impl WorkerTask {
                     &[Arg::from(target.name())],
                 );
             }
-            let configured = s
-                .info
-                .settings
-                .upload_settings
-                .modlight_folder_id
-                .clone()
-                .filter(|f| !f.is_empty());
-            s.info.modlight_folder_id = s
-                .info
-                .settings
-                .modlight_folder_id
-                .clone()
-                .or(configured)
-                .or_else(|| s.shown_folder.clone());
+            s.info.modlight_folder_id = s.aimed_at();
         });
     }
 
@@ -722,6 +722,7 @@ impl WorkerTask {
         if job.has(AfterCaptureTasks::PinToScreen) {
             ctx.channel.effect(TaskEffect::PinToScreen(
                 image.clone(),
+                self.with(|s| s.info.metadata.scale),
                 Box::new(settings.clone()),
             ));
         }
@@ -2458,6 +2459,7 @@ mod tests {
             .show_toast_notification_after_task_completed = false;
         let metadata = TaskMetadata {
             image: Some(Arc::new(image::RgbaImage::new(16, 8))),
+            scale: Some(2.0),
             ..TaskMetadata::default()
         };
         let task = WorkerTask::image_upload(metadata, settings, None, &ctx);
@@ -2466,12 +2468,15 @@ mod tests {
         let pinned: Vec<_> = effects
             .iter()
             .filter_map(|e| match e {
-                TaskEffect::PinToScreen(image, settings) => Some((image.width(), settings)),
+                TaskEffect::PinToScreen(image, scale, settings) => {
+                    Some(((image.width(), *scale), settings))
+                }
                 _ => None,
             })
             .collect();
         assert_eq!(pinned.len(), 1);
-        assert_eq!(pinned[0].0, 16);
+        // The scale goes along: a capture of a Retina display was pinned at twice its size.
+        assert_eq!(pinned[0].0, (16, Some(2.0)));
         assert_eq!(pinned[0].1.hotkey, Some(42));
         assert!(!pinned[0].1.use_default_tools_settings);
     }
@@ -2618,6 +2623,7 @@ mod tests {
                 image: Some(Arc::new(image::RgbaImage::new(16, 8))),
                 window_title: Some(title.clone()),
                 process_name: Some("Safari".into()),
+                scale: None,
             };
             let task = WorkerTask::image_upload(metadata, settings, Some("shot"), &ctx);
             task.start(&ctx);
@@ -2660,7 +2666,7 @@ mod tests {
             let metadata = TaskMetadata {
                 image: Some(Arc::new(image::RgbaImage::new(16, 8))),
                 window_title: Some(title.clone()),
-                process_name: None,
+                ..TaskMetadata::default()
             };
             // Twice: the second one is numbered.
             for _ in 0..2 {

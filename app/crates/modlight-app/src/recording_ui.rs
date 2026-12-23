@@ -149,9 +149,9 @@ impl Recording {
 
     /// The toolbar window: centred under the frame, three points below it.
     ///
-    /// Not upstream, where it is off the display with an area down to the display's edge, and a
-    /// tray icon of the recording's own has the buttons too: there is none here. Without room
-    /// between the menu bar and the Dock it goes above the area, else into it (it is not in the
+    /// Not upstream, where it is off the display with an area down to the display's edge (and
+    /// the recording's own tray icon is left, [`crate::recording_tray`]). Without room between
+    /// the menu bar and the Dock it goes above the area, else into it (it is not in the
     /// recording).
     pub fn toolbar_rect(&self, screens: &[ScreenInfo]) -> Rect {
         let frame = self.frame_rect();
@@ -383,18 +383,17 @@ fn action_look(colors: &Colors) -> Look {
 
 /// The Start/Stop button's text and glyph (`UpdateUI`: `ScreenRecordForm_Start`,
 /// `ScreenRecordForm_Stop`).
-fn start_label(status: RecordingStatus) -> (&'static str, char) {
+pub(crate) fn start_label(status: RecordingStatus) -> (&'static str, char) {
     match status {
-        RecordingStatus::Working | RecordingStatus::Recording | RecordingStatus::Paused => {
-            (t(c::ScreenRecordForm_Stop), icons::SQUARE)
-        }
-        _ => (t(c::ScreenRecordForm_Start), icons::CIRCLE_PLAY),
+        RecordingStatus::Waiting => (t(c::ScreenRecordForm_Start), icons::CIRCLE_PLAY),
+        // Stopped, while ffmpeg finishes the file, too: upstream leaves the button as it was.
+        _ => (t(c::ScreenRecordForm_Stop), icons::SQUARE),
     }
 }
 
 /// The Pause/Resume button's text and glyph (`UpdateUI`: `Strings.Resume`,
 /// `Strings.Pause`).
-fn pause_label(status: RecordingStatus) -> (&'static str, char) {
+pub(crate) fn pause_label(status: RecordingStatus) -> (&'static str, char) {
     match status {
         RecordingStatus::Waiting | RecordingStatus::Paused => (t(c::Resume), icons::PLAY),
         _ => (t(c::Pause), icons::PAUSE),

@@ -103,6 +103,8 @@ pub struct Notification {
     pub text: String,
     pub url: String,
     pub file_path: String,
+    /// How many pixels make a point, of a picture of the screen.
+    pub scale: Option<f64>,
     pub has_image: bool,
     pub actions: Vec<ToastAction>,
     /// Whether each of `actions`' buttons closes the notice (`DismissNotification`).
@@ -154,6 +156,7 @@ impl Notification {
             text: text.to_string(),
             url: String::new(),
             file_path: String::new(),
+            scale: None,
             has_image: false,
             actions: settings
                 .buttons
@@ -200,6 +203,7 @@ impl Notification {
             text: config.text,
             url: config.url,
             file_path: config.file_path,
+            scale: config.scale,
             has_image: preview.is_some(),
             actions: config.buttons.iter().map(|b| action(b.action)).collect(),
             dismiss: config

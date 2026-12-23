@@ -371,6 +371,7 @@ impl AppState {
             auto_hide: general.toast_window_auto_hide,
             file_path: path.display().to_string(),
             image: None,
+            scale: None,
             title: t(s::Download_ToastSavedTitle).to_string(),
             text: path
                 .file_name()

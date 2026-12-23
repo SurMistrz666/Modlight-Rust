@@ -229,6 +229,8 @@ pub struct TaskMetadata {
     pub image: Option<std::sync::Arc<image::RgbaImage>>,
     pub window_title: Option<String>,
     pub process_name: Option<String>,
+    /// How many pixels make a point, of a picture of the screen; nothing is known of others.
+    pub scale: Option<f64>,
 }
 
 /// `TaskInfo`.

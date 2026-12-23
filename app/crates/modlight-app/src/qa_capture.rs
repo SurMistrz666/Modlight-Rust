@@ -266,6 +266,7 @@ pub fn prepare(screen: &str, state: &mut AppState) -> Option<Vec2> {
                     )),
                     window_title: Some("Notes".into()),
                     process_name: Some("Notes".into()),
+                    scale: None,
                 }
             };
             let window =

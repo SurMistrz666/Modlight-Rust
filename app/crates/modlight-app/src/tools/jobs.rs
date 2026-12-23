@@ -173,13 +173,13 @@ pub fn run(state: &mut AppState, job: HotkeyType, settings: TaskSettings, file: 
         }
         H::QRCodeScanRegion => state.open_qr_code_scan(None, Some(super::qr::ScanMode::Region)),
         H::PinToScreen => match file {
-            Some(file) => state.pin_file(&file, &settings),
+            Some(file) => state.pin_file(&file, None, &settings),
             None => state.open_pin_startup(settings),
         },
         H::PinToScreenFromScreen => state.pin_from_screen(settings),
         H::PinToScreenFromClipboard => state.pin_from_clipboard(settings),
         H::PinToScreenFromFile => match file {
-            Some(file) => state.pin_file(&file, &settings),
+            Some(file) => state.pin_file(&file, None, &settings),
             None => state.pin_from_file(settings),
         },
         H::PinToScreenCloseAll => state.pin_close_all(settings),

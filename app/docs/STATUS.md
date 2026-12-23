@@ -78,6 +78,7 @@ Snapshots of every screen below that is drawn live in
 | After capture, auto capture, quick task menu and its editor | done (snapshots `after-capture*`, `auto-capture`, `quick-task-*`); no image editor selector, there is one editor (`MACOS.md`) |
 | First run (`FirstTimeConfig`), about, debug log, components | done (snapshots `first-run`, `about`, `debug-log*`, `components`) |
 | Region capture overlay, recording frame and toolbar, scrolling capture window | done in drawing and behaviour with the fake desktop; real-window checks listed in `docs/handoff/app-3.md` (snapshots `region-capture*`, `recording-toolbar*`, `scrolling-capture`) |
+| The recording's own icon in the menu bar or notification area (`ScreenRecordWindow._trayIcon`) | done (`recording_tray.rs`); what it shows and does is tested without an icon | Not looked at in a real menu bar yet: the time beside it, Control and a click. |
 | History and image history windows (`ShareX.HistoryLib` views) | done (phase 5; see "ShareX tools") |
 | Image editor | done in drawing and behaviour headlessly; see "Image editor" below |
 | ShareX tools | done (phase 5; see "ShareX tools") |

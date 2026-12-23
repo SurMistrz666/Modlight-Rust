@@ -42,6 +42,8 @@ pub struct NotificationConfig {
     pub auto_hide: bool,
     pub file_path: String,
     pub image: Option<Arc<image::RgbaImage>>,
+    /// The picture's scale (`TaskMetadata::scale`), for "Pin to screen".
+    pub scale: Option<f64>,
     pub title: String,
     pub text: String,
     pub url: String,
@@ -120,9 +122,11 @@ pub enum TaskEffect {
     /// Open the sign-in window without waiting for it (`GetInvalidConfigResult`).
     ShowSignIn,
     /// `TaskHelpers.PinToScreen(image, taskSettings)`: the picture pinned to the screen
-    /// with the task's own pin options (phase 5).
+    /// with the task's own pin options (phase 5), and its scale
+    /// (`TaskMetadata::scale`).
     PinToScreen(
         Arc<image::RgbaImage>,
+        Option<f64>,
         Box<crate::tasks::settings::TaskSettings>,
     ),
     /// `TaskHelpers.OCRImage(image, taskSettings)` (`DoOCR`, phase 5).

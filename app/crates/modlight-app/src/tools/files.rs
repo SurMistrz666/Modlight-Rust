@@ -163,7 +163,7 @@ mod tests {
 
         let mut state = crate::qa::state(&crate::qa::Look::default(), false);
         let settings = state.default_task_settings();
-        state.pin_file(&photo, &settings);
+        state.pin_file(&photo, None, &settings);
         state.open_image_effects(Some(photo.clone()), settings);
         state.annotate_file(&photo);
         settle(&mut state, |s| !s.windows.editors.sessions.is_empty());
@@ -192,7 +192,7 @@ mod tests {
         let settings = state.default_task_settings();
         let opened = state.tools.windows.len();
         state.open_image_viewer_file(&broken);
-        state.pin_file(&broken, &settings);
+        state.pin_file(&broken, None, &settings);
         state.ocr_file(broken.clone(), settings.clone());
         state.open_image_effects(Some(broken.clone()), settings);
         state.annotate_file(&broken);

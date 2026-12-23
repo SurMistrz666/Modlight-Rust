@@ -473,7 +473,7 @@ pub fn run<W: HistoryHost>(window: &mut W, state: &mut AppState, act: Act) {
             let file = PathBuf::from(&path);
             match act {
                 Act::EditImage => state.annotate_file(&file),
-                Act::Pin => state.pin_file(&file, &settings),
+                Act::Pin => state.pin_file(&file, None, &settings),
                 _ => state.open_analyze_image(Some(file), settings),
             }
         }

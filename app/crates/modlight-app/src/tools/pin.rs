@@ -4,9 +4,9 @@
 //! folds it to its preview size, a right click closes it, the middle button resets it;
 //! a toolbar on hover (copy, the scale, options, close).
 //!
-//! Sizes are in points. A picture pinned from the screen comes back at the size it had
-//! there (its pixels divided by the display's scale); a file or the clipboard's picture
-//! takes one point per pixel, as Avalonia's DIPs do.
+//! Sizes are in points. A picture of the screen comes back at the size it had there (its
+//! pixels divided by the display's scale), chosen for pinning or captured; a file or the
+//! clipboard's picture takes one point per pixel, as Avalonia's DIPs do.
 
 use std::sync::Arc;
 
@@ -1311,13 +1311,20 @@ impl AppState {
         )
     }
 
-    /// `PinToScreen(image, location)` from a picture of the screen.
-    pub fn pin_picture(&mut self, image: Arc<RgbaImage>, settings: &TaskSettings) {
+    /// `PinToScreen(image, location)`. `scale`: how many of its pixels make a point, of a
+    /// picture of the screen (`TaskMetadata::scale`). Not upstream, where a capture of a
+    /// display at 200% was pinned at twice its size.
+    pub fn pin_picture(
+        &mut self,
+        image: Arc<RgbaImage>,
+        scale: Option<f64>,
+        settings: &TaskSettings,
+    ) {
         self.pin(
             PinSource {
                 image,
                 location: None,
-                pixels_per_point: 1.0,
+                pixels_per_point: scale.unwrap_or(1.0) as f32,
             },
             settings,
         );
@@ -1362,9 +1369,14 @@ impl AppState {
     }
 
     /// `PinToScreen(filePath)`.
-    pub fn pin_file(&mut self, path: &std::path::Path, settings: &TaskSettings) {
+    pub fn pin_file(
+        &mut self,
+        path: &std::path::Path,
+        scale: Option<f64>,
+        settings: &TaskSettings,
+    ) {
         if let Some(image) = self.picture_for_tool(path) {
-            self.pin_picture(Arc::new(image), settings);
+            self.pin_picture(Arc::new(image), scale, settings);
         }
     }
 
@@ -1492,6 +1504,19 @@ mod tests {
             PinToScreenOptions::default(),
             OptionsHome::Defaults,
         )
+    }
+
+    /// A capture of a Retina display was pinned at twice the size it had on the screen;
+    /// upstream takes one point per pixel. A file still does.
+    #[test]
+    fn a_capture_is_pinned_at_the_size_it_had() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let settings = state.default_task_settings();
+        let picture = Arc::new(RgbaImage::new(600, 400));
+        state.pin_picture(picture.clone(), Some(2.0), &settings);
+        state.pin_picture(picture, None, &settings);
+        let sizes: Vec<(f64, f64)> = state.tools.pins.iter().map(Pin::image_points).collect();
+        assert_eq!(sizes, [(300.0, 200.0), (600.0, 400.0)]);
     }
 
     /// One frame of the pinned picture with the pointer over it and these events.

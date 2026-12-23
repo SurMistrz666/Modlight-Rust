@@ -290,6 +290,7 @@ impl TaskManager {
                                 auto_hide: general.toast_window_auto_hide,
                                 file_path: info.file_path().to_string(),
                                 image: state.image.clone(),
+                                scale: info.metadata.scale,
                                 title: format!(
                                     "Modlight - {}",
                                     t(s::TaskManager_task_UploadCompleted_ShareX___Task_completed)

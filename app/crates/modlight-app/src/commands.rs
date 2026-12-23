@@ -87,7 +87,8 @@ pub enum Command {
     CopyHistoryLink(u64),
     OpenUrl(String),
     /// The file, and whether it went to Modlight.
-    RetryUpload(std::path::PathBuf, bool),
+    /// The row of the upload history.
+    RetryUpload(u64),
     ToggleAfterUploadTask(u32),
     ToggleAfterCaptureTask(u32),
     /// The tray's image effect preset (`SelectedImageEffectPreset` of the defaults).
@@ -218,7 +219,7 @@ impl AppState {
             Command::RefreshUploadHistory => self.refresh_upload_history(),
             Command::CopyHistoryLink(key) => self.copy_history_link(key),
             Command::OpenUrl(url) => self.open_url(&url),
-            Command::RetryUpload(path, to_modlight) => self.retry_upload(path, to_modlight),
+            Command::RetryUpload(row) => self.retry_upload(row),
             Command::ToggleAfterUploadTask(bit) => self.toggle_after_upload_task(bit),
             Command::ToggleAfterCaptureTask(bit) => self.toggle_after_capture_task(bit),
             Command::SelectImageEffectPreset(index) => self.select_image_effect_preset(index),

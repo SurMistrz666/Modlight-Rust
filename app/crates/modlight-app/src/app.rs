@@ -47,6 +47,8 @@ pub struct ModlightApp {
     /// The title band's logo, and whether it is the Graphite one.
     logo: Option<(bool, egui::TextureHandle)>,
     tray: Option<crate::tray::Tray>,
+    /// The icon of a recording that runs.
+    recording_tray: Option<crate::recording_tray::RecordingTray>,
     clipboard: Option<arboard::Clipboard>,
     allow_close: bool,
     focused: bool,
@@ -235,6 +237,7 @@ impl ModlightApp {
             mode,
             logo,
             tray: None,
+            recording_tray: None,
             clipboard: None,
             allow_close: false,
             focused: true,
@@ -407,6 +410,10 @@ impl ModlightApp {
             for command in tray.commands(&self.state) {
                 self.state.push(command);
             }
+        }
+        // With or without the app's own icon, as upstream's.
+        if self.mode == Mode::Normal {
+            crate::recording_tray::follow(&mut self.recording_tray, ctx, &mut self.state);
         }
         // "Show tray icon" takes the icon away and brings it back at once.
         if self.mode == Mode::Normal {

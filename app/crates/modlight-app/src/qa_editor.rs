@@ -51,7 +51,7 @@ pub fn prepare(screen: &str, state: &mut AppState) -> Option<Vec2> {
             // Task mode (`AnnotateImage` after a capture): Continue and Cancel, no start screen.
             let (reply, _answer) = tokio::sync::oneshot::channel();
             let image = modlight_editor::qa::sample_image(960, 600);
-            state.annotate_for_task(std::sync::Arc::new(image), false, reply);
+            state.annotate_for_task(std::sync::Arc::new(image), None, false, reply);
         }
     }
     Some(vec2(

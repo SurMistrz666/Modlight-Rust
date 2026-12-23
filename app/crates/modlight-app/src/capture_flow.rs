@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use modlight_core::capture::geometry::IRect;
 use modlight_core::capture::region::{RegionKind, RegionOutcome, RegionSession};
-use modlight_core::capture::source::{CaptureError, FakeSource, SharedSource};
+use modlight_core::capture::source::{CaptureError, FakeSource, LeaveOut, SharedSource};
 use modlight_core::capture::{self, CaptureKind, CaptureStep, Captured};
 use modlight_core::hotkeys::{FakeBackend, HotkeyManager, HotkeySettings, HotkeyType};
 use modlight_core::l10n::{Arg, format, s, t};
@@ -1295,9 +1295,16 @@ impl AppState {
             .show_toast_notification_after_task_completed = false;
         let source = self.captures.source.clone();
         let cursor = settings.capture_settings.show_cursor;
+        // Not upstream: without the desktop's icons when captures are taken without them. On
+        // Windows they would blink every few seconds: the system hides them for everybody.
+        let leave_out = LeaveOut {
+            icons: cfg!(not(windows)) && settings.capture_settings.capture_auto_hide_desktop_icons,
+            taskbar: false,
+        };
         self.captures.busy = true;
         self.rt.spawn_blocking(move || {
-            let picture = source.capture_rect(rect, cursor);
+            let picture = source.capture_rect_without(rect, cursor, leave_out);
+            let scale = source.scale_for(rect);
             move |state: &mut AppState, _ctx: &egui::Context| {
                 state.captures.busy = false;
                 let picture = match picture {
@@ -1325,6 +1332,7 @@ impl AppState {
                     PendingImage {
                         metadata: TaskMetadata {
                             image: Some(Arc::new(picture)),
+                            scale: Some(scale),
                             ..TaskMetadata::default()
                         },
                         settings,
@@ -1840,6 +1848,32 @@ mod tests {
         assert!(state.captures.busy);
         settle(&mut state);
         assert_eq!(state.captures.auto_capture.count, 1);
+    }
+
+    /// "Automatically hide desktop icons" counts for auto capture as well, where hiding them
+    /// is not to be seen (a Mac).
+    #[test]
+    fn an_auto_capture_leaves_the_desktop_icons_out() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), false);
+        let source = Arc::new(crate::qa_capture::qa_desktop());
+        state.captures.source = source.clone();
+        let region = IRect::new(0, 0, 64, 48).to_text();
+        state
+            .config
+            .set("AutoCaptureRegion", serde_json::json!(region));
+        let mut settings = state.default_task_settings();
+        settings.after_capture_job = AfterCaptureTasks::None;
+        settings.capture_settings.capture_auto_hide_desktop_icons = true;
+        state.start_auto_capture(settings);
+        state.time = state.captures.auto_capture.next_at;
+        state.tick_auto_capture(&egui::Context::default());
+        settle(&mut state);
+        let icons = cfg!(not(windows));
+        let taskbar = false;
+        assert_eq!(
+            *source.left_out.lock().unwrap(),
+            [LeaveOut { icons, taskbar }]
+        );
     }
 
     /// Auto capture counted every tick as a picture. With the permission off it said

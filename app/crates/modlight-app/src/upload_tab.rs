@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use modlight_core::icons;
 use modlight_core::l10n::{Arg, format, s, t};
-use modlight_core::tasks::info::{TaskInfo, TaskStatus};
+use modlight_core::tasks::info::{TaskInfo, TaskJob, TaskStatus};
 use modlight_core::tasks::worker::TaskState;
 use modlight_core::upload::item::{QueueItem, QueueReason, QueueState};
 use modlight_core::upload::progress::ProgressManager;
@@ -51,8 +51,13 @@ pub struct HistoryRow {
     pub canceled: bool,
     pub reason: String,
     pub retry_path: Option<PathBuf>,
-    /// Whether it went to Modlight (a retry goes there again).
+    /// Whether it went to Modlight (a retry goes there again), and into which folder.
     pub to_modlight: bool,
+    pub folder: Option<String>,
+    /// The hotkey it was started with (`HotkeySettings::serial`), whose settings it had.
+    pub hotkey: Option<u64>,
+    /// Its file is a finished picture: the effects are in it.
+    pub finished: bool,
     /// Until when the copy button shows a tick (UI seconds).
     pub copied_until: f64,
 }
@@ -222,6 +227,10 @@ impl UploadTab {
             // One that never started was not decided yet: its retry follows the settings.
             to_modlight: info.settings.targets_modlight_only()
                 || (info.task_start_time.is_some() && info.custom_uploader().is_none()),
+            // A folder the server does not know (404) would fail again and again.
+            folder: state.aimed_at().filter(|_| state.last_answer != Some(404)),
+            hotkey: info.settings.hotkey,
+            finished: info.job == TaskJob::Job && !state.file_is_source,
             destination: info.uploader_host().unwrap_or_default(),
             copied_until: 0.0,
         }
@@ -254,6 +263,12 @@ impl UploadTab {
                 file_to_retry(outcome.succeeded, &outcome.item.source_path)
             },
             to_modlight: true,
+            // Refused as it is, perhaps for its folder: anywhere else, then.
+            folder: (outcome.reason != QueueReason::Refused)
+                .then(|| outcome.item.folder_id.clone())
+                .flatten(),
+            hotkey: None,
+            finished: true,
             destination: "Modlight".into(),
             copied_until: 0.0,
         }
@@ -283,6 +298,9 @@ impl UploadTab {
             reason: String::new(),
             retry_path: None,
             to_modlight: item.host == "Modlight",
+            folder: None,
+            hotkey: None,
+            finished: true,
             destination: item.host.clone(),
             copied_until: 0.0,
         }
@@ -741,10 +759,7 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, rect: Rect) {
                                 state.pending.push(match action {
                                     HistoryAction::Copy => Command::CopyHistoryLink(row.key),
                                     HistoryAction::Open => Command::OpenUrl(row.link.clone()),
-                                    HistoryAction::Retry => Command::RetryUpload(
-                                        row.retry_path.clone().unwrap_or_default(),
-                                        row.to_modlight,
-                                    ),
+                                    HistoryAction::Retry => Command::RetryUpload(row.key),
                                 });
                             }
                         }

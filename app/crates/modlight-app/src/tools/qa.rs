@@ -259,7 +259,7 @@ pub fn prepare(screen: &str, state: &mut AppState, ctx: &egui::Context) -> Optio
         }
         "pinned-image" => {
             let settings = state.default_task_settings();
-            state.pin_picture(Arc::new(sunset(420, 260)), &settings);
+            state.pin_picture(Arc::new(sunset(420, 260)), None, &settings);
             let pin = state.tools.pins.last_mut().expect("pinned");
             pin.show_toolbar = true;
             Some(pin.size)

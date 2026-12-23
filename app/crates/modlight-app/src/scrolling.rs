@@ -45,6 +45,8 @@ pub struct ScrollingWindow {
     pub status: Option<ScrollingStatus>,
     pub status_text: String,
     pub result: Option<Arc<RgbaImage>>,
+    /// How many pixels of it make a point.
+    scale: Option<f64>,
     /// The result on the GPU, in parts of at most one texture's side each, with where
     /// each lies in the picture.
     texture: Option<Vec<(egui::TextureHandle, Rect)>>,
@@ -78,6 +80,7 @@ impl ScrollingWindow {
             status: None,
             status_text: t(c::ScrollingCaptureWindow_Ready).to_string(),
             result: None,
+            scale: None,
             texture: None,
             editing: None,
             region: None,
@@ -626,6 +629,7 @@ pub fn region_chosen(state: &mut AppState, rect: IRect, window_info: Option<Wind
     };
     window.capturing = true;
     window.result = None;
+    window.scale = Some(state.captures.source.scale_for(rect));
     window.texture = None;
     window.status = None;
     window.status_text = t(c::ScrollingCaptureWindow_Capturing).to_string();
@@ -695,9 +699,11 @@ pub fn upload(state: &mut AppState) {
         return;
     };
     let settings = window.settings.clone();
+    let scale = window.scale;
     state.run_image_task(PendingImage {
         metadata: TaskMetadata {
             image: Some(result),
+            scale,
             ..TaskMetadata::default()
         },
         settings,

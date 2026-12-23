@@ -4,6 +4,32 @@
 use std::any::Any;
 use std::time::Duration;
 
+/// The digits of the text beside a menu bar icon, all of one width: a clock in the menu bar's
+/// own font pushes the icons to its left about with every second.
+#[cfg(target_os = "macos")]
+pub fn steady_digits(item: &objc2_app_kit::NSStatusItem) {
+    use objc2_app_kit::{NSFont, NSFontWeightRegular};
+
+    let Some(mtm) = objc2_foundation::MainThreadMarker::new() else {
+        return;
+    };
+    if let Some(button) = item.button(mtm) {
+        let size = NSFont::menuBarFontOfSize(0.0).pointSize();
+        // SAFETY: a constant of AppKit's.
+        let weight = unsafe { NSFontWeightRegular };
+        let font = NSFont::monospacedDigitSystemFontOfSize_weight(size, weight);
+        button.setFont(Some(&font));
+    }
+}
+
+/// Whether Control is held down: a click with it is the right button of whoever has one.
+#[cfg(target_os = "macos")]
+pub fn control_held() -> bool {
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags};
+
+    NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Control)
+}
+
 /// While a menu is open the system keeps hotkeys back and hands them over as it closes, so
 /// the press that was to close it arrives a moment after it closed.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

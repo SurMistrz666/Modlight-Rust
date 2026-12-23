@@ -155,10 +155,16 @@ fn with_window(mut metadata: TaskMetadata, window: Option<&WindowInfo>) -> TaskM
     metadata
 }
 
-fn done(kind: CaptureKind, metadata: TaskMetadata, image: image::RgbaImage) -> CaptureStep {
+fn done(
+    kind: CaptureKind,
+    metadata: TaskMetadata,
+    image: image::RgbaImage,
+    scale: f64,
+) -> CaptureStep {
     CaptureStep::Done(Captured {
         metadata: TaskMetadata {
             image: Some(Arc::new(image)),
+            scale: Some(scale),
             ..metadata
         },
         modified: false,
@@ -282,7 +288,15 @@ pub fn capture(
 ) -> CaptureStep {
     let capture = &settings.capture_settings;
     let cursor = capture.show_cursor;
-    let take = |rect: IRect| source.capture_rect_without(rect, cursor, without(settings));
+    // Each with the area it is a picture of.
+    let take = |rect: IRect| {
+        let image = source.capture_rect_without(rect, cursor, without(settings))?;
+        Ok((image, rect))
+    };
+    let take_window = |window: &WindowInfo| {
+        let image = capture_window(source, window, settings)?;
+        Ok((image, window.rect))
+    };
     let result = match &kind {
         CaptureKind::Fullscreen => {
             // `CaptureFullscreen`: the whole desktop, named after the working area's owner.
@@ -304,12 +318,12 @@ pub fn capture(
         CaptureKind::Window(window) => {
             source.activate_window(window);
             let metadata = with_window(TaskMetadata::default(), Some(window));
-            capture_window(source, window, settings).map(|image| (metadata, image))
+            take_window(window).map(|image| (metadata, image))
         }
         CaptureKind::ActiveWindow => match source.active_window() {
             Some(window) => {
                 let metadata = with_window(TaskMetadata::default(), Some(&window));
-                capture_window(source, &window, settings).map(|image| (metadata, image))
+                take_window(&window).map(|image| (metadata, image))
             }
             None => Err(CaptureError::Nothing),
         },
@@ -322,7 +336,7 @@ pub fn capture(
                 Some(window) => {
                     source.activate_window(&window);
                     let metadata = with_window(TaskMetadata::default(), Some(&window));
-                    capture_window(source, &window, settings).map(|image| (metadata, image))
+                    take_window(&window).map(|image| (metadata, image))
                 }
                 None => {
                     return CaptureStep::Message(
@@ -363,7 +377,7 @@ pub fn capture(
         }
     };
     match result {
-        Ok((metadata, image)) => done(kind, metadata, image),
+        Ok((metadata, (image, rect))) => done(kind, metadata, image, source.scale_for(rect)),
         Err(error) => CaptureStep::Nothing(Some(error)),
     }
 }
@@ -469,6 +483,10 @@ pub fn finish_region(
         return Err(CaptureError::Nothing);
     };
     let image = region_picture(request, outcome, source)?;
+    let scale = match &request.image {
+        Some(_) if request.kind != RegionKind::Transparent => request.scale,
+        _ => source.scale_for(*screen_rect),
+    };
     let mut last = last_region();
     match request.kind {
         RegionKind::Default => last.rect = *screen_rect,
@@ -479,6 +497,7 @@ pub fn finish_region(
     let metadata = with_window(
         TaskMetadata {
             image: Some(Arc::new(image)),
+            scale: Some(scale),
             ..TaskMetadata::default()
         },
         window.as_ref(),
@@ -517,7 +536,7 @@ pub fn after_capture_settings(captured: &Captured, settings: &TaskSettings) -> T
 #[cfg(test)]
 mod tests {
     use super::*;
-    use source::FakeSource;
+    use source::{FakeSource, ScreenInfo};
 
     /// Tests that write the process-wide last region take turns.
     static LAST_REGION_TESTS: Mutex<()> = Mutex::new(());
@@ -786,6 +805,57 @@ mod tests {
         assert_eq!(window.metadata.window_title.as_deref(), Some("Notes"));
         assert_eq!(window.metadata.process_name.as_deref(), Some("Notes"));
         assert_eq!(window.metadata.image.unwrap().dimensions(), (640, 420));
+    }
+
+    /// A picture of the screen knows how many of its pixels made a point there: pinned, or
+    /// shown anywhere else at its size, it needs that.
+    #[test]
+    fn a_capture_knows_the_scale_it_was_taken_at() {
+        let _turn = LAST_REGION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let screen = |id, x, scale| ScreenInfo {
+            id,
+            bounds: IRect::new(x, 0, 100, 100),
+            working_area: IRect::new(x, 0, 100, 100),
+            scale,
+            primary: id == 1,
+            name: String::new(),
+            pixel_size: None,
+        };
+        let window = WindowInfo {
+            id: 1,
+            title: "Notes".into(),
+            process_name: "Notes".into(),
+            pid: 1,
+            rect: IRect::new(110, 10, 50, 40),
+            on_screen: true,
+        };
+        let source = FakeSource::new(
+            image::RgbaImage::new(400, 200),
+            2.0,
+            vec![screen(1, 0, 2.0), screen(2, 100, 1.0)],
+            vec![window.clone()],
+        );
+        let settings = TaskSettings::default();
+        for (kind, scale) in [
+            (CaptureKind::Fullscreen, 2.0),
+            (CaptureKind::Monitor(IRect::new(0, 0, 100, 100)), 2.0),
+            (CaptureKind::Monitor(IRect::new(100, 0, 100, 100)), 1.0),
+            (CaptureKind::Window(window), 1.0),
+        ] {
+            let captured = picture(capture(kind.clone(), &settings, &source));
+            assert_eq!(captured.metadata.scale, Some(scale), "{kind:?}");
+        }
+        // Cut out of one picture of both displays, taken at the higher scale.
+        let region = CaptureKind::Region(RegionKind::Default);
+        let request = overlay_request(capture(region, &settings, &source));
+        let outcome = RegionOutcome::Completed {
+            image_rect: IRect::new(220, 20, 40, 30),
+            screen_rect: IRect::new(110, 10, 20, 15),
+            window: None,
+        };
+        let captured = finish_region(&request, &outcome, &source, false).unwrap();
+        assert_eq!(captured.metadata.scale, Some(2.0));
+        set_last_region(LastRegion::default());
     }
 
     #[test]

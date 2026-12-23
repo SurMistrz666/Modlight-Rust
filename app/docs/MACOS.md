@@ -328,6 +328,10 @@ own output and two Developer ID apps.
     refuses the screen.
 - **An upload that waits in the queue** has its row there alone. Upstream lists it as
   "Cancelled" too, with a "Retry" that sends the file a second time.
+- **"Retry" on the Upload tab** sends the file into the folder it was meant for and with the
+  settings of the hotkey it came from, as they are now; upstream's goes to the default folder with
+  the default task settings. When the server said that there is no such folder, it goes to the
+  default one. A picture that has its effects in it does not get them once more.
 - **A folder typed as `~/Pictures`** is the one in the home folder
   (`file_helpers::expand_folder_variables`); as a relative path it was a folder inside the app.
 - **A setting that cannot be read** (a wrong type, `null`) keeps its default, and the log names
@@ -350,13 +354,23 @@ own output and two Developer ID apps.
   than half moves can still go on until somebody stops it.
 - **The toolbar of a recording stays on the display**, between the menu bar and the Dock: under
   the area, else above it, else in it (it is not in the video). Upstream has it under the area
-  always, off the screen for a whole display, and an icon of the recording's own in the tray
-  with the same buttons. Dragged by its timer the area follows the pointer and stays on the
-  desktop.
+  always, off the screen for a whole display. Dragged by its timer the area follows the pointer
+  and stays on the desktop.
+- **The recording's icon in the menu bar** (`recording_tray.rs`; upstream's `_trayIcon`) is a ring
+  in colour, not a template: red with a square while it records (a click stops), amber with a dot
+  or two bars while it waits. The time stands beside it, in digits of one width, unless "Show
+  timer" is off. Control and a click opens the menu, as the right button does. While the second
+  pass runs the ring fills up, the percentage is beside it, and the menu can still abort, without
+  the question: that is asked on the toolbar, which is away then. Upstream's menu is off then.
 - **A set length of a recording** goes on counting after a pause; upstream's begins anew. From an
   hour on the clock shows the hours (`1:05:12:34`); upstream's starts at zero again.
 - **An auto capture that comes due while an area is being chosen** waits until the overlay is
-  gone. Upstream takes a picture of the darkened overlay.
+  gone. Upstream takes a picture of the darkened overlay. It leaves the icons of the desktop out,
+  too, when captures do (on a Mac; on Windows they would blink every few seconds).
+- **A capture is pinned at the size it had on the screen**, by "Pin to screen" after a capture, in
+  the image editor opened by one and on its notice (`TaskMetadata::scale`). Upstream takes a point
+  for every pixel: a capture of a Retina display came out twice as large. A file and the picture on
+  the clipboard still do.
 - **An area of a fixed size, a square and a snapped one lie on whole pixels**, and the size at the
   pointer is that of the picture. A Mac's pointer stands between pixels, and 400 x 300 came out
   as 401 x 301.

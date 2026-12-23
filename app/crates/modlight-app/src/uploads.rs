@@ -653,6 +653,12 @@ impl AppState {
 
     // ------------------------------------------------------------------ questions
 
+    /// How many pixels make a point, of a task's picture of the screen.
+    fn task_scale(&self, task: u64) -> Option<f64> {
+        let task = self.uploads.tasks.find(task)?;
+        task.with(|s| s.info.metadata.scale)
+    }
+
     fn task_ask(&mut self, task: u64, question: TaskQuestion, reply: oneshot::Sender<TaskAnswer>) {
         if matches!(question, TaskQuestion::SignIn) {
             self.show_sign_in();
@@ -665,11 +671,11 @@ impl AppState {
                 return;
             }
             TaskQuestion::Annotate(image) => {
-                self.annotate_for_task(image, false, reply);
+                self.annotate_for_task(image, self.task_scale(task), false, reply);
                 return;
             }
             TaskQuestion::Beautify(image) => {
-                self.annotate_for_task(image, true, reply);
+                self.annotate_for_task(image, self.task_scale(task), true, reply);
                 return;
             }
             TaskQuestion::ImageEffects(image, settings) => {
@@ -1028,7 +1034,9 @@ impl AppState {
             TaskEffect::ShowSignIn => self.show_sign_in(),
             // `TaskHelpers.PinToScreen(image, taskSettings)` (phase 5, `tools::pin`): the
             // task's own pin options, and its hotkey is where changes to them go.
-            TaskEffect::PinToScreen(image, settings) => self.pin_picture(image, &settings),
+            TaskEffect::PinToScreen(image, scale, settings) => {
+                self.pin_picture(image, scale, &settings)
+            }
             // The other tools a task hands work to (phase 5, `tools`).
             TaskEffect::Ocr(image, settings) => self.ocr_image((*image).clone(), None, *settings),
             TaskEffect::AnalyzeImage(file, settings) => self.task_analyze_image(file, *settings),
@@ -1086,6 +1094,7 @@ impl AppState {
         };
         let path = notice.file_path.clone();
         let url = notice.url.clone();
+        let scale = notice.scale;
         let image = notice.preview.as_ref().map(|p| p.picture.clone());
         if action == ToastAction::CopyImageToClipboard {
             self.copy_notice_image(&path, image);
@@ -1108,7 +1117,7 @@ impl AppState {
             ToastAction::PinToScreen => {
                 if !path.is_empty() {
                     let settings = self.default_task_settings();
-                    self.pin_file(&file, &settings);
+                    self.pin_file(&file, scale, &settings);
                 }
             }
             ToastAction::CopyFile => {
@@ -1786,15 +1795,34 @@ impl AppState {
         }
     }
 
-    /// Try a failed upload again; one that went to Modlight goes there again, whatever the
-    /// custom uploaders say by now.
-    pub fn retry_upload(&mut self, path: PathBuf, to_modlight: bool) {
-        if path.is_file() {
-            let mut settings = self.default_task_settings();
-            settings.modlight_only = to_modlight;
-            let ctx = self.uploads.ctx.clone();
-            upload_manager::upload_file(&mut self.uploads.tasks, &path, &settings, &ctx);
+    /// Try the failed upload of a row again; one that went to Modlight goes there again,
+    /// whatever the custom uploaders say by now. Not upstream, where it went to the default
+    /// folder with the default task settings: into the folder it was meant for, and with the
+    /// settings of the hotkey it came from, as they are now.
+    pub fn retry_upload(&mut self, row: u64) {
+        let Some(row) = self.upload_tab.history.iter().find(|r| r.key == row) else {
+            return;
+        };
+        let Some(path) = row.retry_path.clone().filter(|path| path.is_file()) else {
+            return;
+        };
+        let (to_modlight, folder, finished) = (row.to_modlight, row.folder.clone(), row.finished);
+        let hotkeys = &self.captures.hotkeys.hotkeys;
+        let hotkey = hotkeys.iter().find(|h| Some(h.serial) == row.hotkey);
+        let mut settings = match hotkey.map(|h| WatchSource::Hotkey(h.task.clone())) {
+            Some(source) => self.watch_task_settings(&source),
+            None => self.default_task_settings(),
+        };
+        settings.modlight_only = to_modlight;
+        if to_modlight {
+            settings.modlight_folder_id = folder;
         }
+        if finished {
+            // "Process images during file upload" would put the effects on it once more.
+            settings.advanced_settings.process_images_during_file_upload = false;
+        }
+        let ctx = self.uploads.ctx.clone();
+        upload_manager::upload_file(&mut self.uploads.tasks, &path, &settings, &ctx);
     }
 
     pub fn cancel_task(&mut self, id: u64) {
@@ -2526,6 +2554,7 @@ mod tests {
             auto_hide: true,
             file_path: path.display().to_string(),
             image: None,
+            scale: Some(2.0),
             title: "Modlight".into(),
             text: text.into(),
             url: "https://files.example.com/a/report".into(),
@@ -3091,6 +3120,72 @@ mod tests {
             assert_eq!(row.can_retry(), can_retry, "{status:?}");
             assert_eq!(row.retry_path.is_some(), can_retry, "{status:?}");
         }
+    }
+
+    /// "Retry" sent the file to the default folder with the default settings, wherever the
+    /// upload was meant for: a file dropped on a folder's tile, or a hotkey with a folder of
+    /// its own.
+    #[test]
+    fn a_retry_goes_where_the_upload_was_meant_for() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("a.png");
+        image::RgbaImage::new(4, 4).save(&file).unwrap();
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        state.uploads.ctx.personal_folder = home.path().to_path_buf();
+        state.config.set(
+            "DefaultTaskSettings",
+            json!({"AdvancedSettings": {"ProcessImagesDuringFileUpload": true}}),
+        );
+        let mut own = HotkeySettings::new(HotkeyType::ClipboardUpload, 0);
+        own.task["UseDefaultAfterUploadJob"] = json!(false);
+        own.task["AfterUploadJob"] = json!("OpenURL");
+        modlight_core::hotkeys::save(&mut state.config, &[own]);
+        state.captures.hotkeys.hotkeys = modlight_core::hotkeys::load(&state.config);
+        let serial = state.captures.hotkeys.hotkeys[0].serial;
+
+        let failed = |state: &mut AppState, answer, captured, hotkey| {
+            let mut settings = state.default_task_settings();
+            settings.hotkey = hotkey;
+            let task = modlight_core::tasks::worker::WorkerTask::data_upload(
+                DataType::Image,
+                b"x".to_vec(),
+                "a.png",
+                settings,
+            );
+            task.with(|s| {
+                s.status = TaskStatus::Failed;
+                s.info.set_file_path(&file.to_string_lossy());
+                s.info.task_start_time = Some(chrono::Utc::now());
+                // The tile it was dropped on.
+                s.info.settings.modlight_folder_id = Some("folder-1".into());
+                s.last_answer = Some(answer);
+                if captured {
+                    s.info.job = modlight_core::tasks::info::TaskJob::Job;
+                }
+            });
+            let row = state.upload_tab.row_from_task(1, &task.snapshot());
+            let key = row.key;
+            state.upload_tab.insert(row);
+            state.retry_upload(key);
+            let task = state.uploads.tasks.tasks.last().expect("another upload");
+            task.info().settings
+        };
+
+        let settings = failed(&mut state, 500, false, None);
+        assert_eq!(settings.modlight_folder_id.as_deref(), Some("folder-1"));
+        assert!(settings.modlight_only);
+        assert!(settings.advanced_settings.process_images_during_file_upload);
+        // The server knows no such folder: it would never go up.
+        let settings = failed(&mut state, 404, false, None);
+        assert_eq!(settings.modlight_folder_id, None);
+        // A capture has its effects in it, and a hotkey what it does after an upload.
+        let settings = failed(&mut state, 500, true, Some(serial));
+        assert!(!settings.advanced_settings.process_images_during_file_upload);
+        assert_eq!(settings.hotkey, Some(serial));
+        assert_eq!(settings.after_upload_job, AfterUploadTasks::OpenURL);
+        // The hotkey is gone by now.
+        let settings = failed(&mut state, 500, true, Some(serial + 1000));
+        assert_eq!(settings.hotkey, None);
     }
 
     /// A custom upload lands in no folder: no "uploaded to" notice, and My space is left

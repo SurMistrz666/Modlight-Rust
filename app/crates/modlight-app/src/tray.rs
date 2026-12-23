@@ -16,7 +16,7 @@
 
 #[cfg(windows)]
 use std::cell::RefCell;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Mutex, Once, PoisonError};
 #[cfg(windows)]
 use std::time::{Duration, Instant};
 
@@ -25,7 +25,7 @@ use modlight_core::l10n::{Arg, format, s, t};
 use tray_icon::menu::{
     CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
 };
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::commands::Command;
 use crate::menus::{Entry, Toggle};
@@ -47,6 +47,80 @@ pub fn leave_soon() {
         std::process::exit(0);
     });
 }
+/// The entries chosen in the app's menu since the last frame, and on Windows the clicks on
+/// its icon.
+static CHOSEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+#[cfg(windows)]
+static CLICKS: Mutex<Vec<Click>> = Mutex::new(Vec::new());
+
+fn taken<T>(heard: &Mutex<Vec<T>>) -> Vec<T> {
+    std::mem::take(&mut *heard.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+fn hear<T>(heard: &Mutex<Vec<T>>, what: T) {
+    heard
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(what);
+}
+
+/// Listen to the icons and their menus. The crates take one handler each, once in the
+/// process's life, and there are two icons, the app's and a recording's
+/// ([`crate::recording_tray`]), of which either may come first.
+pub(crate) fn listen(ctx: &egui::Context) {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let wake = ctx.clone();
+        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+            let id = event.id().0.clone();
+            if crate::recording_tray::heard_entry(&id) {
+                return crate::main_loop::prompt(&wake);
+            }
+            // A Mac's Exit goes to the window as Quit, which writes what is held only in
+            // memory (the name counter, the recent items, the last save folder) before
+            // closing. Should no frame come to receive the close, the process still
+            // leaves from here a moment later. On Windows the window closes the app, and
+            // the icon leaves the notification area with it.
+            #[cfg(not(windows))]
+            if id == EXIT {
+                if crate::platform::quit::busy() {
+                    // Something is unfinished: the window asks, and closes the app after.
+                    crate::platform::system::show_app_windows();
+                } else {
+                    leave_soon();
+                }
+            }
+            if id.starts_with(SHOWS) {
+                crate::platform::system::show_app_windows();
+            }
+            hear(&CHOSEN, id);
+            crate::main_loop::prompt(&wake);
+        }));
+        let wake = ctx.clone();
+        TrayIconEvent::set_event_handler(Some(move |event| {
+            let entered = matches!(event, TrayIconEvent::Enter { .. });
+            if !crate::recording_tray::heard_icon(&event) && !entered {
+                #[cfg(windows)]
+                match event {
+                    TrayIconEvent::Click {
+                        button,
+                        button_state: tray_icon::MouseButtonState::Up,
+                        ..
+                    } => match button {
+                        tray_icon::MouseButton::Right => return Popup::show(),
+                        tray_icon::MouseButton::Left => hear(&CLICKS, Click::Left(Instant::now())),
+                        tray_icon::MouseButton::Middle => hear(&CLICKS, Click::Middle),
+                    },
+                    _ => return,
+                }
+                #[cfg(not(windows))]
+                return;
+            }
+            crate::main_loop::prompt(&wake);
+        }));
+    });
+}
+
 /// Ids of entries that bring the app forward (they open a window) start with this;
 /// the rest ("q") act quietly, without showing hidden windows.
 const SHOWS: &str = "w";
@@ -119,7 +193,6 @@ pub struct Tray {
     /// The command behind each id of this menu and the ones it replaced.
     #[cfg(not(windows))]
     commands: MenuCommands,
-    events: Receiver<String>,
     /// Windows: the icon's own clicks.
     #[cfg(windows)]
     clicks: Clicks,
@@ -187,7 +260,6 @@ enum Click {
 /// (`_leftClickCount` and `_singleClickTimer`).
 #[cfg(windows)]
 struct Clicks {
-    events: Receiver<Click>,
     first_left: Option<Instant>,
     double_click: Duration,
     wake: egui::Context,
@@ -207,34 +279,7 @@ fn tray_action(state: &AppState, member: &str, default: HotkeyType) -> HotkeyTyp
 #[cfg(windows)]
 impl Clicks {
     fn new(wake: &egui::Context) -> Clicks {
-        let (sender, events) = channel();
-        let repaint = wake.clone();
-        tray_icon::TrayIconEvent::set_event_handler(Some(move |event| {
-            use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
-            let click = match event {
-                TrayIconEvent::Enter { .. } => return crate::main_loop::prompt(&repaint),
-                TrayIconEvent::Click {
-                    button: MouseButton::Right,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } => return Popup::show(),
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } => Click::Left(Instant::now()),
-                TrayIconEvent::Click {
-                    button: MouseButton::Middle,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } => Click::Middle,
-                _ => return,
-            };
-            let _ = sender.send(click);
-            crate::main_loop::prompt(&repaint);
-        }));
         Clicks {
-            events,
             first_left: None,
             double_click: crate::win32::double_click_time(),
             wake: wake.clone(),
@@ -256,7 +301,7 @@ impl Clicks {
             HotkeyType::ClipboardUploadWithContentViewer,
         );
         let mut jobs = Vec::new();
-        for click in self.events.try_iter() {
+        for click in taken(&CLICKS) {
             match click {
                 Click::Middle => jobs.push(middle),
                 Click::Left(_) if double == HotkeyType::None => jobs.push(left),
@@ -479,7 +524,7 @@ fn shows_windows(command: &Command) -> bool {
 
 /// A label as muda takes it: a single "&" would mark an access key and disappear, and a
 /// window called "Q&A" was listed as "QA".
-fn menu_label(label: &str) -> String {
+pub(crate) fn menu_label(label: &str) -> String {
     label.replace('&', "&&")
 }
 
@@ -546,30 +591,7 @@ impl Tray {
     pub fn new(ctx: &egui::Context, state: &AppState) -> Option<Tray> {
         let white = flag(state, WHITE_ICON);
         let icon = app_tray_icon(white)?;
-        let (sender, events) = channel();
-        let wake = ctx.clone();
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-            let id = event.id().0.clone();
-            // A Mac's Exit goes to the window as Quit, which writes what is held only in
-            // memory (the name counter, the recent items, the last save folder) before
-            // closing. Should no frame come to receive the close, the process still
-            // leaves from here a moment later. On Windows the window closes the app, and
-            // the icon leaves the notification area with it.
-            #[cfg(not(windows))]
-            if id == EXIT {
-                if crate::platform::quit::busy() {
-                    // Something is unfinished: the window asks, and closes the app after.
-                    crate::platform::system::show_app_windows();
-                } else {
-                    leave_soon();
-                }
-            }
-            if id.starts_with(SHOWS) {
-                crate::platform::system::show_app_windows();
-            }
-            let _ = sender.send(id);
-            crate::main_loop::prompt(&wake);
-        }));
+        listen(ctx);
         let entries = tray_entries(state);
         let builder = TrayIconBuilder::new()
             .with_icon(icon.clone())
@@ -578,15 +600,7 @@ impl Tray {
         #[cfg(not(windows))]
         let mut commands = MenuCommands::default();
         #[cfg(not(windows))]
-        let builder = {
-            let repaint = ctx.clone();
-            tray_icon::TrayIconEvent::set_event_handler(Some(move |event| {
-                if let tray_icon::TrayIconEvent::Enter { .. } = event {
-                    crate::main_loop::prompt(&repaint);
-                }
-            }));
-            builder.with_menu(Box::new(build_menu(&entries, &mut commands)))
-        };
+        let builder = builder.with_menu(Box::new(build_menu(&entries, &mut commands)));
         let tray = builder
             .build()
             .map_err(|error| log::warn!("Modlight: the tray icon could not be created: {error}"))
@@ -606,7 +620,6 @@ impl Tray {
             built_for: entries,
             #[cfg(not(windows))]
             commands,
-            events,
             #[cfg(windows)]
             clicks: Clicks::new(ctx),
             #[cfg(windows)]
@@ -675,7 +688,7 @@ impl Tray {
 
     /// What the menu (and on Windows the icon's clicks) asked for since the last frame.
     pub fn commands(&mut self, state: &AppState) -> Vec<Command> {
-        let ids: Vec<String> = self.events.try_iter().collect();
+        let ids = taken(&CHOSEN);
         #[cfg(windows)]
         {
             self.exit |= ids.iter().any(|id| id == EXIT);
@@ -752,9 +765,9 @@ impl Tray {
 /// The icon's side in pixels: the menu bar's at 2x on a Mac; on Windows twice the
 /// notification area's 16, which the system scales to its own size.
 #[cfg(not(windows))]
-const ICON_SIZE: u32 = 36;
+pub(crate) const ICON_SIZE: u32 = 36;
 #[cfg(windows)]
-const ICON_SIZE: u32 = 32;
+pub(crate) const ICON_SIZE: u32 = 32;
 
 /// A Mac draws the menu bar extra as a template image: only its alpha counts, and the
 /// system colours it for a light or dark menu bar, highlighted or not. Windows shows
@@ -1004,17 +1017,17 @@ const PROGRESS_TRACK_ALPHA: u8 = 80;
 /// and the number (0 to 99) in white in the middle. Drawn at the icon's size, digits at
 /// twice upstream's pixels.
 pub fn progress_image(percentage: i32) -> image::RgbaImage {
+    progress_image_in(percentage, PROGRESS_FILL)
+}
+
+/// The same square filled in another colour (a recording's second pass has its own).
+pub fn progress_image_in(percentage: i32, fill: [u8; 4]) -> image::RgbaImage {
     const SIZE: u32 = ICON_SIZE;
     let percentage = percentage.clamp(0, 100);
-    let fill = image::Rgba(PROGRESS_FILL);
     // `ColorHelpers.LighterColor`: a float lerp towards white, truncated.
     let lerp = |c: u8| (c as f32 + (255.0 - c as f32) * 0.3) as u8;
-    let line = image::Rgba([
-        lerp(PROGRESS_FILL[0]),
-        lerp(PROGRESS_FILL[1]),
-        lerp(PROGRESS_FILL[2]),
-        255,
-    ]);
+    let line = image::Rgba([lerp(fill[0]), lerp(fill[1]), lerp(fill[2]), 255]);
+    let fill = image::Rgba(fill);
     let mut image = image::RgbaImage::from_pixel(SIZE, SIZE, image::Rgba(PROGRESS_BACK));
     let y = (SIZE as f32 * (percentage as f32 / 100.0)) as u32;
     if y > 0 {

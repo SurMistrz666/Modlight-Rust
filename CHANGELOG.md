@@ -13,6 +13,10 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   All 230 of them on a 2880 x 1800 picture: 4.1 s instead of 7.8 s (a Mac with 16 cores), and
   3 of them above a tenth of a second instead of 19. The dots, stitches and letters an effect
   draws by the thousand are worked out on every core together, not one after another.
+- **New: a recording has an icon of its own in the menu bar** (on Windows in the notification
+  area), with the time beside it. A click stops the recording; the right button has Pause, Restart
+  and Abort. While a GIF or a WebP is being made it shows how far that is, and the menu can abort
+  it: until now only a hotkey could.
 - **Region capture: a click on the toolbar is only that.** With a window under the bar, choosing
   the ellipse captured that window at once, and a right click there cancelled the capture. An area
   drawn while the middle button went over to the tools no longer sticks to the pointer.
@@ -32,6 +36,11 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
 - **Auto capture waits for an area being chosen**; it photographed the darkened screen.
 - **Pinned pictures** stay where they are put: after a drag they trembled between two places. And
   "Topmost" can be switched off.
+- **"Pin to screen" after a capture shows it at the size it had.** On a Retina display it was twice
+  as large. The same from the editor a capture opened and from the capture's notice.
+- **"Retry" sends a failed upload where it was meant to go**: into the same folder, with the
+  settings of the same hotkey. It went to the default folder with the default settings.
+- **Auto capture leaves the desktop's icons out** when captures do (on a Mac).
 - **"Scan region" and the pin's "Select region"** no longer leave their window grey for good when
   another capture was taking its picture just then.
 - **A list that is switched off shows what is chosen in it**, not an empty box: the corner of the
@@ -65,6 +74,8 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
 - Captures and recordings: a toolbar over a window, a page that loads slowly or has something
   moving on it, the place of the recording's buttons on every kind of display, a set length with
   pauses, areas of a fixed size on whole pixels, "active monitor" at a display's edge.
+- The recording's icon: what it shows and what its menu does in every state; the scale a capture
+  is pinned at; a retry into the folder the upload was meant for.
 
 ## 0.11.0 (2026-12-23)
 

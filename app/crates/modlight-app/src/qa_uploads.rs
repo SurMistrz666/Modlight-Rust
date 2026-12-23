@@ -73,6 +73,9 @@ pub(crate) fn row(state: &mut AppState, name: &str, minutes: i64) -> HistoryRow 
         reason: String::new(),
         retry_path: None,
         to_modlight: true,
+        folder: None,
+        hotkey: None,
+        finished: true,
         copied_until: 0.0,
     }
 }
@@ -310,6 +313,7 @@ pub fn prepare(screen: &str, state: &mut AppState, picture: Option<RgbaImage>) -
                 auto_hide: general.toast_window_auto_hide,
                 file_path: String::new(),
                 image: picture.map(Arc::new),
+                scale: None,
                 title: format!(
                     "Modlight - {}",
                     t(s::TaskManager_task_UploadCompleted_ShareX___Task_completed)

@@ -37,6 +37,8 @@ pub struct EditorSession {
     pub editor: Editor,
     pub view: EditorView,
     finish: Option<Finish>,
+    /// How many pixels make a point, of a picture of the screen.
+    scale: Option<f64>,
     /// The window asked to close and the editor agreed (`CloseRequested`).
     pub closed: bool,
     /// The title last given to the window.
@@ -253,6 +255,7 @@ impl AppState {
             editor,
             view,
             finish: Some(finish),
+            scale: None,
             closed: false,
             title: String::new(),
             save_failed: false,
@@ -295,10 +298,12 @@ impl AppState {
     }
 
     /// `TaskHelpers.AnnotateImage(…, taskMode: true)` (and `BeautifyImage` with the
-    /// Background panel open): the task waits until the window closes.
+    /// Background panel open): the task waits until the window closes. `scale`: how many
+    /// pixels make a point, of a picture of the screen.
     pub fn annotate_for_task(
         &mut self,
         image: Arc<RgbaImage>,
+        scale: Option<f64>,
         background_panel: bool,
         reply: oneshot::Sender<TaskAnswer>,
     ) {
@@ -309,6 +314,9 @@ impl AppState {
             background_panel,
             Finish::Task(reply),
         );
+        if let Some(session) = self.windows.editors.sessions.last_mut() {
+            session.scale = scale;
+        }
     }
 
     /// What one editor asked for this frame.
@@ -512,8 +520,11 @@ impl AppState {
             }
             // `TaskHelpers.PinToScreen(image)` (phase 5, `tools::pin`).
             Request::PinToScreen => {
-                if let Some(image) = self.session(key).and_then(|s| s.editor.snapshot()) {
-                    self.pin_picture(std::sync::Arc::new(image), &settings);
+                let picture = self
+                    .session(key)
+                    .and_then(|s| Some((s.editor.snapshot()?, s.scale)));
+                if let Some((image, scale)) = picture {
+                    self.pin_picture(std::sync::Arc::new(image), scale, &settings);
                     self.editor_task_action_done(
                         key,
                         modlight_core::l10n::editor::MainViewModel_ImagePinnedToScreen,
