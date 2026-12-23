@@ -8,7 +8,8 @@
 // for the other scopes the dialog's first line does not promise one;
 // the dialogs scroll on a short screen, the picker having grown a row; on a phone the
 // buttons of a token stand under it (2026-12-23: beside it they cut every name to
-// "Deskt…", and which one was being revoked could not be told).
+// "Deskt…", and which one was being revoked could not be told); revoking asks first (it
+// cannot be undone, and one press beside "Narrow" cut a program off).
 "use client";
 
 import { useState, useTransition } from "react";
@@ -147,6 +148,7 @@ export function TokenManager({
   const t = useTranslations("tokens");
   const tc = useTranslations("common");
   const ts = useTranslations("sharex.manager");
+  const tOwn = useTranslations("library.tokens");
   const [createOpen, setCreateOpen] = useState(false);
   // relativeTime formats through Intl, so it has to be told whose language
   // this is; without it a Polish reader gets English ages.
@@ -164,6 +166,9 @@ export function TokenManager({
   // The token whose scope is being narrowed, and the choice being considered.
   const [narrowing, setNarrowing] = useState<{ id: string; from: TokenScope } | null>(null);
   const [narrowTo, setNarrowTo] = useState<TokenScope | null>(null);
+  // The token to be revoked, once the answer is yes. It stays while the dialog fades away.
+  const [asked, setAsked] = useState<TokenView | null>(null);
+  const [asking, setAsking] = useState(false);
 
   const active = tokens.filter((t) => !t.revokedAt);
   const suggestedName =
@@ -208,6 +213,7 @@ export function TokenManager({
       try {
         await revokeUploadToken(id);
         toast.success(t("manager.revoked"));
+        setAsking(false);
       } catch {
         toast.error(t("manager.revokeError"));
       } finally {
@@ -353,7 +359,10 @@ export function TokenManager({
                     <Button
                       variant="destructive"
                       size="sm"
-                      onClick={() => handleRevoke(token.id)}
+                      onClick={() => {
+                        setAsked(token);
+                        setAsking(true);
+                      }}
                       disabled={pending && revoking === token.id}
                     >
                       <Trash2 />
@@ -508,6 +517,33 @@ export function TokenManager({
               </div>
             </>
           )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={asking} onOpenChange={(o) => !o && !pending && setAsking(false)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 pr-6 wrap-anywhere">
+              <Trash2 className="text-destructive size-4 shrink-0" />
+              {tOwn("revokeTitle", { name: asked?.name ?? "" })}
+            </DialogTitle>
+            <DialogDescription>{tOwn("revokeDesc")}</DialogDescription>
+          </DialogHeader>
+          <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
+            <Clock3 className="size-3" />
+            {asked?.lastUsedAt
+              ? t("manager.used", { time: relativeTime(asked.lastUsedAt, locale) })
+              : t("manager.neverUsed")}
+          </p>
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            <Button variant="ghost" onClick={() => setAsking(false)} disabled={pending}>
+              {tc("cancel")}
+            </Button>
+            <Button variant="destructive" onClick={() => asked && handleRevoke(asked.id)} disabled={pending}>
+              <Trash2 />
+              {pending && revoking ? t("manager.revoking") : t("manager.revoke")}
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
 

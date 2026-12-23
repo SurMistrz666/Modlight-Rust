@@ -55,7 +55,7 @@ fn spellings(word: &str) -> Vec<String> {
 }
 
 /// The word as `LIKE` takes it: an address is full of `%` and `_`.
-fn contains(word: &str) -> String {
+pub(crate) fn contains(word: &str) -> String {
     let mut pattern = String::with_capacity(word.len() + 2);
     pattern.push('%');
     for c in word.chars() {

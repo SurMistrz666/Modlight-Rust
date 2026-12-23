@@ -48,6 +48,14 @@
     "closing": "If you made this change, there is nothing to do.",
     "warning": "If you did not, contact the administrator of this site straight away: somebody else has control of the account."
   },
+  "twoFactorOff": {
+    "subject": "Two-factor authentication on your {appName} account was turned off",
+    "preheader": "An administrator turned it off.",
+    "title": "Two-factor authentication is off",
+    "intro": "An administrator turned two-factor authentication off for {email}. Your password alone signs you in now.",
+    "closing": "You can turn it on again in your profile, under Security.",
+    "warning": "If you did not ask for this, contact the administrator of the service right away."
+  },
   "emailChanged": {
     "subject": "Your {appName} address was changed",
     "preheader": "Your account now uses a different address.",

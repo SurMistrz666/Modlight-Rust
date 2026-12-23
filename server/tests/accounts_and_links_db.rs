@@ -1080,3 +1080,184 @@ async fn a_short_link_can_be_changed() {
     assert_eq!(bench.scalar(r#"select "clicks"::int8 from "short_links" where "code" = 'bob/c'"#).await, 0);
     bench.done().await;
 }
+
+/// Who made somebody an administrator, suspended or deleted them left no trace, and what was
+/// written down could be read by whoever can open the database, and nobody else.
+#[tokio::test]
+async fn the_log_says_who_did_what_to_whom() {
+    let bench = bench!();
+    bench.user("chief", "admin").await;
+    for id in ["ola", "leo", "zoe"] {
+        bench.user(id, "user").await;
+    }
+    let file = bench.file("zoe", "raport").await;
+    bench.file("leo", "stary").await;
+    let mut chief = bench.signed_in("chief", "192.0.2.220").await;
+
+    let more = json!({ "role": "admin", "maxQuota": 1048576, "publicProfile": true, "name": "ola" });
+    assert_eq!(chief.rpc("admin/updateUserAccount", json!(["ola", more])).await["ok"], true);
+    // Saved again, and nothing is new.
+    assert_eq!(chief.rpc("admin/updateUserAccount", json!(["ola", more])).await["ok"], true);
+    assert_eq!(chief.rpc("admin/setUserBanned", json!(["zoe", true])).await["ok"], true);
+    assert_eq!(chief.rpc("admin/setUserBanned", json!(["zoe", false])).await["ok"], true);
+    assert_eq!(chief.rpc("admin/deleteUserAccount", json!(["leo", "keep"])).await["ok"], true);
+    assert_eq!(chief.rpc("admin/purgeAllOrphans", json!(["1"])).await["ok"], true);
+    chief.rpc("uploads/trashUpload", json!([file])).await;
+
+    let actions = |page: &Value| -> Vec<String> {
+        page["entries"].as_array().unwrap().iter().map(|e| e["action"].as_str().unwrap().to_string()).collect()
+    };
+    let page = chief.rpc("admin/loadAuditLog", json!([{}])).await;
+    let all = [
+        "admin.upload.trashed",
+        "admin.orphans.deleted",
+        "admin.user.deleted",
+        "admin.user.changed",
+        "admin.user.changed",
+        "admin.user.changed",
+    ];
+    assert_eq!(actions(&page), all, "{page}");
+    assert_eq!(page["more"], false);
+    let entry = |i: usize| &page["entries"][i];
+    assert_eq!(entry(0)["about"]["id"], "zoe", "whose file it was");
+    assert_eq!(entry(0)["detail"]["filename"], "raport.txt");
+    assert_eq!(entry(0)["kind"], "files");
+    assert_eq!(entry(1)["detail"]["files"], 1);
+    // The account is gone, its name is not.
+    assert_eq!(entry(2)["about"], Value::Null);
+    assert_eq!(entry(2)["detail"]["targetEmail"], "leo@example.test");
+    assert_eq!(entry(2)["detail"]["removed"], true);
+    assert_eq!(entry(3)["detail"]["changes"], json!({ "banned": { "from": true, "to": false } }));
+    let changes = json!({
+        "role": { "from": "user", "to": "admin" },
+        "maxQuota": { "from": -1, "to": 1048576 },
+        "publicProfile": { "from": false, "to": true },
+    });
+    assert_eq!(entry(5)["detail"]["changes"], changes);
+    assert_eq!(entry(5)["by"]["email"], "chief@example.test");
+    assert_eq!(entry(5)["about"]["name"], "ola");
+    assert_eq!(entry(5)["ip"], "192.0.2.220");
+
+    // By kind, by a word of the entry, and by a word of the action's name, which only the
+    // panel knows. Each word has to be there.
+    let word = |text: &str, actions: Value| json!({ "text": text, "actions": actions });
+    for (query, found) in [
+        (json!({ "kind": "files" }), &all[..2]),
+        (json!({ "kind": "releases" }), &[]),
+        (json!({ "search": [word("RAPORT", json!([]))] }), &all[..1]),
+        (json!({ "search": [word("zoe@", json!([]))] }), &[all[0], all[3], all[4]]),
+        (json!({ "search": [word("192.0.2.220", json!([])), word("leo", json!([]))] }), &all[2..3]),
+        (json!({ "search": [word("usunięto", json!(["admin.orphans.deleted", "admin.user.deleted"]))] }), &all[1..3]),
+        // `%` is a letter, and the name of a field is not what an entry says.
+        (json!({ "search": [word("%", json!([]))] }), &[]),
+        (json!({ "search": [word("targetEmail", json!([]))] }), &[]),
+        (json!({ "search": [7, { "text": "" }, null] }), &all[..]),
+        (json!({ "before": "soon" }), &[]),
+    ] {
+        let page = chief.rpc("admin/loadAuditLog", json!([query])).await;
+        assert_eq!(actions(&page), found, "{query}");
+    }
+
+    // A token made by hand and taken back: one entry each, however often it is pressed.
+    // (Being suspended signed her out.)
+    let mut zoe = bench.signed_in("zoe", "192.0.2.221").await;
+    let made = zoe.rpc("tokens/createUploadToken", json!([" Laptop ", "read"])).await;
+    assert_eq!(made["scope"], "read");
+    let id = zoe.rpc("tokens/myTokens", json!([])).await[0]["id"].clone();
+    for _ in 0..2 {
+        zoe.rpc("tokens/revokeUploadToken", json!([id])).await;
+    }
+    let page = chief.rpc("admin/loadAuditLog", json!([{ "kind": "access" }])).await;
+    assert_eq!(actions(&page), ["api_token.revoked", "api_token.created"]);
+    assert_eq!(page["entries"][0]["detail"], json!({ "token": id, "name": "Laptop" }));
+    assert_eq!(page["entries"][1]["detail"], json!({ "name": "Laptop", "scope": "read" }));
+    assert_eq!(page["entries"][1]["by"]["id"], "zoe");
+    sqlx::query(r#"delete from "audit_log" where "action" like 'api_token.%'"#).execute(&bench.db).await.unwrap();
+
+    // Fifty at a time, each once, also when some of them are of the same moment.
+    sqlx::query(
+        r#"insert into "audit_log" ("user_id", "action", "detail", "ip", "created_at")
+           select 'chief', 'vault.unlocked', to_jsonb(n), null, timestamp '2026-01-01' + n / 7 * interval '1 second'
+           from generate_series(1, 120) n"#,
+    )
+    .execute(&bench.db)
+    .await
+    .unwrap();
+    let mut seen = Vec::new();
+    let mut query = json!({ "kind": "access" });
+    loop {
+        let page = chief.rpc("admin/loadAuditLog", json!([query])).await;
+        let entries = page["entries"].as_array().unwrap();
+        seen.extend(entries.iter().map(|e| e["id"].as_str().unwrap().to_string()));
+        if page["more"] == false {
+            break;
+        }
+        assert_eq!(entries.len(), 50);
+        query["before"] = seen.last().unwrap().as_str().into();
+    }
+    assert_eq!(seen.len(), 120);
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), 120, "an entry was there twice");
+
+    // Nobody else's to read.
+    let refused = zoe.post("/_rpc/admin/loadAuditLog", json!([{}])).await;
+    assert!(refused.json().get("ok").is_none(), "{}", refused.text());
+    bench.done().await;
+}
+
+/// Somebody who lost the phone and the backup codes could be let in again only by a person
+/// with the database.
+#[tokio::test]
+async fn an_administrator_switches_off_a_lost_second_factor() {
+    let bench = bench!();
+    bench.user("chief", "admin").await;
+    bench.user("wanda", "user").await;
+    bench.user("zoe", "user").await;
+    sqlx::raw_sql(
+        r#"update "user" set "two_factor_enabled" = true;
+           update "user" set "locale" = 'pl' where "id" = 'wanda';
+           insert into "two_factor" ("id", "user_id", "secret", "backup_codes", "verified")
+             select 'f-' || "id", "id", 'x', 'y', true from "user";
+           insert into "verification" ("id", "identifier", "value", "expires_at", "created_at", "updated_at") values
+             ('t1', 'trust-device-laptop', 'wanda', now() + interval '30 days', now(), now()),
+             ('t2', 'trust-device-other', 'zoe', now() + interval '30 days', now(), now());
+           update "user" set "two_factor_enabled" = false where "id" = 'chief';"#,
+    )
+    .execute(&bench.db)
+    .await
+    .unwrap();
+    let mut wanda = Browser::new(&bench, "192.0.2.230");
+    assert_ne!(wanda.sign_in("wanda", PASSWORD).await, "ok", "a code is asked for");
+
+    let mut zoe = Browser::new(&bench, "192.0.2.231");
+    let refused = zoe.post("/_rpc/admin/switchOffTwoFactor", json!(["wanda"])).await;
+    assert!(refused.json().get("ok").is_none(), "{}", refused.text());
+
+    let mut chief = bench.signed_in("chief", "192.0.2.232").await;
+    assert_eq!(chief.rpc("admin/loadUserDetail", json!(["wanda"])).await["twoFactorEnabled"], true);
+    for (id, reason) in [("chief", "self"), ("nobody", "not-found")] {
+        let r = chief.rpc("admin/switchOffTwoFactor", json!([id])).await;
+        assert_eq!(r, json!({ "ok": false, "reason": reason }));
+    }
+    // Twice, as two clicks are: one mail, one entry.
+    for _ in 0..2 {
+        assert_eq!(chief.rpc("admin/switchOffTwoFactor", json!(["wanda"])).await, json!({ "ok": true }));
+    }
+    assert_eq!(chief.rpc("admin/loadUserDetail", json!(["wanda"])).await["twoFactorEnabled"], false);
+    assert_eq!(wanda.sign_in("wanda", PASSWORD).await, "ok", "the password is enough now");
+    assert_eq!(
+        subjects("wanda@example.test"),
+        ["Uwierzytelnianie dwuskładnikowe na koncie Modlight zostało wyłączone"]
+    );
+    let trusted = r#"select count(*) from "verification" where "identifier" like 'trust-device-%' and "value" = "#;
+    assert_eq!(bench.scalar(&format!("{trusted}'wanda'")).await, 0, "a browser that skipped the code");
+    assert_eq!(
+        bench.scalar(r#"select count(*) from "audit_log" where "action" = 'admin.user.two_factor_off'"#).await,
+        1
+    );
+    // Nobody else's.
+    assert_eq!(bench.scalar(r#"select count(*) from "two_factor" where "user_id" = 'zoe'"#).await, 1);
+    assert_eq!(bench.scalar(&format!("{trusted}'zoe'")).await, 1);
+    bench.done().await;
+}

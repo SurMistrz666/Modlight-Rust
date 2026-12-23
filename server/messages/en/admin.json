@@ -8,7 +8,8 @@
     "orphans": "Orphaned files",
     "settings": "Settings",
     "maintenance": "Maintenance",
-    "mail": "Mail"
+    "mail": "Mail",
+    "log": "Log"
   },
   "settings": {
     "platform": "Platform",

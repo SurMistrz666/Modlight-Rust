@@ -333,6 +333,25 @@ describe("the list of accounts", () => {
   });
 });
 
+describe("an API token", () => {
+  // One press beside "Narrow" cut a program off, and a revoked token does not come back.
+  it("is revoked after a question that names it", async () => {
+    answer(() => null);
+    const view = await mount("dashboard-tokens", "pl");
+    const button = (name: string, inside: ParentNode = document) =>
+      [...inside.querySelectorAll("button")].find((b) => b.textContent === name)!;
+    await press(button("Unieważnij", view.container));
+    const dialog = document.querySelector<HTMLElement>("[role=dialog]")!;
+    expect(dialog.textContent).toContain("Unieważnić token „ShareX”?");
+    await press(button("Anuluj", dialog));
+    expect(actions.filter((a) => a.name === "revokeUploadToken")).toEqual([]);
+    await press(button("Unieważnij", view.container));
+    await press(button("Unieważnij", document.querySelector("[role=dialog]")!));
+    expect(actions.filter((a) => a.name === "revokeUploadToken")).toEqual([{ name: "revokeUploadToken", args: ["t1"] }]);
+    expect(said()).toContain("Token unieważniony");
+  });
+});
+
 describe("the list of short links", () => {
   // On a phone there is room for some twenty characters, and the host name took them all.
   it("keeps the address after the host in view on a phone", async () => {

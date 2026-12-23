@@ -165,6 +165,9 @@ impl From<ApiToken> for ApiTokenRow {
 async fn create_upload_token(ctx: ActionCtx) -> ActionResult {
     let session = ctx.require_user().await?;
     let out = create_upload_token_with(&LiveDeps(&ctx), &session.user.id, ctx.args.raw(0), ctx.args.raw(1)).await?;
+    // Not upstream, which wrote down a token an application asked for and none made by hand.
+    let detail = json!({ "name": token_name(ctx.args.raw(0))?, "scope": out["scope"] });
+    LiveDeps(&ctx).audit(&session.user.id, "api_token.created", detail).await;
     ctx.revalidate_path("/dashboard/tokens");
     Ok(out)
 }
@@ -172,8 +175,11 @@ async fn create_upload_token(ctx: ActionCtx) -> ActionResult {
 async fn revoke_upload_token(ctx: ActionCtx) -> ActionResult {
     let session = ctx.require_user().await?;
     // A missing id updates nothing (`WHERE id = NULL`) and still resolves.
-    if let Some(id) = token_id(ctx.args.raw(0))? {
-        revoke_api_token(&ctx.state.db, id, &session.user.id).await?;
+    if let Some(id) = token_id(ctx.args.raw(0))?
+        && let Some(name) = revoke_api_token(&ctx.state.db, id, &session.user.id).await?
+    {
+        let detail = json!({ "token": id, "name": name });
+        LiveDeps(&ctx).audit(&session.user.id, "api_token.revoked", detail).await;
     }
     ctx.revalidate_path("/dashboard/tokens");
     crate::rpc::void()

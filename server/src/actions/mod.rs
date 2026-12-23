@@ -9,6 +9,7 @@
 pub mod account;
 pub mod admin;
 pub mod admin_library;
+pub mod audit_log;
 pub mod authorize;
 pub mod avatar;
 pub mod convert;
@@ -57,4 +58,5 @@ pub fn register_all(reg: &mut RpcRegistry) {
     encryption::register(reg); // not upstream: per-account file encryption (docs/ENCRYPTION.md)
     strip_metadata::register(reg); // not upstream: removing metadata on upload (SKELETON.md 9.47)
     library::register(reg); // not upstream: many files in one action
+    audit_log::register(reg); // not upstream: the audit log on the administration page
 }

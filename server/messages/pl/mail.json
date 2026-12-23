@@ -48,6 +48,14 @@
     "closing": "Jeśli to Twoja zmiana, nie musisz nic robić.",
     "warning": "Jeśli nie, skontaktuj się natychmiast z administratorem serwisu: ktoś inny ma dostęp do konta."
   },
+  "twoFactorOff": {
+    "subject": "Uwierzytelnianie dwuskładnikowe na koncie {appName} zostało wyłączone",
+    "preheader": "Wyłączył je administrator.",
+    "title": "Uwierzytelnianie dwuskładnikowe jest wyłączone",
+    "intro": "Administrator wyłączył uwierzytelnianie dwuskładnikowe na koncie {email}. Do zalogowania wystarczy teraz samo hasło.",
+    "closing": "Możesz je włączyć od nowa w profilu, w części Bezpieczeństwo.",
+    "warning": "Jeśli to nie była Twoja prośba, skontaktuj się natychmiast z administratorem serwisu."
+  },
   "emailChanged": {
     "subject": "Adres e-mail konta {appName} został zmieniony",
     "preheader": "Twoje konto używa teraz innego adresu.",

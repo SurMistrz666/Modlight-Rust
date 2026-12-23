@@ -11,7 +11,9 @@
 // characters (src/avatar/initials.ts). An empty limit is not "no limit", and the
 // field says how much the entry is (`enteredQuota`): "5" is five bytes. On a phone,
 // where the status column is hidden, a suspended, invited or unconfirmed account says so
-// under its address (2026-12-23: it looked like any other).
+// under its address (2026-12-23: it looked like any other). An account with two-factor
+// authentication says so in the dialog, where it can be switched off for somebody who lost
+// the phone (src/admin/TwoFactorOff.tsx).
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -98,6 +100,7 @@ import {
   type UserFieldIssue,
 } from "@/app/actions/admin";
 import { UserRowContextMenu, UserRowDropdown } from "@/components/admin/UserRowMenu";
+import { TwoFactorOff } from "../../../admin/TwoFactorOff";
 import { initials } from "../../../avatar/initials";
 
 function initialsOf(u: AdminUserRow) {
@@ -1136,6 +1139,18 @@ export function UserManager({
                     </div>
                   </div>
                 </div>
+
+                {detail.twoFactorEnabled && (
+                  <TwoFactorOff
+                    key={detail.id}
+                    user={detail}
+                    self={editingSelf}
+                    mailReady={mailReady}
+                    onDone={() =>
+                      setDetail((d) => (d?.id === detail.id ? { ...d, twoFactorEnabled: false } : d))
+                    }
+                  />
+                )}
 
                 {editingSelf && (
                   <p className="text-muted-foreground flex items-start gap-1.5 text-xs leading-relaxed">

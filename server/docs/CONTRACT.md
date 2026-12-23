@@ -3107,7 +3107,7 @@ No action in this module writes an audit row unless its block says so.
      - email: `admin.user.email_changed {by, byEmail, targetUserId, targetName, from: oldEmail, to: newEmail}`
      - password: `admin.user.password_reset {by, byEmail, targetUserId, targetName, targetEmail, sessionsRevoked: true}`
 
-     `targetName`/`targetEmail` are the new values if changed, else the stored ones. Role, ban, name, quota and permission changes are **not** audited.
+     `targetName`/`targetEmail` are the new values if changed, else the stored ones. Role, ban, name, quota and permission changes are **not** audited (here they are, section 11).
   8. Mail, only when `mailReady()`. Send errors are logged and ignored. `locale = pickMailLocale(target.locale, Accept-Language)`.
      - Email changed: `renderEmailChanged({locale, oldEmail, newEmail})` to the **old** address.
      - Password: `renderPasswordChanged({locale, email})` to the current (new) address.
@@ -4839,6 +4839,30 @@ one-click button that upstream meant to show (12.18).
   (`invalid-password`, 400).
 - Translations: `links` in `server/messages/<locale>/library.json`, `issue.invalid-password` in
   `links.json`.
+
+**Not upstream: the audit log on the administration page** (SKELETON.md section 9 item 55).
+
+- `admin/page.tsx` has a seventh tab, "Log" (`src/admin/AuditLog.tsx`; an entry in words is
+  `src/admin/audit-entry.ts`). The stubs are in `src/admin/actions.ts`:
+  - `admin.loadAuditLog({ before?, kind?, search? })`: `{entries, more}`, the newest first,
+    fifty of them. `before` is the id of the last entry shown, `kind` one of `accounts`, `files`,
+    `access`, `settings`, `releases`, `search` a list of `{text, actions}`: each has to be in the
+    entry, or its action one of `actions` (the codes whose name in the reader's language has the
+    word). An entry is `{id, at, action, kind, by, about, detail, ip}`; `by` and `about` are
+    accounts that still exist, or `null`.
+  - `admin.switchOffTwoFactor(userId)`: `{ok: true}`, or `{ok: false, reason}` with `not-found`
+    or `self`. Deletes the account's `two_factor` row and trusted browsers, audits
+    `admin.user.two_factor_off`, tells the account by mail (`twoFactorOff` in `mail.json`).
+  Both need the admin role.
+- Audited beyond upstream: `admin.user.changed {…, changes: {field: {from, to}}}` for the name,
+  the login name, the tag, the role, the suspension, the limit and the three permissions,
+  `admin.user.deleted {…, removed, files, bytes, left}`,
+  `admin.orphans.deleted {files, bytes, failed}`, `api_token.created {name, scope}` and
+  `api_token.revoked {token, name}`.
+- `components/admin/UserManager.tsx` shows `twoFactorEnabled` of the account and
+  `src/admin/TwoFactorOff.tsx`; `components/tokens/TokenManager.tsx` asks before it revokes.
+- Translations: `audit`, `twoFactor` and `tokens` in `server/messages/<locale>/library.json`,
+  `tabs.log` in `admin.json`.
 
 **Not upstream: the Graphite skin and layout** (the default skin).
 

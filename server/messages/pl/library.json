@@ -56,5 +56,139 @@
       "failed": "Nie udało się zapisać krótkiego linku",
       "gone": "Tego krótkiego linku już nie ma"
     }
+  },
+  "audit": {
+    "intro": "Kto i kiedy zmieniał konta, ustawienia i cudze pliki. Najnowsze na górze.",
+    "search": "Szukaj osoby, pliku, adresu lub zdarzenia…",
+    "kind": "Rodzaj zdarzeń",
+    "kinds": {
+      "all": "Wszystkie zdarzenia",
+      "accounts": "Konta",
+      "files": "Pliki",
+      "access": "Tokeny i szyfrowanie",
+      "settings": "Ustawienia",
+      "releases": "Wydania aplikacji"
+    },
+    "by": "Kto: {who}",
+    "byFrom": "Kto: {who}, z adresu {address}",
+    "visitor": "ktoś, kto ma link",
+    "publishToken": "token publikowania",
+    "goneAccount": "konto, którego już nie ma",
+    "details": "Szczegóły",
+    "older": "Pokaż starsze",
+    "empty": "Nic jeszcze nie zapisano.",
+    "nothingFound": "Żadne zdarzenie nie pasuje.",
+    "failed": "Nie udało się wczytać dziennika",
+    "none": "brak",
+    "change": "{field}: {from} → {to}",
+    "facts": {
+      "owner": "Właściciel: {who}",
+      "expires": "Wygasa {date}",
+      "neverExpires": "Nie wygasa",
+      "views": "{count, plural, one {Najwyżej # wyświetlenie} few {Najwyżej # wyświetlenia} many {Najwyżej # wyświetleń} other {Najwyżej # wyświetlenia}}",
+      "anyViews": "Dowolna liczba wyświetleń",
+      "passwordSet": "Ustawiono hasło",
+      "passwordRemoved": "Usunięto hasło",
+      "files": "{count, plural, one {# plik} few {# pliki} many {# plików} other {# pliku}}",
+      "left": "{count, plural, one {Nie udało się usunąć # pliku} few {Nie udało się usunąć # plików} many {Nie udało się usunąć # plików} other {Nie udało się usunąć # pliku}}"
+    },
+    "actions": {
+      "admin": {
+        "registration_toggled": "Otwarto rejestrację",
+        "registration_off": "Zamknięto rejestrację",
+        "registration_key_changed": "Zmieniono klucz rejestracji",
+        "registration_key_removed": "Usunięto klucz rejestracji",
+        "registration_key_revealed": "Wyświetlono klucz rejestracji",
+        "trash": {
+          "emptied": "Opróżniono kosz"
+        },
+        "orphans": {
+          "deleted": "Usunięto pozostawione pliki"
+        },
+        "upload": {
+          "deleted": "Usunięto plik na zawsze",
+          "link_changed": "Zmieniono link pliku",
+          "published": "Opublikowano plik",
+          "unpublished": "Ukryto plik",
+          "restored": "Przywrócono plik z kosza",
+          "trashed": "Przeniesiono plik do kosza"
+        },
+        "user": {
+          "created": "Założono konto",
+          "changed": "Zmieniono konto",
+          "deleted": "Usunięto konto",
+          "files_deleted": "Usunięto pliki, konto zostało",
+          "email_changed": "Zmieniono adres e-mail",
+          "email_verified": "Potwierdzono adres e-mail ręcznie",
+          "email_unverified": "Cofnięto potwierdzenie adresu e-mail",
+          "files_viewed": "Przeglądano pliki konta",
+          "invited": "Wysłano zaproszenie ponownie",
+          "password_reset": "Ustawiono nowe hasło",
+          "two_factor_off": "Wyłączono uwierzytelnianie dwuskładnikowe"
+        }
+      },
+      "api_token": {
+        "authorized": "Połączono aplikację z kontem",
+        "created": "Utworzono token API",
+        "narrowed": "Ograniczono uprawnienia tokenu API",
+        "revoked": "Unieważniono token API"
+      },
+      "convert": {
+        "copy": "Przekonwertowano pliki do kopii",
+        "replace": "Przekonwertowano pliki"
+      },
+      "downloads": {
+        "deleted": "Usunięto wydanie aplikacji",
+        "pruned": "Usunięto stare wydanie aplikacji",
+        "published": "Opublikowano wydanie aplikacji",
+        "rejected": "Odrzucono wydanie aplikacji"
+      },
+      "mail": {
+        "password_cleared": "Usunięto hasło poczty",
+        "settings_changed": "Zmieniono ustawienia poczty",
+        "settings_cleared": "Usunięto ustawienia poczty",
+        "test_failed": "Nie udało się wysłać wiadomości testowej",
+        "test_sent": "Wysłano wiadomość testową",
+        "verification_off": "Nowe konta nie muszą potwierdzać adresu",
+        "verification_toggled": "Nowe konta muszą potwierdzać adres"
+      },
+      "release": {
+        "published": "Ogłoszono wersję aplikacji"
+      },
+      "turnstile": {
+        "settings_changed": "Zmieniono ustawienia Turnstile",
+        "settings_cleared": "Usunięto ustawienia Turnstile"
+      },
+      "uploads": {
+        "duplicates_counted_again": "Zachowane duplikaty znów są na liście",
+        "duplicates_kept": "Zachowano duplikaty",
+        "duplicates_trashed": "Przeniesiono duplikaty do kosza"
+      },
+      "vault": {
+        "disabled": "Wyłączono szyfrowanie",
+        "enabled": "Włączono szyfrowanie",
+        "grant_revoked": "Zablokowano zaszyfrowane pliki na jednym urządzeniu",
+        "grants_revoked": "Zablokowano zaszyfrowane pliki na wszystkich urządzeniach",
+        "password_changed": "Zmieniono hasło szyfrowania",
+        "unlock_failed": "Podano złe hasło szyfrowania",
+        "unlock_limited": "Zbyt wiele złych haseł szyfrowania",
+        "unlocked": "Odblokowano zaszyfrowane pliki"
+      }
+    }
+  },
+  "twoFactor": {
+    "title": "Uwierzytelnianie dwuskładnikowe jest włączone",
+    "hint": "Dla kogoś, kto stracił telefon i kody zapasowe: po wyłączeniu do zalogowania wystarczy samo hasło, dopóki ta osoba nie włączy go od nowa.",
+    "self": "Swoje wyłączysz na stronie profilu.",
+    "off": "Wyłącz",
+    "sure": "Wyłączyć je na koncie {name}? Zrób to tylko wtedy, gdy masz pewność, że prosi o to właśnie ta osoba. Do ponownego włączenia konto otworzy każdy, kto zna hasło.",
+    "told": "Właściciel konta dostanie o tym e-mail.",
+    "confirm": "Tak, wyłącz",
+    "done": "Wyłączono uwierzytelnianie dwuskładnikowe na koncie {email}",
+    "failed": "Nie udało się wyłączyć uwierzytelniania dwuskładnikowego"
+  },
+  "tokens": {
+    "revokeTitle": "Unieważnić token „{name}”?",
+    "revokeDesc": "Każdy program, który go używa, na przykład aplikacja Modlight, ShareX albo skrypt, od razu straci dostęp. Tego nie da się cofnąć: w każdym z nich trzeba będzie ustawić nowy token."
   }
 }

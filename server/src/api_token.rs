@@ -260,14 +260,18 @@ pub async fn list_api_tokens(db: &PgPool, user_id: &str) -> anyhow::Result<Vec<A
     Ok(sqlx::query_as::<_, ApiToken>(&sql).bind(user_id).fetch_all(db).await?)
 }
 
-pub async fn revoke_api_token(db: &PgPool, id: &str, user_id: &str) -> anyhow::Result<()> {
-    sqlx::query("UPDATE \"api_tokens\" SET \"revoked_at\" = $1 WHERE (\"api_tokens\".\"id\" = $2::uuid AND \"api_tokens\".\"user_id\" = $3)")
-        .bind(JsDate::now())
-        .bind(id)
-        .bind(user_id)
-        .execute(db)
-        .await?;
-    Ok(())
+/// Answers the name of the token, for the audit log; nothing when there is none to revoke.
+pub async fn revoke_api_token(db: &PgPool, id: &str, user_id: &str) -> anyhow::Result<Option<String>> {
+    let name = sqlx::query_scalar(
+        r#"UPDATE "api_tokens" SET "revoked_at" = $1
+           WHERE "id" = $2::uuid AND "user_id" = $3 AND "revoked_at" IS NULL RETURNING "name""#,
+    )
+    .bind(JsDate::now())
+    .bind(id)
+    .bind(user_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(name)
 }
 
 /// `NarrowResult`

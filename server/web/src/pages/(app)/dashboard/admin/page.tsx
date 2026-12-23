@@ -7,7 +7,8 @@
 // queries in the upstream file), serverStorageUsage(); plus diskInsights(),
 // which upstream's <ServerDisk> awaited itself (see the ServerDisk port).
 // `metadata = { title: "Admin" }`. Not upstream: `turnstile`, the state of
-// the optional Cloudflare Turnstile card under Settings (src/turnstile/).
+// the optional Cloudflare Turnstile card under Settings (src/turnstile/), and the "Log"
+// tab: the audit log upstream writes and shows nowhere (src/admin/AuditLog.tsx).
 import {
   ShieldCheck,
   SlidersHorizontal,
@@ -16,6 +17,7 @@ import {
   Ghost,
   Wrench,
   Mail,
+  ScrollText,
 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import type { RegistrationKeyState } from "@/lib/registration";
@@ -32,6 +34,7 @@ import { ReleaseChannel } from "@/components/admin/ReleaseChannel";
 import { ServerDisk } from "@/components/admin/ServerDisk";
 import { OrphanFiles } from "@/components/admin/OrphanFiles";
 import { Maintenance } from "@/components/admin/Maintenance";
+import { AuditLog } from "../../../../admin/AuditLog";
 import { TurnstileSettings } from "../../../../turnstile/TurnstileSettings";
 import type { TurnstileStatus } from "../../../../turnstile/actions";
 
@@ -124,6 +127,9 @@ export default function AdminPage({ props }: { props: AdminPageProps }) {
             <TabsTrigger value="maintenance" className="gap-1.5 px-3">
               <Wrench className="size-4" /> {t("tabs.maintenance")}
             </TabsTrigger>
+            <TabsTrigger value="log" className="gap-1.5 px-3">
+              <ScrollText className="size-4" /> {t("tabs.log")}
+            </TabsTrigger>
           </TabsList>
         </div>
 
@@ -158,6 +164,10 @@ export default function AdminPage({ props }: { props: AdminPageProps }) {
         <TabsContent value="maintenance" className="flex flex-col gap-4">
           <ReleaseChannel />
           <Maintenance />
+        </TabsContent>
+
+        <TabsContent value="log">
+          <AuditLog />
         </TabsContent>
       </Tabs>
     </div>

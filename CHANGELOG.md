@@ -5,6 +5,21 @@ own: what a version says about them is what they do when they are built from its
 The first version listed is the one after `dd8398d9` (2026-12-01), the last build that was
 published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](docs/audit/hunt-2026-12-22/README.md).
 
+## 0.13.0 (unreleased)
+
+### Server and panel
+
+- **New: a log for administrators.** Administration has a tab that says who changed accounts,
+  settings and other people's files, when and from which address, the newest first, with a search
+  and a filter. The server had been writing much of it down and showed it nowhere. Written down
+  from now on, too: who made somebody an administrator, suspended them, changed their limit, tag
+  or permissions, deleted an account or orphaned files, and every API token made or revoked.
+- **New: help for somebody who lost the phone and the backup codes.** An administrator can switch
+  off the two-factor authentication of an account in its edit dialog; the person is told by mail.
+  It took somebody with access to the database.
+- **Revoking an API token asks first**, and says what stops working. One press beside "Narrow" cut
+  a program off for good.
+
 ## 0.12.0 (2026-12-23)
 
 ### App

@@ -46,7 +46,7 @@ use crate::mail::{MailMessage, send_mail};
 use crate::mail_settings::mail_ready;
 use crate::mail_templates::{
     MailLocale, MailTexts, RenderedMail, pick_mail_locale, render_account_invited, render_email_changed,
-    render_password_changed, render_verify_email,
+    render_password_changed, render_two_factor_off, render_verify_email,
 };
 use crate::quota::{UNLIMITED_QUOTA, is_safe_integer};
 use crate::rpc::{ActionCtx, ActionError, ActionResult, RpcRegistry};
@@ -60,6 +60,7 @@ pub fn register(reg: &mut RpcRegistry) {
     reg.register("admin", "resendInvite", resend_invite);
     reg.register("admin", "setUserEmailVerified", set_user_email_verified);
     reg.register("admin", "sendVerificationLink", send_verification_link);
+    reg.register("admin", "switchOffTwoFactor", switch_off_two_factor);
 }
 
 /// The exports of the upstream module this file ports so far, in source order.
@@ -791,6 +792,23 @@ async fn update_user_account_with(ctx: &ActionCtx, user_id_raw: Option<&Value>, 
         );
         audit(ctx, &session.user.id, "admin.user.password_reset", detail).await;
     }
+    // Not upstream, which wrote those two down and nothing else: who made somebody an
+    // administrator, suspended them or changed how much they may store left no trace.
+    if let Some(now) = find_user(db, user_id).await? {
+        let changes = account_changes(&target, &now);
+        if !changes.is_empty() {
+            let detail = detail(
+                &session,
+                vec![
+                    ("targetUserId", target_user_id),
+                    ("targetName", Some(Value::String(name.clone()))),
+                    ("targetEmail", Some(Value::String(email.clone()))),
+                    ("changes", Some(Value::Object(changes))),
+                ],
+            );
+            audit(ctx, &session.user.id, "admin.user.changed", detail).await;
+        }
+    }
 
     // ── Tell the account holder, on the two changes that take it away ───────
     let locale = mail_locale_for(ctx, target.locale.as_deref());
@@ -818,6 +836,78 @@ async fn update_user_account_with(ctx: &ActionCtx, user_id_raw: Option<&Value>, 
         "name": name,
         "email": email,
     }))
+}
+
+/// What an administrator's change made of an account, for the audit log: each field that is
+/// not what it was, as `{ from, to }`. The address and the password have entries of their own.
+fn account_changes(before: &User, after: &User) -> Map<String, Value> {
+    let fields = |user: &User| {
+        [
+            ("name", json!(user.name)),
+            ("username", json!(user.username)),
+            ("tag", json!(user.user_code)),
+            ("role", json!(user.role.as_deref().unwrap_or("user"))),
+            ("banned", json!(user.banned.unwrap_or(false))),
+            ("maxQuota", json!(user.max_quota.unwrap_or(UNLIMITED_QUOTA))),
+            ("rootShortLinks", json!(user.allow_root_short_links.unwrap_or(false))),
+            ("publicProfile", json!(user.public_profile.unwrap_or(false))),
+            ("skipTagInUrl", json!(user.skip_tag_in_url.unwrap_or(false))),
+        ]
+    };
+    let changed = fields(before).into_iter().zip(fields(after)).filter(|((_, from), (_, to))| from != to);
+    changed.map(|((key, from), (_, to))| (key.to_string(), json!({ "from": from, "to": to }))).collect()
+}
+
+/// Not upstream: switch off the two-factor authentication of somebody who lost the phone
+/// and the backup codes. Without it only a person with the database could let them in
+/// again. Their password is still asked for, every browser that skipped the code is
+/// forgotten, and they are told by mail. One's own is switched off on the profile page,
+/// which asks for the password.
+async fn switch_off_two_factor(ctx: ActionCtx) -> ActionResult {
+    let session = ctx.require_admin().await?;
+    let refuse = |reason: &str| Ok(json!({ "ok": false, "reason": reason }));
+    let user_id = js(ctx.args.raw(0));
+    let db = &ctx.state.db;
+    let Some(target) = (if user_id.truthy() { find_user(db, user_id).await? } else { None }) else {
+        return refuse("not-found");
+    };
+    if target.id == session.user.id {
+        return refuse("self");
+    }
+    let mut tx = db.begin().await?;
+    let was_on = sqlx::query(
+        r#"UPDATE "user" SET "two_factor_enabled" = false, "updated_at" = $2
+           WHERE "id" = $1 AND "two_factor_enabled""#,
+    )
+    .bind(&target.id)
+    .bind(JsDate::now())
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    sqlx::query(r#"DELETE FROM "two_factor" WHERE "user_id" = $1"#).bind(&target.id).execute(&mut *tx).await?;
+    sqlx::query(r#"DELETE FROM "verification" WHERE "identifier" LIKE 'trust-device-%' AND "value" = $1"#)
+        .bind(&target.id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    // A second click, or another administrator: nothing changed, and nobody is told twice.
+    if was_on == 0 {
+        return Ok(json!({ "ok": true }));
+    }
+
+    let detail = detail(
+        &session,
+        vec![
+            ("targetUserId", Some(Value::String(target.id.clone()))),
+            ("targetName", Some(Value::String(target.name.clone()))),
+            ("targetEmail", Some(Value::String(target.email.clone()))),
+        ],
+    );
+    audit(&ctx, &session.user.id, "admin.user.two_factor_off", detail).await;
+    let locale = mail_locale_for(&ctx, target.locale.as_deref());
+    notify(&ctx, &target.email, &render_two_factor_off(&mail_texts(&ctx), locale, &target.email)).await;
+    ctx.revalidate_path("/dashboard/admin");
+    Ok(json!({ "ok": true }))
 }
 
 /// `{ [key]: value }` built server-side by the two row-menu wrappers.
@@ -1394,6 +1484,8 @@ mod tests {
         for export in EXPORTS {
             assert!(reg.get("admin", export).is_some(), "{export}");
         }
-        assert_eq!(reg.names().len(), EXPORTS.len());
+        // Not upstream's.
+        assert!(reg.get("admin", "switchOffTwoFactor").is_some());
+        assert_eq!(reg.names().len(), EXPORTS.len() + 1);
     }
 }

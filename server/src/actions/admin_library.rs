@@ -19,6 +19,7 @@
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::auth::session::AuthSession;
 use crate::data::admin::{
     ORPHAN_PAGE_SIZE, list_orphans, orphan_summary, recalculate_all_quotas, scan_storage_orphans, user_deletion_impact,
 };
@@ -59,6 +60,16 @@ pub fn confirmation_matches(input: &str, count: f64) -> bool {
     clean.parse::<f64>().is_ok_and(|n| n == count)
 }
 
+/// Not upstream, where files and accounts that are gone for good left no trace of who
+/// deleted them.
+async fn audit(ctx: &ActionCtx, by: &AuthSession, action: &str, about: Value) {
+    let mut detail = json!({ "by": by.user.id, "byEmail": by.user.email });
+    if let (Some(detail), Value::Object(about)) = (detail.as_object_mut(), about) {
+        detail.extend(about);
+    }
+    crate::audit::record_audit(&ctx.state.db, &by.user.id, action, detail, &ctx.client_ip()).await;
+}
+
 // ---------------------------------------------------------------------------
 // Orphaned files
 // ---------------------------------------------------------------------------
@@ -84,7 +95,7 @@ fn uuid_text(v: &Value) -> Result<String, ActionError> {
 /// not a pre-flight check: a stale id from a tab left open cannot delete a
 /// file that has since been re-homed to a real account.
 async fn delete_orphan(ctx: ActionCtx) -> ActionResult {
-    ctx.require_admin().await?;
+    let session = ctx.require_admin().await?;
     let Some(id) = ctx.args.raw(0).filter(|v| truthy(Some(v))) else {
         return Ok(json!({ "ok": false }));
     };
@@ -100,6 +111,7 @@ async fn delete_orphan(ctx: ActionCtx) -> ActionResult {
     };
     let storage = ctx.state.storage.get()?;
     delete_media_hard(&ctx.state.db, storage.as_ref(), &row).await?;
+    audit(&ctx, &session, "admin.orphans.deleted", json!({ "files": 1, "bytes": row.size })).await;
     ctx.revalidate_path("/dashboard/admin");
     Ok(json!({ "ok": true }))
 }
@@ -109,7 +121,7 @@ async fn delete_orphan(ctx: ActionCtx) -> ActionResult {
 /// dialog opening and the click, the confirmation no longer matches and
 /// nothing happens: a stale number in a browser tab is not informed consent.
 async fn purge_all_orphans(ctx: ActionCtx) -> ActionResult {
-    ctx.require_admin().await?;
+    let session = ctx.require_admin().await?;
     let rows: Vec<DeletableMedia> = sqlx::query_as(
         r#"select "id", "owner_id", "size", "storage_key", "thumb_key" from "uploads" where "uploads"."owner_id" is null"#,
     )
@@ -128,6 +140,8 @@ async fn purge_all_orphans(ctx: ActionCtx) -> ActionResult {
     }
     let storage = ctx.state.storage.get()?;
     let result = delete_media_bulk(&ctx.state.db, storage.as_ref(), &rows).await?;
+    let gone = json!({ "files": result.deleted, "bytes": result.bytes, "failed": result.failed });
+    audit(&ctx, &session, "admin.orphans.deleted", gone).await;
     ctx.revalidate_path("/dashboard/admin");
     Ok(json!({ "ok": true, "deleted": result.deleted, "bytes": result.bytes, "failed": result.failed }))
 }
@@ -213,6 +227,18 @@ async fn delete_user_account(ctx: ActionCtx) -> ActionResult {
         }
     }
     let failed = stuck.len() as i64;
+    if removed || deleted > 0 {
+        let gone = json!({
+            "targetUserId": impact.id,
+            "targetName": impact.name,
+            "targetEmail": impact.email,
+            "removed": removed,
+            "files": deleted,
+            "bytes": bytes,
+            "left": impact.files - deleted,
+        });
+        audit(&ctx, &session, "admin.user.deleted", gone).await;
+    }
     if !removed {
         // Files kept arriving (or the account could not be removed): it is
         // still there, and the operator is told so.

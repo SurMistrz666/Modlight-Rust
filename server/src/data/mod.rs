@@ -7,6 +7,7 @@
 pub mod admin;
 pub mod admin_disk;
 pub mod admin_files;
+pub mod audit_log;
 pub mod duplicates;
 pub mod folders;
 pub mod sessions;

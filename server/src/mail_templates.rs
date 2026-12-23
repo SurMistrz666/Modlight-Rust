@@ -355,13 +355,23 @@ pub fn render_smtp_test(texts: &MailTexts, locale: MailLocale, host: &str, port:
 }
 
 pub fn render_password_changed(texts: &MailTexts, locale: MailLocale, email: &str) -> RenderedMail {
+    account_notice(texts, "passwordChanged", locale, email)
+}
+
+/// Not upstream: an administrator switched somebody's two-factor authentication off.
+pub fn render_two_factor_off(texts: &MailTexts, locale: MailLocale, email: &str) -> RenderedMail {
+    account_notice(texts, "twoFactorOff", locale, email)
+}
+
+/// Something happened to the account, and what to do when it should not have.
+fn account_notice(texts: &MailTexts, ns: &str, locale: MailLocale, email: &str) -> RenderedMail {
     let vars = [("appName", texts.app_name.clone()), ("email", email.to_string())];
-    let intro = texts.t(locale, "passwordChanged.intro", &vars);
-    let closing = texts.t(locale, "passwordChanged.closing", &vars);
-    let warning = texts.t(locale, "passwordChanged.warning", &vars);
+    let intro = texts.t(locale, &format!("{ns}.intro"), &vars);
+    let closing = texts.t(locale, &format!("{ns}.closing"), &vars);
+    let warning = texts.t(locale, &format!("{ns}.warning"), &vars);
     let html = paragraph(&intro, MUTED) + &paragraph(&closing, MUTED) + &paragraph(&warning, WARN);
     let text = [intro.as_str(), "", closing.as_str(), warning.as_str()].join("\n");
-    build(texts, locale, "passwordChanged", &vars, &html, text)
+    build(texts, locale, ns, &vars, &html, text)
 }
 
 pub fn render_email_changed(texts: &MailTexts, locale: MailLocale, old_email: &str, new_email: &str) -> RenderedMail {
@@ -400,6 +410,7 @@ mod tests {
             ("accountInvited", render_account_invited(t, locale, "ada@example.invalid", URL)),
             ("smtpTest", render_smtp_test(t, locale, "smtp.example.invalid", 587, "no-reply@example.invalid")),
             ("passwordChanged", render_password_changed(t, locale, "ada@example.invalid")),
+            ("twoFactorOff", render_two_factor_off(t, locale, "ada@example.invalid")),
             ("emailChanged", render_email_changed(t, locale, "old@example.invalid", "new@example.invalid")),
         ]
     }

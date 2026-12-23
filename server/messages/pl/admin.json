@@ -8,7 +8,8 @@
     "orphans": "Pozostawione pliki",
     "settings": "Ustawienia",
     "maintenance": "Konserwacja",
-    "mail": "Poczta"
+    "mail": "Poczta",
+    "log": "Dziennik"
   },
   "settings": {
     "platform": "Platforma",

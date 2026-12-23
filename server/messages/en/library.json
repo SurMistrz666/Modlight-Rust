@@ -56,5 +56,139 @@
       "failed": "Couldn't save the short link",
       "gone": "This short link is not there any more"
     }
+  },
+  "audit": {
+    "intro": "Who changed accounts, settings and other people's files, and when. Newest first.",
+    "search": "Search by person, file, address or event…",
+    "kind": "Kind of event",
+    "kinds": {
+      "all": "All events",
+      "accounts": "Accounts",
+      "files": "Files",
+      "access": "Tokens and encryption",
+      "settings": "Settings",
+      "releases": "App builds"
+    },
+    "by": "By {who}",
+    "byFrom": "By {who}, from {address}",
+    "visitor": "somebody with the link",
+    "publishToken": "the publishing token",
+    "goneAccount": "an account that no longer exists",
+    "details": "Details",
+    "older": "Show older ones",
+    "empty": "Nothing has been written down yet.",
+    "nothingFound": "No event matches.",
+    "failed": "Couldn't load the log",
+    "none": "none",
+    "change": "{field}: {from} → {to}",
+    "facts": {
+      "owner": "Owner: {who}",
+      "expires": "Expires {date}",
+      "neverExpires": "Never expires",
+      "views": "{count, plural, one {Up to # view} other {Up to # views}}",
+      "anyViews": "Any number of views",
+      "passwordSet": "Password set",
+      "passwordRemoved": "Password removed",
+      "files": "{count, plural, one {# file} other {# files}}",
+      "left": "{count, plural, one {# file could not be deleted} other {# files could not be deleted}}"
+    },
+    "actions": {
+      "admin": {
+        "registration_toggled": "Registration opened",
+        "registration_off": "Registration closed",
+        "registration_key_changed": "Registration key changed",
+        "registration_key_removed": "Registration key removed",
+        "registration_key_revealed": "Registration key shown",
+        "trash": {
+          "emptied": "Trash emptied"
+        },
+        "orphans": {
+          "deleted": "Orphaned files deleted"
+        },
+        "upload": {
+          "deleted": "File deleted for good",
+          "link_changed": "Link of a file changed",
+          "published": "File published",
+          "unpublished": "File unpublished",
+          "restored": "File restored from the trash",
+          "trashed": "File moved to the trash"
+        },
+        "user": {
+          "created": "Account created",
+          "changed": "Account changed",
+          "deleted": "Account deleted",
+          "files_deleted": "Files deleted, the account is still there",
+          "email_changed": "Email address changed",
+          "email_verified": "Email address confirmed by hand",
+          "email_unverified": "Email confirmation taken back",
+          "files_viewed": "Files of an account looked at",
+          "invited": "Invitation sent again",
+          "password_reset": "New password set",
+          "two_factor_off": "Two-factor authentication turned off"
+        }
+      },
+      "api_token": {
+        "authorized": "App connected to an account",
+        "created": "API token created",
+        "narrowed": "API token given fewer rights",
+        "revoked": "API token revoked"
+      },
+      "convert": {
+        "copy": "Files converted into copies",
+        "replace": "Files converted"
+      },
+      "downloads": {
+        "deleted": "App build deleted",
+        "pruned": "Old app build removed",
+        "published": "App build published",
+        "rejected": "App build rejected"
+      },
+      "mail": {
+        "password_cleared": "Mail password removed",
+        "settings_changed": "Mail settings changed",
+        "settings_cleared": "Mail settings removed",
+        "test_failed": "Test message could not be sent",
+        "test_sent": "Test message sent",
+        "verification_off": "New accounts need not confirm their address",
+        "verification_toggled": "New accounts must confirm their address"
+      },
+      "release": {
+        "published": "App version announced"
+      },
+      "turnstile": {
+        "settings_changed": "Turnstile settings changed",
+        "settings_cleared": "Turnstile settings removed"
+      },
+      "uploads": {
+        "duplicates_counted_again": "Kept duplicates listed again",
+        "duplicates_kept": "Duplicates kept",
+        "duplicates_trashed": "Duplicates moved to the trash"
+      },
+      "vault": {
+        "disabled": "Encryption turned off",
+        "enabled": "Encryption turned on",
+        "grant_revoked": "Encrypted files locked on one device",
+        "grants_revoked": "Encrypted files locked on every device",
+        "password_changed": "Encryption password changed",
+        "unlock_failed": "Wrong encryption password",
+        "unlock_limited": "Too many wrong encryption passwords",
+        "unlocked": "Encrypted files unlocked"
+      }
+    }
+  },
+  "twoFactor": {
+    "title": "Two-factor authentication is on",
+    "hint": "For somebody who lost the phone and the backup codes: with it off, the password alone signs them in until they turn it on again.",
+    "self": "You can turn your own off on your profile page.",
+    "off": "Turn off",
+    "sure": "Turn it off for {name}? Do so only when you are certain that it is they who ask. Until it is on again, whoever knows the password can open the account.",
+    "told": "They will get an email about it.",
+    "confirm": "Yes, turn it off",
+    "done": "Two-factor authentication turned off for {email}",
+    "failed": "Couldn't turn two-factor authentication off"
+  },
+  "tokens": {
+    "revokeTitle": "Revoke the token “{name}”?",
+    "revokeDesc": "Every program that uses it, such as the Modlight app, ShareX or a script, loses access at once. This can't be undone: each of them will need a new token."
   }
 }

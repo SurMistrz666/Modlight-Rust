@@ -1307,6 +1307,22 @@ Deliberate, each for a reason:
       only begins with `api`, `icon`, `robots`, `sitemap` or `favicon` was no link there
       (`http::proxy::is_passthrough`; upstream's expression has no end to the word).
     - *A password of spaces only* is refused (`invalid-password`); it made a link without one.
+55. **Intended addition: the audit log can be read, and says more** (2026-12-23;
+    `src/data/audit_log.rs`, `src/actions/audit_log.rs`, the SPA's `src/admin/`; CONTRACT.md
+    section 11). Upstream writes `audit_log` in twenty places and shows it nowhere. Administration
+    has a "Log" tab: fifty entries at a time (the place in it is an entry, not a number, because
+    it grows at the top), a filter by kind, a search in people, files, addresses and the names of
+    the events. The server keeps codes; the panel names them (`library.audit.actions`) and sends
+    the codes whose name has the word. An action without a name or a kind fails a test on each side.
+    - *Written down now*: what an administrator changes in an account (role, suspension, limit,
+      tag, name, permissions, as `changes: { field: { from, to } }`), the deletion of an account
+      and of orphaned files, an API token made or revoked by hand. Upstream recorded the
+      address and the password only.
+    - *A lost second factor* (`admin/switchOffTwoFactor`): an administrator switches off the
+      two-factor authentication of somebody else, who is told by mail; until now that took the
+      database. The password is still asked for, the browsers that skipped the code are
+      forgotten. One's own is switched off in the profile, with the password.
+    - *Revoking an API token asks first*, with the token's name and when it was last used.
 
 ## 10. Verified on 2026-10-18
 
