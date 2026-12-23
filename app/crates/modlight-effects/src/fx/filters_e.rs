@@ -12,7 +12,7 @@ use crate::dotnet::{DotNetRandom, shared_next};
 use crate::fx::filters_d::convolve3x3;
 use crate::helpers::{
     apply_contrast, bilinear_sample, blurred_clamp, clamp_to_byte, clamp01, fractal_noise, hash01,
-    lerp, luminance01, screen, smooth_step,
+    lerp, luminance01, on_paper, screen, smooth_step,
 };
 use crate::sk::{Bitmap, Blend, C, Canvas, Cap, Join, Paint, Style, rect_xywh, round};
 
@@ -337,6 +337,7 @@ fn edge_feather(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
 }
 
 fn embroidery(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
+    let src = on_paper(src);
     let (w, h) = (src.w, src.h);
     let size = p.i("stitch_size").clamp(2, 100);
     let colors = p.i("color_count").clamp(2, 256);
@@ -404,6 +405,7 @@ fn embroidery(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
 }
 
 fn engraving(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
+    let src = on_paper(src);
     let (w, h) = (src.w, src.h);
     let spacing = p.f("line_spacing").clamp(1.0, 50.0);
     let max_w = p.f("line_width_max").clamp(0.1, 20.0);
@@ -646,7 +648,17 @@ fn film_strip(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             let alpha = (((seed as u32) % 100) as f32 / 100.0) * 0.35 + 0.07;
             let paint = Paint::stroke(C::new(140, 140, 140, (alpha * 255.0) as u8), 0.7);
-            canvas.draw_line(x, 0.0, x, nh as f32, &paint);
+            // Not upstream: through the middle of a pixel. Between two, where they are there,
+            // a line this thin covers none and "Scratches" changes nothing. And on the frame
+            // only: what is on the picture stays readable.
+            let on_the_picture = x >= b && x < b + src.w as f32;
+            let x = x + 0.5;
+            if on_the_picture {
+                canvas.draw_line(x, 0.0, x, b, &paint);
+                canvas.draw_line(x, (nh - border) as f32, x, nh as f32, &paint);
+            } else {
+                canvas.draw_line(x, 0.0, x, nh as f32, &paint);
+            }
         }
     }
     let hh = b * frac;

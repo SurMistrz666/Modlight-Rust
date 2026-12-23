@@ -7,7 +7,8 @@ use crate::def::*;
 use crate::helpers::{self as h, clamp01, hash01, lerp};
 use crate::sk::filters::{color_matrix, color_table};
 use crate::sk::{
-    Bitmap, C, Canvas, ColorFilter, Paint, Shader, Tile, byte, clamp_to_byte, pixel_op, rect, round,
+    Bitmap, Blend, C, Canvas, ColorFilter, Paint, Shader, Tile, byte, clamp_to_byte, pixel_op,
+    rect, round,
 };
 
 const A: Category = Category::Adjustments;
@@ -244,7 +245,8 @@ pub fn defs() -> Vec<Def> {
                 color("highlight_color", "Highlight color", C::rgb(255, 224, 132)),
                 float_slider("contrast", "Contrast", 50.0, 200.0, 110.0),
                 fine(
-                    float_slider("gamma", "Gamma", 0.1, 5.0, 1.0),
+                    // Not upstream (0.1 to 5): as far as `duotone` goes.
+                    float_slider("gamma", "Gamma", 0.3, 3.0, 1.0),
                     0.1,
                     "{}{0:0.0}",
                 ),
@@ -259,7 +261,15 @@ pub fn defs() -> Vec<Def> {
             "Adjusts the exposure level.",
             exposure,
         )
-        .params(|| vec![float_slider("amount", "Exposure", -100.0, 100.0, 0.0)]),
+        // Not upstream: as far as `exposure` goes, in tenths of a stop. There it is from -100
+        // to 100 in whole ones: the least step doubles the light.
+        .params(|| {
+            vec![fine(
+                float_slider("amount", "Exposure", -10.0, 10.0, 0.0),
+                0.1,
+                "{}{0:0.0}",
+            )]
+        }),
         Def::new(
             "film_emulation",
             "Film emulation",
@@ -574,10 +584,14 @@ fn auto_contrast(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
 }
 
 fn black_and_white(src: &Bitmap, _: &P) -> Result<Bitmap, String> {
-    Ok(pixel_op(src, |c| {
+    // What is see-through stays so. Upstream makes it solid: a window came out in a black
+    // frame where its shadow and its round corners had been.
+    let px = h::map_pixels(&src.px, |_, c| {
         let lum = 0.2126f32 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32;
-        if lum > 127.0 { C::WHITE } else { C::BLACK }
-    }))
+        let ink = if lum > 127.0 { C::WHITE } else { C::BLACK };
+        ink.with_alpha(c.a)
+    });
+    Ok(Bitmap::from_pixels(src.w, src.h, px))
 }
 
 fn brightness(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
@@ -1044,10 +1058,14 @@ fn lomo(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let paint = Paint::default().with_shader(Shader::Radial {
         center: (cx, cy),
         radius,
-        colors: vec![C::TRANSPARENT, C::new(0, 0, 0, byte(180.0 * s))],
+        // Not upstream: from black that is clear. There it is white, and the colours between
+        // the two lay a pale ring on a dark picture.
+        colors: vec![C::ZERO, C::new(0, 0, 0, byte(180.0 * s))],
         pos: Some(vec![0.5, 1.0]),
         tile: Tile::Clamp,
     });
+    // Only on the picture. Upstream's also lies on the clear margin round a window.
+    let paint = paint.with_blend(Blend::SrcATop);
     canvas.draw_rect(rect(0.0, 0.0, w as f32, hh as f32), &paint);
     Ok(canvas.into_bitmap())
 }

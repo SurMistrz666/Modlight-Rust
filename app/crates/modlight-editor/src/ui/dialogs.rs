@@ -164,6 +164,12 @@ fn label_galley(
 }
 
 impl Dialogs {
+    /// A shortcut box of "Customize toolbar" is listening: the next key is for it, Escape
+    /// too.
+    pub(super) fn takes_a_shortcut(&self, editor: &Editor) -> bool {
+        self.hotkey_row.is_some() && matches!(editor.modal, Some(Modal::ToolbarCustomization(_)))
+    }
+
     /// Draws the scrim and the open dialog over `view`.
     pub fn show(&mut self, ui: &mut Ui, colors: &Colors, editor: &mut Editor, view: Rect) {
         let Some(modal) = editor.modal.clone() else {
@@ -550,19 +556,11 @@ impl Dialogs {
             .or_else(|| groups.first().cloned())
             .unwrap_or_default();
         let catalog = emoji::catalog();
-        let category: Vec<&emoji::EmojiEntry> =
-            catalog.iter().filter(|e| e.group == group).collect();
         let search = state.search.trim().to_string();
         let entries: Vec<&emoji::EmojiEntry> = if search.is_empty() {
-            category.clone()
+            catalog.iter().filter(|e| e.group == group).collect()
         } else {
-            let mut scored: Vec<(i32, &emoji::EmojiEntry)> = category
-                .iter()
-                .map(|e| (e.search_score(&search), *e))
-                .filter(|(s, _)| *s != i32::MAX)
-                .collect();
-            scored.sort_by_key(|(s, _)| *s);
-            scored.into_iter().map(|(_, e)| e).collect()
+            emoji::find(&search, &group)
         };
         let mut picked: Option<(String, String)> = None;
         let mut cancel = false;
@@ -591,7 +589,7 @@ impl Dialogs {
                 );
                 let hint = tf(
                     s::EmojiPickerDialogView_SearchEmojisCount,
-                    &[category.len().into()],
+                    &[catalog.len().into()],
                 );
                 let resp = style::text_box(
                     ui,
@@ -607,16 +605,20 @@ impl Dialogs {
                     resp.request_focus();
                 }
                 let selected = groups.iter().position(|g| *g == group).unwrap_or(0);
+                let labels: Vec<String> = (groups.iter())
+                    .map(|g| emoji::group_label(g).to_string())
+                    .collect();
                 if let Some(i) = style::combo_box(
                     ui,
                     colors,
                     Id::new("emoji-group"),
                     combo,
-                    &groups,
+                    &labels,
                     selected,
                     true,
                 ) {
                     state.group = Some(groups[i].clone());
+                    state.search.clear();
                 }
                 ui.add_space(8.0);
                 let tile = 56.0;
@@ -665,7 +667,7 @@ impl Dialogs {
                 let rows = entries.len().div_ceil(columns);
                 let ppp = ui.ctx().pixels_per_point();
                 egui::ScrollArea::vertical()
-                    .id_salt(("emoji-scroll", &group))
+                    .id_salt(("emoji-scroll", &group, &search))
                     .max_height(height - 72.0)
                     .auto_shrink([false, false])
                     .show_rows(ui, tile, rows, |ui, range| {
@@ -706,7 +708,7 @@ impl Dialogs {
                                         Color32::WHITE,
                                     );
                                 }
-                                if resp.on_hover_text(entry.name.as_str()).clicked() {
+                                if resp.on_hover_text(entry.local_name()).clicked() {
                                     picked = Some((entry.unicode.clone(), entry.name.clone()));
                                 }
                             }
@@ -1028,9 +1030,9 @@ impl Dialogs {
             editor.request_close(true);
             return;
         }
-        if matches!(action, Some(Request::OpenImage)) {
-            editor.close_modal();
-        } else if let Some(Modal::StartScreen(s)) = &mut editor.modal {
+        // Not upstream, where it closed before the panel that asks for a file opened: with
+        // the panel cancelled an empty window was left.
+        if let Some(Modal::StartScreen(s)) = &mut editor.modal {
             *s = state;
         }
         if let Some(a) = action {
@@ -1062,10 +1064,15 @@ impl Dialogs {
                     ..
                 } = e
                 {
+                    // Shift, Cmd and the like come first, as keys of their own
+                    // (`IsModifierKey`).
+                    if toolbar::is_modifier(key) {
+                        continue;
+                    }
                     if let Some(item) = items.get_mut(row).filter(|i| i.hotkey_editable) {
                         if matches!(key, egui::Key::Backspace | egui::Key::Delete) {
                             item.hotkey.clear();
-                        } else {
+                        } else if key != egui::Key::Escape {
                             item.hotkey = toolbar::format_hotkey(&toolbar::Hotkey {
                                 key,
                                 ctrl: modifiers.command || modifiers.ctrl,

@@ -442,7 +442,13 @@ fn contour_lines(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         let qi = scaled.floor();
         let frac = scaled - qi;
         let ql = clamp01((qi + 0.5) / levels as f32);
-        let d = frac.min(1.0 - frac);
+        // Not upstream: black and white, the ends, lie between no two levels. There a white
+        // page is one single line, dark all over.
+        let d = if (0.5..=levels as f32 - 0.5).contains(&scaled) {
+            frac.min(1.0 - frac)
+        } else {
+            0.5
+        };
         let t = smooth_step(0.0, feather, d);
         let mut mask = 1.0 - t;
         mask *= mask;

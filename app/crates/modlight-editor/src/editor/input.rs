@@ -208,6 +208,8 @@ pub struct CropState {
     /// Quick crop draws a dashed 2-point outline while dragging.
     pub quick: bool,
     dragging: Option<(CropHandle, Point, Rect)>,
+    /// The size of the picture it was made for.
+    canvas: (f32, f32),
 }
 
 impl CropState {
@@ -325,9 +327,7 @@ fn stroke_hit(a: &Annotation, p: Point) -> bool {
     let reach = a.stroke_width / 2.0;
     match &a.kind {
         Kind::Line { .. } | Kind::Arrow { .. } => model::distance_to_path(a, p) <= reach.max(0.0),
-        Kind::Freehand { points, .. } => points
-            .windows(2)
-            .any(|w| crate::geom::distance_to_segment(p, w[0], w[1]) <= reach),
+        Kind::Freehand { points, .. } => model::distance_to_drawing(points, p) <= reach,
         _ => false,
     }
 }
@@ -712,6 +712,7 @@ fn handle_resize(e: &mut Editor, tag: HandleTag, current: Point, shift: bool) {
     };
     let mut a = a;
     let mut refresh_effect = false;
+    let mut grabbed = current;
     match tag {
         HandleTag::SegmentStart | HandleTag::SegmentEnd | HandleTag::SegmentCenter
             if a.is_curved_segment() =>
@@ -843,17 +844,18 @@ fn handle_resize(e: &mut Editor, tag: HandleTag, current: Point, shift: bool) {
                     | Kind::Cursor { .. }
                     | Kind::Text(_) => {
                         let (mut nl, mut nt, mut nw, mut nh) = (left, top, width, height);
+                        let least = least_size(&a);
                         if tag.contains_right() {
-                            nw = (width + dx).max(1.0);
+                            nw = (width + dx).max(least);
                         } else if tag.contains_left() {
-                            let change = (width - 1.0).min(dx);
+                            let change = (width - least).min(dx);
                             nl += change;
                             nw -= change;
                         }
                         if tag.contains_bottom() {
-                            nh = (height + dy).max(1.0);
+                            nh = (height + dy).max(least);
                         } else if tag.contains_top() {
-                            let change = (height - 1.0).min(dy);
+                            let change = (height - least).min(dy);
                             nt += change;
                             nh -= change;
                         }
@@ -863,11 +865,26 @@ fn handle_resize(e: &mut Editor, tag: HandleTag, current: Point, shift: bool) {
                     }
                     _ => {}
                 }
+                // Not upstream: the smallest size holds the side back, not the pointer, so
+                // the side is under the pointer again when it comes back. It was off by as
+                // much as the pointer had gone past the opposite one.
+                let (h_dir, v_dir) = tag.direction();
+                let (start, now) = (e.input.sel.start_point, logical_rect(&a));
+                match h_dir {
+                    0 => {}
+                    ..0 => grabbed.x = start.x + (now.left - left),
+                    _ => grabbed.x = start.x + (now.right - rect.right),
+                }
+                match v_dir {
+                    0 => {}
+                    ..0 => grabbed.y = start.y + (now.top - top),
+                    _ => grabbed.y = start.y + (now.bottom - rect.bottom),
+                }
             }
         }
     }
     e.edit_annotation("resize", a);
-    e.input.sel.start_point = current;
+    e.input.sel.start_point = grabbed;
     if refresh_effect {
         e.refresh_effect(id);
     }
@@ -898,6 +915,16 @@ fn apply_resized_bounds(a: &mut Annotation, left: f32, top: f32, width: f32, hei
     }
 }
 
+/// How small a side may be made. A text's bounds are never under 10, and with less than
+/// that in its points the side that is not dragged moved (upstream's does, unturned).
+fn least_size(a: &Annotation) -> f32 {
+    if matches!(a.kind, Kind::Text(_)) {
+        10.0
+    } else {
+        1.0
+    }
+}
+
 /// `TryResizeRotatedAnnotation`: resize along the annotation's own axes.
 fn resize_rotated(a: &mut Annotation, tag: HandleTag, current: Point) {
     let (h_dir, v_dir) = tag.direction();
@@ -908,11 +935,7 @@ fn resize_rotated(a: &mut Annotation, tag: HandleTag, current: Point) {
     if b.width() <= 0.0 || b.height() <= 0.0 {
         return;
     }
-    let min = if matches!(a.kind, Kind::Text(_)) {
-        10.0
-    } else {
-        1.0
-    };
+    let min = least_size(a) as f64;
     let angle = a.rotation as f64;
     let center = (b.mid_x() as f64, b.mid_y() as f64);
     let local_center = rotate_d(center, -angle);
@@ -1062,25 +1085,35 @@ pub fn show_text_editor(e: &mut Editor, id: AnnotationId) {
     });
 }
 
-/// `ShowSpeechBalloonTextEditor`: a balloon too small to write in grows to 200 by 100.
+/// An empty balloon too small to write in grows to 200 by 100. One with words in it stays
+/// (not upstream, where it grew each time it was clicked with the right button, pasted or
+/// duplicated).
+fn grow_to_write(a: &mut Annotation) {
+    let b = a.bounds();
+    let empty = a.text_data().is_none_or(|t| t.text.is_empty());
+    if !empty || (b.width() >= 50.0 && b.height() >= 30.0) {
+        return;
+    }
+    a.start = b.top_left();
+    a.end = a.start.offset(b.width().max(200.0), b.height().max(100.0));
+    let tail_enabled = matches!(&a.kind, Kind::SpeechBalloon(d) if d.tail_enabled);
+    let near_start = matches!(&a.kind, Kind::SpeechBalloon(d)
+        if (d.tail_point.x - a.start.x).abs() < 1.0 && (d.tail_point.y - a.start.y).abs() < 1.0);
+    if tail_enabled && (!model::balloon_has_tail_point(a) || near_start) {
+        let p = model::balloon_default_tail_point(a);
+        set_balloon_tail(a, p);
+    }
+}
+
+/// `ShowSpeechBalloonTextEditor`.
 pub fn show_balloon_text_editor(e: &mut Editor, id: AnnotationId) {
-    let Some(a) = e.core.annotation_mut(id) else {
+    let Some(mut a) = e.annotation(id).cloned() else {
         return;
     };
-    let b = a.bounds();
-    if b.width() < 50.0 || b.height() < 30.0 {
-        let w = b.width().max(200.0);
-        let h = b.height().max(100.0);
-        a.end = Point::new(a.start.x + w, a.start.y + h);
-        let tail_enabled = matches!(&a.kind, Kind::SpeechBalloon(d) if d.tail_enabled);
-        let near_start = matches!(&a.kind, Kind::SpeechBalloon(d)
-            if (d.tail_point.x - a.start.x).abs() < 1.0 && (d.tail_point.y - a.start.y).abs() < 1.0);
-        if tail_enabled && (!model::balloon_has_tail_point(a) || near_start) {
-            let p = model::balloon_default_tail_point(a);
-            set_balloon_tail(a, p);
-        }
-    }
-    let text = a.text_data().map(|t| t.text.clone()).unwrap_or_default();
+    grow_to_write(&mut a);
+    e.edit_annotation("size", a);
+    let text = e.annotation(id).and_then(|a| a.text_data());
+    let text = text.map(|t| t.text.clone()).unwrap_or_default();
     e.text_editing = Some(super::TextEditing {
         id,
         text,
@@ -1115,6 +1148,17 @@ pub fn commit_text_edit(e: &mut Editor) {
         e.core.add_annotation(a);
         set_selected_shape(e, id);
         e.pump();
+        return;
+    }
+    // Not upstream, where a text without a word stayed: nobody saw it, and clicks on what
+    // is under it took hold of it.
+    if !edit.balloon && edit.text.trim().is_empty() {
+        e.core.remove_annotation(edit.id);
+        if e.input.sel.selected == Some(edit.id) {
+            clear_selection(e);
+        }
+        e.pump();
+        e.invalidate();
         return;
     }
     if let Some(mut a) = e.core.annotation(edit.id).cloned()
@@ -1165,8 +1209,18 @@ pub fn activate_crop_to_full_image(e: &mut Editor) {
         rect: Some(rect),
         quick: false,
         dragging: None,
+        canvas: e.core.canvas_size(),
     };
     e.invalidate();
+}
+
+/// The picture changed while its area to crop was on the canvas: one of another size gets
+/// an area of its own, as when the tool was picked. Not upstream, where the area of the old
+/// one stayed: Enter after "Rotate 90" cut off what stood out past it.
+pub(super) fn refresh_crop(e: &mut Editor) {
+    if e.input.crop.active && e.input.crop.canvas != e.core.canvas_size() {
+        activate_crop_to_full_image(e);
+    }
 }
 
 /// `CancelCrop`: true when a crop was showing.
@@ -1326,7 +1380,7 @@ pub fn pointer_pressed(e: &mut Editor, p: Point, button: Button, m: Modifiers, c
         && button == Button::Right
         && matches!(tool, EditorTool::Crop | EditorTool::CutOut)
     {
-        cancel_region_drawing(e);
+        cancel_drawing(e);
         return;
     }
     if e.input.crop.active && button == Button::Right && tool == EditorTool::Crop {
@@ -1391,7 +1445,7 @@ pub fn pointer_pressed(e: &mut Editor, p: Point, button: Button, m: Modifiers, c
                     active: false,
                     rect: Some(Rect::from_xywh(start.x, start.y, 0.0, 0.0)),
                     quick: true,
-                    dragging: None,
+                    ..CropState::default()
                 };
             } else if !e.input.crop.active {
                 activate_crop_to_full_image(e);
@@ -1507,14 +1561,7 @@ pub fn pointer_pressed(e: &mut Editor, p: Point, button: Button, m: Modifiers, c
             }
             if kind == EffectKind::Highlight {
                 a.fill_color = t.fill_color.clone();
-                // Highlights go under the first annotation that is not an effect.
-                let index = e
-                    .core
-                    .annotations()
-                    .iter()
-                    .position(|x| !x.is_effect())
-                    .unwrap_or(e.core.annotations().len());
-                e.input.pending_index = Some(index);
+                e.input.pending_index = Some(e.place_in_list(&a));
             }
             e.input.is_creating_effect = true;
             Some(a)
@@ -1630,7 +1677,8 @@ fn begin_text(e: &mut Editor, start: Point) {
     e.invalidate();
 }
 
-fn cancel_region_drawing(e: &mut Editor) {
+/// `CancelActiveRegionDrawing`: what is being drawn is dropped.
+pub(super) fn cancel_drawing(e: &mut Editor) {
     if e.input.crop.active {
         cancel_crop(e);
     }
@@ -1639,10 +1687,52 @@ fn cancel_region_drawing(e: &mut Editor) {
     }
     e.input.cut_out = None;
     e.input.pending = None;
+    e.input.pending_index = None;
+    e.input.is_creating_effect = false;
     e.input.drawing = false;
     e.input.moving_during_creation = false;
     e.input.ctrl_held_during_draw = false;
+    // A step takes its number at the press.
+    e.recalculate_number_counter();
     e.invalidate();
+}
+
+/// Escape in the middle of a drag: as if the button had not been pressed. False when there
+/// is none. Not upstream, where Escape left the drag to go on and closed the editor under
+/// the shape being drawn, or only dropped the selection of the one being moved.
+pub fn cancel_drag(e: &mut Editor) -> bool {
+    if e.input.drawing {
+        cancel_drawing(e);
+        return true;
+    }
+    if let Some((_, _, rect)) = e.input.crop.dragging.take() {
+        e.input.crop.rect = Some(rect);
+        e.invalidate();
+        return true;
+    }
+    if e.input.sel.dragging_handle.is_none() && !e.input.sel.dragging_shape {
+        return false;
+    }
+    e.input.sel.dragging_handle = None;
+    e.input.sel.dragging_shape = false;
+    // The press closed the edit before, so an open one is the drag's.
+    if e.core.cancel_edit() {
+        let selected = e.input.sel.selected;
+        e.pump();
+        e.keep_selected(selected);
+    }
+    true
+}
+
+/// The release will not get here: a dialog came up in the middle of the drag. A shape half
+/// drawn is dropped, one that was moved or resized stays where it is; the drag went on
+/// without a button held once the dialog was closed.
+pub(crate) fn abandon_drag(e: &mut Editor) {
+    if e.input.drawing {
+        cancel_drawing(e);
+    }
+    e.input.crop.dragging = None;
+    selection_released(e);
 }
 
 /// `CanMoveShapeDuringCreation`.
@@ -1685,7 +1775,7 @@ pub fn pointer_moved(e: &mut Editor, p: Point, right_down: bool, m: Modifiers) {
         EditorTool::Crop | EditorTool::CutOut | EditorTool::SmartEraser
     ) {
         if matches!(tool, EditorTool::Crop | EditorTool::CutOut) && right_down {
-            cancel_region_drawing(e);
+            cancel_drawing(e);
             return;
         }
         current = clamp_to_canvas(e, current);
@@ -1960,8 +2050,11 @@ pub fn pointer_released(e: &mut Editor, p: Point, button: Button, _m: Modifiers)
             selection_changed(e, true);
         }
     }
-    let a = e.input.pending.take().unwrap();
+    let mut a = e.input.pending.take().unwrap();
     let is_balloon = matches!(a.kind, Kind::SpeechBalloon(_));
+    if is_balloon {
+        grow_to_write(&mut a);
+    }
     match index {
         Some(i) => e.core.insert_annotation(i, a),
         None => e.core.add_annotation(a),
@@ -2311,6 +2404,118 @@ mod tests {
         assert!(e.core.annotations().is_empty());
     }
 
+    /// A notch of the wheel goes to the next level, from whatever a picture fitted to the
+    /// window is shown at. 100 % was passed over from 90 % and from 110 %.
+    #[test]
+    fn a_step_of_the_zoom_passes_no_level() {
+        let mut e = editor();
+        for (from, direction, to) in [
+            (0.9, 1, 1.0),
+            (1.1, -1, 1.0),
+            (0.87, -1, 0.75),
+            (0.3, -1, 0.25),
+            (1.0, 1, 1.25),
+            (1.0, -1, 0.75),
+        ] {
+            e.set_zoom(from);
+            assert!(e.zoom_step(direction));
+            assert_eq!(e.zoom, to, "from {from}");
+        }
+        e.set_zoom(4.0);
+        assert!(!e.zoom_step(1));
+    }
+
+    /// A picture put below the image and the room made for it are one step. The first undo
+    /// took the picture away and left the empty room.
+    #[test]
+    fn an_inserted_picture_and_its_room_are_undone_together() {
+        use crate::editor::InsertPlacement;
+        let mut e = editor();
+        let red = RgbaImage::from_pixel(50, 60, image::Rgba([255, 0, 0, 255]));
+        e.insert_external_image(red, None);
+        e.insert_image_choice(Some(InsertPlacement::CanvasExpandDown));
+        assert_eq!(e.image_size(), (400, 360));
+        let id = e.core.annotations()[0].id;
+        assert_eq!(e.selected(), Some(id));
+        e.undo();
+        assert_eq!(e.image_size(), (400, 300));
+        assert!(e.core.annotations().is_empty());
+        assert!(!e.core.can_undo());
+        e.redo();
+        assert_eq!(e.image_size(), (400, 360));
+        assert_eq!(
+            e.core.annotations()[0].bounds(),
+            Rect::new(0.0, 300.0, 50.0, 360.0)
+        );
+    }
+
+    /// Under a capture as long as a picture may be there is no more room: the inserted one
+    /// goes to the middle. It went below the edge, where nobody could see or select it, and
+    /// the notice said it was inserted.
+    #[test]
+    fn a_picture_there_is_no_room_for_is_put_where_it_is_seen() {
+        use crate::editor::InsertPlacement;
+        let most = modlight_core::image_decode::MAX_SIDE;
+        let mut e = editor();
+        e.load_image(RgbaImage::new(20, most - 5), None);
+        e.insert_external_image(RgbaImage::new(10, 10), None);
+        e.insert_image_choice(Some(InsertPlacement::CanvasExpandDown));
+        assert_eq!(e.image_size(), (20, most - 5));
+        let place = e.core.annotations()[0].bounds();
+        assert!(place.bottom <= (most - 5) as f32, "{place:?}");
+    }
+
+    /// A picture turned, made larger or brought back while the crop tool has its area on it
+    /// gets an area of its own. That of the old one stayed, and Enter cut off the rest.
+    #[test]
+    fn a_picture_turned_while_cropping_is_cropped_whole() {
+        let mut e = editor();
+        let area = |e: &Editor| e.input.crop.rect.map(|r| (r.width(), r.height()));
+        e.options.quick_crop = false;
+        e.select_tool(EditorTool::Crop);
+        assert_eq!(area(&e), Some((400.0, 300.0)));
+        e.run_effect("rotate_90_clockwise");
+        assert_eq!(area(&e), Some((300.0, 400.0)));
+        e.undo();
+        assert_eq!(area(&e), Some((400.0, 300.0)));
+        e.redo();
+        assert!(confirm_crop(&mut e));
+        assert_eq!(e.image_size(), (300, 400));
+        // One set by hand stays on a picture of the same size.
+        activate_crop_to_full_image(&mut e);
+        let set = Rect::new(20.0, 30.0, 120.0, 90.0);
+        e.input.crop.rect = Some(set);
+        e.run_effect("invert");
+        assert_eq!(e.input.crop.rect, Some(set));
+    }
+
+    /// A click of the pen leaves a dot, solid or dashed. It left a drawing of one point:
+    /// an undo step and unsaved changes, with nothing to see and nothing to select.
+    #[test]
+    fn a_click_of_the_pen_is_a_dot() {
+        use crate::model::BorderStyle;
+        for style in [BorderStyle::Solid, BorderStyle::Dash] {
+            let mut e = editor();
+            e.select_tool(EditorTool::Freehand);
+            e.set_selected_color("#FFFF0000");
+            e.set_stroke_width(20);
+            e.set_border_style(style, true);
+            let place = Point::new(100.0, 100.0);
+            pointer_pressed(&mut e, place, Button::Left, Modifiers::NONE, 1);
+            pointer_released(&mut e, place, Button::Left, Modifiers::NONE);
+            let picture = e.snapshot().unwrap();
+            let red = image::Rgba([255, 0, 0, 255]);
+            assert_eq!(*picture.get_pixel(100, 100), red, "{style:?}");
+            assert_eq!(*picture.get_pixel(108, 100), red, "{style:?}");
+            assert_eq!(picture.get_pixel(112, 100)[1], 255, "{style:?}");
+            assert_eq!(picture.get_pixel(109, 109)[1], 255, "round, {style:?}");
+            // And it can be taken hold of, over the whole of it.
+            let id = e.core.annotations()[0].id;
+            assert_eq!(hit_test_shape(&e, Point::new(108.0, 100.0)), Some(id));
+            assert_eq!(hit_test_shape(&e, Point::new(130.0, 100.0)), None);
+        }
+    }
+
     #[test]
     fn shift_makes_squares_and_snaps_lines() {
         let mut e = editor();
@@ -2502,6 +2707,63 @@ mod tests {
         let a = &e.core.annotations()[0];
         assert!(a.bounds().width() > 100.0);
         assert_eq!(e.selected(), Some(a.id));
+    }
+
+    /// A small balloon with words in it stays as it is when it is clicked with the right
+    /// button, duplicated or opened. It grew to 200 by 100 each time, and Undo did not know
+    /// of it.
+    #[test]
+    fn a_small_balloon_does_not_grow_by_itself() {
+        let mut e = editor();
+        let mut balloon = Annotation::speech_balloon();
+        (balloon.start, balloon.end) = (Point::new(50.0, 50.0), Point::new(90.0, 75.0));
+        balloon.text_data_mut().unwrap().text = "1".into();
+        let (id, size) = (balloon.id, balloon.bounds());
+        e.core.add_annotation(balloon);
+        e.pump();
+        let p = Point::new(70.0, 60.0);
+        pointer_pressed(&mut e, p, Button::Right, Modifiers::NONE, 1);
+        assert_eq!(e.selected(), Some(id));
+        commit_text_edit(&mut e);
+        assert_eq!(e.annotation(id).unwrap().bounds(), size);
+        e.duplicate_selected();
+        commit_text_edit(&mut e);
+        let copy = e.core.annotations()[1].bounds();
+        assert_eq!((copy.width(), copy.height()), (40.0, 25.0));
+        // An empty one still gets room to write in, and that is a step.
+        e.clear_annotations();
+        let mut empty = Annotation::speech_balloon();
+        (empty.start, empty.end) = (Point::new(90.0, 75.0), Point::new(50.0, 50.0));
+        let id = empty.id;
+        e.core.add_annotation(empty);
+        e.pump();
+        set_selected_shape(&mut e, id);
+        let grown = e.annotation(id).unwrap().bounds();
+        assert_eq!(grown, Rect::new(50.0, 50.0, 250.0, 150.0));
+        e.undo();
+        assert_eq!(e.annotation(id).unwrap().bounds(), size);
+    }
+
+    /// A text all of whose words were deleted is deleted: it stayed, to be seen by nobody
+    /// and in the way of clicks.
+    #[test]
+    fn a_text_emptied_is_gone() {
+        let mut e = editor();
+        let mut text = Annotation::text();
+        (text.start, text.end) = (Point::new(50.0, 50.0), Point::new(150.0, 90.0));
+        text.text_data_mut().unwrap().text = "Hello".into();
+        let id = text.id;
+        e.core.add_annotation(text);
+        e.pump();
+        set_selected_shape(&mut e, id);
+        show_text_editor(&mut e, id);
+        e.text_editing.as_mut().unwrap().text = " ".into();
+        commit_text_edit(&mut e);
+        assert!(e.core.annotations().is_empty());
+        assert!(!e.has_selection());
+        e.undo();
+        let text = e.annotation(id).and_then(|a| a.text_data()).unwrap();
+        assert_eq!(text.text, "Hello");
     }
 
     /// Undo takes back the last thing done to an annotation, one at a time, and leaves it
@@ -2799,6 +3061,99 @@ mod tests {
         e.duplicate_selected();
         let copy = e.core.annotations().last().unwrap();
         assert_eq!(balloon_effective_tail_point(copy), Point::new(80.0, 240.0));
+    }
+
+    /// A copy of a highlight goes where a drawn one does, under the shapes: on top of them
+    /// it hid the frame it was drawn in.
+    #[test]
+    fn a_copied_highlight_does_not_hide_the_shapes() {
+        let mut e = editor();
+        e.select_tool(EditorTool::Rectangle);
+        drag(
+            &mut e,
+            Point::new(20.0, 20.0),
+            Point::new(200.0, 120.0),
+            Modifiers::NONE,
+        );
+        e.select_tool(EditorTool::Highlight);
+        drag(
+            &mut e,
+            Point::new(40.0, 40.0),
+            Point::new(260.0, 90.0),
+            Modifiers::NONE,
+        );
+        let order = |e: &Editor| -> Vec<EditorTool> {
+            e.core.annotations().iter().map(|a| a.tool).collect()
+        };
+        assert_eq!(order(&e), [EditorTool::Highlight, EditorTool::Rectangle]);
+        e.duplicate_selected();
+        e.copy_annotation();
+        e.paste_annotation();
+        let highlights = [EditorTool::Highlight; 3];
+        assert_eq!(order(&e)[..3], highlights);
+        assert_eq!(order(&e)[3], EditorTool::Rectangle);
+        // Each copy over the one it was made from.
+        let left: Vec<f32> = e.core.annotations()[..3]
+            .iter()
+            .map(|a| a.start.x)
+            .collect();
+        assert_eq!(left, [40.0, 60.0, 80.0]);
+    }
+
+    /// The options of the tool in hand stay its own when something another tool drew is
+    /// clicked with the right button or pasted. The highlighter took the clear fill of a
+    /// frame and drew nothing from then on; the blur took the strength of a magnifier.
+    #[test]
+    fn another_kinds_options_are_not_the_tools() {
+        let mut e = editor();
+        let mut draw = |tool: EditorTool, from: Point, to: Point| {
+            e.select_tool(tool);
+            drag(&mut e, from, to, Modifiers::NONE);
+        };
+        draw(
+            EditorTool::Rectangle,
+            Point::new(20.0, 20.0),
+            Point::new(120.0, 80.0),
+        );
+        draw(
+            EditorTool::Magnify,
+            Point::new(200.0, 20.0),
+            Point::new(280.0, 80.0),
+        );
+        let on_the_frame = Point::new(20.0, 50.0);
+        let on_the_magnifier = Point::new(240.0, 50.0);
+
+        e.select_tool(EditorTool::Highlight);
+        let yellow = e.tools.fill_color.clone();
+        let right = |e: &mut Editor, p: Point| {
+            pointer_pressed(e, p, Button::Right, Modifiers::NONE, 1);
+            pointer_released(e, p, Button::Right, Modifiers::NONE);
+        };
+        right(&mut e, on_the_frame);
+        assert_eq!(
+            e.vm_selected_annotation().unwrap().tool,
+            EditorTool::Rectangle
+        );
+        assert_eq!(e.tools.fill_color, yellow);
+        e.copy_annotation();
+        e.paste_annotation();
+        assert_eq!(e.tools.fill_color, yellow);
+        assert_eq!(e.options.highlight_fill_color_hex, yellow);
+
+        e.select_tool(EditorTool::Blur);
+        let strength = e.tools.effect_strength;
+        right(&mut e, on_the_magnifier);
+        assert_eq!(
+            e.vm_selected_annotation().unwrap().tool,
+            EditorTool::Magnify
+        );
+        assert_eq!(e.tools.effect_strength, strength);
+        assert_eq!(e.options.blur_strength, strength);
+
+        // With the Select tool the options are those of what is selected.
+        e.select_tool(EditorTool::Select);
+        right(&mut e, on_the_magnifier);
+        assert_ne!(e.tools.effect_strength, strength);
     }
 
     /// What is added while the Crop tool is active (an inserted picture or emoji, a

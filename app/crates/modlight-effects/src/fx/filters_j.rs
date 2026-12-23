@@ -90,7 +90,8 @@ pub fn defs() -> Vec<Def> {
         .params(|| {
             vec![
                 float_slider("threshold", "Threshold", 0.0, 255.0, 140.0),
-                float_slider("feather_radius", "Feather radius", 0.0, 200.0, 8.0),
+                // Not upstream (to 200): as far as `paper_stencil` goes.
+                float_slider("feather_radius", "Feather radius", 0.0, 30.0, 8.0),
                 float_slider("edge_strength", "Edge strength", 0.0, 100.0, 70.0),
                 float_slider("background_dim", "Background dim", 0.0, 100.0, 35.0),
                 checkbox("invert_mask", "Invert mask", false),
@@ -331,6 +332,10 @@ fn ornate_scroll(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let (nw, nh) = (src.w + border * 2, src.h + border * 2);
     let mut canvas = Canvas::new(nw, nh);
     let (w, h, b) = (nw as f32, nh as f32, border as f32);
+    // Not upstream: under the shadow, which it covers there.
+    if p.b("fill_background") {
+        canvas.draw_rect_xywh(0.0, 0.0, w, h, &Paint::fill_aa(p.c("frame_color")));
+    }
     if p.b("shadow") {
         let paint = Paint::fill_aa(C::new(0, 0, 0, 40)).with_mask_blur(border as f32 * 0.18);
         canvas.draw_rect_xywh(
@@ -340,9 +345,6 @@ fn ornate_scroll(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             src.h as f32,
             &paint,
         );
-    }
-    if p.b("fill_background") {
-        canvas.draw_rect_xywh(0.0, 0.0, w, h, &Paint::fill_aa(p.c("frame_color")));
     }
     canvas.draw_bitmap(src, b, b, &Paint::default());
     let inner = Paint::fill_aa(C::BLACK).with_shader(Shader::Linear {
@@ -560,6 +562,8 @@ fn pencil_sketch(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         let mut v = (sketch - edges[i] * es * 0.85).clamp(0.0, 1.0);
         v = v.powf(gamma);
         v = lerp(v, 1.0, (paper - 1.0).clamp(0.0, 0.6));
+        // Not upstream, where less than 100 changes nothing.
+        v *= paper.min(1.0);
         let b = clamp_to_byte(v * 255.0);
         C::new(b, b, b, s.a)
     });

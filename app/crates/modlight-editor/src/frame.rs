@@ -18,6 +18,7 @@ use tiny_skia::{
 use crate::color::Color;
 use crate::geom::Rect;
 use crate::model::{Annotation, AnnotationId};
+use crate::ops::{as_kept, colors_match};
 use crate::{raster, render};
 
 /// `CanvasBackgroundMode`.
@@ -113,8 +114,8 @@ pub fn detect_smart_insets(image: &RgbaImage) -> (u32, u32, u32, u32) {
     if w == 0 || h == 0 {
         return (0, 0, 0, 0);
     }
-    let target = image.get_pixel(0, 0).0;
-    let differs = |p: &Rgba<u8>| (0..4).any(|i| (p.0[i] as i32 - target[i] as i32).abs() > 30);
+    let target = as_kept(*image.get_pixel(0, 0));
+    let differs = |p: &Rgba<u8>| !colors_match(as_kept(*p), target, 30);
     let (mut min_x, mut min_y, mut max_x, mut max_y) = (w, h, 0u32, 0u32);
     for y in 0..h {
         let mut row_has_content = false;

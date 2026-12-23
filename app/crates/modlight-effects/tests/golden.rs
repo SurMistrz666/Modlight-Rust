@@ -50,15 +50,47 @@ fn ported(id: &str) -> bool {
     REQUIRE_ALL || modlight_effects::find(id).is_some()
 }
 
-/// Effects not compared pixel for pixel, and why.
-fn skipped(id: &str) -> Option<&'static str> {
+/// Effects not compared pixel for pixel (or not on one of the inputs, or not with one set
+/// of values), and why.
+fn skipped(id: &str, set: &str, input: &str) -> Option<&'static str> {
     match id {
         "ascii_art" | "draw_text" | "text_watermark" | "matrix_digital_rain" => {
             Some("text: glyph rasteriser and font differ")
         }
+        // Different on purpose: `see_through.rs` has what they do instead.
+        "triangle_pixelate" | "hexagonal_pixelate" | "mosaic_polygon" => {
+            Some("upstream leaves see-through holes in the picture")
+        }
+        "pop_art_grid" => Some("upstream's strength is the opacity of the picture"),
+        "bloom" | "halation" | "neon_edge_glow" => Some("upstream's glow stops with an edge"),
+        "lomo" => Some("upstream's vignette is pale before it is dark"),
+        "black_and_white" | "color_halftone" | "dot_matrix" | "embroidery" | "engraving"
+        | "tile_shuffle"
+            if input == "alpha" =>
+        {
+            Some("upstream takes what is clear for black")
+        }
+        "rgb_split" if input == "alpha" => Some("upstream multiplies by the alpha twice"),
+        // The same, in `settings.rs`.
+        "ghost_trail" => Some("upstream hides the copies behind the picture"),
+        "lava_molten_border" => Some("upstream's lava border has no lava"),
+        "film_strip_frame" if set == "default" => Some("upstream draws no scratches"),
+        "ornate_scroll_border" if set == "default" => {
+            Some("upstream paints the frame over the shadow")
+        }
+        "luminance_contour_lines" => Some("upstream takes white and black for a line"),
         _ => None,
     }
 }
+
+/// Sliders that end where the effect does (`settings.rs`). Upstream's go on, and nothing
+/// changes any more.
+const OWN_RANGE: &[(&str, &str)] = &[
+    ("exposure", "amount"),
+    ("duotone_gradient_map", "gamma"),
+    ("heat_haze_refraction", "blur_radius"),
+    ("paper_stencil_mask", "feather_radius"),
+];
 
 /// Effects upstream seeds from the clock or `Random.Shared` (the harness may have seen
 /// the same seed twice within one tick and called them deterministic).
@@ -168,6 +200,7 @@ fn metadata_matches_upstream() {
             );
             let num = |v: &Value| v.as_f64().map(|f| format!("{f}")).unwrap_or_default();
             match (&p.kind, t["kind"].as_str().unwrap()) {
+                (ParamKind::Slider { .. }, "slider") if OWN_RANGE.contains(&(id, key)) => {}
                 (
                     ParamKind::Slider {
                         min,
@@ -636,7 +669,7 @@ fn pixels_match(dir: &Path, out: Option<PathBuf>) -> (Vec<String>, usize) {
             ours.save(o.join("actual").join(format!("{name}.png")))
                 .unwrap();
         }
-        if let Some(why) = skipped(id) {
+        if let Some(why) = skipped(id, case["set"].as_str().unwrap(), &input_name) {
             // Rendered (and saved for review) but not compared.
             report.push(format!("{name}\tskipped\t{why}"));
             continue;

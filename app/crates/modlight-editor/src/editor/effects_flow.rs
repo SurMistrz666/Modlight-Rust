@@ -2,6 +2,7 @@
 //! browser, the dialog's live preview, applying (one undoable step) and cancelling, and
 //! the Edit operations that go through the core.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
 use std::time::{Duration, Instant};
@@ -9,9 +10,11 @@ use std::time::{Duration, Instant};
 use image::RgbaImage;
 
 use crate::color::Color;
+use crate::core::EditorCore;
 use crate::effects::{
-    self, DialogState, EffectContext, ExecutionMode, Operation, ParamValue, PreviewState,
+    self, DialogState, EffectContext, ExecutionMode, Operation, ParamValue, Place, PreviewState,
 };
+use crate::model::Annotation;
 use crate::ui::icons;
 
 use super::{Editor, SidePanel, toolbar};
@@ -20,11 +23,30 @@ use super::{Editor, SidePanel, toolbar};
 /// with every step of a slider until the picture is ready: over a tenth of a second for a
 /// third of the effects on a full screen, a second for some.
 pub(super) struct PreviewWork {
-    made: Receiver<Result<RgbaImage, String>>,
+    made: Receiver<Result<Made, String>>,
     /// Since when the picture does not show the values.
     since: Instant,
     /// When the values changed again: once more, with the newest, as soon as this is done.
     changed: Option<Instant>,
+}
+
+/// What an effect made of the picture, and where in it the picture is.
+struct Made {
+    image: RgbaImage,
+    place: Place,
+}
+
+impl Made {
+    fn by(
+        effect: &dyn effects::ImageEffect,
+        source: &RgbaImage,
+        values: &effects::ParamValues,
+        context: &EffectContext,
+    ) -> Result<Made, String> {
+        let image = effect.apply(source, values, context)?;
+        let place = Place::find(effect, values, context, source, &image);
+        Ok(Made { image, place })
+    }
 }
 
 const GAVE_UP: &str = "the effect gave up";
@@ -92,13 +114,7 @@ impl Editor {
             }
             self.start_effect_preview();
             let status = format!("Applied {}", effect.name());
-            let applied = self.apply_effect_with(|img| {
-                effect.apply(
-                    img,
-                    &effects::ParamValues::default(),
-                    &EffectContext::default(),
-                )
-            });
+            let applied = self.apply_effect_with(effect.as_ref(), &Default::default());
             if applied {
                 self.effect_applied_notification(&status);
             }
@@ -131,6 +147,7 @@ impl Editor {
             self.preview = Some(PreviewState {
                 original: source,
                 latest: None,
+                place: Place::SAME,
                 saved: false,
             });
             self.invalidate();
@@ -171,7 +188,7 @@ impl Editor {
             return;
         }
         let context = EffectContext { is_preview: true };
-        let made = effect.apply(&preview.original, &dialog.values, &context);
+        let made = Made::by(effect.as_ref(), &preview.original, &dialog.values, &context);
         self.preview_made(made);
     }
 
@@ -188,7 +205,7 @@ impl Editor {
             let preview = EffectContext { is_preview: true };
             // Nobody waits for it when the dialog was closed.
             if sender
-                .send(effect.apply(&original, &values, &preview))
+                .send(Made::by(effect.as_ref(), &original, &values, &preview))
                 .is_ok()
                 && let Some(context) = context
             {
@@ -258,17 +275,17 @@ impl Editor {
         self.config.background_previews = background;
     }
 
-    fn preview_made(&mut self, made: Result<RgbaImage, String>) {
+    fn preview_made(&mut self, made: Result<Made, String>) {
         match made {
             // An empty picture (a crop outside the image) is no preview: the canvas
             // cannot show it (a texture of nothing is a GPU validation error) and Apply
             // refuses it anyway.
-            Ok(result) if result.width() == 0 || result.height() == 0 => {
+            Ok(Made { image, .. }) if image.width() == 0 || image.height() == 0 => {
                 log::warn!("effect preview failed: the effect gave an empty picture");
             }
-            Ok(result) => {
+            Ok(Made { image, place }) => {
                 if let Some(p) = &mut self.preview {
-                    p.latest = Some(Arc::new(result));
+                    (p.latest, p.place) = (Some(Arc::new(image)), place);
                 }
             }
             Err(message) => log::warn!("effect preview failed: {message}"),
@@ -300,10 +317,7 @@ impl Editor {
             return;
         }
         let status = format!("Applied {}", effect.name());
-        let values = dialog.values.clone();
-        let applied =
-            self.apply_effect_with(|img| effect.apply(img, &values, &EffectContext::default()));
-        if applied {
+        if self.apply_effect_with(effect.as_ref(), &dialog.values) {
             self.effect_applied_notification(&status);
         }
         self.close_effects_panel();
@@ -318,16 +332,20 @@ impl Editor {
     /// the image in one undoable step.
     fn apply_effect_with(
         &mut self,
-        effect: impl FnOnce(&image::RgbaImage) -> Result<image::RgbaImage, String>,
+        effect: &dyn effects::ImageEffect,
+        values: &effects::ParamValues,
     ) -> bool {
         self.finish_preview();
         let Some(preview) = self.end_effect_preview() else {
             return false;
         };
-        let result = match preview.latest {
-            Some(latest) => (*latest).clone(),
-            None => match effect(&preview.original) {
-                Ok(r) => r,
+        let Made { image, place } = match preview.latest {
+            Some(latest) => Made {
+                image: (*latest).clone(),
+                place: preview.place,
+            },
+            None => match Made::by(effect, &preview.original, values, &EffectContext::default()) {
+                Ok(made) => made,
                 Err(message) => {
                     log::warn!("effect failed: {message}");
                     self.invalidate();
@@ -335,9 +353,7 @@ impl Editor {
                 }
             },
         };
-        let applied = self
-            .core
-            .apply_image_operation(move |_| Some(result), false, None);
+        let applied = self.core.apply_image_effect(image, place);
         self.pump();
         applied
     }
@@ -365,6 +381,25 @@ impl Editor {
             return Some(p.latest.clone().unwrap_or_else(|| p.original.clone()));
         }
         self.core.source().cloned()
+    }
+
+    /// Where in it the picture is.
+    pub fn preview_place(&self) -> Place {
+        self.preview.as_ref().map_or(Place::SAME, |p| p.place)
+    }
+
+    /// `annotations` where Apply will put them.
+    pub(super) fn on_the_preview<'a>(
+        &self,
+        annotations: Cow<'a, [Annotation]>,
+    ) -> Cow<'a, [Annotation]> {
+        match self.preview_place() {
+            Place::SAME => annotations,
+            place => {
+                let size = self.core.canvas_size();
+                EditorCore::placed(annotations.into_owned(), place, size).into()
+            }
+        }
     }
 
     fn effect_applied_notification(&mut self, status: &str) {

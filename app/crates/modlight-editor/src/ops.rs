@@ -11,7 +11,8 @@ pub fn resize(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
     raster::resize(image, width, height, Filter::CatmullRom)
 }
 
-/// `ResizeImageEffect.ResolveTargetSize` with the `LargestDimension` anchor.
+/// `ResizeImageEffect.ResolveTargetSize` with the `LargestDimension` anchor
+/// (`Math.Round`: halves to the even number).
 pub fn resolve_resize_target(
     source: (u32, u32),
     requested: (i32, i32),
@@ -29,17 +30,17 @@ pub fn resolve_resize_target(
         return source;
     }
     if width <= 0 {
-        let w = ((height as f64 / sh * sw).round() as i64).max(1) as u32;
+        let w = ((height as f64 / sh * sw).round_ties_even() as i64).max(1) as u32;
         return (w, height as u32);
     }
     if height <= 0 {
-        let h = ((width as f64 / sw * sh).round() as i64).max(1) as u32;
+        let h = ((width as f64 / sw * sh).round_ties_even() as i64).max(1) as u32;
         return (width as u32, h);
     }
     let scale = (width as f64 / sw).max(height as f64 / sh);
     (
-        ((sw * scale).round() as i64).max(1) as u32,
-        ((sh * scale).round() as i64).max(1) as u32,
+        ((sw * scale).round_ties_even() as i64).max(1) as u32,
+        ((sh * scale).round_ties_even() as i64).max(1) as u32,
     )
 }
 
@@ -54,10 +55,11 @@ pub fn rotate_orthogonal(image: &RgbaImage, angle: i32) -> RgbaImage {
     }
 }
 
-/// `RotateImageEffect.Custom(angle, autoResize)`.
-pub fn rotate_custom(image: &RgbaImage, angle: f32, auto_resize: bool) -> RgbaImage {
+/// `RotateImageEffect.Custom(angle, autoResize)`. `None` when the turned picture would be
+/// larger than one the app could open.
+pub fn rotate_custom(image: &RgbaImage, angle: f32, auto_resize: bool) -> Option<RgbaImage> {
     if angle % 90.0 == 0.0 && auto_resize {
-        return rotate_orthogonal(image, angle as i32);
+        return Some(rotate_orthogonal(image, angle as i32));
     }
     let (w, h) = (image.width() as f32, image.height() as f32);
     let (out_w, out_h) = if auto_resize {
@@ -77,9 +79,11 @@ pub fn rotate_custom(image: &RgbaImage, angle: f32, auto_resize: bool) -> RgbaIm
     } else {
         (image.width(), image.height())
     };
-    let Some(mut target) = Pixmap::new(out_w.max(1), out_h.max(1)) else {
-        return image.clone();
-    };
+    let grown = (out_w, out_h) != image.dimensions();
+    if grown && !modlight_core::image_decode::fits(out_w as u64, out_h as u64) {
+        return None;
+    }
+    let mut target = Pixmap::new(out_w.max(1), out_h.max(1))?;
     let source = raster::to_pixmap(image);
     let transform = Transform::from_translate(out_w as f32 / 2.0, out_h as f32 / 2.0)
         .pre_rotate(angle)
@@ -96,7 +100,7 @@ pub fn rotate_custom(image: &RgbaImage, angle: f32, auto_resize: bool) -> RgbaIm
         transform,
         None,
     );
-    raster::from_pixmap(&target)
+    Some(raster::from_pixmap(&target))
 }
 
 pub fn flip_horizontal(image: &RgbaImage) -> RgbaImage {
@@ -169,6 +173,23 @@ pub fn colors_match(a: Rgba<u8>, b: Rgba<u8>, tolerance: i32) -> bool {
     (0..4).all(|i| (a.0[i] as i32 - b.0[i] as i32).abs() <= tolerance)
 }
 
+/// A colour as Skia gives it back (`SKBitmap.GetPixel`), which keeps it premultiplied: what
+/// cannot be seen has none. A picture cut out of its background often has that still.
+pub fn as_kept(p: Rgba<u8>) -> Rgba<u8> {
+    let a = p.0[3] as u64;
+    if a == 0 {
+        return Rgba([0; 4]);
+    }
+    if a == 255 {
+        return p;
+    }
+    // `SkUnPreMultiply`'s table.
+    let scale = ((255 << 24) + a / 2) / a;
+    let kept = |v: u8| (((v as u64 * a + 127) / 255 * scale + (1 << 23)) >> 24).min(255) as u8;
+    let [r, g, b, a] = p.0;
+    Rgba([kept(r), kept(g), kept(b), a])
+}
+
 /// The content bounds `AutoCrop` finds: pixels that do not match `color`.
 /// `None` when every pixel matches.
 pub fn content_bounds(
@@ -178,8 +199,9 @@ pub fn content_bounds(
 ) -> Option<(u32, u32, u32, u32)> {
     let (mut min_x, mut min_y, mut max_x, mut max_y) = (u32::MAX, u32::MAX, 0, 0);
     let mut found = false;
+    let color = as_kept(color);
     for (x, y, p) in image.enumerate_pixels() {
-        if !colors_match(*p, color, tolerance) {
+        if !colors_match(as_kept(*p), color, tolerance) {
             found = true;
             min_x = min_x.min(x);
             min_y = min_y.min(y);
@@ -190,20 +212,41 @@ pub fn content_bounds(
     found.then_some((min_x, min_y, max_x, max_y))
 }
 
-/// `AutoCropImageEffect(color, tolerance)`.
+/// `AutoCropImageEffect(color, tolerance)`. A picture with nothing but `color` stays whole
+/// (upstream made one clear pixel of it).
 pub fn auto_crop(image: &RgbaImage, color: Rgba<u8>, tolerance: i32) -> RgbaImage {
     match content_bounds(image, color, tolerance) {
         Some((min_x, min_y, max_x, max_y)) => {
             image::imageops::crop_imm(image, min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
                 .to_image()
         }
-        None => RgbaImage::new(1, 1),
+        None => image.clone(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The colours a picture still has where it cannot be seen are no content. Auto crop
+    /// found nothing to cut round one that was cut out of its background, though its dialog
+    /// showed it cut, and "Smart padding" took nothing off.
+    #[test]
+    fn what_cannot_be_seen_is_no_content() {
+        let picture = RgbaImage::from_fn(40, 30, |x, y| {
+            let inside = (10..25).contains(&x) && (8..20).contains(&y);
+            Rgba([
+                (x * 6) as u8,
+                (y * 8) as u8,
+                90,
+                if inside { 255 } else { 0 },
+            ])
+        });
+        let corner = *picture.get_pixel(0, 0);
+        assert_eq!(content_bounds(&picture, corner, 10), Some((10, 8, 24, 19)));
+        let insets = crate::frame::detect_smart_insets(&picture);
+        assert_eq!(insets, (10, 8, 15, 10));
+    }
 
     /// Resize canvas takes up to 10000 px on each side; a result the app could not open
     /// as a picture (`image_decode::fits`) is refused, as the effect library refuses its
@@ -225,16 +268,22 @@ mod tests {
             (200, 100)
         );
         assert_eq!(resolve_resize_target((200, 100), (0, 30), false), (200, 30));
+        // Halves go to the even number as in C# and in the preview, which showed 50 by 12
+        // where 50 by 13 was made.
+        assert_eq!(resolve_resize_target((100, 25), (50, 0), true), (50, 12));
+        assert_eq!(resolve_resize_target((25, 100), (0, 50), true), (12, 50));
+        assert_eq!(resolve_resize_target((100, 25), (50, 5), true), (50, 12));
     }
 
     #[test]
     fn custom_rotation_grows_the_canvas() {
         let img = RgbaImage::from_pixel(100, 50, Rgba([255, 0, 0, 255]));
-        let out = rotate_custom(&img, 45.0, true);
+        let out = rotate_custom(&img, 45.0, true).unwrap();
         assert_eq!((out.width(), out.height()), (107, 107));
-        let clipped = rotate_custom(&img, 45.0, false);
+        let clipped = rotate_custom(&img, 45.0, false).unwrap();
         assert_eq!((clipped.width(), clipped.height()), (100, 50));
-        assert_eq!(rotate_custom(&img, 90.0, true).dimensions(), (50, 100));
+        let upright = rotate_custom(&img, 90.0, true).unwrap();
+        assert_eq!(upright.dimensions(), (50, 100));
     }
 
     #[test]

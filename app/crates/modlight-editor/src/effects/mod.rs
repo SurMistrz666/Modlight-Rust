@@ -647,8 +647,125 @@ pub enum ResizeAnchor {
 pub struct PreviewState {
     pub original: Arc<RgbaImage>,
     pub latest: Option<Arc<RgbaImage>>,
+    /// Where in `latest` the picture is.
+    pub place: Place,
     /// The picture was saved with the effect as it was shown (see `Editor::saved`).
     pub saved: bool,
+}
+
+/// Where an effect puts the picture in what it makes of it, for what is drawn on it to
+/// follow: borders, shadows and the frames of windows go round it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    /// How many times as wide and as high it is.
+    pub scale: (f32, f32),
+    /// How far to the right and down it lies then.
+    pub by: (f32, f32),
+    /// By how many degrees it was turned about its middle before that.
+    pub turn: f32,
+}
+
+impl Place {
+    pub const SAME: Place = Place {
+        scale: (1.0, 1.0),
+        by: (0.0, 0.0),
+        turn: 0.0,
+    };
+
+    fn moved(x: i32, y: i32) -> Place {
+        Place {
+            by: (x as f32, y as f32),
+            ..Place::SAME
+        }
+    }
+
+    /// Of `source` in `made`, which `effect` made of it with these values.
+    pub fn find(
+        effect: &dyn ImageEffect,
+        values: &ParamValues,
+        context: &EffectContext,
+        source: &RgbaImage,
+        made: &RgbaImage,
+    ) -> Place {
+        let (from, to) = (source.dimensions(), made.dimensions());
+        let scaled = Place {
+            scale: (to.0 as f32 / from.0 as f32, to.1 as f32 / from.1 as f32),
+            ..Place::SAME
+        };
+        let start = |key: &str, side: u32| values.int(key).clamp(0, side as i32);
+        match operation_for(effect.id()) {
+            Some(Operation::ResizeImage) => scaled,
+            Some(Operation::ResizeCanvas) => {
+                let [left, top, right, bottom] =
+                    ["left", "top", "right", "bottom"].map(|key| values.int(key));
+                let size = (from.0 as i32 + left + right, from.1 as i32 + top + bottom);
+                // With more taken off than there is, the picture stays as it is.
+                match size == (to.0 as i32, to.1 as i32) {
+                    true => Place::moved(left, top),
+                    false => Place::SAME,
+                }
+            }
+            // In a larger canvas its middle stays the middle.
+            Some(Operation::RotateCustomAngle) => Place {
+                turn: values.number("angle").clamp(-360.0, 360.0) as f32,
+                by: (
+                    (to.0 as f32 - from.0 as f32) / 2.0,
+                    (to.1 as f32 - from.1 as f32) / 2.0,
+                ),
+                ..Place::SAME
+            },
+            _ if from == to => Place::SAME,
+            Some(Operation::CropImage) => Place::moved(-start("x", from.0), -start("y", from.1)),
+            Some(Operation::AutoCropImage) => {
+                let (corner, tolerance) = (*source.get_pixel(0, 0), values.int("tolerance"));
+                let content = crate::ops::content_bounds(source, corner, tolerance);
+                content.map_or(Place::SAME, |(x, y, ..)| {
+                    Place::moved(-(x as i32), -(y as i32))
+                })
+            }
+            Some(_) => Place::SAME,
+            None if effect.id() == "scale" => scaled,
+            // Its strips go each its own way, and another one every time.
+            None if effect.id() == "slice" => Place::SAME,
+            None => Place::in_a_frame(effect, values, context, from, to),
+        }
+    }
+
+    /// Read off a small picture whose pixels say where they are. What grows by as much, by
+    /// its settings and not by its size, has the picture in the same place.
+    fn in_a_frame(
+        effect: &dyn ImageEffect,
+        values: &ParamValues,
+        context: &EffectContext,
+        from: (u32, u32),
+        to: (u32, u32),
+    ) -> Place {
+        const SIDE: u32 = 512;
+        let from_to = |from: (u32, u32), to: (u32, u32)| {
+            let by = |from: u32, to: u32| to as i32 - from as i32;
+            (by(from.0, to.0), by(from.1, to.1))
+        };
+        let (w, h) = (from.0.min(SIDE), from.1.min(SIDE));
+        let marks = RgbaImage::from_fn(w, h, |x, y| {
+            image::Rgba([x as u8, y as u8, (x >> 8 | (y >> 8) << 4) as u8, 255])
+        });
+        let made = match effect.apply(&marks, values, context) {
+            Ok(made) if from_to((w, h), made.dimensions()) == from_to(from, to) => made,
+            _ => return Place::SAME,
+        };
+        let mut places: HashMap<(i32, i32), u32> = HashMap::new();
+        for (x, y, pixel) in made.enumerate_pixels() {
+            let [r, g, b, a] = pixel.0.map(u32::from);
+            let mark = (r | (b & 15) << 8, g | (b >> 4) << 8);
+            if a == 255 && mark.0 < w && mark.1 < h {
+                *places.entry(from_to(mark, (x, y))).or_default() += 1;
+            }
+        }
+        // A good part of it in one place, or it was not moved but bent or turned.
+        let most = places.into_iter().max_by_key(|(_, count)| *count);
+        most.filter(|(_, count)| *count > w * h / 8)
+            .map_or(Place::SAME, |((x, y), _)| Place::moved(x, y))
+    }
 }
 
 impl PartialEq for PreviewState {

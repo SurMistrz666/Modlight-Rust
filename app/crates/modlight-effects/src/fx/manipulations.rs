@@ -10,7 +10,7 @@ use crate::helpers::{
     sample_transparent, smooth_step, wrap_angle,
 };
 use crate::sk::canvas::{rotation, scale_pixels};
-use crate::sk::{Bitmap, C, Canvas, Paint, Sampling, check_size, rect, round, roundd};
+use crate::sk::{Bitmap, Blend, C, Canvas, Paint, Sampling, check_size, rect, round, roundd};
 
 const M: Category = Category::Manipulations;
 use std::f32::consts::PI;
@@ -588,7 +588,8 @@ fn auto_crop(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     auto_crop_with(src, C::TRANSPARENT, tol)
 }
 
-/// `AutoCropImageEffect(color, tolerance)`.
+/// `AutoCropImageEffect(color, tolerance)`. A picture with nothing but the colour stays
+/// whole; upstream makes one clear pixel of it.
 pub fn auto_crop_with(src: &Bitmap, color: C, tol: i32) -> Result<Bitmap, String> {
     let (w, hh) = (src.w, src.h);
     let match_color = if color == C::TRANSPARENT && w > 0 && hh > 0 {
@@ -610,7 +611,7 @@ pub fn auto_crop_with(src: &Bitmap, color: C, tol: i32) -> Result<Bitmap, String
         }
     }
     if !has {
-        return Ok(Bitmap::new(1, 1));
+        return Ok(src.clone());
     }
     crop_rect(src, min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
 }
@@ -1331,13 +1332,13 @@ fn ripple_refraction(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
 fn rotate(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let angle = p.f("angle");
     let auto = p.b("auto_resize");
-    Ok(rotate_with(src, angle, auto))
+    rotate_with(src, angle, auto)
 }
 
 /// `RotateImageEffect` (`Custom(angle, autoResize)`).
-pub fn rotate_with(src: &Bitmap, angle: f32, auto: bool) -> Bitmap {
+pub fn rotate_with(src: &Bitmap, angle: f32, auto: bool) -> Result<Bitmap, String> {
     if angle % 90.0 == 0.0 && auto {
-        return rotate_fixed(src, angle as i32);
+        return Ok(rotate_fixed(src, angle as i32));
     }
     let (w, hh) = (src.w as f32, src.h as f32);
     if auto {
@@ -1358,19 +1359,21 @@ pub fn rotate_with(src: &Bitmap, angle: f32, auto: bool) -> Bitmap {
         let maxy = pts.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
         let nw = (maxx - minx).ceil() as i32;
         let nh = (maxy - miny).ceil() as i32;
+        // A long narrow picture grows to its length squared.
+        check_size(nw as i64, nh as i64)?;
         let mut canvas = Canvas::new(nw, nh);
         canvas.translate(nw as f32 / 2.0, nh as f32 / 2.0);
         canvas.rotate_degrees(angle);
         canvas.translate(-w / 2.0, -hh / 2.0);
         canvas.draw_bitmap(src, 0.0, 0.0, &Paint::default());
-        return canvas.into_bitmap();
+        return Ok(canvas.into_bitmap());
     }
     let mut canvas = Canvas::new(src.w, src.h);
     canvas.translate(w / 2.0, hh / 2.0);
     canvas.rotate_degrees(angle);
     canvas.translate(-w / 2.0, -hh / 2.0);
     canvas.draw_bitmap(src, 0.0, 0.0, &Paint::default());
-    canvas.into_bitmap()
+    Ok(canvas.into_bitmap())
 }
 
 /// `RotateOrthogonal`: multiples of 90 degrees.
@@ -1541,6 +1544,9 @@ fn tile_shuffle(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let th = hh as f32 / rows as f32;
     let mut canvas = Canvas::new(w, hh);
     canvas.clear(p.c("gap_color"));
+    // The gap's colour is for the gaps. Not upstream, where it shows through the tiles too:
+    // the clear margin of a window came out black without any gap.
+    let tile = Paint::default().with_blend(Blend::Src);
     for d in 0..total {
         let s = idx[d as usize];
         let (sc, sr) = (s % cols, s / cols);
@@ -1560,13 +1566,7 @@ fn tile_shuffle(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         if r - l <= 0.0 || b - t <= 0.0 {
             continue;
         }
-        canvas.draw_bitmap_rect(
-            src,
-            src_r,
-            rect(l, t, r, b),
-            Sampling::Nearest,
-            &Paint::default(),
-        );
+        canvas.draw_bitmap_rect(src, src_r, rect(l, t, r, b), Sampling::Nearest, &tile);
     }
     Ok(canvas.into_bitmap())
 }
@@ -1673,6 +1673,8 @@ mod tests {
             ("maintain_aspect_ratio", ParamValue::Bool(true)),
         ];
         assert!(run("resize_image", &narrow, &keep).is_err());
+        let long = Bitmap::new(30_000, 2);
+        assert!(run("rotate_custom_angle", &long, &[("angle", n(45.0))]).is_err());
         // Within the limits nothing changes.
         let small = Bitmap::new(40, 30);
         let skewed = run("skew", &small, &[("horizontally", n(45.0))]).unwrap();
@@ -1683,6 +1685,22 @@ mod tests {
             &[("width", n(20.0)), keep[1].clone()],
         );
         assert_eq!(resized.map(|b| (b.w, b.h)), Ok((20, 8000)));
+    }
+
+    /// Auto crop of a picture of one colour, or at the greatest tolerance, made one clear
+    /// pixel of it.
+    #[test]
+    fn auto_crop_with_nothing_to_find_keeps_the_picture() {
+        let mut picture = Bitmap::new(40, 30);
+        picture.px.fill(C::rgb(200, 30, 30));
+        let plain = run("auto_crop_image", &picture, &[]).unwrap();
+        assert_eq!((plain.w, plain.h), (40, 30));
+        picture.px[45] = C::rgb(10, 10, 10);
+        let found = run("auto_crop_image", &picture, &[]).unwrap();
+        assert_eq!((found.w, found.h), (1, 1));
+        let all = [("tolerance", ParamValue::Number(255.0))];
+        let whole = run("auto_crop_image", &picture, &all).unwrap();
+        assert_eq!((whole.w, whole.h), (40, 30));
     }
 
     /// `ImageHelpers.Crop` of an area outside the image is an error, not a picture of

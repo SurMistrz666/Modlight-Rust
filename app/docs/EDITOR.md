@@ -100,6 +100,22 @@ dialogs use it to keep the aspect ratio from the box the person typed in).
 - **Preview and apply**: the preview replaces the displayed image only; Apply puts the
   result into the document as one history step (`ApplyEffect`) and shows the
   "applied" notification; Cancel, Escape or closing the panel restores the original.
+  A result that is the picture itself is no step and has no notice (not upstream).
+- **What is drawn follows** (`effects::Place`, not upstream): annotations go with the picture
+  into a border or the frame of a window, and with `scale`; the dialogs show them there. The
+  editor reads the place off a second `apply` with the same values, on a small picture (512 px
+  a side at most), whenever the result has another size. So `apply` must put the picture in the
+  same place whatever is on it. "Rotate" turns them on its preview as Apply does (`Place::turn`);
+  there are no handles while it is open.
+- **What is see-through** (not upstream; `modlight-effects/tests/see_through.rs`): the mosaics
+  and "Pop art grid" leave no holes in an opaque picture, and what is clear, such as the margin
+  round a window, is not taken for black. The light of "Bloom", "Halation" and "Neon edge glow"
+  fades out, where upstream's stops with an edge, and the corners of "Lomo" only get darker.
+- **Every setting does something** (not upstream; `modlight-effects/tests/settings.rs`): the
+  lava border has lava and sparks, the film strip its scratches (beside the picture only), the
+  ornate border its shadow, the pencil sketch a darker paper below 100. "Ghost trail" makes the
+  picture larger to show the copies behind it. Four sliders end where their effect does, and
+  "Exposure" goes in tenths of a stop. To "Luminance contour lines" a white area is no line.
 
 ### Tests an effect library should keep
 
@@ -122,7 +138,7 @@ The editor's tests do not know the library's effects. The library should test ea
 | `OpenImage`, `OpenRecent(path)`, `InsertImage`, `ReplaceImage(id)`, `BrowseBackgroundImage`, `BrowseEffectFile(key)` | Open panel (not for `OpenRecent`), then `load_bitmap` / `insert_external_image` / `replace_image` / `set_background_image` / `set_effect_value`. A recent file that is gone: `remove_recent_image_file` and `start_screen_status`. |
 | `LoadFromClipboard`, `Paste` | A picture or picture file from the clipboard: load it (start screen) or insert it (paste); nothing outside: `paste_annotation` (paste) or `start_screen_status` (start screen). |
 | `LoadFromUrl(url)` | Download in the background, then `load_bitmap` or `start_screen_status`. |
-| `ClearClipboard` | Clear the system clipboard (the editor copied an annotation). |
+| `ClearClipboard` | Clear the system clipboard (the editor copied an annotation). The app also hands `copied_annotation()` to its other editor windows with `set_copied_annotation`, and to those opened later, so that it can be pasted there (not upstream). |
 | `PickScreenColor(target)` | The screen colour picker (a later phase). |
 | `FindPrivateData` | Read the text of `core.source()` off the windows' thread and answer with `private_data_found(Ok(PrivateData { generation, places, kinds }))`, `generation` being `core.generation()` when it was asked, or `Err(why)`. The app: `modlight-app/src/tools/private_data.rs` over `modlight_tools::private_data`. |
 | `Close` | Close the window; `task_result` says what to hand back: `Continue` → `snapshot()`, `ContinueNoSave` → `source_image()`, otherwise nothing. |
@@ -136,6 +152,9 @@ System hooks, all optional (without them the feature is simply absent, as upstre
 platform without the service):
 
 - `cursor::set_provider` — the picture of a `CursorType` (cursor annotations).
+- `emoji::set_names_provider` — what the system calls the emojis in the language of the app. The
+  picker searches these names too (without accents as well) and shows them; without them it has
+  the English ones of upstream's catalogue. Not upstream, like the search through all groups.
 - `editor::background::set_wallpaper_service` — the desktop picture and its layout
   (the Wallpaper background mode exists only with a service).
 - `modlight_core::image_decode::set_system_reader` — a reader for formats the `image` crate

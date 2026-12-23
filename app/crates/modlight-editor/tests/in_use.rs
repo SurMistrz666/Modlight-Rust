@@ -273,6 +273,86 @@ fn type_text(h: &mut Harness<'_, App>, text: &str) {
     h.run_steps(2);
 }
 
+/// The preview of an effect that makes the picture larger is seen whole. The canvas kept
+/// the size of the picture before: the preview began in the middle of the window, and what
+/// went past its edge could not be scrolled to.
+#[test]
+fn a_larger_preview_can_be_seen_whole() {
+    use modlight_editor::effects::ParamValue;
+    let frame = |h: &Harness<'_, App>| {
+        let g = h.state().view.canvas.geometry.unwrap();
+        (g.frame.x, g.frame.y)
+    };
+    let mut h = harness();
+    assert_eq!(frame(&h), (640.0, 400.0));
+    let e = &mut h.state_mut().editor;
+    e.run_effect("resize_canvas");
+    e.set_effect_value("right", ParamValue::Number(2000.0));
+    e.set_effect_value("bottom", ParamValue::Number(1500.0));
+    h.run_steps(2);
+    assert_eq!(frame(&h), (2640.0, 1900.0));
+    // Its last pixel comes into the view with the wheel, and with "Zoom to fit".
+    let corner = |h: &Harness<'_, App>| {
+        let host = h.state().view.canvas.geometry.unwrap().host;
+        host.expand(1.0).contains(at(h, 2640.0, 1900.0))
+    };
+    assert!(!corner(&h));
+    h.state_mut().view.canvas.scroll = egui::vec2(9999.0, 9999.0);
+    h.run_steps(2);
+    assert!(corner(&h));
+    h.state_mut().view.canvas.scroll = egui::Vec2::ZERO;
+    h.state_mut().editor.zoom_to_fit_requested = true;
+    h.run_steps(3);
+    assert!(corner(&h));
+    h.state_mut().editor.close_effects_panel();
+    h.run_steps(2);
+    assert_eq!(frame(&h), (640.0, 400.0));
+}
+
+/// While a dialog shows the picture further right and down (a canvas that grows, a frame),
+/// what is drawn on it is there too, for the eye and for the pointer.
+#[test]
+fn what_is_drawn_goes_with_the_preview() {
+    use modlight_editor::effects::ParamValue;
+    let mut h = harness();
+    key(&mut h, egui::Key::R, Modifiers::NONE);
+    let (from, to) = (at(&h, 100.0, 80.0), at(&h, 200.0, 160.0));
+    drag(&mut h, from, to);
+    key(&mut h, egui::Key::V, Modifiers::NONE);
+    let e = &mut h.state_mut().editor;
+    let id = e.core.annotations()[0].id;
+    e.run_effect("resize_canvas");
+    e.set_effect_value("left", ParamValue::Number(90.0));
+    e.set_effect_value("top", ParamValue::Number(40.0));
+    modlight_editor::editor::input::clear_selection(e);
+    h.run_steps(2);
+    let seen = h.state().editor.scene_annotations().0[0].start;
+    assert_eq!((seen.x.round(), seen.y.round()), (190.0, 120.0));
+    // The middle of its left side on the screen: the larger canvas begins at `origin`.
+    let g = h.state().view.canvas.geometry.unwrap();
+    click(&mut h, g.origin + egui::vec2(190.0, 160.0) * g.z);
+    assert_eq!(h.state().editor.selected(), Some(id));
+    let e = &mut h.state_mut().editor;
+    let shown = e.snapshot().unwrap();
+    e.apply_effect_dialog();
+    assert_eq!(e.core.annotations()[0].start.x.round(), 190.0);
+    assert_eq!(e.snapshot().unwrap(), shown);
+    // The same with the picture half as large (it is 730 by 440 now).
+    e.run_effect("resize_image");
+    e.set_effect_value("width", ParamValue::Number(365.0));
+    e.set_effect_value("height", ParamValue::Number(220.0));
+    modlight_editor::editor::input::clear_selection(e);
+    h.run_steps(2);
+    let g = h.state().view.canvas.geometry.unwrap();
+    click(&mut h, g.origin + egui::vec2(95.0, 80.0) * g.z);
+    assert_eq!(h.state().editor.selected(), Some(id));
+    let e = &mut h.state_mut().editor;
+    let shown = e.snapshot().unwrap();
+    e.apply_effect_dialog();
+    assert_eq!(e.core.annotations()[0].start.x.round(), 95.0);
+    assert_eq!(e.snapshot().unwrap(), shown);
+}
+
 /// The hex box of a colour: select all, type a colour with alpha, Enter.
 #[test]
 fn a_colour_can_be_typed_into_the_hex_box() {
@@ -912,6 +992,77 @@ fn another_address_after_a_cancelled_one() {
     }
 }
 
+/// The dialog that turns the picture turns what is drawn on it as well, and shows it where
+/// Apply puts it. The picture turned under the arrows, and they jumped after it on Apply.
+#[test]
+fn what_is_drawn_turns_with_the_preview() {
+    use modlight_editor::effects::ParamValue;
+    for (angle, larger) in [(30.0, true), (90.0, true), (-45.0, false)] {
+        let mut h = harness();
+        key(&mut h, egui::Key::R, Modifiers::NONE);
+        let (from, to) = (at(&h, 100.0, 80.0), at(&h, 300.0, 160.0));
+        drag(&mut h, from, to);
+        key(&mut h, egui::Key::V, Modifiers::NONE);
+        let e = &mut h.state_mut().editor;
+        let id = e.core.annotations()[0].id;
+        e.run_effect("rotate_custom_angle");
+        e.set_effect_value("auto_resize", ParamValue::Bool(larger));
+        e.set_effect_value("angle", ParamValue::Number(angle));
+        modlight_editor::editor::input::clear_selection(e);
+        h.run_steps(2);
+        let seen = h.state().editor.scene_annotations().0[0].clone();
+        assert_eq!(
+            seen.rotation.rem_euclid(360.0),
+            angle.rem_euclid(360.0) as f32
+        );
+        // Nothing is taken hold of while it is shown like that, wherever one clicks: here in
+        // the middle of its left side.
+        let g = h.state().view.canvas.geometry.unwrap();
+        let bounds = seen.bounds();
+        let place = Point::new(bounds.left, bounds.center().y)
+            .rotate_around(bounds.center(), seen.rotation);
+        click(&mut h, g.origin + egui::vec2(place.x, place.y) * g.z);
+        assert_eq!(h.state().editor.selected(), None);
+        let e = &mut h.state_mut().editor;
+        let shown = e.snapshot().unwrap();
+        e.apply_effect_dialog();
+        assert_eq!(e.core.annotations()[0].bounds(), seen.bounds(), "{angle}");
+        assert_eq!(e.snapshot().unwrap(), shown, "{angle}");
+        // Then it can be, as ever.
+        h.run_steps(2);
+        let place = at(&h, place.x, place.y);
+        click(&mut h, place);
+        assert_eq!(h.state().editor.selected(), Some(id), "{angle}");
+    }
+}
+
+/// The start screen waits behind the panel that asks for a file: when the panel is
+/// cancelled, or the file is no picture, it is still there. It had closed, and left an empty
+/// window without a word.
+#[test]
+fn the_start_screen_stays_until_a_picture_opens() {
+    let mut h = harness();
+    h.state_mut().editor.show_start_screen();
+    h.run_steps(4);
+    let mut buttons: Vec<_> = boxes(&h)
+        .into_iter()
+        .filter(|r| (r.height() - 42.0).abs() < 0.5)
+        .collect();
+    buttons.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let _ = h.state_mut().editor.take_requests();
+    click(&mut h, buttons[1].center());
+    h.run_steps(3);
+    assert_eq!(
+        h.state_mut().editor.take_requests(),
+        [Request::OpenImage],
+        "the second button opens a file"
+    );
+    assert!(matches!(
+        h.state().editor.modal,
+        Some(modlight_editor::editor::Modal::StartScreen(_))
+    ));
+}
+
 /// Black and white columns one pixel wide: any shift by a part of a pixel turns them grey.
 fn columns(w: u32, h: u32) -> image::RgbaImage {
     image::RgbaImage::from_fn(w, h, |x, _| {
@@ -1134,4 +1285,306 @@ fn a_pasted_annotation_is_in_sight() {
     assert_eq!(last(&e), pt(350.0, 3270.0));
     e.paste_annotation();
     assert_eq!(last(&e), pt(370.0, 3290.0));
+}
+
+// ------------------------------------------------------------------ a drag that is broken off
+
+/// Presses at `from` and moves to `to`; the button stays down.
+fn hold(h: &mut Harness<'_, App>, from: Pos2, to: Pos2) {
+    move_to(h, from);
+    button(h, from, PointerButton::Primary, true, Modifiers::NONE);
+    for i in 1..=5 {
+        move_to(h, from + (to - from) * (i as f32 / 5.0));
+    }
+}
+
+fn let_go(h: &mut Harness<'_, App>, at: Pos2) {
+    button(h, at, PointerButton::Primary, false, Modifiers::NONE);
+    h.run_steps(2);
+}
+
+/// What the canvas shows, the shape being drawn included.
+fn shown(h: &Harness<'_, App>) -> usize {
+    h.state().editor.scene_annotations().0.len()
+}
+
+/// "C" pressed while a rectangle is drawn: the rectangle stayed on the canvas for good. It
+/// could not be selected or deleted, and the saved picture did not have it.
+#[test]
+fn another_tool_in_the_middle_of_drawing_leaves_no_ghost() {
+    for tool in [egui::Key::C, egui::Key::U, egui::Key::E, egui::Key::J] {
+        let mut h = harness();
+        key(&mut h, egui::Key::R, Modifiers::NONE);
+        let (from, to) = (at(&h, 100.0, 100.0), at(&h, 260.0, 200.0));
+        hold(&mut h, from, to);
+        assert_eq!(shown(&h), 1, "drawing");
+        key(&mut h, tool, Modifiers::NONE);
+        let_go(&mut h, to);
+        assert_eq!(
+            shown(&h),
+            h.state().editor.core.annotations().len(),
+            "{tool:?}: a shape that is not in the picture"
+        );
+        assert!(!h.state().editor.input.is_drawing(), "{tool:?}");
+        // Nor does it draw on by itself afterwards.
+        h.state_mut().editor.close_modal();
+        let elsewhere = at(&h, 300.0, 220.0);
+        move_to(&mut h, elsewhere);
+        assert!(h.state().editor.input.pending.is_none(), "{tool:?}");
+    }
+}
+
+/// Escape while a shape is drawn: with nothing else unsaved the editor closed (and a task
+/// that waited for it was cancelled).
+#[test]
+fn escape_in_the_middle_of_drawing_drops_the_shape_only() {
+    let mut h = harness();
+    key(&mut h, egui::Key::N, Modifiers::NONE);
+    let _ = h.state_mut().editor.take_requests();
+    let (from, to) = (at(&h, 100.0, 100.0), at(&h, 260.0, 200.0));
+    hold(&mut h, from, to);
+    key(&mut h, egui::Key::Escape, Modifiers::NONE);
+    assert_eq!(shown(&h), 0);
+    let_go(&mut h, to);
+    assert_eq!(shown(&h), 0, "letting go drew it after all");
+    assert_eq!(
+        h.state().editor.tools.number_counter,
+        1,
+        "the step's number"
+    );
+    let requests = h.state_mut().editor.take_requests();
+    assert!(!requests.contains(&Request::Close), "{requests:?}");
+    assert!(h.state().editor.modal.is_none());
+    assert!(!h.state().editor.is_dirty);
+    // The next one is drawn as ever, and Escape without a drag closes as ever.
+    drag(&mut h, from, to);
+    assert_eq!(h.state().editor.core.annotations().len(), 1);
+}
+
+/// Escape while an annotation is moved or resized takes that back; it left it half way and
+/// only dropped the selection.
+#[test]
+fn escape_in_the_middle_of_a_move_puts_it_back() {
+    let mut h = harness();
+    key(&mut h, egui::Key::R, Modifiers::NONE);
+    let (from, to) = (at(&h, 100.0, 100.0), at(&h, 260.0, 200.0));
+    drag(&mut h, from, to);
+    key(&mut h, egui::Key::V, Modifiers::NONE);
+    let middle = at(&h, 180.0, 150.0);
+    click(&mut h, middle);
+    let id = h.state().editor.selected().expect("selected");
+    let before = h.state().editor.core.annotations().to_vec();
+    let steps = h.state().editor.core.history().undo_len();
+    for grip in [middle, to] {
+        let away = grip + egui::vec2(70.0, 40.0);
+        hold(&mut h, grip, away);
+        assert_ne!(h.state().editor.core.annotations(), &before[..]);
+        key(&mut h, egui::Key::Escape, Modifiers::NONE);
+        assert_eq!(h.state().editor.core.annotations(), &before[..]);
+        move_to(&mut h, away + egui::vec2(9.0, 9.0));
+        let_go(&mut h, away);
+        assert_eq!(h.state().editor.core.annotations(), &before[..]);
+        assert_eq!(h.state().editor.selected(), Some(id));
+        assert_eq!(h.state().editor.core.history().undo_len(), steps);
+    }
+    assert!(h.state().editor.modal.is_none());
+}
+
+/// A dialog that came up in the middle of a drag took the release: once it was closed, the
+/// shape went on following the pointer with no button held.
+#[test]
+fn a_dialog_in_the_middle_of_a_drag_ends_it() {
+    let mut h = harness();
+    key(&mut h, egui::Key::R, Modifiers::NONE);
+    let (from, to) = (at(&h, 100.0, 100.0), at(&h, 260.0, 200.0));
+    drag(&mut h, from, to);
+    key(&mut h, egui::Key::V, Modifiers::NONE);
+    let middle = at(&h, 180.0, 150.0);
+    hold(&mut h, middle, middle + egui::vec2(40.0, 0.0));
+    h.state_mut().editor.open_toolbar_customization();
+    h.run_steps(2);
+    let_go(&mut h, middle);
+    h.state_mut().editor.close_modal();
+    h.run_steps(2);
+    let left = h.state().editor.core.annotations().to_vec();
+    move_to(&mut h, middle + egui::vec2(-90.0, 60.0));
+    assert_eq!(h.state().editor.core.annotations(), &left[..], "it moves");
+    assert!(!h.state().editor.input.is_interacting());
+}
+
+/// A right click while a new text is written: the menu was about the new text, not about
+/// the annotation under the pointer, so "Delete" took the wrong one.
+#[test]
+fn a_right_click_finishes_the_text_and_is_about_what_it_hit() {
+    let mut h = harness();
+    key(&mut h, egui::Key::R, Modifiers::NONE);
+    let (from, to) = (at(&h, 40.0, 40.0), at(&h, 160.0, 120.0));
+    drag(&mut h, from, to);
+    let rectangle = h.state().editor.core.annotations()[0].id;
+    key(&mut h, egui::Key::T, Modifiers::NONE);
+    let p = at(&h, 340.0, 200.0);
+    click(&mut h, p);
+    type_text(&mut h, "Hello");
+    let middle = at(&h, 100.0, 80.0);
+    move_to(&mut h, middle);
+    button(
+        &mut h,
+        middle,
+        PointerButton::Secondary,
+        true,
+        Modifiers::NONE,
+    );
+    button(
+        &mut h,
+        middle,
+        PointerButton::Secondary,
+        false,
+        Modifiers::NONE,
+    );
+    h.run_steps(2);
+    let e = &h.state().editor;
+    assert_eq!(e.core.annotations().len(), 2, "the text is kept");
+    assert_eq!(e.selected(), Some(rectangle));
+}
+
+/// The same on a speech balloon, whose own box opened in the place of the text's: what had
+/// been written was gone.
+#[test]
+fn a_right_click_on_a_balloon_keeps_the_text_being_written() {
+    let mut h = harness();
+    let mut balloon = Annotation::speech_balloon();
+    balloon.start = pt(40.0, 40.0);
+    balloon.end = pt(200.0, 140.0);
+    h.state_mut().editor.core.add_annotation(balloon);
+    h.state_mut().editor.pump();
+    key(&mut h, egui::Key::T, Modifiers::NONE);
+    let p = at(&h, 340.0, 200.0);
+    click(&mut h, p);
+    type_text(&mut h, "Hello");
+    let middle = at(&h, 100.0, 80.0);
+    move_to(&mut h, middle);
+    button(
+        &mut h,
+        middle,
+        PointerButton::Secondary,
+        true,
+        Modifiers::NONE,
+    );
+    button(
+        &mut h,
+        middle,
+        PointerButton::Secondary,
+        false,
+        Modifiers::NONE,
+    );
+    h.run_steps(2);
+    let annotations = h.state().editor.core.annotations();
+    let texts = annotations.iter().filter_map(|a| a.text_data());
+    let texts: Vec<&str> = texts.map(|t| t.text.as_str()).collect();
+    assert_eq!(texts, ["", "Hello"]);
+}
+
+/// A side dragged past the opposite one and back was off by as much as it had been past it.
+#[test]
+fn a_side_dragged_too_far_comes_back_under_the_pointer() {
+    let make: [fn() -> Annotation; 4] = [
+        Annotation::rectangle,
+        Annotation::speech_balloon,
+        Annotation::spotlight,
+        Annotation::text,
+    ];
+    for make in make {
+        let mut e = plain(400, 300);
+        let mut a = make();
+        a.start = pt(100.0, 100.0);
+        a.end = pt(200.0, 180.0);
+        if let Some(t) = a.text_data_mut() {
+            t.text = "Hi".into();
+        }
+        let id = a.id;
+        e.core.add_annotation(a);
+        e.pump();
+        for (from, past, back, expected) in [
+            // The right side, the top left corner, the lower side.
+            (
+                pt(200.0, 140.0),
+                pt(20.0, 140.0),
+                pt(170.0, 140.0),
+                [100.0, 100.0, 170.0, 180.0],
+            ),
+            (
+                pt(100.0, 100.0),
+                pt(300.0, 290.0),
+                pt(80.0, 90.0),
+                [80.0, 90.0, 170.0, 180.0],
+            ),
+            (
+                pt(125.0, 180.0),
+                pt(125.0, 10.0),
+                pt(125.0, 200.0),
+                [80.0, 90.0, 170.0, 200.0],
+            ),
+        ] {
+            ei::set_selected_shape(&mut e, id);
+            ei::commit_text_edit(&mut e);
+            ei::pointer_pressed(&mut e, from, Button::Left, EM::NONE, 1);
+            ei::pointer_moved(&mut e, past, false, EM::NONE);
+            ei::pointer_moved(&mut e, back, false, EM::NONE);
+            ei::pointer_released(&mut e, back, Button::Left, EM::NONE);
+            let b = e.annotation(id).unwrap().bounds();
+            let got = [b.left, b.top, b.right, b.bottom];
+            let kind = &e.annotation(id).unwrap().tool;
+            assert_eq!(got, expected, "{kind:?}");
+        }
+    }
+}
+
+/// The box of "Customize toolbar" took "-", "," or an arrow and then called it invalid, and
+/// OK did nothing. So it did with Shift or Cmd on its own, before the key they were held
+/// for. Escape in it was written down as a shortcut and closed the dialog with every change
+/// in it.
+#[test]
+fn a_shortcut_can_be_any_key_the_box_takes() {
+    use modlight_editor::editor::Modal;
+    use modlight_editor::editor::toolbar::{format_hotkey, parse_hotkey};
+    for key in egui::Key::ALL {
+        let hotkey = modlight_editor::editor::toolbar::Hotkey {
+            key: *key,
+            ctrl: true,
+            shift: false,
+            alt: false,
+            meta: false,
+        };
+        let text = format_hotkey(&hotkey);
+        assert_eq!(parse_hotkey(&text), Some(hotkey), "{text}");
+    }
+    let mut h = harness();
+    h.state_mut().editor.open_toolbar_customization();
+    h.run_steps(3);
+    click_id(&mut h, egui::Id::new(("toolbar-hotkey", 1usize)));
+    let hotkey = |h: &Harness<'_, App>| match &h.state().editor.modal {
+        Some(Modal::ToolbarCustomization(items)) => items[1].hotkey.clone(),
+        other => panic!("the dialog is gone: {other:?}"),
+    };
+    key(&mut h, egui::Key::Escape, Modifiers::NONE);
+    assert_eq!(hotkey(&h), "V", "Escape is no shortcut");
+    // Not listening any more: this Escape closes the dialog.
+    key(&mut h, egui::Key::Minus, Modifiers::NONE);
+    assert_eq!(hotkey(&h), "V");
+    click_id(&mut h, egui::Id::new(("toolbar-hotkey", 1usize)));
+    key(&mut h, egui::Key::Minus, Modifiers::NONE);
+    assert_eq!(hotkey(&h), "Minus");
+    click_id(&mut h, egui::Id::new(("toolbar-hotkey", 1usize)));
+    h.event(Event::Key {
+        key: egui::Key::SuperLeft,
+        physical_key: Some(egui::Key::SuperLeft),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    });
+    h.run_steps(2);
+    key(&mut h, egui::Key::K, Modifiers::COMMAND);
+    assert_eq!(hotkey(&h), "Ctrl+K");
+    key(&mut h, egui::Key::Escape, Modifiers::NONE);
+    assert!(h.state().editor.modal.is_none());
 }

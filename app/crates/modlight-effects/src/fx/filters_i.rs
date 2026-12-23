@@ -4,14 +4,14 @@ use std::f32::consts::PI;
 
 use modlight_core::icons as l;
 use modlight_editor::effects::Category;
-use tiny_skia::PathBuilder;
+use tiny_skia::{Path, PathBuilder};
 
 use crate::def::*;
 use crate::helpers::{
     bilinear_sample, blurred_clamp, clamp_to_byte, clamp01, hash01, hsv_to_rgb, lerp, screen,
     smooth_step,
 };
-use crate::sk::{Bitmap, C, Canvas, Join, Paint, round};
+use crate::sk::{Bitmap, Blend, C, Canvas, Join, Paint, round};
 
 const F: Category = Category::Filters;
 
@@ -192,11 +192,15 @@ fn mosaic_polygon(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let stroke =
         Paint::stroke_aa(C::new(0, 0, 0, clamp_to_byte(255.0 * bo)), bw).with_join(Join::Round);
     let draw_stroke = bw > 0.0 && stroke.color.a > 0;
+    let mut cells: Vec<(Path, C)> = Vec::new();
+    // How far a cell can be from where it touches the next one.
+    let mut apart = 0.0;
     if p.e("shape") != "Triangle" {
         let radius = cell as f32 * 0.5;
         let vertical = 1.732_050_8 * radius;
         let horizontal = 1.5 * radius;
         let jitter = randomness * radius * 0.45;
+        apart = jitter * 1.5;
         let mut col = -1;
         loop {
             let center_x = radius + col as f32 * horizontal;
@@ -214,7 +218,9 @@ fn mosaic_polygon(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 let color = bilinear_sample(sp, w, h, cx, cy);
                 let mut pb = PathBuilder::new();
                 for i in 0..6 {
-                    let a = (PI / 3.0) * i as f32 - PI / 6.0;
+                    // Lying on a side, as the columns are laid. Not upstream, whose
+                    // hexagons stand on a corner, with see-through triangles between them.
+                    let a = (PI / 3.0) * i as f32;
                     let (x, y) = (cx + a.cos() * radius, cy + a.sin() * radius);
                     if i == 0 {
                         pb.move_to(x, y);
@@ -223,12 +229,7 @@ fn mosaic_polygon(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                     }
                 }
                 pb.close();
-                if let Some(path) = pb.finish() {
-                    canvas.draw_path(&path, &Paint::fill_aa(color));
-                    if draw_stroke {
-                        canvas.draw_path(&path, &stroke);
-                    }
-                }
+                cells.extend(pb.finish().map(|path| (path, color)));
                 center_y += vertical;
             }
             col += 1;
@@ -260,13 +261,26 @@ fn mosaic_polygon(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 pb.line_to(pts[1].0, pts[1].1);
                 pb.line_to(pts[2].0, pts[2].1);
                 pb.close();
-                if let Some(path) = pb.finish() {
-                    canvas.draw_path(&path, &Paint::fill_aa(color));
-                    if draw_stroke {
-                        canvas.draw_path(&path, &stroke);
-                    }
-                }
+                cells.extend(pb.finish().map(|path| (path, color)));
             }
+        }
+    }
+    // A see-through colour takes the place of what is there; laid over it, it would grow
+    // denser with every cell that reaches in.
+    let laid = |paint: Paint| match paint.color.a {
+        255 => paint,
+        _ => paint.with_blend(Blend::Src),
+    };
+    // Not upstream, where the picture was see-through in the gaps the random steps leave,
+    // and a little along every edge: the colours are there first, wider than the cells.
+    for (path, color) in &cells {
+        let wide = Paint::stroke_aa(*color, 2.0 * (apart + 1.0)).with_join(Join::Round);
+        canvas.draw_path(path, &laid(wide));
+    }
+    for (path, color) in &cells {
+        canvas.draw_path(path, &laid(Paint::fill_aa(*color)));
+        if draw_stroke {
+            canvas.draw_path(path, &stroke);
         }
     }
     Ok(canvas.into_bitmap())
@@ -509,8 +523,16 @@ fn neon_edge_glow(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             ));
         }
     });
-    // The glow blurs the stored (premultiplied) core; the composite reads the raw array.
-    let glow = blurred_clamp(&Bitmap::from_pixels(w, h, core.clone()), radius);
+    // Not upstream: the light lies on black, as in `bloom`.
+    let light = crate::helpers::map_pixels(&core, |i, c| {
+        let a = src.px[i].a as f32 / 255.0;
+        C::rgb(
+            clamp_to_byte(c.r as f32 * a),
+            clamp_to_byte(c.g as f32 * a),
+            clamp_to_byte(c.b as f32 * a),
+        )
+    });
+    let glow = blurred_clamp(&Bitmap::from_pixels(w, h, light), radius);
     let base = 1.0 - dim;
     let cg = 0.85 + 0.35 * gi.min(1.6);
     let px = crate::helpers::map_pixels(&src.px, |i, s| {

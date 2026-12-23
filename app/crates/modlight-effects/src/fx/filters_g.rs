@@ -216,8 +216,11 @@ fn hex_pixelate(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             let sy = (yc as i32).clamp(0, h - 1);
             let mut pb = PathBuilder::new();
             for i in 0..6 {
-                let a = PI / 3.0 * i as f32 - PI / 6.0;
-                let (x, y) = (xc + s * a.cos(), yc + s * a.sin());
+                // Lying on a side, as the rows are laid, and a hair larger, so that no pixel
+                // falls between two. Not upstream, whose hexagons stand on a corner and
+                // leave see-through triangles.
+                let (a, r) = (PI / 3.0 * i as f32, s + 0.05);
+                let (x, y) = (xc + r * a.cos(), yc + r * a.sin());
                 if i == 0 {
                     pb.move_to(x, y);
                 } else {
@@ -679,6 +682,11 @@ fn lava(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let (nw, nh) = (src.w + border * 2, src.h + border * 2);
     let seed = 8371;
     let ns = 0.04 + density * 0.06;
+    // Not upstream: the cracks run where the noise crosses zero, and this noise is one from
+    // 0 to 1, near its middle almost everywhere: there the border has no lava at all.
+    let noise = |x: f32, y: f32, octaves: i32, seed: i32| -> f32 {
+        fractal_noise(x, y, octaves, 2.0, 0.5, seed) * 2.0 - 1.0
+    };
     let mut px = vec![C::ZERO; (nw * nh) as usize];
     crate::helpers::change_rows(&mut px, nw, |y, px| {
         let top = y < border;
@@ -690,15 +698,8 @@ fn lava(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
                 continue;
             }
             let (xf, yf) = (x as f32, y as f32);
-            let n1 = fractal_noise(xf * ns, yf * ns, 4, 2.0, 0.5, seed);
-            let n2 = fractal_noise(
-                xf * ns * 1.7 + 100.0,
-                yf * ns * 1.7 + 200.0,
-                3,
-                2.0,
-                0.5,
-                seed ^ 0x55,
-            );
+            let n1 = noise(xf * ns, yf * ns, 4, seed);
+            let n2 = noise(xf * ns * 1.7 + 100.0, yf * ns * 1.7 + 200.0, 3, seed ^ 0x55);
             let cw = 0.08 + density * 0.12;
             let c1 = 1.0 - smooth_step(0.0, cw, n1.abs());
             let c2 = 1.0 - smooth_step(0.0, cw, n2.abs());
@@ -736,7 +737,7 @@ fn lava(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             if !in_border {
                 continue;
             }
-            let ln = fractal_noise(sx * ns, sy * ns, 4, 2.0, 0.5, seed).abs();
+            let ln = noise(sx * ns, sy * ns, 4, seed).abs();
             if ln > 0.15 {
                 continue;
             }

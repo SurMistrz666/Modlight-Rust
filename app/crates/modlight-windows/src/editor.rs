@@ -27,6 +27,12 @@ pub fn desktop_wallpaper() -> Option<(PathBuf, WallpaperOptions)> {
     Some((path, style.options()))
 }
 
+/// What the system calls each emoji in a language: Windows has no list to read, and the
+/// catalogue's English names stay.
+pub fn emoji_names(_language: &str) -> std::collections::HashMap<String, String> {
+    Default::default()
+}
+
 /// A picture file read by WIC (HEIC, JPEG XR and the other codecs Windows has), upright when
 /// `turned` is set.
 pub fn load_image(path: &Path, turned: bool) -> Option<RgbaImage> {

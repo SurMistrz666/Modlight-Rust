@@ -358,7 +358,8 @@ pub fn fade(color: Color32, opacity: f32) -> Color32 {
 
 pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgba_unmultiplied(
+    // A `Color32` has its alpha in the other three already.
+    Color32::from_rgba_premultiplied(
         l(a.r(), b.r()),
         l(a.g(), b.g()),
         l(a.b(), b.b()),
@@ -1354,6 +1355,18 @@ pub fn parse_numeric_text(text: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A disabled switch and the swatch of a see-through gradient came out almost black.
+    #[test]
+    fn a_gradient_of_one_see_through_colour_is_that_colour() {
+        for color in [
+            fade(Color32::from_rgb(240, 120, 60), 0.35),
+            Color32::from_rgba_unmultiplied(250, 250, 250, 90),
+            Color32::RED,
+        ] {
+            assert_eq!(lerp_color(color, color, 0.5), color);
+        }
+    }
 
     #[test]
     fn numeric_boxes_take_numbers_only() {

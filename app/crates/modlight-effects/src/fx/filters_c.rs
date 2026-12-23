@@ -9,7 +9,7 @@ use tiny_skia::PathBuilder;
 use crate::def::*;
 use crate::dotnet::shared_next;
 use crate::helpers::{
-    bilinear_sample, clamp_to_byte, clamp01, fractal_noise, hash01, lerp, smooth_step,
+    bilinear_sample, clamp_to_byte, clamp01, fractal_noise, hash01, lerp, on_paper, smooth_step,
 };
 use crate::sk::{Bitmap, Blend, C, Canvas, Cap, Join, Paint, Style, rect, round, roundd};
 
@@ -839,6 +839,7 @@ fn color_depth(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
 }
 
 fn color_halftone(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
+    let src = on_paper(src);
     let size = 4.max(p.i("size"));
     let (w, h) = (src.w, src.h);
     let mut canvas = Canvas::new(w, h);

@@ -742,11 +742,13 @@ fn triangle_pixelate(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let s = size as f32;
     let mut row = 0;
     while (row as f32) * half < (h + size) as f32 {
-        let mut col = 0;
-        while col * size < w + size {
-            let x = (col * size) as f32;
+        // Half a side apart, one upright and one upside down. Not upstream, which put them
+        // a whole side apart: every second one, half of the picture, was see-through.
+        let mut col = -1;
+        while (col as f32) * half < w as f32 {
+            let x = col as f32 * half;
             let y = row as f32 * half;
-            let pts = if (row + col) % 2 == 0 {
+            let pts = if (row + col) & 1 == 0 {
                 [(x, y), (x + s, y), (x + s / 2.0, y + half)]
             } else {
                 [(x, y + half), (x + s, y + half), (x + s / 2.0, y)]

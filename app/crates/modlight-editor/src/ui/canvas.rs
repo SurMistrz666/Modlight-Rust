@@ -44,22 +44,23 @@ pub struct Geometry {
     pub ppp: f32,
     /// The image's top-left inside the frame, in image pixels.
     pub image_offset: Vec2,
+    /// How many times as large as it is a preview shows the image.
+    pub image_scale: Vec2,
+    /// A preview shows the image turned. What is drawn on it is turned too, to be looked at:
+    /// there are no handles until the dialog is done with.
+    pub turned: bool,
     /// The frame's size in image pixels.
     pub frame: Vec2,
 }
 
 impl Geometry {
     pub fn to_image(&self, p: Pos2) -> Point {
-        let x = (p.x - self.origin.x) / self.z - self.image_offset.x;
-        let y = (p.y - self.origin.y) / self.z - self.image_offset.y;
-        Point::new(x, y)
+        let p = ((p - self.origin) / self.z - self.image_offset) / self.image_scale;
+        Point::new(p.x, p.y)
     }
 
     pub fn to_screen(&self, p: Point) -> Pos2 {
-        pos2(
-            self.origin.x + (p.x + self.image_offset.x) * self.z,
-            self.origin.y + (p.y + self.image_offset.y) * self.z,
-        )
+        self.origin + (vec2(p.x, p.y) * self.image_scale + self.image_offset) * self.z
     }
 
     /// The frame on screen.
@@ -85,7 +86,10 @@ struct OverlayKey {
 }
 
 struct ImageTexture {
-    key: (usize, u32, u32, u32),
+    /// The picture it was made of. Kept, not only its address: the next one may be put
+    /// where one that is gone had been.
+    image: Arc<RgbaImage>,
+    size: (u32, u32),
     texture: egui::TextureHandle,
 }
 
@@ -93,7 +97,7 @@ struct ImageTexture {
 #[derive(Default)]
 pub struct Canvas {
     image: Option<ImageTexture>,
-    image_pixmap: Option<(usize, Arc<Pixmap>)>,
+    image_pixmap: Option<(Arc<RgbaImage>, Arc<Pixmap>)>,
     overlay: Option<(OverlayKey, egui::TextureHandle)>,
     /// The last frame with a background, without the annotations.
     still: Option<frame::Still>,
@@ -121,7 +125,7 @@ impl Canvas {
             return fixed;
         }
         let state = editor.background_state();
-        let layout = frame::layout(&state, editor.core.canvas_size());
+        let layout = frame::layout(&state, editor.shown_size());
         let z = editor.effective_zoom() as f32;
         let frame = vec2(layout.width.max(0.0), layout.height.max(0.0));
         let extent = frame * z;
@@ -146,12 +150,15 @@ impl Canvas {
         // Whole physical pixels, so the image and the overlay meet the screen's grid.
         let origin = pos2((x * ppp).round() / ppp, (y * ppp).round() / ppp);
         let t = layout.image_transform();
+        let place = editor.preview_place();
         Geometry {
             host,
             origin,
             z,
             ppp,
-            image_offset: vec2(t.tx, t.ty),
+            image_offset: vec2(t.tx, t.ty) + place.by.into(),
+            image_scale: place.scale.into(),
+            turned: place.turn != 0.0,
             frame,
         }
     }
@@ -203,7 +210,9 @@ impl Canvas {
             self.handle_events(ui, editor, &g, response.hovered());
             g = self.geometry(editor, host, ppp);
         } else if input_blocked {
-            self.pressed = None;
+            if self.pressed.take().is_some() {
+                input::abandon_drag(editor);
+            }
             self.panning = None;
         }
 
@@ -219,9 +228,11 @@ impl Canvas {
         let painter = ui.painter().with_clip_rect(area);
         if editor.has_image() {
             self.paint_frame(ui, &painter, editor, colors, &g);
-            paint_chrome(ui, &painter, editor, &g);
-            self.crop_button(ui, editor, colors, &g);
-            self.text_box(ui, editor, &g);
+            if !g.turned {
+                paint_chrome(ui, &painter, editor, &g);
+                self.crop_button(ui, editor, colors, &g);
+                self.text_box(ui, editor, &g);
+            }
             self.update_cursor(ui, editor, &g, response.hovered());
         }
         self.geometry = Some(g);
@@ -249,14 +260,16 @@ impl Canvas {
             z,
             ppp,
             image_offset: Vec2::ZERO,
+            image_scale: Vec2::splat(1.0),
+            turned: false,
             frame: vec2(w, h),
         };
         self.fixed = Some(g);
         let response = ui.interact(area, ui.id().with("editor-canvas-fixed"), style::BAR);
         if input && editor.has_image() {
             self.handle_events(ui, editor, &g, response.hovered());
-        } else {
-            self.pressed = None;
+        } else if self.pressed.take().is_some() {
+            input::abandon_drag(editor);
         }
         let painter = ui.painter().with_clip_rect(area);
         if editor.has_image() {
@@ -299,11 +312,17 @@ impl Canvas {
                             self.panning = Some((pos, self.scroll));
                             continue;
                         }
+                        if g.turned {
+                            continue;
+                        }
                         let clicks = self.click_count(time, pos, button);
                         self.pressed = Some(button);
                         // A press on the canvas takes the focus from an open text box
-                        // (`LostFocus` commits it) before the tool sees the press.
-                        if editor.text_editing.is_some() && button == Button::Left {
+                        // (`LostFocus` commits it) before the tool sees the press. Of the
+                        // right button too: it selects what it hits, and the text would be
+                        // selected over it when its box closed, or was lost to the box of
+                        // a balloon.
+                        if editor.text_editing.is_some() {
                             input::commit_text_edit(editor);
                             self.text_box_focus = None;
                         }
@@ -330,6 +349,9 @@ impl Canvas {
                             (origin.y - delta.y).clamp(0.0, max.y),
                         );
                         g = self.geometry(editor, g.host, g.ppp);
+                        continue;
+                    }
+                    if g.turned {
                         continue;
                     }
                     if self.pressed.is_some() || (hovered && g.host.contains(pos)) {
@@ -522,13 +544,8 @@ impl Canvas {
         } else {
             (image.width(), image.height())
         };
-        let key = (
-            Arc::as_ptr(&image) as usize,
-            tw,
-            th,
-            editor.core.generation() as u32,
-        );
-        if self.image.as_ref().map(|t| t.key) != Some(key) {
+        let shown = |t: &ImageTexture| Arc::ptr_eq(&t.image, &image) && t.size == (tw, th);
+        if !self.image.as_ref().is_some_and(shown) {
             let pixels: RgbaImage = if scaled {
                 crate::raster::shrink(&image, tw, th)
             } else {
@@ -547,17 +564,22 @@ impl Canvas {
             match &mut self.image {
                 Some(t) => {
                     t.texture.set(color, options);
-                    t.key = key;
+                    (t.image, t.size) = (image.clone(), (tw, th));
                 }
                 None => {
                     let texture = ui.ctx().load_texture("editor-image", color, options);
-                    self.image = Some(ImageTexture { key, texture });
+                    self.image = Some(ImageTexture {
+                        image: image.clone(),
+                        size: (tw, th),
+                        texture,
+                    });
                 }
             }
         }
         if let Some(t) = &self.image {
+            // Without a background it, or its preview, is the whole frame.
             let rect = Rect::from_min_size(
-                g.to_screen(Point::new(0.0, 0.0)),
+                g.origin,
                 vec2(image.width() as f32, image.height() as f32) * g.z,
             );
             painter.image(
@@ -571,15 +593,13 @@ impl Canvas {
 
     fn source_pixmap(&mut self, editor: &Editor) -> Option<Arc<Pixmap>> {
         let image = editor.display_image()?;
-        let key =
-            Arc::as_ptr(&image) as usize ^ (editor.core.generation() as usize).rotate_left(17);
-        if let Some((k, p)) = &self.image_pixmap
-            && *k == key
+        if let Some((of, p)) = &self.image_pixmap
+            && Arc::ptr_eq(of, &image)
         {
             return Some(p.clone());
         }
         let p = Arc::new(crate::raster::to_pixmap(&image));
-        self.image_pixmap = Some((key, p.clone()));
+        self.image_pixmap = Some((image, p.clone()));
         Some(p)
     }
 
@@ -638,8 +658,12 @@ impl Canvas {
                 (origin_px[1] - px[1]) as f32,
             );
             let state = editor.background_state();
-            let layout = frame::layout(&state, editor.core.canvas_size());
-            let blur = editor.spotlight_blur_source();
+            let shown = editor.shown_size();
+            let layout = frame::layout(&state, shown);
+            // Not the picture's on a preview of another size, as in the snapshot.
+            let blur = editor
+                .spotlight_blur_source()
+                .filter(|blur| (blur.width() as f32, blur.height() as f32) == shown);
             self.still = if background {
                 let top_left = editor.display_image().and_then(|i| {
                     i.get_pixel_checked(0, 0)
@@ -661,7 +685,7 @@ impl Canvas {
             // A frame with a background has its picture in what is kept.
             let content = frame::Content {
                 image: None,
-                canvas_size: editor.core.canvas_size(),
+                canvas_size: shown,
                 annotations: &annotations,
                 hidden,
                 spotlight_blur: blur.as_deref(),
@@ -879,7 +903,7 @@ impl Canvas {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
             return;
         }
-        if !hovered && self.pressed.is_none() {
+        if g.turned || !hovered && self.pressed.is_none() {
             return;
         }
         if let Some(pos) = ui.input(|i| i.pointer.hover_pos())
@@ -1040,7 +1064,7 @@ fn hover_outline(painter: &egui::Painter, a: &Annotation, g: &Geometry) {
             ant_line(painter, &points, false, g.z);
             return;
         }
-        Kind::Freehand { points, .. } => {
+        Kind::Freehand { points, .. } if points.len() > 1 => {
             let pts: Vec<Pos2> = points.iter().map(|p| g.to_screen(*p)).collect();
             ant_line(painter, &pts, false, g.z);
             return;
@@ -1049,13 +1073,18 @@ fn hover_outline(painter: &egui::Painter, a: &Annotation, g: &Geometry) {
     }
     let bounds = match &a.kind {
         Kind::Number(_) if model::number_tail_visible(a) => model::interaction_bounds(a, 0.0),
+        // The dot a click of the pen left.
+        Kind::Freehand { .. } => {
+            let radius = a.stroke_width / 2.0;
+            a.bounds().inflate(radius, radius)
+        }
         _ => input::logical_rect(a),
     };
     if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
         return;
     }
     let ellipse = match &a.kind {
-        Kind::Ellipse { .. } => true,
+        Kind::Ellipse { .. } | Kind::Freehand { .. } => true,
         Kind::Effect(d) => d.is_ellipse && d.effect == Some(model::EffectKind::Magnify),
         Kind::Spotlight(d) => d.is_ellipse,
         Kind::Number(_) => !model::number_tail_visible(a),
@@ -1301,4 +1330,44 @@ fn paint_crop_handle(painter: &egui::Painter, g: &Geometry, h: CropHandle, r: &c
 /// A text box's editing state for tests.
 pub fn editing(editor: &Editor) -> Option<&TextEditing> {
     editor.text_editing.as_ref()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::EditorConfig;
+    use crate::effects::ParamValue;
+
+    /// Of two previews made within one frame the newest is shown. The canvas told pictures
+    /// apart by their address, and the newest may lie where the one on the screen had been:
+    /// the old one stayed.
+    #[test]
+    fn a_preview_in_the_place_of_the_last_one_is_shown() {
+        let mut editor = Editor::new(Default::default(), EditorConfig::default());
+        let gray = image::Rgba([10, 10, 10, 255]);
+        editor.load_image(RgbaImage::from_pixel(40, 20, gray), None);
+        editor.run_effect("brightness");
+        let (context, colors) = (egui::Context::default(), Colors::default_skin(true));
+        let mut canvas = Canvas::default();
+        let mut on_screen = 0;
+        for round in 0..40 {
+            for amount in [round * 2 + 1, round * 2 + 2] {
+                editor.set_effect_value("amount", ParamValue::Number(amount as f64));
+            }
+            let output = context.run_ui(egui::RawInput::default(), |ui| {
+                let area = ui.max_rect();
+                canvas.show(ui, &mut editor, &colors, area, false);
+            });
+            let picture = canvas.image.as_ref().unwrap().texture.id();
+            for (id, deltas) in &output.textures_delta.set {
+                for delta in deltas.iter().filter(|_| *id == picture) {
+                    let egui::ImageData::Color(image) = &delta.image;
+                    on_screen = image.pixels[0].r();
+                }
+            }
+            output.drop_without_applying_deltas();
+            let made = editor.display_image().unwrap().get_pixel(0, 0).0[0];
+            assert_eq!(on_screen, made, "round {round}");
+        }
+    }
 }

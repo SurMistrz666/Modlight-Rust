@@ -191,15 +191,17 @@ fn bloom(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         } else {
             0.0
         };
+        // Not upstream: the light lies on black. There it lies on nothing, and what is read
+        // of the blurred layer is its colour without its opacity: a glow as strong at its
+        // end as beside the lamp, that stops with an edge.
         if mask <= 0.0 {
-            return C::ZERO;
+            return C::BLACK;
         }
-        let gain = mask * (0.35 + 0.65 * lum);
-        C::new(
+        let gain = mask * (0.35 + 0.65 * lum) * (c.a as f32 / 255.0);
+        C::rgb(
             clamp_to_byte(c.r as f32 * gain),
             clamp_to_byte(c.g as f32 * gain),
             clamp_to_byte(c.b as f32 * gain),
-            clamp_to_byte(c.a as f32 * gain),
         )
     });
     let bright = Bitmap::from_pixels(src.w, src.h, bright);

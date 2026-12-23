@@ -396,6 +396,15 @@ impl Editor {
         self.core.source().map(|s| s.dimensions()).unwrap_or((0, 0))
     }
 
+    /// The size of the picture on the canvas: with an effect dialog open that of its
+    /// preview (`ImageWidth` and `ImageHeight` follow `PreviewImage`).
+    pub fn shown_size(&self) -> (f32, f32) {
+        match self.preview.as_ref().and_then(|p| p.latest.as_ref()) {
+            Some(latest) => (latest.width() as f32, latest.height() as f32),
+            None => self.core.canvas_size(),
+        }
+    }
+
     pub fn invalidate(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
@@ -592,6 +601,9 @@ impl Editor {
                     .ensure_smart_padding(&source, self.is_settings_panel_open);
             }
         }
+        if events.image_changed {
+            input::refresh_crop(self);
+        }
         if events.image_changed && self.preview.is_some() {
             // The picture changed under an open effect (undo, a turn, flatten): the
             // effect goes on with the one there is now. Its Apply brought back the
@@ -656,11 +668,12 @@ impl Editor {
         }
         input::clear_selection(self);
         input::cancel_crop(self);
-        self.input.pending = None;
+        input::cancel_drawing(self);
         self.text_editing = None;
         self.input.suppress_dirty = true;
         self.core.load_image(image);
         self.opened_density = None;
+        self.background.smart_padding = self.options.background_smart_padding;
         self.image_file_path = path;
         self.zoom = 1.0;
         self.zoom_to_fit_on_next_load = self.options.zoom_to_fit_on_open;
@@ -670,6 +683,7 @@ impl Editor {
         }
         self.tools.number_counter = self.tools.step_start_number;
         self.pump();
+        self.background.disable_smart_padding_if_unavailable();
         self.is_dirty = false;
         self.queue_auto_copy();
     }
@@ -732,7 +746,8 @@ impl Editor {
             .spotlight_blur_source()
             .filter(|blur| blur.dimensions() == image.dimensions());
         let state = self.background_state();
-        frame::snapshot(&state, image, self.core.annotations(), blur.as_deref())
+        let annotations = self.on_the_preview(self.core.annotations().into());
+        frame::snapshot(&state, image, &annotations, blur.as_deref())
     }
 
     /// What the canvas shows: the annotations with the one being drawn in its place, and
@@ -743,7 +758,7 @@ impl Editor {
         let balloon_edit = editing.filter(|t| t.balloon).map(|t| t.id);
         let hidden = editing.filter(|t| !t.balloon).map(|t| t.id);
         if self.input.pending.is_none() && balloon_edit.is_none() {
-            return (std::borrow::Cow::Borrowed(self.core.annotations()), hidden);
+            return (self.on_the_preview(self.core.annotations().into()), hidden);
         }
         let mut list = self.core.annotations().to_vec();
         if let Some(p) = &self.input.pending {
@@ -760,7 +775,7 @@ impl Editor {
         {
             t.text.clear();
         }
-        (std::borrow::Cow::Owned(list), hidden)
+        (self.on_the_preview(list.into()), hidden)
     }
 
     /// `GetSource`: the image without annotations.
@@ -919,6 +934,27 @@ impl Editor {
         self.clipboard_annotation.is_some()
     }
 
+    /// The annotation a paste would take, for the host to give to its other windows.
+    pub fn copied_annotation(&self) -> Option<&Annotation> {
+        self.clipboard_annotation.as_ref()
+    }
+
+    /// One that was copied in another window. Not upstream, where each window has its own.
+    pub fn set_copied_annotation(&mut self, copied: Option<Annotation>) {
+        self.can_paste |= copied.is_some();
+        self.clipboard_annotation = copied;
+    }
+
+    /// Where a new annotation goes in the list: on top, but a highlight under the first that
+    /// is not an effect. Not upstream for a pasted or duplicated one, which covered the
+    /// shapes it was drawn under.
+    pub(crate) fn place_in_list(&self, a: &Annotation) -> usize {
+        let all = self.core.annotations();
+        let is_highlight = a.effect_kind() == Some(crate::model::EffectKind::Highlight);
+        let shape = all.iter().position(|x| is_highlight && !x.is_effect());
+        shape.unwrap_or(all.len())
+    }
+
     /// `PasteInternalShape`: a copy 20 px down and right, selected.
     pub fn paste_annotation(&mut self) {
         let Some(mut clone) = self.clipboard_annotation.clone() else {
@@ -936,7 +972,8 @@ impl Editor {
         }
         self.clipboard_annotation = Some(clone.clone_for_history());
         let id = clone.id;
-        self.core.add_annotation(clone);
+        self.core
+            .insert_annotation(self.place_in_list(&clone), clone);
         self.refresh_effect(id);
         input::set_selected_shape(self, id);
         self.pump();
@@ -957,7 +994,8 @@ impl Editor {
         clone.id = crate::model::new_id();
         offset_clone(&mut clone, 20.0);
         let id = clone.id;
-        self.core.add_annotation(clone);
+        self.core
+            .insert_annotation(self.place_in_list(&clone), clone);
         self.refresh_effect(id);
         input::set_selected_shape(self, id);
         self.pump();
@@ -965,6 +1003,11 @@ impl Editor {
 
     /// `SelectToolCommand`.
     pub fn select_tool(&mut self, tool: EditorTool) {
+        // Another tool in the middle of a drag does not finish what this one draws: with
+        // Crop it stayed on the canvas, and was not in the picture.
+        if self.input.is_drawing() && self.tools.active_tool != tool {
+            input::cancel_drawing(self);
+        }
         match tool {
             EditorTool::Image => {
                 self.deselect();
@@ -1120,26 +1163,28 @@ impl Editor {
         let (cw, ch) = self.core.canvas_size();
         let (cw, ch) = (cw.round() as i32, ch.round() as i32);
         let (iw, ih) = (image.width() as i32, image.height() as i32);
-        let position = match placement {
+        let room = match placement {
             InsertPlacement::Center => None,
             InsertPlacement::CanvasExpandDown => {
-                let right = (iw - cw).max(0);
-                self.core
-                    .resize_canvas(0, right, ih, 0, crate::color::Color::TRANSPARENT);
-                Some(Point::new(0.0, ch as f32))
+                Some(((iw - cw).max(0), ih, Point::new(0.0, ch as f32)))
             }
             InsertPlacement::CanvasExpandRight => {
-                let bottom = (ih - ch).max(0);
-                self.core
-                    .resize_canvas(0, iw, bottom, 0, crate::color::Color::TRANSPARENT);
-                Some(Point::new(cw as f32, 0.0))
+                Some((iw, (ih - ch).max(0), Point::new(cw as f32, 0.0)))
             }
         };
+        // Where the canvas cannot grow any more, the picture goes to the middle: beside the
+        // canvas nobody would see it.
+        let position = room.and_then(|(right, bottom, place)| {
+            let clear = crate::color::Color::TRANSPARENT;
+            let grown = self.core.resize_canvas(0, right, bottom, 0, clear);
+            grown.then_some(place)
+        });
         self.pump();
         self.insert_image_annotation(image, position, true);
     }
 
-    /// `InsertImageAnnotationCore`.
+    /// `InsertImageAnnotationCore`. A place is where the canvas was just made larger; not
+    /// upstream, that and the picture are one step.
     pub fn insert_image_annotation(
         &mut self,
         image: Arc<RgbaImage>,
@@ -1158,7 +1203,10 @@ impl Editor {
         a.start = pos;
         a.end = Point::new(pos.x + w, pos.y + h);
         let id = a.id;
-        self.core.add_annotation(a);
+        match at {
+            Some(_) => self.core.add_to_last_step(a),
+            None => self.core.add_annotation(a),
+        }
         self.set_active_tool(EditorTool::Select);
         input::set_selected_shape(self, id);
         self.pump();
@@ -1198,8 +1246,7 @@ impl Editor {
                 self.background.invalidate_smart_padding();
             }
             self.background.ensure_smart_padding(&source, open);
-            self.background
-                .disable_smart_padding_if_unavailable(&mut self.options);
+            self.background.disable_smart_padding_if_unavailable();
         }
         toolbar::update_active_states(self);
         self.invalidate();
@@ -1274,34 +1321,26 @@ impl Editor {
         self.zoom / self.dpi_scale.max(0.01)
     }
 
-    /// One step of `ZoomLevels` (wheel with Cmd, or a pinch).
+    /// One step of `ZoomLevels` (wheel with Cmd, or a pinch): the next level above or below.
+    /// Not upstream, which counts from the level nearest to the zoom: from the 90 % of a
+    /// picture fitted to the window it went past 100 %.
     pub fn zoom_step(&mut self, direction: i32) -> bool {
-        let current = ZOOM_LEVELS
-            .iter()
-            .enumerate()
-            .min_by(|a, b| {
-                (a.1 - self.zoom)
-                    .abs()
-                    .partial_cmp(&(b.1 - self.zoom).abs())
-                    .unwrap()
-            })
-            .map(|(i, _)| i)
-            .unwrap_or(3) as i32;
-        let next = (current + direction.signum()).clamp(0, ZOOM_LEVELS.len() as i32 - 1);
-        if next == current {
-            return false;
+        const SAME: f64 = 0.0001;
+        let mut levels = ZOOM_LEVELS.iter().copied();
+        let next = match direction.signum() {
+            1 => levels.find(|level| *level > self.zoom + SAME),
+            -1 => levels.rfind(|level| *level < self.zoom - SAME),
+            _ => None,
+        };
+        if let Some(zoom) = next {
+            self.set_zoom(zoom);
         }
-        let zoom = ZOOM_LEVELS[next as usize];
-        if (zoom - self.zoom).abs() < 0.0001 {
-            return false;
-        }
-        self.set_zoom(zoom);
-        true
+        next.is_some()
     }
 
     /// `ZoomToFit`: the frame inside the viewport less a 24-point margin.
     pub fn zoom_to_fit(&mut self, viewport: (f64, f64)) {
-        let layout = frame::layout(&self.background_state(), self.core.canvas_size());
+        let layout = frame::layout(&self.background_state(), self.shown_size());
         let (cw, ch) = (layout.width as f64, layout.height as f64);
         if cw <= 0.0 || ch <= 0.0 || viewport.0 <= 0.0 || viewport.1 <= 0.0 {
             return;
@@ -1363,6 +1402,21 @@ impl Editor {
             }
             Some(false) => self.requests.push(Request::Close),
             None => {}
+        }
+    }
+
+    /// A picked or dropped file that is no picture: said on the start screen while there is
+    /// nothing else to look at, in a notice over a picture. Not upstream, where nothing
+    /// happened.
+    pub fn picture_unreadable(&mut self, path: &str) {
+        let message = modlight_core::l10n::tf(
+            modlight_core::l10n::editor::EditorView_FailedToLoadImageFileFormat,
+            &[path.into()],
+        );
+        if !self.has_image() || matches!(self.modal, Some(Modal::StartScreen(_))) {
+            self.start_screen_status(&message);
+        } else {
+            self.show_notification(&message, Some(modlight_core::icons::TRIANGLE_ALERT));
         }
     }
 

@@ -1256,4 +1256,31 @@ Would you like to save them before another picture takes the place of this one?<
   <data name="HotkeyTakenBy" xml:space="preserve">
     <value>“{0}” in this list already has this shortcut.</value>
   </data>
+  <data name="EmojiGroupSmileys" xml:space="preserve">
+    <value>Smileys &amp; Emotion</value>
+  </data>
+  <data name="EmojiGroupPeople" xml:space="preserve">
+    <value>People &amp; Body</value>
+  </data>
+  <data name="EmojiGroupAnimals" xml:space="preserve">
+    <value>Animals &amp; Nature</value>
+  </data>
+  <data name="EmojiGroupFood" xml:space="preserve">
+    <value>Food &amp; Drink</value>
+  </data>
+  <data name="EmojiGroupTravel" xml:space="preserve">
+    <value>Travel &amp; Places</value>
+  </data>
+  <data name="EmojiGroupActivities" xml:space="preserve">
+    <value>Activities</value>
+  </data>
+  <data name="EmojiGroupObjects" xml:space="preserve">
+    <value>Objects</value>
+  </data>
+  <data name="EmojiGroupSymbols" xml:space="preserve">
+    <value>Symbols</value>
+  </data>
+  <data name="EmojiGroupFlags" xml:space="preserve">
+    <value>Flags</value>
+  </data>
 </root>

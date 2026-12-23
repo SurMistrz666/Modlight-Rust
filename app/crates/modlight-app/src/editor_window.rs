@@ -69,6 +69,8 @@ pub struct EditorWindows {
     counter: u64,
     /// Cmd+V from the AppKit key monitor while an editor window had the focus.
     pub paste: bool,
+    /// The annotation copied last, in whichever window.
+    copied: Option<modlight_editor::model::Annotation>,
 }
 
 /// Pictures the editor opens but cannot write.
@@ -86,7 +88,27 @@ fn extension(path: &Path) -> String {
 /// over a photo of any other kind, under the photo's own name; here Save then asks where,
 /// as Save As does.
 fn can_save_to(path: &Path) -> bool {
-    !READ_ONLY_FORMATS.contains(&extension(path).as_str())
+    !READ_ONLY_FORMATS.contains(&extension(path).as_str()) && !is_animation(path)
+}
+
+/// Whether a file has more pictures than the one the editor opened: a recording saved as a
+/// GIF, of which Save would leave the first picture.
+fn is_animation(path: &Path) -> bool {
+    use image::AnimationDecoder;
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let file = std::io::BufReader::new(file);
+    match extension(path).as_str() {
+        "gif" => image::codecs::gif::GifDecoder::new(file)
+            .is_ok_and(|gif| gif.into_frames().take(2).filter(Result::is_ok).count() > 1),
+        "webp" => {
+            image::codecs::webp::WebPDecoder::new(file).is_ok_and(|webp| webp.has_animation())
+        }
+        "png" => image::codecs::png::PngDecoder::new(file)
+            .is_ok_and(|png| png.is_apng().unwrap_or(false)),
+        _ => false,
+    }
 }
 
 /// Writes the picture over the one it was opened from. What was there is put back when the
@@ -188,6 +210,7 @@ pub fn install_system_services() {
     modlight_editor::cursor::set_provider(Box::new(|cursor| {
         crate::platform::editor::cursor_image(cursor.name())
     }));
+    modlight_editor::emoji::set_names_provider(Box::new(crate::platform::editor::emoji_names));
     modlight_editor::editor::background::set_wallpaper_service(Some(Box::new(SystemWallpaper)));
     modlight_core::image_decode::set_system_reader(crate::platform::editor::load_image);
 }
@@ -255,6 +278,7 @@ impl AppState {
         let mut view = EditorView::new();
         view.host_watches_paste = crate::platform::keys::monitoring();
         let windows = &mut self.windows.editors;
+        editor.set_copied_annotation(windows.copied.clone());
         windows.counter += 1;
         windows.sessions.push(EditorSession {
             key: windows.counter,
@@ -434,7 +458,9 @@ impl AppState {
                         if next != counter {
                             self.set_name_counter(next);
                         }
-                        folder.join(name)
+                        // Not upstream, which wrote over a file that had the name: a
+                        // pattern without a number or a time gives it to every picture.
+                        modlight_core::tasks::naming::unique_file_path(&folder.join(name))
                     }
                 };
                 let path = if save_as && !headless {
@@ -557,20 +583,28 @@ impl AppState {
             Request::OpenImage
             | Request::InsertImage
             | Request::ReplaceImage(_)
-            | Request::BrowseBackgroundImage => {
+            | Request::BrowseBackgroundImage
+            | Request::BrowseEffectFile(_) => {
                 if headless {
                     return;
                 }
-                let Some(path) = rfd::FileDialog::new()
-                    .add_filter(
-                        modlight_core::l10n::t(modlight_core::l10n::s::MySpace_KindImage),
-                        &IMAGE_EXTENSIONS,
-                    )
-                    .pick_file()
-                else {
-                    return;
+                let panel = rfd::FileDialog::new();
+                // Not upstream: "Particles" asks for a folder of pictures, and only a file
+                // could be picked, with which it draws nothing.
+                let picked = match &request {
+                    Request::BrowseEffectFile(param) if param == "image_folder" => {
+                        panel.pick_folder()
+                    }
+                    _ => panel
+                        .add_filter(
+                            modlight_core::l10n::t(modlight_core::l10n::s::MySpace_KindImage),
+                            &IMAGE_EXTENSIONS,
+                        )
+                        .pick_file(),
                 };
-                self.editor_file_chosen(key, request, &path);
+                if let Some(path) = picked {
+                    self.editor_file_chosen(key, request, &path);
+                }
             }
             // `OnLoadRecentFileRequested`: a file that is gone leaves the recent list.
             Request::OpenRecent(path) => {
@@ -585,19 +619,6 @@ impl AppState {
                     return;
                 }
                 self.editor_file_chosen(key, Request::OpenRecent(path.clone()), Path::new(&path));
-            }
-            Request::BrowseEffectFile(param) => {
-                if headless {
-                    return;
-                }
-                if let Some(path) = rfd::FileDialog::new().pick_file()
-                    && let Some(s) = self.session(key)
-                {
-                    s.editor.set_effect_value(
-                        &param,
-                        ParamValue::Text(path.to_string_lossy().into_owned()),
-                    );
-                }
             }
             Request::LoadFromClipboard | Request::Paste => {
                 let paste = matches!(request, Request::Paste);
@@ -627,7 +648,17 @@ impl AppState {
                     }
                 });
             }
-            Request::ClearClipboard => self.effects.push(crate::state::Effect::ClearClipboard),
+            // An annotation was copied. Not upstream: the other windows can paste it too.
+            Request::ClearClipboard => {
+                self.effects.push(crate::state::Effect::ClearClipboard);
+                let session = self.session(key);
+                let copied = session.and_then(|s| s.editor.copied_annotation().cloned());
+                let windows = &mut self.windows.editors;
+                for other in windows.sessions.iter_mut().filter(|s| s.key != key) {
+                    other.editor.set_copied_annotation(copied.clone());
+                }
+                windows.copied = copied;
+            }
             Request::FindPrivateData => self.editor_find_private_data(key),
             Request::Close => {
                 if let Some(s) = self.session(key) {
@@ -726,21 +757,23 @@ impl AppState {
             }
             return;
         }
+        // The effects read it themselves, and say nothing about one they cannot read.
+        if let Request::BrowseEffectFile(param) = &request
+            && (path.is_dir() || load_image(path).is_some())
+        {
+            if let Some(s) = self.session(key) {
+                s.editor.set_effect_value(param, ParamValue::Text(text));
+            }
+            return;
+        }
         let Some(image) = load_image(path) else {
-            // A recent file always answers on the start screen (`ShowStartScreenStatus`
-            // opens it); a picked one only when the start screen is up.
-            if let Some(s) = self.session(key)
-                && (matches!(request, Request::OpenRecent(_))
-                    || matches!(
-                        s.editor.modal,
-                        Some(modlight_editor::editor::Modal::StartScreen(_))
-                    ))
-            {
-                // `OnLoadRecentFileRequested`: upstream's sentence with the path.
-                s.editor.start_screen_status(&modlight_core::l10n::tf(
-                    modlight_core::l10n::editor::EditorView_FailedToLoadImageFileFormat,
-                    &[text.as_str().into()],
-                ));
+            if let Some(s) = self.session(key) {
+                // A recent file always answers on the start screen (`ShowStartScreenStatus`
+                // opens it).
+                if matches!(request, Request::OpenRecent(_)) {
+                    s.editor.show_start_screen();
+                }
+                s.editor.picture_unreadable(&text);
             }
             return;
         };
@@ -918,6 +951,33 @@ pub fn viewport_id(key: u64) -> ViewportId {
     ViewportId::from_hash_of(("image-editor", key))
 }
 
+impl EditorSession {
+    /// Picture files dropped from Finder (`OnDrop`): the picture when there is none yet, an
+    /// inserted image otherwise.
+    fn files_dropped(&mut self, files: &[PathBuf]) {
+        for path in files {
+            let kind = extension(path);
+            if !IMAGE_EXTENSIONS.contains(&kind.as_str()) && kind != "ico" {
+                continue;
+            }
+            let text = path.to_string_lossy().into_owned();
+            let Some(image) = load_image(path) else {
+                self.editor.picture_unreadable(&text);
+                continue;
+            };
+            if self.editor.has_image() {
+                self.editor.insert_external_image(image, Some(text));
+            } else {
+                self.editor.modal = None;
+                self.editor.load_bitmap(image, Some(text));
+                self.editor
+                    .set_density(modlight_core::density::of_file(path));
+            }
+            break;
+        }
+    }
+}
+
 /// Every editor window, each its own native window. Called from the app's viewports.
 pub fn editor_viewports(state: &mut AppState, ctx: &egui::Context) {
     if state.windows.editors.sessions.is_empty() {
@@ -949,8 +1009,6 @@ pub fn editor_viewports(state: &mut AppState, ctx: &egui::Context) {
                 session.title = title.clone();
                 ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             }
-            // Picture files dropped from Finder (`OnDrop`): the picture when there is
-            // none yet, an inserted image otherwise.
             let dropped: Vec<PathBuf> = ctx.input(|i| {
                 i.raw
                     .dropped_files
@@ -959,25 +1017,7 @@ pub fn editor_viewports(state: &mut AppState, ctx: &egui::Context) {
                     .filter(|p| !p.as_os_str().is_empty())
                     .collect()
             });
-            for path in dropped {
-                let is_image = path
-                    .extension()
-                    .map(|e| e.to_string_lossy().to_ascii_lowercase())
-                    .is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.as_str()) || e == "ico");
-                if !is_image {
-                    continue;
-                }
-                if let Some(image) = load_image(&path) {
-                    let text = Some(path.to_string_lossy().into_owned());
-                    if session.editor.has_image() {
-                        session.editor.insert_external_image(image, text);
-                    } else {
-                        session.editor.modal = None;
-                        session.editor.load_bitmap(image, text);
-                    }
-                    break;
-                }
-            }
+            session.files_dropped(&dropped);
             let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
             if paste && focused {
                 session.view.paste_shortcut(&mut session.editor);
@@ -1509,6 +1549,226 @@ mod tests {
         editor.load_bitmap(image, None);
         editor.image_file_path = Some(path.to_string_lossy().into_owned());
         assert_eq!((save(&mut state), said()), (None, None));
+    }
+
+    /// An animation is opened as its first picture, and Save writes that beside it. A
+    /// recording lost all its other pictures.
+    #[test]
+    fn save_leaves_an_animation_alone() {
+        use image::codecs::gif::GifEncoder;
+        let folder = tempfile::tempdir().unwrap();
+        let gif = |name: &str, shades: &[u8]| {
+            let path = folder.path().join(name);
+            let mut encoder = GifEncoder::new(std::fs::File::create(&path).unwrap());
+            for shade in shades {
+                let shade = image::Rgba([*shade, *shade, *shade, 255]);
+                let picture = RgbaImage::from_pixel(8, 8, shade);
+                encoder.encode_frame(image::Frame::new(picture)).unwrap();
+            }
+            drop(encoder);
+            path
+        };
+        let save = |path: &Path| {
+            let picture = RgbaImage::from_pixel(8, 8, image::Rgba([200, 0, 0, 255]));
+            let (mut state, key) = editor_state(Some(picture), false);
+            let s = state.session(key).unwrap();
+            s.editor.image_file_path = Some(path.to_string_lossy().into_owned());
+            s.editor.request(Request::Save);
+            state.editor_requests(key);
+        };
+        let recording = gif("recording.gif", &[0, 120, 240]);
+        let before = std::fs::read(&recording).unwrap();
+        save(&recording);
+        assert!(std::fs::read(&recording).unwrap() == before);
+        assert!(folder.path().join("recording.png").is_file());
+        // A GIF of one picture is a picture like any other.
+        let still = gif("still.gif", &[0]);
+        let before = std::fs::read(&still).unwrap();
+        save(&still);
+        assert!(std::fs::read(&still).unwrap() != before);
+        assert!(!folder.path().join("still.png").exists());
+    }
+
+    /// An annotation copied in one window can be pasted in another, also in one that is opened
+    /// later. Each window had a clipboard of its own, and Cmd+V did nothing there.
+    #[test]
+    fn an_annotation_goes_from_one_window_to_another() {
+        let picture = |shade| RgbaImage::from_pixel(300, 200, image::Rgba([shade, 0, 0, 255]));
+        let (mut state, first) = editor_state(Some(picture(10)), false);
+        let open = |state: &mut AppState, shade| {
+            state.open_editor(
+                Some(picture(shade)),
+                None,
+                false,
+                false,
+                Finish::RunImageTask,
+            );
+            state.windows.editors.sessions.last().unwrap().key
+        };
+        let second = open(&mut state, 20);
+        let copy = |state: &mut AppState, key: u64, x: f32| {
+            let editor = &mut state.session(key).unwrap().editor;
+            let mut shape = modlight_editor::model::Annotation::rectangle();
+            (shape.start.x, shape.start.y) = (x, 20.0);
+            (shape.end.x, shape.end.y) = (x + 40.0, 60.0);
+            let id = shape.id;
+            editor.core.add_annotation(shape);
+            editor.pump();
+            modlight_editor::editor::input::set_selected_shape(editor, id);
+            editor.copy_annotation();
+            state.editor_requests(key);
+        };
+        let pasted = |state: &mut AppState, key: u64| {
+            let editor = &mut state.session(key).unwrap().editor;
+            editor.paste_annotation();
+            let all = editor.core.annotations();
+            (all.len(), all.last().map(|a| a.start.x))
+        };
+        copy(&mut state, first, 30.0);
+        assert_eq!(pasted(&mut state, second), (1, Some(50.0)));
+        let third = open(&mut state, 30);
+        assert_eq!(pasted(&mut state, third), (1, Some(50.0)));
+        // What was copied last is pasted, everywhere.
+        copy(&mut state, second, 100.0);
+        assert_eq!(pasted(&mut state, first), (2, Some(120.0)));
+        assert_eq!(pasted(&mut state, third), (2, Some(120.0)));
+    }
+
+    /// A new picture is saved under a name no file has. With a name pattern that has neither
+    /// a number nor a time in it, the second picture was written over the first.
+    #[test]
+    fn a_new_picture_is_not_saved_over_another() {
+        let folder = tempfile::tempdir().unwrap();
+        let saved: Vec<PathBuf> = [10, 200]
+            .into_iter()
+            .map(|shade| {
+                let image = RgbaImage::from_pixel(8, 8, image::Rgba([shade, 0, 0, 255]));
+                let (mut state, key) = editor_state(Some(image), false);
+                let mut settings = state.default_task_settings();
+                settings.override_screenshots_folder = true;
+                settings.screenshots_folder = Some(folder.path().to_string_lossy().into_owned());
+                settings.upload_settings.name_format_pattern = "shot".into();
+                let session = state.session(key).unwrap();
+                session.settings = Some(settings);
+                // Twice: its own file is written over.
+                for _ in 0..2 {
+                    state.session(key).unwrap().editor.request(Request::Save);
+                    state.editor_requests(key);
+                }
+                PathBuf::from(
+                    state
+                        .session(key)
+                        .unwrap()
+                        .editor
+                        .image_file_path
+                        .clone()
+                        .unwrap(),
+                )
+            })
+            .collect();
+        let shade = |path: &Path| image::open(path).unwrap().to_rgba8().get_pixel(0, 0)[0];
+        assert_eq!(shade(&saved[0]), 10, "{saved:?}");
+        assert_eq!(shade(&saved[1]), 200, "{saved:?}");
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
+    }
+
+    /// A file that is no picture is said to be none, whatever it was picked for. Nothing
+    /// happened at all.
+    #[test]
+    fn a_picked_file_that_is_no_picture_is_named() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("notes.png");
+        std::fs::write(&path, b"no picture").unwrap();
+        for request in [
+            Request::OpenImage,
+            Request::InsertImage,
+            Request::BrowseBackgroundImage,
+            Request::BrowseEffectFile("image_location".into()),
+        ] {
+            let image = RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]));
+            let (mut state, key) = editor_state(Some(image), false);
+            state.editor_file_chosen(key, request.clone(), &path);
+            let editor = &state.session(key).unwrap().editor;
+            let said = editor.notification.as_ref().map(|n| n.message.as_str());
+            assert!(said.is_some_and(|s| s.contains("notes.png")), "{request:?}");
+            assert!(editor.modal.is_none(), "{request:?}");
+            assert_eq!(editor.background.image_path, None);
+        }
+        // With no picture in the editor the start screen says it.
+        let (mut state, key) = editor_state(None, false);
+        state.session(key).unwrap().editor.close_modal();
+        state.editor_file_chosen(key, Request::OpenImage, &path);
+        let Some(modlight_editor::editor::Modal::StartScreen(screen)) =
+            &state.session(key).unwrap().editor.modal
+        else {
+            panic!("no start screen");
+        };
+        assert!(
+            screen
+                .status
+                .as_ref()
+                .is_some_and(|s| s.contains("notes.png"))
+        );
+    }
+
+    /// The same of one dropped on the window. The next one dropped with it is opened.
+    #[test]
+    fn a_dropped_file_that_is_no_picture_is_named() {
+        let folder = tempfile::tempdir().unwrap();
+        let [notes, dot] = ["notes.png", "dot.png"].map(|name| folder.path().join(name));
+        std::fs::write(&notes, b"no picture").unwrap();
+        let picture = RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]));
+        picture.save(&dot).unwrap();
+        let (mut state, key) = editor_state(None, false);
+        let session = state.session(key).unwrap();
+        session.files_dropped(&[folder.path().join("notes.txt"), notes.clone()]);
+        let Some(modlight_editor::editor::Modal::StartScreen(screen)) = &session.editor.modal
+        else {
+            panic!("no start screen");
+        };
+        let said = screen.status.as_ref();
+        assert!(said.is_some_and(|s| s.contains("notes.png")), "{said:?}");
+        session.files_dropped(&[notes, dot.clone()]);
+        assert_eq!(session.editor.source_image(), Some(picture));
+        assert_eq!(session.editor.image_file_path.as_deref(), dot.to_str());
+        assert!(session.editor.modal.is_none());
+    }
+
+    /// "Particles" draws the pictures of the folder that was picked. Only a file could be
+    /// picked, and it drew nothing.
+    #[test]
+    fn the_particles_come_from_the_folder_picked() {
+        modlight_effects::register();
+        let folder = tempfile::tempdir().unwrap();
+        let dot = RgbaImage::from_pixel(4, 4, image::Rgba([250, 0, 0, 255]));
+        dot.save(folder.path().join("dot.png")).unwrap();
+        let plain = RgbaImage::from_pixel(60, 40, image::Rgba([255; 4]));
+        let (mut state, key) = editor_state(Some(plain.clone()), false);
+        let editor = &mut state.session(key).unwrap().editor;
+        editor.run_effect("draw_particles");
+        let request = Request::BrowseEffectFile("image_folder".into());
+        state.editor_file_chosen(key, request, folder.path());
+        let editor = &mut state.session(key).unwrap().editor;
+        editor.apply_effect_dialog();
+        assert_ne!(editor.source_image(), Some(plain));
+    }
+
+    /// A capture of a Retina screen dropped on the empty editor keeps its size when it is
+    /// saved, as one that was picked does. It came out twice as large.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_dropped_capture_keeps_its_size() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("capture.png");
+        let image = RgbaImage::from_pixel(80, 40, image::Rgba([1, 2, 3, 255]));
+        let png = modlight_core::tasks::image::png_at(&image, Some(2.0));
+        std::fs::write(&path, png).unwrap();
+        let (mut state, key) = editor_state(None, false);
+        let session = state.session(key).unwrap();
+        session.files_dropped(std::slice::from_ref(&path));
+        session.editor.request(Request::Save);
+        state.editor_requests(key);
+        assert_eq!(modlight_core::density::of_file(&path), Some(2.0));
     }
 
     /// A save that runs out of disk leaves the picture that was there.

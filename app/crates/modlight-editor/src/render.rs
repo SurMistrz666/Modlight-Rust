@@ -410,13 +410,14 @@ pub fn line_path(a: &Annotation) -> Option<Path> {
 }
 
 /// `FreehandAnnotation.CreateSmoothedGeometry`: midpoints joined by quadratic curves.
+/// Not upstream: a click of the pen, which is one point, is a line from there to there.
 pub fn freehand_path(points: &[Point]) -> Option<Path> {
-    if points.len() < 2 {
-        return None;
-    }
+    let first = points.first()?;
     let mut b = PathBuilder::new();
-    b.move_to(points[0].x, points[0].y);
-    if points.len() == 2 {
+    b.move_to(first.x, first.y);
+    if points.len() == 1 {
+        b.line_to(first.x, first.y);
+    } else if points.len() == 2 {
         b.line_to(points[1].x, points[1].y);
     } else {
         let mid = model::midpoint(points[0], points[1]);
@@ -721,7 +722,12 @@ fn draw_content(target: &mut Pixmap, a: &Annotation, transform: Transform) {
             ..
         } => {
             if let Some(path) = freehand_path(points) {
-                let mut pen = Pen::border(stroke_color, a.stroke_width, *border_style);
+                // A dot is all cap: it has no length to dash.
+                let style = match points.len() {
+                    1 => BorderStyle::Solid,
+                    _ => *border_style,
+                };
+                let mut pen = Pen::border(stroke_color, a.stroke_width, style);
                 pen.join = LineJoin::Round;
                 stroke_path(target, &path, &pen, transform, None);
             }
@@ -877,7 +883,13 @@ fn draw_effect(
         // The pixels of the picture, changed, exactly over the ones they are made of.
         // Stretched over a box that starts or ends inside a pixel (upstream), what is
         // under a highlighter drawn at any zoom but 100 % lost its sharpness.
-        Some(bitmap) if a.rotation == 0.0 && data.effect != Some(EffectKind::Magnify) => {
+        // On the preview of another size of the picture they do not fit, and are stretched.
+        Some(bitmap)
+            if a.rotation == 0.0
+                && data.effect != Some(EffectKind::Magnify)
+                && bitmap.width() as f32 == bounds.right.ceil() - bounds.left.floor()
+                && bitmap.height() as f32 == bounds.bottom.ceil() - bounds.top.floor() =>
+        {
             let place = Rect::from_xywh(
                 bounds.left.floor(),
                 bounds.top.floor(),

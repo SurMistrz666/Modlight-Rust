@@ -195,11 +195,11 @@ pub fn resize_target(source: (u32, u32), v: &ParamValues) -> (u32, u32) {
         let hs = v.sequence.get("height").copied().unwrap_or(0);
         let (sw, sh) = (source.0 as f64, source.1 as f64);
         if ws > hs {
-            let nh = ((w as f64 / sw * sh).round() as i64).max(1) as u32;
+            let nh = ((w as f64 / sw * sh).round_ties_even() as i64).max(1) as u32;
             return (w as u32, nh);
         }
         if hs > ws {
-            let nw = ((h as f64 / sh * sw).round() as i64).max(1) as u32;
+            let nw = ((h as f64 / sh * sw).round_ties_even() as i64).max(1) as u32;
             return (nw, h as u32);
         }
     }
@@ -315,11 +315,8 @@ impl ImageEffect for RotateCustom {
         v: &ParamValues,
         _: &EffectContext,
     ) -> Result<RgbaImage, String> {
-        Ok(ops::rotate_custom(
-            source,
-            v.number("angle") as f32,
-            v.boolean("auto_resize"),
-        ))
+        ops::rotate_custom(source, v.number("angle") as f32, v.boolean("auto_resize"))
+            .ok_or_else(|| "The turned picture would be too large".to_string())
     }
 }
 
@@ -621,6 +618,19 @@ mod tests {
         let p = gray.get_pixel(0, 0).0;
         assert_eq!(p[0], p[1]);
         assert_eq!(p[0], (0.2126f32 * 255.0 + 0.0722 * 64.0).round() as u8);
+    }
+
+    /// The side worked out from the box typed in last is the one the preview shows.
+    #[test]
+    fn a_resize_rounds_the_other_side_as_the_preview_does() {
+        let mut v = ParamValues::defaults(&ResizeImage.parameters());
+        v.set("maintain_aspect_ratio", ParamValue::Bool(true));
+        v.set("width", ParamValue::Number(50.0));
+        v.set("height", ParamValue::Number(50.0));
+        v.sequence.insert("width".into(), 1);
+        assert_eq!(resize_target((100, 25), &v), (50, 12));
+        v.sequence.insert("height".into(), 2);
+        assert_eq!(resize_target((25, 100), &v), (12, 50));
     }
 
     #[test]

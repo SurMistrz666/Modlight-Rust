@@ -90,29 +90,17 @@ impl Editor {
         let Some(source) = self.core.source().cloned() else {
             return 0;
         };
-        let covers: Vec<Rect> = (self.core.annotations().iter())
-            .filter(|a| {
-                matches!(
-                    a.effect_kind(),
-                    Some(EffectKind::Blur | EffectKind::Pixelate)
-                )
-            })
-            .map(Annotation::bounds)
-            .collect();
         let new: Vec<Rect> = (places.iter())
             .filter_map(|place| text_at(&source, place))
-            .filter(|r| {
-                !covers.iter().any(|c| {
-                    c.left <= r.left && c.top <= r.top && c.right >= r.right && c.bottom >= r.bottom
-                })
-            })
+            .filter(|r| !self.core.annotations().iter().any(|a| hides(a, r)))
             .collect();
         if new.is_empty() {
             return 0;
         }
-        let (tool, set, share) = match effect {
-            EffectKind::Pixelate => (EditorTool::Pixelate, self.options.pixelate_strength, 0.9),
-            _ => (EditorTool::Blur, self.options.blur_strength, 0.5),
+        let (tool, share) = tool_and_share(effect);
+        let set = match effect {
+            EffectKind::Pixelate => self.options.pixelate_strength,
+            _ => self.options.blur_strength,
         };
         let amounts = amounts(&new, share);
         let annotations: Vec<Annotation> = (new.iter().zip(amounts))
@@ -161,6 +149,37 @@ impl Editor {
         });
         self.invalidate();
     }
+}
+
+/// The tool of an effect, and how strong it has to be for the height of the words under it.
+fn tool_and_share(effect: EffectKind) -> (EditorTool, f32) {
+    match effect {
+        EffectKind::Pixelate => (EditorTool::Pixelate, 0.9),
+        _ => (EditorTool::Blur, 0.5),
+    }
+}
+
+/// Whether nobody can read what is at the place because of this annotation: a blur or a
+/// pixelation over all of it, as strong as one laid there now would be. A weak one, or one
+/// turned off the words, had them called covered while they could be read.
+fn hides(a: &Annotation, place: &Rect) -> bool {
+    let (Some(effect @ (EffectKind::Blur | EffectKind::Pixelate)), Some(data)) =
+        (a.effect_kind(), a.effect_data())
+    else {
+        return false;
+    };
+    let (tool, share) = tool_and_share(effect);
+    let cover = a.bounds();
+    let corners = [
+        Point::new(place.left, place.top),
+        Point::new(place.right, place.top),
+        Point::new(place.left, place.bottom),
+        Point::new(place.right, place.bottom),
+    ];
+    data.amount >= (place.height() * share).min(tools::max_effect_strength(tool))
+        && (corners.iter())
+            .map(|p| p.rotate_around(cover.center(), -a.rotation))
+            .all(|p| cover.contains_inclusive(p))
 }
 
 /// How strong the effect has to be over each of the places, for nobody to read back what is
@@ -343,6 +362,26 @@ mod tests {
             let start = t(*message).split('{').next().unwrap();
             let said = &e.notification.as_ref().unwrap().message;
             assert!(said.starts_with(start), "{said}");
+        }
+    }
+
+    /// A blur too weak to hide the words, or one turned off them, does not cover them. The
+    /// notice said they were covered already, and they could be read.
+    #[test]
+    fn what_can_still_be_read_is_not_covered_already() {
+        for (amount, rotation, covers) in [(1.0, 0.0, 2), (30.0, 90.0, 2), (30.0, 0.0, 1)] {
+            let mut e = editor(&[[40, 50, 100, 16]], EditorTool::Blur);
+            let mut weak = Annotation::effect(EffectKind::Blur);
+            (weak.start, weak.end) = (Point::new(20.0, 30.0), Point::new(160.0, 90.0));
+            weak.effect_data_mut().unwrap().amount = amount;
+            weak.rotation = rotation;
+            e.core.add_annotation(weak);
+            for _ in 0..2 {
+                e.cover_private_data();
+                answer(&mut e, vec![place(38.0, 48.0, 104.0, 20.0)]);
+                let now = e.core.annotations().len();
+                assert_eq!(now, covers, "strength {amount}, turned {rotation}");
+            }
         }
     }
 

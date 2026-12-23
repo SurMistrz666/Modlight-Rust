@@ -6,9 +6,13 @@ use modlight_core::icons as l;
 use modlight_editor::effects::Category;
 
 use crate::def::*;
-use crate::helpers::{bilinear_sample, blend, clamp_to_byte, clamp01, hash01, smooth_step};
+use crate::helpers::{
+    bilinear_sample, blend, clamp_to_byte, clamp01, hash01, lerp_color, smooth_step,
+};
 use crate::sk::filters::color_matrix;
-use crate::sk::{Bitmap, Blend, C, Canvas, Font, Paint, Sampling, Shader, Tile, rect, round};
+use crate::sk::{
+    Bitmap, Blend, C, Canvas, Font, Paint, Sampling, Shader, Tile, premul, rect, round,
+};
 
 const F: Category = Category::Filters;
 
@@ -332,8 +336,10 @@ fn pop_art(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
         canvas.save();
         canvas.clip_rect(*cell, false);
         canvas.draw_bitmap_rect(&gray, full, *cell, Sampling::Nearest, &Paint::default());
-        let tint = Paint::fill(tints[i].with_alpha((255.0 * s) as u8)).with_blend(Blend::Modulate);
-        canvas.draw_rect(*cell, &tint);
+        // Mixed with white, which leaves the greys as they are. Not upstream, where the
+        // strength was the opacity of the picture: at 0 there was nothing left of it.
+        let tint = lerp_color(C::WHITE, tints[i], s).with_alpha(255);
+        canvas.draw_rect(*cell, &Paint::fill(tint).with_blend(Blend::Modulate));
         canvas.restore();
     }
     Ok(canvas.into_bitmap())
@@ -350,15 +356,17 @@ fn rgb_split(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
             let cr = src.get((x - rx).clamp(0, w - 1), (y - ry).clamp(0, h - 1));
             let cg = src.get((x - gx).clamp(0, w - 1), (y - gy).clamp(0, h - 1));
             let cb = src.get((x - bx).clamp(0, w - 1), (y - by).clamp(0, h - 1));
+            // Upstream writes this as a straight colour, which multiplies it by the alpha
+            // again: what is see-through came out nearly black.
             px.push(C::new(
-                (cr.r as i32 * cr.a as i32 / 255) as u8,
-                (cg.g as i32 * cg.a as i32 / 255) as u8,
-                (cb.b as i32 * cb.a as i32 / 255) as u8,
+                premul(cr).r,
+                premul(cg).g,
+                premul(cb).b,
                 ((cr.a as i32 + cg.a as i32 + cb.a as i32) / 3) as u8,
             ));
         }
     });
-    Ok(Bitmap::from_pixels(w, h, px))
+    Ok(Bitmap::from_premul_raw(w, h, px))
 }
 
 fn radial_rainbow(src: &Bitmap, p: &P) -> Result<Bitmap, String> {

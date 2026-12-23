@@ -11,6 +11,7 @@ use std::sync::Arc;
 use image::{Rgba, RgbaImage};
 
 use crate::color::Color;
+use crate::effects::Place;
 use crate::geom::{Point, Rect};
 use crate::history::{EditKey, History, Memento};
 use crate::model::{
@@ -186,6 +187,16 @@ impl EditorCore {
         self.history.close_edit();
     }
 
+    /// Puts back what the edit being made has changed, and leaves no step of it. False when
+    /// it has not changed anything.
+    pub fn cancel_edit(&mut self) -> bool {
+        let Some(memento) = self.history.take_open_edit() else {
+            return false;
+        };
+        self.restore_state(memento);
+        true
+    }
+
     /// `CreateCanvasMemento`.
     pub fn create_canvas_memento(&mut self) {
         let m = self.memento(true, None);
@@ -239,12 +250,47 @@ impl EditorCore {
         true
     }
 
-    /// `ApplyImageEffect`.
-    pub fn apply_image_effect(
-        &mut self,
-        effect: impl FnOnce(&RgbaImage) -> Option<RgbaImage>,
-    ) -> bool {
-        self.apply_image_operation(effect, false, None)
+    /// `ApplyImageEffect`: what an effect made of the picture takes its place.
+    ///
+    /// Not upstream: what is drawn goes where the picture went. It stayed where it was, so
+    /// a border or the frame of a window put every arrow beside its target and showed what
+    /// a blur hid. An effect that changed nothing (a slider left at 0, no picture picked) is
+    /// no step to undo, and neither is a dialog of the operations below left as it was.
+    pub fn apply_image_effect(&mut self, made: RgbaImage, place: Place) -> bool {
+        if place == Place::SAME && self.source.as_deref() == Some(&made) {
+            return false;
+        }
+        let follow = move |core: &mut EditorCore| core.follow(place);
+        let transform: Option<&dyn Fn(&mut EditorCore)> = match place {
+            Place::SAME => None,
+            _ => Some(&follow),
+        };
+        self.apply_image_operation(|_| Some(made), false, transform)
+    }
+
+    /// `annotations` where `place` puts what they are drawn on, a picture of this `size`.
+    pub fn placed(
+        annotations: Vec<Annotation>,
+        place: Place,
+        (w, h): (f32, f32),
+    ) -> Vec<Annotation> {
+        let mut core = EditorCore {
+            annotations,
+            ..EditorCore::default()
+        };
+        if place.turn != 0.0 {
+            core.rotate_annotations_arbitrary(place.turn, w, h, w, h, false);
+        }
+        core.follow(place);
+        core.annotations
+    }
+
+    fn follow(&mut self, place: Place) {
+        let ((sx, sy), (dx, dy)) = (place.scale, place.by);
+        if (sx, sy) != (1.0, 1.0) {
+            self.scale_annotations(sx, sy);
+        }
+        self.transform_annotations(&|p| p.offset(dx, dy));
     }
 
     /// Resizes the image; a size past the pictures the app opens at all
@@ -257,6 +303,9 @@ impl EditorCore {
         let Some(source) = &self.source else {
             return false;
         };
+        if source.dimensions() == (width, height) {
+            return false;
+        }
         let sx = width as f32 / source.width() as f32;
         let sy = height as f32 / source.height() as f32;
         self.apply_image_operation(
@@ -275,7 +324,12 @@ impl EditorCore {
         color: Color,
     ) -> bool {
         self.apply_image_operation(
-            |img| ops::resize_canvas(img, left, top, right, bottom, color),
+            |img| {
+                let made = ops::resize_canvas(img, left, top, right, bottom, color)?;
+                // The colour also fills what a picture is see-through in.
+                let same = (left, top) == (0, 0) && made == *img;
+                (!same).then_some(made)
+            },
             false,
             Some(&move |core: &mut EditorCore| {
                 core.transform_annotations(&|p| Point::new(p.x + left as f32, p.y + top as f32))
@@ -319,10 +373,15 @@ impl EditorCore {
 
     pub fn rotate_custom_angle(&mut self, angle: f32, auto_resize: bool) -> bool {
         let (w, h) = self.old_size();
-        let Some(source) = self.source.clone() else {
+        let Some(source) = self.source.clone().filter(|_| angle % 360.0 != 0.0) else {
             return false;
         };
-        let rotated = ops::rotate_custom(&source, angle, auto_resize);
+        // A long scrolling capture turned by 45 degrees asks for gigabytes: refused, as a
+        // resize to such a size is.
+        let Some(rotated) = ops::rotate_custom(&source, angle, auto_resize) else {
+            log::warn!("Modlight: the editor refused to turn the image by {angle} degrees");
+            return false;
+        };
         let (nw, nh) = (rotated.width() as f32, rotated.height() as f32);
         self.apply_image_operation(
             move |_| Some(rotated),
@@ -366,9 +425,15 @@ impl EditorCore {
             return false;
         };
         let top_left = *source.get_pixel(0, 0);
-        let (min_x, min_y) = ops::content_bounds(&source, top_left, tolerance)
-            .map(|b| (b.0 as f32, b.1 as f32))
-            .unwrap_or((0.0, 0.0));
+        // Not upstream, where a picture of one colour (or any at the greatest tolerance)
+        // became one clear pixel: without an edge to find there is nothing to crop. Nor is
+        // there when the content is all of it; upstream made a step of that.
+        let found = ops::content_bounds(&source, top_left, tolerance);
+        let whole = (0, 0, source.width() - 1, source.height() - 1);
+        let Some((min_x, min_y, ..)) = found.filter(|bounds| *bounds != whole) else {
+            return false;
+        };
+        let (min_x, min_y) = (min_x as f32, min_y as f32);
         self.apply_image_operation(
             move |img| Some(ops::auto_crop(img, top_left, tolerance)),
             false,
@@ -466,14 +531,32 @@ impl EditorCore {
                 model::turn_smart_eraser(a, angle);
                 continue;
             }
+            if let Kind::Spotlight(s) = &a.kind {
+                // Drawn upright too: the box round what it lit. Of two corners (upstream) a
+                // square one had no width left at 45 degrees, and everything was dark.
+                let (b, (sin, cos)) = (a.bounds(), angle.to_radians().sin_cos());
+                let half = |w: f32, h: f32| {
+                    let (w, h) = (w.abs() / 2.0, h.abs() / 2.0);
+                    if s.is_ellipse { w.hypot(h) } else { w + h }
+                };
+                let (w, h) = (
+                    half(b.width() * cos, b.height() * sin),
+                    half(b.width() * sin, b.height() * cos),
+                );
+                let c = f(b.center());
+                (a.start, a.end) = (c.offset(-w, -h), c.offset(w, h));
+                continue;
+            }
             if turns_about_its_centre(a) {
                 let c = a.bounds().center();
                 let to = f(c);
                 a.translate(to.x - c.x, to.y - c.y);
+                a.rotation = normalize_angle(a.rotation + angle);
             } else {
+                // Its points have turned. With an angle as well (upstream) the shadow of a
+                // line was turned once more and its picture cut off where its box had been.
                 transform_points(a, f);
             }
-            a.rotation = normalize_angle(a.rotation + angle);
         }
     }
 
@@ -619,14 +702,9 @@ impl EditorCore {
                 self.annotations.remove(index);
                 continue;
             }
-            // Wholly after the strip, or across it; anything else stays where it is.
-            let after = lo >= cut_end;
-            if !after && hi <= cut_end {
-                continue;
-            }
             let a = &mut self.annotations[index];
             // Where a coordinate goes: past the strip back by its size, inside it to the
-            // seam, before it unchanged.
+            // seam, before it unchanged (upstream moved both ends of what lay across it).
             let shift = |v: f32| {
                 if v >= cut_end {
                     v - cut_size
@@ -636,23 +714,38 @@ impl EditorCore {
                     v
                 }
             };
+            let moved = |p: Point| with_axis(p, shift(axis(p)));
+            let across = lo < cut_end && hi > cut_start;
+            // Nothing is taken out of what has something in it: narrower by the strip, a
+            // text lost its last words and a picture shrank.
+            let whole = matches!(
+                a.kind,
+                Kind::Text(_)
+                    | Kind::SpeechBalloon(_)
+                    | Kind::Image { .. }
+                    | Kind::Cursor { .. }
+                    | Kind::Emoji { .. }
+            );
+            if turns_about_its_centre(a) && (whole || !across) {
+                let by = shift(lo) - lo;
+                let tail = drawn_tail(a);
+                if by != 0.0 || tail.is_some_and(|t| moved(t) != t) {
+                    let back = |p: Point| with_axis(p, axis(p) + by);
+                    reshape_turned_to(a, &moved, back, 1.0, 1.0);
+                }
+                continue;
+            }
             if is_turned(a) {
-                let moved = |p: Point| with_axis(p, shift(axis(p)));
                 let middle = (shift(lo) + shift(hi)) / 2.0;
                 let centre = |p: Point| with_axis(p, middle);
                 let left = (shift(hi) - shift(lo)) / (hi - lo).max(f32::EPSILON);
                 let quarter = (a.rotation % 180.0 - 90.0).abs() < 0.01;
-                if after {
-                    let (dx, dy) = if vertical {
-                        (-cut_size, 0.0)
-                    } else {
-                        (0.0, -cut_size)
-                    };
-                    a.translate(dx, dy);
-                } else if quarter {
+                if quarter {
                     // Its width lies along the image's height.
                     let (kx, ky) = if vertical { (1.0, left) } else { (left, 1.0) };
                     reshape_turned_to(a, &moved, centre, kx, ky);
+                } else if hi <= cut_end {
+                    // It ends inside the strip: what is left of it is where it was.
                 } else if matches!(a.kind, Kind::Effect(_)) {
                     // No turned box has the shape that is left: one that covers it.
                     let (sin, cos) = a.rotation.to_radians().sin_cos();
@@ -669,36 +762,18 @@ impl EditorCore {
                 }
                 continue;
             }
-            // The balloon's tail as it is before the body moves (a default tail follows
-            // the body and would otherwise move twice).
-            let balloon_tail =
-                matches!(a.kind, Kind::SpeechBalloon(_)).then(|| balloon_effective_tail_point(a));
-            if after {
-                a.start = with_axis(a.start, axis(a.start) - cut_size);
-                a.end = with_axis(a.end, axis(a.end) - cut_size);
-            } else {
-                // Across the strip: the part before it stays, the rest closes up (upstream
-                // moved both ends back, shifting the part before the strip as well).
-                a.start = with_axis(a.start, shift(axis(a.start)));
-                a.end = with_axis(a.end, shift(axis(a.end)));
-            }
+            (a.start, a.end) = (moved(a.start), moved(a.end));
             match &mut a.kind {
                 Kind::Freehand { points, .. } => {
                     for p in points.iter_mut() {
-                        *p = with_axis(*p, shift(axis(*p)));
+                        *p = moved(*p);
                     }
                 }
-                Kind::Number(n) if n.tail_initialized => {
-                    let t = n.tail_point;
-                    n.tail_point = with_axis(t, shift(axis(t)));
-                }
+                Kind::Number(n) if n.tail_initialized => n.tail_point = moved(n.tail_point),
                 Kind::Line { curve, .. } | Kind::Arrow { curve, .. } if curve.activated => {
-                    curve.point = with_axis(curve.point, shift(axis(curve.point)));
+                    curve.point = moved(curve.point);
                 }
                 _ => {}
-            }
-            if let Some(t) = balloon_tail {
-                set_balloon_tail(a, with_axis(t, shift(axis(t))));
             }
         }
     }
@@ -937,6 +1012,17 @@ impl EditorCore {
         self.insert_annotations(index, vec![annotation]);
     }
 
+    /// One that came with the step before it (a picture the canvas was made larger for):
+    /// undone and redone together.
+    pub fn add_to_last_step(&mut self, annotation: Annotation) {
+        self.annotations.push(annotation);
+        self.raise(CoreEvents {
+            history_changed: true,
+            invalidate: true,
+            ..CoreEvents::default()
+        });
+    }
+
     /// Several of them in one step.
     pub fn insert_annotations(&mut self, index: usize, annotations: Vec<Annotation>) {
         self.create_annotations_memento(None, false);
@@ -1138,6 +1224,12 @@ fn covering_scale(a: &Annotation, f: &dyn Fn(Point) -> Point) -> (f32, f32) {
     )
 }
 
+/// Where a balloon's tail is drawn, turned as the body is.
+fn drawn_tail(a: &Annotation) -> Option<Point> {
+    matches!(a.kind, Kind::SpeechBalloon(_))
+        .then(|| balloon_effective_tail_point(a).rotate_around(a.bounds().center(), a.rotation))
+}
+
 /// Moves a turned box as `f` moves the image, its width and height scaled by `kx` and
 /// `ky`; its angle stays.
 fn reshape_turned(a: &mut Annotation, f: &dyn Fn(Point) -> Point, kx: f32, ky: f32) {
@@ -1154,9 +1246,7 @@ fn reshape_turned_to(
 ) {
     let old = a.bounds().center();
     let new = centre(old);
-    // Where the balloon's tail is drawn, turned as the body is.
-    let tail = matches!(a.kind, Kind::SpeechBalloon(_))
-        .then(|| balloon_effective_tail_point(a).rotate_around(old, a.rotation));
+    let tail = drawn_tail(a);
     let place = |p: Point| Point::new(new.x + (p.x - old.x) * kx, new.y + (p.y - old.y) * ky);
     a.start = place(a.start);
     a.end = place(a.end);
@@ -1445,6 +1535,14 @@ mod tests {
         let a = &core.annotations()[0];
         assert_eq!((a.start.y, a.end.y), (20.0, 60.0));
 
+        // One that ends inside the strip ends at the seam; it stood out over what is behind
+        // it by the part of the strip it had been on.
+        let mut core = core_with(100, 100);
+        core.add_annotation(rect(20.0, 5.0, 25.0, 10.0));
+        assert!(core.cut_out(30, 50, true));
+        let a = &core.annotations()[0];
+        assert_eq!((a.start.x, a.end.x), (20.0, 30.0));
+
         // Drawn right to left, with an end inside the strip.
         let mut core = core_with(100, 100);
         let mut r = Annotation::rectangle();
@@ -1673,6 +1771,192 @@ mod tests {
                 };
                 assert!(covers(&core, q), "{p:?} {vertical}");
             }
+        }
+    }
+
+    /// A line, an arrow or a drawing with a shadow is all there after the image is turned:
+    /// of a level line that stands upright now, only the middle was left.
+    #[test]
+    fn a_line_with_a_shadow_is_whole_in_a_turned_image() {
+        let ink = |core: &EditorCore| {
+            let dark = |p: &&Rgba<u8>| p.0[0] > 180 && p.0[1] < 90;
+            exported(core).pixels().filter(dark).count() as f32
+        };
+        for make in [Annotation::line, Annotation::arrow, Annotation::freehand] {
+            let mut core = core_with(400, 300);
+            let mut a = make();
+            a.stroke_color = "#FFFF0000".into();
+            a.shadow.enabled = true;
+            a.start = Point::new(50.0, 150.0);
+            a.end = Point::new(350.0, 150.0);
+            if let Some(points) = a.freehand_points_mut() {
+                points.extend((50..=350).step_by(10).map(|x| Point::new(x as f32, 150.0)));
+            }
+            core.add_annotation(a);
+            let before = ink(&core);
+            assert!(before > 600.0, "{before}");
+            assert!(core.rotate_90_clockwise());
+            let after = ink(&core);
+            assert!((after / before - 1.0).abs() < 0.1, "{before} -> {after}");
+        }
+    }
+
+    /// What a spotlight lit is lit in the turned image. At 45 degrees a square one had no
+    /// width left, and the whole picture was dark.
+    #[test]
+    fn a_spotlight_lights_its_place_in_a_turned_image() {
+        for angle in [45.0, 90.0, -30.0] {
+            let mut core = core_with(200, 200);
+            let mut a = Annotation::spotlight();
+            a.start = Point::new(120.0, 60.0);
+            a.end = Point::new(160.0, 100.0);
+            core.add_annotation(a);
+            assert!(core.rotate_custom_angle(angle, true));
+            let (w, h) = core.canvas_size();
+            let middle = Point::new(140.0, 80.0).rotate_around(Point::new(100.0, 100.0), angle);
+            let at = |dx: f32, dy: f32| {
+                let turned = Point::new(dx, dy).rotate_around(Point::default(), angle);
+                let x = middle.x - 100.0 + w / 2.0 + turned.x;
+                let y = middle.y - 100.0 + h / 2.0 + turned.y;
+                exported(&core).get_pixel(x as u32, y as u32).0
+            };
+            for (dx, dy) in [(0.0, 0.0), (-17.0, -17.0), (17.0, -17.0), (17.0, 17.0)] {
+                assert_eq!(at(dx, dy), [255, 255, 255, 255], "{angle}: {dx}, {dy}");
+            }
+            assert!(at(-60.0, 0.0)[0] < 200, "{angle}: the rest is dark");
+        }
+    }
+
+    /// An effect or a dialog that changed nothing is no step: the next undo did nothing
+    /// that could be seen, and closing asked about changes there were none of.
+    #[test]
+    fn what_changes_nothing_is_no_step_to_undo() {
+        let mut core = core_with(60, 40);
+        core.add_annotation(rect(10.0, 2.0, 5.0, 5.0));
+        core.take_events();
+        let (steps, white) = (core.history().undo_len(), Color::WHITE);
+        let same = (**core.source().unwrap()).clone();
+        assert!(!core.apply_image_effect(same.clone(), Place::SAME));
+        assert!(!core.resize_image(60, 40));
+        assert!(!core.resize_canvas(0, 0, 0, 0, white));
+        assert!(!core.rotate_custom_angle(0.0, true));
+        assert!(!core.rotate_custom_angle(-360.0, false));
+        assert_eq!(core.history().undo_len(), steps);
+        assert_eq!(core.take_events(), CoreEvents::default());
+        // What is drawn moves on a picture that looks the same.
+        assert!(core.resize_canvas(0, -5, 0, 5, white));
+        assert_eq!(core.annotations()[0].start.x, 15.0);
+        let by = (3.0, 0.0);
+        assert!(core.apply_image_effect(same, Place { by, ..Place::SAME }));
+        assert_eq!(core.annotations()[0].start.x, 18.0);
+        // The colour fills a see-through picture that stays as large as it is.
+        core.load_image(RgbaImage::new(8, 8));
+        assert!(core.resize_canvas(0, 0, 0, 0, white));
+        assert_eq!(core.source().unwrap().get_pixel(4, 4).0, [255; 4]);
+    }
+
+    /// A long scrolling capture turned by 45 degrees would take gigabytes. It is refused
+    /// before anything is allocated, and the annotations stay with the picture.
+    #[test]
+    fn a_picture_too_large_once_turned_stays() {
+        let mut core = core_with(30_000, 8);
+        core.add_annotation(rect(10.0, 2.0, 5.0, 5.0));
+        assert!(!core.rotate_custom_angle(45.0, true));
+        assert_eq!(core.source().unwrap().dimensions(), (30_000, 8));
+        assert_eq!(core.annotations()[0].rotation, 0.0);
+        // Within its own canvas there is room.
+        assert!(core.rotate_custom_angle(45.0, false));
+        assert_eq!(core.source().unwrap().dimensions(), (30_000, 8));
+        assert_eq!(core.annotations()[0].rotation, 45.0);
+    }
+
+    /// A cut across a text, a balloon or a picture leaves it as large as it was: narrower by
+    /// the strip, the text lost its last words and the picture shrank.
+    #[test]
+    fn a_cut_through_a_text_or_a_picture_leaves_it_whole() {
+        crate::text::set_system_fonts_enabled(false);
+        let mut text = Annotation::text();
+        text.text_data_mut().unwrap().text = "What was here before".into();
+        let (w, h) = model::natural_text_size(&text);
+        let picture = Annotation::image(Some(Arc::new(RgbaImage::new(100, 40))));
+        for (a, (w, h)) in [
+            (text, (w, h)),
+            (picture, (100.0, 40.0)),
+            (Annotation::speech_balloon(), (200.0, 100.0)),
+        ] {
+            for vertical in [true, false] {
+                for turned in [0.0, 90.0, 30.0] {
+                    let mut core = core_with(600, 600);
+                    let mut a = a.clone();
+                    a.start = Point::new(200.0, 200.0);
+                    a.end = Point::new(200.0 + w, 200.0 + h);
+                    a.rotation = turned;
+                    let size = a.bounds();
+                    let before = drawn_box(&a);
+                    core.add_annotation(a);
+                    // Through its middle, from a point well inside.
+                    let from = if vertical {
+                        before.center().x
+                    } else {
+                        before.center().y
+                    } as i32;
+                    assert!(core.cut_out(from, from + 5, vertical));
+                    let a = &core.annotations()[0];
+                    let now = a.bounds();
+                    let close = |a: f32, b: f32| (a - b).abs() < 0.01;
+                    assert!(
+                        close(now.width(), size.width()) && close(now.height(), size.height()),
+                        "{:?} {vertical} {turned}: {size:?} -> {now:?}",
+                        a.tool
+                    );
+                    // It begins where it did.
+                    let after = drawn_box(a);
+                    assert!(
+                        close(after.left, before.left) && close(after.top, before.top),
+                        "{:?} {vertical} {turned}: {before:?} -> {after:?}",
+                        a.tool
+                    );
+                }
+            }
+        }
+    }
+
+    /// The tail of a step or a balloon that stands before the strip points at the same thing
+    /// behind it: it stayed, and pointed past it by the width of the strip.
+    #[test]
+    fn a_tail_across_a_cut_goes_on_pointing_at_its_target() {
+        let mut core = core_with(400, 200);
+        let mut step = Annotation::number();
+        step.start = Point::new(50.0, 50.0);
+        crate::model::set_number_tail(&mut step, Point::new(300.0, 60.0));
+        core.add_annotation(step);
+        let mut b = balloon(20.0, 100.0, 80.0, 40.0);
+        set_balloon_tail(&mut b, Point::new(300.0, 160.0));
+        core.add_annotation(b);
+        assert!(core.cut_out(150, 250, true));
+        let [step, b] = core.annotations() else {
+            panic!("both are there");
+        };
+        assert_eq!(step.start, Point::new(50.0, 50.0));
+        assert_eq!(model::number_tail_handle(step), Point::new(200.0, 60.0));
+        assert_eq!(b.bounds(), Rect::new(20.0, 100.0, 100.0, 140.0));
+        assert_eq!(balloon_effective_tail_point(b), Point::new(200.0, 160.0));
+    }
+
+    /// Auto crop of a picture of one colour made one clear pixel of it; of one with
+    /// nothing round its content it made an empty step and said "cropped".
+    #[test]
+    fn auto_crop_finds_nothing_to_cut_in_a_plain_picture() {
+        let mut full = RgbaImage::from_pixel(120, 80, Rgba([20, 30, 40, 255]));
+        full.put_pixel(0, 0, Rgba([255; 4]));
+        for picture in [RgbaImage::from_pixel(120, 80, Rgba([255; 4])), full] {
+            let mut core = EditorCore::new();
+            core.load_image(picture);
+            core.add_annotation(rect(20.0, 20.0, 30.0, 30.0));
+            assert!(!core.auto_crop(10));
+            assert_eq!(core.source().unwrap().dimensions(), (120, 80));
+            core.undo();
+            assert!(!core.can_undo(), "only the rectangle was a step");
         }
     }
 }

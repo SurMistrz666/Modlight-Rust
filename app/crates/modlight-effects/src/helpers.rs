@@ -424,6 +424,15 @@ pub fn luminance01(c: C) -> f32 {
     luminance(c) / 255.0
 }
 
+/// `source` on white paper, for the effects that print or stitch it anew. Not upstream,
+/// where what is clear counted as black: the margin round a window became a frame of ink.
+pub fn on_paper(source: &Bitmap) -> Bitmap {
+    let px = map_pixels(&source.px, |_, c| {
+        lerp_color(C::WHITE, c.with_alpha(255), c.a as f32 / 255.0)
+    });
+    Bitmap::from_pixels(source.w, source.h, px)
+}
+
 pub fn lerp_color(from: C, to: C, t: f32) -> C {
     let a = clamp01(t);
     C::new(

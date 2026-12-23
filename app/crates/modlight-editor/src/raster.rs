@@ -2,7 +2,7 @@
 //! between `image::RgbaImage` (straight alpha, the document's form) and tiny-skia's
 //! premultiplied `Pixmap`, Skia-like resampling and Skia's Gaussian blur.
 
-use image::{Rgba, RgbaImage};
+use image::RgbaImage;
 use tiny_skia::{IntSize, Mask, Pixmap, PixmapMut, Transform};
 
 use crate::color::Color;
@@ -200,43 +200,63 @@ struct Planes {
 }
 
 impl Planes {
-    fn from_image(image: &RgbaImage) -> Planes {
-        let data = image
-            .pixels()
-            .map(|p| {
-                let a = p.0[3] as f32 / 255.0;
-                [
-                    p.0[0] as f32 * a,
-                    p.0[1] as f32 * a,
-                    p.0[2] as f32 * a,
-                    p.0[3] as f32,
-                ]
-            })
-            .collect();
+    /// What `pixel` says of each column and row, the rows shared between threads. A blur or
+    /// a mosaic of a full screen (2880 by 1800) stopped the window at every step of its
+    /// strength, a blur for twice as long as now, most of it to bring the pixels here and
+    /// back.
+    fn make(
+        (width, height): (usize, usize),
+        pixel: impl Fn(usize, usize) -> [f32; 4] + Sync,
+    ) -> Planes {
+        let mut data = vec![[0.0; 4]; width * height];
+        share_rows(
+            &mut data,
+            height,
+            threads_for(width * height),
+            |first, part| {
+                for (row, line) in part.chunks_mut(width.max(1)).enumerate() {
+                    for (x, out) in line.iter_mut().enumerate() {
+                        *out = pixel(x, first + row);
+                    }
+                }
+            },
+        );
         Planes {
-            width: image.width() as usize,
-            height: image.height() as usize,
+            width,
+            height,
             data,
         }
     }
 
+    fn from_image(image: &RgbaImage) -> Planes {
+        let size = (image.width() as usize, image.height() as usize);
+        let pixels = image.as_raw().as_chunks::<4>().0;
+        Planes::make(size, |x, y| {
+            let [r, g, b, a] = pixels[y * size.0 + x].map(f32::from);
+            let share = a / 255.0;
+            [r * share, g * share, b * share, a]
+        })
+    }
+
     fn to_image(&self) -> RgbaImage {
         let mut out = RgbaImage::new(self.width as u32, self.height as u32);
-        for (i, p) in out.pixels_mut().enumerate() {
-            let [r, g, b, a] = self.data[i];
-            let a = a.clamp(0.0, 255.0);
-            *p = if a <= 0.0 {
-                Rgba([0, 0, 0, 0])
-            } else {
+        let threads = threads_for(self.data.len());
+        share_rows(&mut out, self.height, threads, |first, part| {
+            let planes = &self.data[first * self.width..];
+            for (p, [r, g, b, a]) in part.as_chunks_mut::<4>().0.iter_mut().zip(planes) {
+                let a = a.clamp(0.0, 255.0);
+                if a <= 0.0 {
+                    continue;
+                }
                 let k = 255.0 / a;
-                Rgba([
+                *p = [
                     (r * k).round().clamp(0.0, 255.0) as u8,
                     (g * k).round().clamp(0.0, 255.0) as u8,
                     (b * k).round().clamp(0.0, 255.0) as u8,
                     a.round() as u8,
-                ])
-            };
-        }
+                ];
+            }
+        });
         out
     }
 
@@ -257,19 +277,11 @@ pub fn resize(image: &RgbaImage, width: u32, height: u32, filter: Filter) -> Rgb
     let src = Planes::from_image(image);
     let sx = image.width() as f32 / width as f32;
     let sy = image.height() as f32 / height as f32;
-    let mut out = Planes {
-        width: width as usize,
-        height: height as usize,
-        data: vec![[0.0; 4]; width as usize * height as usize],
-    };
-    for y in 0..height as usize {
-        let v = (y as f32 + 0.5) * sy;
-        for x in 0..width as usize {
-            let u = (x as f32 + 0.5) * sx;
-            out.data[y * width as usize + x] = sample(&src, u, v, filter);
-        }
-    }
-    out.to_image()
+    Planes::make((width as usize, height as usize), |x, y| {
+        let (u, v) = ((x as f32 + 0.5) * sx, (y as f32 + 0.5) * sy);
+        sample(&src, u, v, filter)
+    })
+    .to_image()
 }
 
 fn sample(src: &Planes, u: f32, v: f32, filter: Filter) -> [f32; 4] {
@@ -337,12 +349,15 @@ fn sample(src: &Planes, u: f32, v: f32, filter: Filter) -> [f32; 4] {
 /// The picture made smaller for the screen: what `image::imageops::resize` makes with
 /// its triangle, the rows shared between threads. That took 55 ms of every zoom step and
 /// every step of an effect's slider for a full screen (2880 by 1800) shown at 94 %.
+/// A see-through pixel's colour counts as much as there is of it, as it does for Skia:
+/// what is not there at all is black, and would darken every edge beside it.
 pub fn shrink(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
     let (width, height) = (width.max(1) as usize, height.max(1) as usize);
     let (sw, sh) = (image.width() as usize, image.height() as usize);
     let columns = triangle(sw, width);
     let rows = triangle(sh, height);
     let source = image.as_raw();
+    let solid = source.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
     let mut out = vec![0u8; width * height * 4];
     share_rows(&mut out, height, threads_for(sw * sh), |first, part| {
         let mut line = vec![0f32; sw * 4];
@@ -351,8 +366,19 @@ pub fn shrink(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
             let (top, weights) = &rows[first + row];
             for (n, weight) in weights.iter().enumerate() {
                 let from = &source[(top + n) * sw * 4..][..sw * 4];
-                for (sum, v) in line.iter_mut().zip(from) {
-                    *sum += *v as f32 * weight;
+                if solid {
+                    for (sum, v) in line.iter_mut().zip(from) {
+                        *sum += *v as f32 * weight;
+                    }
+                    continue;
+                }
+                let pixels = from.as_chunks::<4>().0;
+                for (sum, v) in line.as_chunks_mut::<4>().0.iter_mut().zip(pixels) {
+                    let share = v[3] as f32 / 255.0 * weight;
+                    for c in 0..3 {
+                        sum[c] += v[c] as f32 * share;
+                    }
+                    sum[3] += v[3] as f32 * weight;
                 }
             }
             for (pixel, (left, weights)) in out.as_chunks_mut::<4>().0.iter_mut().zip(&columns) {
@@ -361,6 +387,10 @@ pub fn shrink(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
                     for c in 0..4 {
                         sum[c] += from[c] * weight;
                     }
+                }
+                if !solid && sum[3] > 0.0 {
+                    let there = sum[3] / 255.0;
+                    sum[..3].iter_mut().for_each(|c| *c /= there);
                 }
                 for c in 0..4 {
                     pixel[c] = sum[c].round().clamp(0.0, 255.0) as u8;
@@ -607,21 +637,55 @@ pub fn extend_clamped(
     right: u32,
     bottom: u32,
 ) -> RgbaImage {
-    let (w, h) = (image.width(), image.height());
-    let mut out = RgbaImage::new(w + left + right, h + top + bottom);
-    for y in 0..out.height() {
-        let sy = (y as i64 - top as i64).clamp(0, h as i64 - 1) as u32;
-        for x in 0..out.width() {
-            let sx = (x as i64 - left as i64).clamp(0, w as i64 - 1) as u32;
-            out.put_pixel(x, y, *image.get_pixel(sx, sy));
-        }
-    }
+    let (w, h) = (image.width() as usize, image.height() as usize);
+    let mut out = RgbaImage::new(image.width() + left + right, image.height() + top + bottom);
+    let (width, height) = (out.width() as usize, out.height() as usize);
+    let (left, top) = (left as usize, top as usize);
+    let pixels = image.as_raw().as_chunks::<4>().0;
+    share_rows(
+        &mut out,
+        height,
+        threads_for(width * height),
+        |first, part| {
+            let lines = part.as_chunks_mut::<4>().0.chunks_mut(width);
+            for (row, line) in lines.enumerate() {
+                let y = (first + row).saturating_sub(top).min(h - 1);
+                let from = &pixels[y * w..][..w];
+                line[..left].fill(from[0]);
+                line[left..left + w].copy_from_slice(from);
+                line[left + w..].fill(from[w - 1]);
+            }
+        },
+    );
     out
 }
 
 #[cfg(test)]
 mod tests {
+    use image::Rgba;
+
     use super::*;
+
+    /// The threads change no pixel of a picture that is resized or made larger by its edges.
+    #[test]
+    fn a_picture_worked_on_in_parts_is_whole() {
+        let image = RgbaImage::from_fn(700, 500, |x, y| {
+            Rgba([(x * 3) as u8, (y * 5) as u8, (x ^ y) as u8, 255])
+        });
+        for filter in [Filter::Nearest, Filter::Linear, Filter::CatmullRom] {
+            assert!(resize(&image, 700, 500, filter) == image, "{filter:?}");
+        }
+        let twice = resize(&image, 1400, 1000, Filter::Nearest);
+        for (x, y, p) in twice.enumerate_pixels() {
+            assert_eq!(p, image.get_pixel(x / 2, y / 2), "{x}, {y}");
+        }
+        let larger = extend_clamped(&image, 3, 5, 7, 11);
+        assert_eq!(larger.dimensions(), (710, 516));
+        for (x, y, p) in larger.enumerate_pixels() {
+            let (x, y) = (x.saturating_sub(3).min(699), y.saturating_sub(5).min(499));
+            assert_eq!(p, image.get_pixel(x, y), "{x}, {y}");
+        }
+    }
 
     /// The blur as it was first written, one line after another.
     fn blur_planes_plainly(planes: &mut Planes, sigma: f32) {
@@ -749,23 +813,52 @@ mod tests {
         assert_eq!(ours, before);
     }
 
-    /// The threads change no pixel, and it is the picture the canvas showed before.
+    /// The threads change no pixel, and it is the picture the canvas showed before; of a
+    /// see-through one, that of its premultiplied pixels.
     #[test]
     fn shrinking_is_the_triangle_of_the_image_crate() {
         use image::imageops::{FilterType, resize};
         let mut seed = 7u32;
-        let image = RgbaImage::from_fn(1300, 900, |_, _| {
+        let see_through = RgbaImage::from_fn(1300, 900, |_, _| {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             Rgba(seed.to_be_bytes())
         });
-        for (w, h) in [(1299, 899), (1000, 692), (650, 450), (91, 63), (1, 1)] {
-            let (ours, theirs) = (
-                shrink(&image, w, h),
-                resize(&image, w, h, FilterType::Triangle),
-            );
-            let pairs = ours.as_raw().iter().zip(theirs.as_raw());
-            let most = pairs.map(|(a, b)| a.abs_diff(*b)).max();
-            assert!(most <= Some(1), "{w} by {h}: {most:?}");
+        let mut solid = see_through.clone();
+        solid.pixels_mut().for_each(|p| p[3] = 255);
+        for image in [&solid, &see_through] {
+            let premultiplied = image::Rgba32FImage::from_fn(1300, 900, |x, y| {
+                let [r, g, b, a] = image.get_pixel(x, y).0.map(|v| v as f32 / 255.0);
+                Rgba([r * a, g * a, b * a, a])
+            });
+            for (w, h) in [(1299, 899), (1000, 692), (650, 450), (91, 63), (1, 1)] {
+                let ours = shrink(image, w, h);
+                let theirs = resize(&premultiplied, w, h, FilterType::Triangle);
+                let most = ours
+                    .pixels()
+                    .zip(theirs.pixels())
+                    .flat_map(|(ours, theirs)| {
+                        let [r, g, b, a] = theirs.0;
+                        let theirs = [r / a, g / a, b / a, a].map(|v| (v * 255.0).round() as u8);
+                        std::array::from_fn::<u8, 4, _>(|c| ours[c].abs_diff(theirs[c]))
+                    });
+                let most = most.max();
+                assert!(most <= Some(1), "{w} by {h}: {most:?}");
+            }
+        }
+    }
+
+    /// White beside nothing is white that fades: what is not there has no colour to give.
+    /// The rim of a round window corner went grey as soon as the picture was zoomed out.
+    #[test]
+    fn a_shrunk_edge_keeps_its_colour() {
+        let half = RgbaImage::from_fn(64, 8, |x, _| {
+            Rgba(if x < 31 { [255; 4] } else { [0, 0, 0, 0] })
+        });
+        let small = shrink(&half, 20, 3);
+        let edge: Vec<_> = (0..20).map(|x| small.get_pixel(x, 1).0).collect();
+        assert!(edge.iter().any(|p| p[3] > 0 && p[3] < 255), "{edge:?}");
+        for p in edge {
+            assert!(p[3] == 0 || p[0] >= 254, "{p:?}");
         }
     }
 

@@ -98,6 +98,33 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
 - **The app starts faster**: it ran four of the system's programs one after the other to learn the
   computer's name, the language, the region and whether to go easy on animations. It asks the
   system itself now. The sign-in is read while the window is being made, not before. (Mac)
+- **Image editor: what is drawn goes with the picture.** A border, the frame of a window or "Scale"
+  moved the picture away from under its arrows, texts and blurs, so what a blur had hidden was saved
+  for everybody to read. Cutting out a strip no longer squeezes texts, balloons and pictures, the tail
+  of a balloon goes on pointing at what it pointed at, "Rotate 90°" no longer cuts lines and arrows
+  that have a shadow, and the dialog that turns the picture shows them turned.
+- **Image editor: "Save" does not write over what it cannot keep.** An animated GIF, WebP or APNG was
+  replaced by one still picture; it is saved beside it now. A new picture never takes the place of
+  another file with the same name.
+- **Image editor: "Cover private data" says "already covered" only of what cannot be read.**
+- **New in the image editor**: an annotation copied in one window can be pasted in another. The emoji
+  picker searches all groups, not only the one on the screen, and by the names in your language too
+  ("serce", "pizza"; Mac), and its groups are translated.
+- **Image editor: a drag can be taken back** with Escape. A tool chosen by its key, or a dialog opened
+  in the middle of one, no longer leaves half a shape behind. With "Quick crop" off the area can be
+  confirmed after the picture was turned.
+- **Image editor: undo by what you did.** An inserted picture and the room made for it are one step,
+  a text emptied of its words is gone, a click of the pen is a dot, and a small balloon does not grow by
+  itself. The tool in hand no longer takes over the options of another one.
+- **Effects that did nothing or left holes**: the mosaics and "Pop art grid" no longer have holes, the
+  light of "Bloom", "Halation" and "Neon edge glow" fades out instead of ending with an edge, and the
+  clear margin of a window is not taken for black. "Ghost trail", the lava border, the scratches of the
+  film strip and the shadow of the ornate border were never to be seen. "Exposure" goes in tenths.
+- **Image editor, faster**: moving the slider of a blur takes half the time and that of a mosaic a
+  quarter (2880 x 1800: 69 instead of 128 ms, 15 instead of 64 ms).
+- **Image editor, smaller ones**: a picture of one colour is not cropped away to nothing, previews
+  larger than the picture can be scrolled, a picture that cannot be read is named, "Open image" leaves no
+  empty window when it is cancelled, and the folder of "Particles" can be chosen.
 
 ### Server and panel
 

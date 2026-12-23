@@ -9,7 +9,7 @@ use tiny_skia::PathBuilder;
 use crate::def::*;
 use crate::helpers::{
     apply_contrast, bilinear_sample, blurred_clamp, clamp_int, clamp_to_byte, clamp01,
-    fractal_noise, hash01, lerp, lerp_color, luminance01, screen, smooth_step,
+    fractal_noise, hash01, lerp, lerp_color, luminance01, on_paper, screen, smooth_step,
 };
 use crate::sk::filters::{Tile, matrix_convolution};
 use crate::sk::{Bitmap, C, Canvas, Paint, Shader, Style, round};
@@ -900,6 +900,7 @@ fn dithering(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
 }
 
 fn dot_matrix(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
+    let src = on_paper(src);
     let (w, h) = (src.w, src.h);
     let size = p.i("cell_size").clamp(2, 100);
     let scale = p.f("dot_scale").clamp(0.05, 1.0);

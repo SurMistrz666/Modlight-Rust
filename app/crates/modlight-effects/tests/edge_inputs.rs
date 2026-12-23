@@ -23,7 +23,7 @@ thread_local! {
 
 /// The effects outside Manipulations whose output is larger or smaller than their input
 /// upstream (frames, borders, shadows, reflections); their sizes are checked against
-/// upstream's by the golden tests.
+/// upstream's by the golden tests. "Ghost trail" only here (`settings.rs`).
 const RESIZING: &[&str] = &[
     "art_deco_border",
     "border",
@@ -36,6 +36,7 @@ const RESIZING: &[&str] = &[
     "crimson_border",
     "film_strip_frame",
     "frost_ice_border",
+    "ghost_trail",
     "glow",
     "golden_border",
     "gradient_fade_border",

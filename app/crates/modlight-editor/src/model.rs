@@ -956,9 +956,7 @@ impl Annotation {
                 if !bounds.inflate(tolerance, tolerance).contains(point) {
                     return false;
                 }
-                points
-                    .windows(2)
-                    .any(|w| freehand_distance(point, w[0], w[1]) <= tolerance)
+                distance_to_drawing(points, point) <= tolerance
             }
             Kind::Text(_) | Kind::Image { .. } | Kind::Cursor { .. } | Kind::Emoji { .. } => {
                 let rect = self.bounds();
@@ -1071,6 +1069,18 @@ fn ellipse_contains(rect: &Rect, p: Point) -> bool {
     let nx = (p.x - rect.mid_x()) / rx;
     let ny = (p.y - rect.mid_y()) / ry;
     nx * nx + ny * ny <= 1.0
+}
+
+/// How far a point is from a drawing: from the nearest of its lines, or from the dot a
+/// click left.
+pub fn distance_to_drawing(points: &[Point], p: Point) -> f32 {
+    match points {
+        [dot] => p.distance(*dot),
+        _ => points
+            .windows(2)
+            .map(|w| freehand_distance(p, w[0], w[1]))
+            .fold(f32::INFINITY, f32::min),
+    }
 }
 
 /// `FreehandAnnotation.DistanceToSegment` (no epsilon on the degenerate case).

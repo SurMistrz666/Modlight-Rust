@@ -153,6 +153,16 @@ impl History {
         self.open_edit = None;
     }
 
+    /// The state before the edit that is being made, taken off the steps; nothing when none
+    /// is open or it has not changed anything yet.
+    pub fn take_open_edit(&mut self) -> Option<Memento> {
+        let open = self.open_edit.take()?;
+        if open.awaited {
+            return None;
+        }
+        self.undo.pop()
+    }
+
     /// `AddMemento`: push, apply the limits newest first, clear redo.
     pub fn add(&mut self, memento: Memento) {
         self.open_edit = None;

@@ -1256,4 +1256,31 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="HotkeyTakenBy" xml:space="preserve">
     <value>Ten skrót ma już na tej liście „{0}”.</value>
   </data>
+  <data name="EmojiGroupSmileys" xml:space="preserve">
+    <value>Buźki i emocje</value>
+  </data>
+  <data name="EmojiGroupPeople" xml:space="preserve">
+    <value>Ludzie i ciało</value>
+  </data>
+  <data name="EmojiGroupAnimals" xml:space="preserve">
+    <value>Zwierzęta i przyroda</value>
+  </data>
+  <data name="EmojiGroupFood" xml:space="preserve">
+    <value>Jedzenie i picie</value>
+  </data>
+  <data name="EmojiGroupTravel" xml:space="preserve">
+    <value>Podróże i miejsca</value>
+  </data>
+  <data name="EmojiGroupActivities" xml:space="preserve">
+    <value>Sport i rozrywka</value>
+  </data>
+  <data name="EmojiGroupObjects" xml:space="preserve">
+    <value>Przedmioty</value>
+  </data>
+  <data name="EmojiGroupSymbols" xml:space="preserve">
+    <value>Symbole</value>
+  </data>
+  <data name="EmojiGroupFlags" xml:space="preserve">
+    <value>Flagi</value>
+  </data>
 </root>

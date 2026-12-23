@@ -204,7 +204,8 @@ pub fn defs() -> Vec<Def> {
             vec![
                 float_slider("strength", "Strength", 0.0, 100.0, 45.0),
                 float_slider("frequency", "Frequency", 0.0, 100.0, 40.0),
-                float_slider("blur_radius", "Blur radius", 0.0, 200.0, 10.0),
+                // Not upstream (to 200): as far as `heat_haze` goes.
+                float_slider("blur_radius", "Blur radius", 0.0, 30.0, 10.0),
                 float_slider("offset", "Offset", -200.0, 200.0, 6.0),
                 float_slider(
                     "luminance_influence",
@@ -303,17 +304,25 @@ fn ghost_trail(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let copies = 1.max(p.i("copies"));
     let (ox, oy) = (p.i("offset_x"), p.i("offset_y"));
     let fade = (p.f("fade") / 100.0).clamp(0.1, 0.9);
-    let mut canvas = Canvas::new(src.w, src.h);
-    for i in (1..=copies).rev() {
-        let alpha = (1.0 - fade).powf(i as f32);
+    let alpha = |i: i32| (255.0 * (1.0 - fade).powf(i as f32)) as u8;
+    // Not upstream: with room for the copies, as far as they can be seen. There they end at
+    // the edges of the picture and are behind it: an opaque one hides them all.
+    let last = (1..=copies)
+        .take_while(|i| alpha(*i) > 0)
+        .last()
+        .unwrap_or(0);
+    let (dx, dy) = (ox * last, oy * last);
+    let mut canvas = Canvas::new(src.w + dx.abs(), src.h + dy.abs());
+    let (x, y) = ((-dx).max(0), (-dy).max(0));
+    for i in (1..=last).rev() {
         canvas.draw_bitmap(
             src,
-            (ox * i) as f32,
-            (oy * i) as f32,
-            &Paint::alpha((255.0 * alpha) as u8),
+            (x + ox * i) as f32,
+            (y + oy * i) as f32,
+            &Paint::alpha(alpha(i)),
         );
     }
-    canvas.draw_bitmap(src, 0.0, 0.0, &Paint::default());
+    canvas.draw_bitmap(src, x as f32, y as f32, &Paint::default());
     Ok(canvas.into_bitmap())
 }
 
@@ -675,15 +684,15 @@ fn halation(src: &Bitmap, p: &P) -> Result<Bitmap, String> {
     let halo: Vec<C> = crate::helpers::map_pixels(&src.px, |_, c| {
         let lum = (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) / 255.0;
         let m = smooth_step(low, high, lum);
+        // Not upstream: on black, as in `bloom`.
         if m <= 0.0 {
-            return C::ZERO;
+            return C::BLACK;
         }
-        let gain = m * (0.40 + 0.60 * lum.powf(1.4));
-        C::new(
+        let gain = m * (0.40 + 0.60 * lum.powf(1.4)) * (c.a as f32 / 255.0);
+        C::rgb(
             clamp_to_byte(c.r as f32 * gain * rb),
             clamp_to_byte(c.g as f32 * gain * gbst),
             clamp_to_byte(c.b as f32 * gain * bb),
-            clamp_to_byte(c.a as f32 * m),
         )
     });
     let halo = Bitmap::from_pixels(src.w, src.h, halo);

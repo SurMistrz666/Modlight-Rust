@@ -441,8 +441,25 @@ pub fn key_from_name(name: &str) -> Option<egui::Key> {
         "OEMPLUS" => Some(egui::Key::Plus),
         "OEMCOMMA" => Some(egui::Key::Comma),
         "OEMPERIOD" => Some(egui::Key::Period),
-        _ => None,
+        // The other keys under the names `format_hotkey` writes: "Minus", "Down", "Slash".
+        _ => egui::Key::from_name(name),
     }
+}
+
+/// `IsModifierKey`.
+pub fn is_modifier(key: egui::Key) -> bool {
+    use egui::Key::*;
+    matches!(
+        key,
+        ShiftLeft
+            | ShiftRight
+            | ControlLeft
+            | ControlRight
+            | AltLeft
+            | AltRight
+            | SuperLeft
+            | SuperRight
+    )
 }
 
 /// `ToolbarHotkeyHelper.Format`.

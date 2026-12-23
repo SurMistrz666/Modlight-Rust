@@ -120,6 +120,21 @@ pub fn is_rememberable(tool: EditorTool) -> bool {
     )
 }
 
+/// Whether both tools draw with the same options. The simple shapes have theirs together.
+fn share_options(a: EditorTool, b: EditorTool) -> bool {
+    let is_shape = |tool| {
+        matches!(
+            tool,
+            EditorTool::Rectangle
+                | EditorTool::Ellipse
+                | EditorTool::Line
+                | EditorTool::Arrow
+                | EditorTool::Freehand
+        )
+    };
+    a == b || is_shape(a) && is_shape(b)
+}
+
 /// Which option controls the toolbar shows (`Show*`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Visibility {
@@ -931,6 +946,13 @@ impl Editor {
         let Some(a) = self.vm_selected_annotation().cloned() else {
             return;
         };
+        // Not upstream: with a drawing tool in hand the options are that tool's. One that
+        // another tool drew, clicked with the right button or pasted, gave it its own: the
+        // highlighter got the clear fill of a frame, the blur the strength of a magnifier.
+        let tool = self.tools.active_tool;
+        if tool != EditorTool::Select && !share_options(tool, a.tool) {
+            return;
+        }
         // The setters below take the annotation's own values: nothing to give back to it.
         // Upstream did, which cut the width a resized image had given an outline (2.4)
         // down to whole pixels as soon as the annotation was clicked.

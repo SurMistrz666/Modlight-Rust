@@ -479,6 +479,12 @@ impl ResolvedFont {
     }
 }
 
+/// How wide a font's space is.
+fn space_width(face: &FaceRef, scale: f32) -> f32 {
+    let units = face.with_face(|f| f.glyph_index(' ').and_then(|g| f.glyph_hor_advance(g)));
+    units.flatten().unwrap_or(0) as f32 * scale
+}
+
 /// Shapes one paragraph (no line breaks inside) into clusters.
 fn shape_paragraph(text: &str, font: &ResolvedFont, size: f32) -> Vec<Cluster> {
     if text.is_empty() {
@@ -556,6 +562,13 @@ fn shape_paragraph(text: &str, font: &ResolvedFont, size: f32) -> Vec<Cluster> {
             };
             let cluster_text = &run_text[cluster_start.min(run_text.len())
                 ..next_start.max(cluster_start).min(run_text.len())];
+            // Fonts have a box, if anything, for these. A tab is four spaces wide, as for
+            // Avalonia's text shaper and in the box the text is typed in.
+            if !cluster_text.is_empty() && cluster_text.chars().all(char::is_control) {
+                glyphs.clear();
+                let tabs = cluster_text.matches('\t').count() as f32;
+                advance = tabs * 4.0 * space_width(face, scale);
+            }
             clusters.push(Cluster {
                 start_x: pen,
                 glyphs,
@@ -817,6 +830,23 @@ mod tests {
             TextAlign::Left,
         );
         assert!(long.lines.len() >= 3);
+    }
+
+    /// A tab, as pasted from a table or from code, is four spaces wide and draws nothing.
+    /// It was the box of a character the font does not have.
+    #[test]
+    fn a_tab_is_four_spaces() {
+        set_system_fonts_enabled(false);
+        let tab = layout("a\tb", &inter(), 20.0, None, TextAlign::Left);
+        let spaces = layout("a    b", &inter(), 20.0, None, TextAlign::Left);
+        assert!(
+            (tab.width - spaces.width).abs() < 0.1,
+            "{} against {}",
+            tab.width,
+            spaces.width
+        );
+        let ink = |t: &TextLayout| build_geometry(t, 0.0, 0.0).map(|p| p.len());
+        assert_eq!(ink(&tab), ink(&spaces));
     }
 
     #[test]

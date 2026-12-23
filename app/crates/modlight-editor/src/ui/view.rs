@@ -142,12 +142,14 @@ impl EditorView {
                     ..
                 } => {
                     // The press of Escape already closed a drop-down, a text box or took a
-                    // field the focus; the editor acts when the key comes up, and must
-                    // leave that Escape alone.
+                    // field the focus, or it takes back the drag that is on; the editor
+                    // acts when the key comes up, and must leave that Escape alone.
                     if key == egui::Key::Escape && pressed && !repeat {
                         let over = editor.modal.is_some() || editor.is_effects_panel_open;
-                        self.escape_taken =
-                            popup || !over && (self.typing || editor.text_editing.is_some());
+                        self.escape_taken = input::cancel_drag(editor)
+                            || popup
+                            || self.dialogs.takes_a_shortcut(editor)
+                            || !over && (self.typing || editor.text_editing.is_some());
                     }
                     if key == egui::Key::Escape
                         && !pressed

@@ -13,6 +13,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use image::RgbaImage;
+use modlight_core::l10n::Language;
+use modlight_core::names::helpers::fold;
 use rustybuzz::ttf_parser;
 use serde::Deserialize;
 
@@ -50,6 +52,13 @@ impl EmojiEntry {
     /// `Glyph`.
     pub fn glyph(&self) -> String {
         to_glyph(&self.unicode)
+    }
+
+    /// The emoji's name in the language of the app, or the catalogue's where there is none.
+    pub fn local_name(&self) -> String {
+        let names = local_names();
+        let own = names.get(&plain(&self.glyph()));
+        own.map_or_else(|| self.name.clone(), |own| own.name.clone())
     }
 
     /// `GetSearchScore`: 0 exact name, 1 name prefix, 2 keyword prefix, 3 anywhere.
@@ -106,6 +115,115 @@ pub fn catalog() -> &'static [EmojiEntry] {
         }
         entries
     })
+}
+
+/// What the system calls the emojis in a language ("pl"), by the emoji itself.
+pub type NamesProvider = Box<dyn Fn(&str) -> HashMap<String, String> + Send + Sync>;
+
+struct LocalName {
+    name: String,
+    /// As a search compares it.
+    folded: String,
+}
+
+#[derive(Default)]
+struct Names {
+    provider: Option<NamesProvider>,
+    read: Option<(Language, Arc<HashMap<String, LocalName>>)>,
+}
+
+fn names() -> &'static Mutex<Names> {
+    static NAMES: OnceLock<Mutex<Names>> = OnceLock::new();
+    NAMES.get_or_init(Default::default)
+}
+
+/// Installs the host's names (replacing any earlier provider). Not upstream: its catalogue has
+/// English ones only, and whoever looks for "serce" found nothing.
+pub fn set_names_provider(provider: NamesProvider) {
+    *names().lock().unwrap() = Names {
+        provider: Some(provider),
+        read: None,
+    };
+}
+
+/// The names in the language of the app, read when they are first asked for.
+fn local_names() -> Arc<HashMap<String, LocalName>> {
+    let language = modlight_core::l10n::language();
+    let mut names = names().lock().unwrap();
+    if let Some((of, read)) = &names.read
+        && *of == language
+    {
+        return read.clone();
+    }
+    let found = match &names.provider {
+        Some(provider) if language != Language::English => provider(language.code()),
+        _ => HashMap::new(),
+    };
+    let named = |(emoji, name): (String, String)| {
+        let folded = fold(&name);
+        (plain(&emoji), LocalName { name, folded })
+    };
+    let read = Arc::new(found.into_iter().map(named).collect::<HashMap<_, _>>());
+    names.read = Some((language, read.clone()));
+    read
+}
+
+/// An emoji without the mark that asks for its picture: one list has it, another does not.
+fn plain(emoji: &str) -> String {
+    emoji.replace('\u{fe0f}', "")
+}
+
+/// `search_score` of a name in the language of the app. Both are folded.
+fn local_score(name: &str, search: &str) -> i32 {
+    if name == search {
+        0
+    } else if name.starts_with(search) {
+        1
+    } else if name
+        .split([' ', '-', '('])
+        .any(|word| word.starts_with(search))
+    {
+        2
+    } else if name.contains(search) {
+        3
+    } else {
+        i32::MAX
+    }
+}
+
+/// What a search finds, the best first; of two as good, the one in `group`. Not upstream,
+/// which looks in the group that is on the screen: no pizza was found among the faces.
+pub fn find(search: &str, group: &str) -> Vec<&'static EmojiEntry> {
+    let (local, folded) = (local_names(), fold(search.trim()));
+    let score = |entry: &EmojiEntry| {
+        let own = local.get(&plain(&entry.glyph()));
+        let own = own.map_or(i32::MAX, |own| local_score(&own.folded, &folded));
+        own.min(entry.search_score(search))
+    };
+    let mut found: Vec<_> = (catalog().iter())
+        .map(|entry| ((score(entry), entry.group != group), entry))
+        .filter(|((score, _), _)| *score != i32::MAX)
+        .collect();
+    found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().map(|(_, entry)| entry).collect()
+}
+
+/// A group's name for the screen (upstream shows the catalogue's own).
+pub fn group_label(group: &str) -> &str {
+    use modlight_core::l10n::port;
+    let key = match group {
+        "Smileys & Emotion" => port::EmojiGroupSmileys,
+        "People & Body" => port::EmojiGroupPeople,
+        "Animals & Nature" => port::EmojiGroupAnimals,
+        "Food & Drink" => port::EmojiGroupFood,
+        "Travel & Places" => port::EmojiGroupTravel,
+        "Activities" => port::EmojiGroupActivities,
+        "Objects" => port::EmojiGroupObjects,
+        "Symbols" => port::EmojiGroupSymbols,
+        "Flags" => port::EmojiGroupFlags,
+        _ => return group,
+    };
+    modlight_core::l10n::t(key)
 }
 
 /// `GetGroups`.
@@ -431,6 +549,45 @@ mod tests {
         assert_eq!(grinning.search_score("face"), 2);
         assert_eq!(grinning.search_score("emotion"), 3);
         assert_eq!(grinning.search_score("zzz"), i32::MAX);
+    }
+
+    /// A search goes through all the groups, and in the language of the app too, with or
+    /// without its accents. "pizza" found nothing while the faces were on the screen, and
+    /// "serce" never.
+    #[test]
+    fn an_emoji_is_found_in_every_group_and_in_polish() {
+        let faces = ORDERED_GROUPS[0];
+        let names = |found: Vec<&'static EmojiEntry>| -> Vec<&'static str> {
+            found.into_iter().map(|e| e.name.as_str()).collect()
+        };
+        assert_eq!(names(find("pizza", faces)), ["pizza"]);
+        // Of two as good the one of the group on the screen is first.
+        let first = |group: &str| find("heart", group)[0].name.as_str();
+        assert_eq!(first(faces), "heart with arrow");
+        assert_eq!(first("Activities"), "heart suit");
+        assert!(find("no such thing", faces).is_empty());
+
+        set_names_provider(Box::new(|language| {
+            assert_eq!(language, "pl");
+            let names = [
+                ("\u{2764}\u{fe0f}", "czerwone serce"),
+                ("\u{1f334}", "drzewo palmowe"),
+            ];
+            names.map(|(e, n)| (e.to_string(), n.to_string())).into()
+        }));
+        assert!(find("serce", faces).is_empty(), "the app is in English");
+        modlight_core::l10n::set_thread_language(Some(Language::Polish));
+        let heart = find("SERCE", faces);
+        assert_eq!(names(heart.clone()), ["red heart"]);
+        assert_eq!(heart[0].local_name(), "czerwone serce");
+        assert_eq!(names(find("drzewo", faces)), ["palm tree"]);
+        assert_eq!(names(find("pizza", faces)), ["pizza"], "in English too");
+        assert_eq!(find("pizza", faces)[0].local_name(), "pizza");
+        assert_eq!(group_label(faces), "Buźki i emocje");
+        modlight_core::l10n::set_thread_language(None);
+        for group in groups() {
+            assert_eq!(group_label(&group), group);
+        }
     }
 
     /// Resizing an emoji renders its sticker at every size the drag passes through, and

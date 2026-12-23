@@ -4,8 +4,10 @@
 //!   cursors with `WindowsCursorBitmapRenderer`);
 //! - the desktop picture behind the Wallpaper background (`NSWorkspace`, where upstream
 //!   asked System Events through `osascript`, which needs the Automation permission);
-//! - pictures the `image` crate cannot read (HEIC wallpapers and photos): [`load_image`].
+//! - pictures the `image` crate cannot read (HEIC wallpapers and photos): [`load_image`];
+//! - the names of the emojis in another language than English: [`emoji_names`].
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use image::RgbaImage;
@@ -45,6 +47,20 @@ pub fn desktop_wallpaper() -> Option<(PathBuf, WallpaperOptions)> {
     }
 }
 
+/// What the system calls each emoji in a language ("pl"), as its own window with characters
+/// does. A Mac that keeps the names elsewhere gives none, and the English ones stay.
+pub fn emoji_names(language: &str) -> HashMap<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::emoji_names(language)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = language;
+        HashMap::new()
+    }
+}
+
 /// A picture file in a format of the system's (HEIC, AVIF, camera RAW and so on), upright
 /// when `turned` is set.
 pub fn load_image(path: &Path, turned: bool) -> Option<RgbaImage> {
@@ -53,18 +69,51 @@ pub fn load_image(path: &Path, turned: bool) -> Option<RgbaImage> {
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use std::collections::HashMap;
     use std::path::PathBuf;
 
     use image::RgbaImage;
     use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
     use objc2::{AnyThread, MainThreadMarker};
     use objc2_app_kit::{
         NSBitmapImageFileType, NSBitmapImageRep, NSCursor, NSImage, NSScreen, NSWorkspace,
         NSWorkspaceDesktopImageAllowClippingKey, NSWorkspaceDesktopImageScalingKey,
     };
-    use objc2_foundation::{NSDictionary, NSNumber, NSRect, NSSize};
+    use objc2_foundation::{NSDictionary, NSNumber, NSRect, NSSize, NSString};
 
     use super::WallpaperOptions;
+
+    pub fn emoji_names(language: &str) -> HashMap<String, String> {
+        const FILES: &str = "/System/Library/PrivateFrameworks/CoreEmoji.framework/Resources";
+        if !language.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return HashMap::new();
+        }
+        let path = format!("{FILES}/{language}.lproj/AppleName.strings");
+        // A file of strings by their names, which `NSDictionary` reads whichever way it is
+        // written.
+        #[allow(deprecated)]
+        // SAFETY: a path; what comes back is looked at before it is used.
+        let read = unsafe {
+            NSDictionary::<AnyObject, AnyObject>::dictionaryWithContentsOfFile(&NSString::from_str(
+                &path,
+            ))
+        };
+        let Some(read) = read else {
+            log::info!("Modlight: no emoji names in {path}");
+            return HashMap::new();
+        };
+        let (keys, values) = read.to_vecs();
+        keys.into_iter()
+            .zip(values)
+            .filter_map(|(key, value)| {
+                let text = |object: Retained<AnyObject>| {
+                    object.downcast::<NSString>().ok().map(|s| s.to_string())
+                };
+                Some((text(key)?, text(value)?))
+            })
+            .collect()
+    }
 
     /// The PNG bytes of an `NSImage`'s representation for `scale` (1 or 2), decoded.
     /// A picture larger than the app decodes anywhere else is refused before the system
@@ -193,5 +242,23 @@ mod mac {
             }
         }
         Some((path, options))
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::emoji_names;
+
+    /// The system's own names, as its window with characters shows them.
+    #[test]
+    fn the_system_names_the_emojis_in_polish() {
+        let names = emoji_names("pl");
+        assert!(names.len() > 1000, "{}", names.len());
+        let pizza = names.get("\u{1f355}").map(|n| n.to_lowercase());
+        assert_eq!(pizza.as_deref(), Some("pizza"));
+        assert!(names.values().any(|name| name.contains("serce")));
+        // Only a language is asked for, and one there is none of gives nothing.
+        assert!(emoji_names("../pl").is_empty());
+        assert!(emoji_names("xx").is_empty());
     }
 }

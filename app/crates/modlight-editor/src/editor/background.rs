@@ -186,11 +186,11 @@ impl BackgroundSettings {
         }
     }
 
-    /// Writes every value back (`Options.Background*`).
+    /// Writes every value back (`Options.Background*`) but the smart padding, which only
+    /// its switch changes.
     pub fn write_options(&self, o: &mut ImageEditorOptions) {
         o.background_margin = self.margin;
         o.background_padding = self.padding;
-        o.background_smart_padding = self.smart_padding;
         o.background_rounded_corner = self.rounded_corner;
         o.background_shadow_radius = self.shadow_radius;
         o.background_gradient_color1_hex = self.gradient1.clone();
@@ -238,13 +238,11 @@ impl BackgroundSettings {
         has_image && (!self.insets_valid || self.has_detected_smart_padding())
     }
 
-    /// `DisableBackgroundSmartPaddingIfUnavailable`: an image without a border turns the
-    /// option off for good.
-    pub fn disable_smart_padding_if_unavailable(&mut self, o: &mut ImageEditorOptions) {
-        if self.insets_valid && !self.has_detected_smart_padding() && self.smart_padding {
-            self.smart_padding = false;
-            o.background_smart_padding = false;
-        }
+    /// `DisableBackgroundSmartPaddingIfUnavailable`: for a picture without a border it is
+    /// off, so that nothing is cut to what is drawn on it and flattened. Not upstream: for
+    /// this picture. The option was switched off, for every picture after it too.
+    pub fn disable_smart_padding_if_unavailable(&mut self) {
+        self.smart_padding &= !self.insets_valid || self.has_detected_smart_padding();
     }
 
     /// `ParseAspectRatio`.
@@ -327,7 +325,11 @@ impl BackgroundSettings {
 impl super::Editor {
     /// Changes the Background panel's values: the options follow, the frame redraws.
     pub fn update_background(&mut self, change: impl FnOnce(&mut BackgroundSettings)) {
+        let smart_padding = self.background.smart_padding;
         change(&mut self.background);
+        if self.background.smart_padding != smart_padding {
+            self.options.background_smart_padding = !smart_padding;
+        }
         self.background.write_options(&mut self.options);
         self.background.prepare();
         self.invalidate();
@@ -345,8 +347,14 @@ impl super::Editor {
         }
     }
 
-    /// The host picked a background image (`OnBrowseBackgroundImageClick`).
+    /// The host picked a background image (`OnBrowseBackgroundImageClick`). A file that is
+    /// no picture says so and leaves the background as it was; upstream's was gone.
     pub fn set_background_image(&mut self, path: &str) {
+        let brush = self.background.load_brush(path, ImageLayout::Fill);
+        if !matches!(brush, BackgroundBrush::Image(..)) {
+            self.picture_unreadable(path);
+            return;
+        }
         let path = path.to_string();
         self.update_background(|s| {
             s.image_path = Some(path);
@@ -391,6 +399,31 @@ mod tests {
         assert_eq!(e.background_state().smart_insets, (2, 2, 2, 2));
         let layout = crate::frame::layout(&e.background_state(), e.core.canvas_size());
         assert_eq!(layout.viewport, (12.0, 8.0));
+    }
+
+    /// A picture without a border leaves "Smart padding" on for the ones that have one. It
+    /// was switched off, and saved so.
+    #[test]
+    fn a_picture_without_a_border_leaves_smart_padding_on() {
+        let mut e = Editor::new(ImageEditorOptions::default(), EditorConfig::default());
+        let grey = |shade: u32| Rgba([shade as u8, shade as u8, shade as u8, 255]);
+        let noise = RgbaImage::from_fn(20, 20, |x, y| grey(x * 97 + y * 57));
+        e.load_image(noise, None);
+        e.set_settings_panel_open(true);
+        assert!(!e.background_state().smart_padding);
+        e.update_background(|b| b.margin = 12.0);
+        assert!(e.options.background_smart_padding);
+        let bordered = RgbaImage::from_fn(20, 20, |x, y| {
+            let inside = (4..16).contains(&x) && (4..16).contains(&y);
+            grey(if inside { 0 } else { 250 })
+        });
+        e.load_image(bordered.clone(), None);
+        assert!(e.background_state().smart_padding_active());
+        // Its switch is what is remembered.
+        e.update_background(|b| b.smart_padding = false);
+        assert!(!e.options.background_smart_padding);
+        e.load_image(bordered, None);
+        assert!(!e.background_state().smart_padding_active());
     }
 
     /// An Image background remembered from the last session is read from disk once,
