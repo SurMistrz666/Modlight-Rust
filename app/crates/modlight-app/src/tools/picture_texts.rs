@@ -393,12 +393,15 @@ mod tests {
         state.tools.qa_ocr_text = Some("Kwota: 100 zł\nFaktura 13/2026".into());
         state.find_pictures("faktura".into());
         let mut state = draw(state, |state| {
-            let chosen = window(state).filtered.len() == 1;
-            if chosen && window(state).selected.is_empty() {
-                let window = window(state);
-                window.selected = vec![window.data.items[window.filtered[0]].id];
+            // The one read before is the older one, so the last. On a busy computer the other
+            // may be read before the first frame.
+            let window = window(state);
+            if window.selected.is_empty()
+                && let Some(known) = window.filtered.last()
+            {
+                window.selected = vec![window.data.items[*known].id];
             }
-            names(state).len() == 2
+            window.filtered.len() == 2
         });
         assert_eq!(names(&mut state), ["Screenshot 2.png", "Screenshot 1.png"]);
         assert_eq!(state.tools.texts.left(), 0);

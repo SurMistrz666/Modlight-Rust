@@ -5,7 +5,7 @@ own: what a version says about them is what they do when they are built from its
 The first version listed is the one after `dd8398d9` (2026-12-01), the last build that was
 published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](docs/audit/hunt-2026-12-22/README.md).
 
-## 0.15.0 (unreleased)
+## 0.15.0 (2026-12-24)
 
 ### App
 
