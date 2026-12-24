@@ -375,6 +375,7 @@ impl ModlightApp {
             state.space_look_again(false);
         }
         self.focused = focused;
+        state.looked_at = focused;
         if self.mode != Mode::Shot {
             state.files_from_finder(ctx);
         }
@@ -458,13 +459,10 @@ impl ModlightApp {
                 .get("TaskbarProgressEnabled")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            let progress = self
-                .state
-                .uploads
-                .tasks
-                .average_progress()
-                .filter(|_| enabled)
-                .map(|progress| progress as i32);
+            // Not upstream: of a download from My space when nothing is sent.
+            let sent = self.state.uploads.tasks.average_progress();
+            let progress = sent.or_else(|| self.state.fetches.percentage());
+            let progress = progress.filter(|_| enabled).map(|p| p as i32);
             #[cfg(windows)]
             if let Some(taskbar) = &mut self.taskbar {
                 taskbar.show(progress);
@@ -571,7 +569,8 @@ impl ModlightApp {
                 || !state.queue_snapshot.is_empty()
                 || state.captures.auto_capture.running
                 || !state.captures.scheduled.is_empty()
-                || state.downloads.queue.items().iter().any(|d| d.is_active());
+                || state.downloads.queue.items().iter().any(|d| d.is_active())
+                || !state.fetches.is_empty();
             crate::platform::system::set_working(working, state.captures.recording.is_some());
         }
     }
@@ -1346,6 +1345,7 @@ impl eframe::App for ModlightApp {
     }
 
     fn on_exit(&mut self) {
+        self.state.fetches.stop();
         self.state.downloads_shutdown();
         self.state.uploads.stop_watching();
         crate::tools::close_all(&mut self.state);

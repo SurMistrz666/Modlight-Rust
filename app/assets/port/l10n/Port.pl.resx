@@ -1313,4 +1313,13 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   <data name="FinderLinkCopied" xml:space="preserve">
     <value>Link skopiowany</value>
   </data>
+  <data name="MySpaceFetches" xml:space="preserve">
+    <value>Pobieranie plików: {0}</value>
+  </data>
+  <data name="MySpaceFetchWaits" xml:space="preserve">
+    <value>Serwer przygotowuje plik...</value>
+  </data>
+  <data name="QuitStopsDownload" xml:space="preserve">
+    <value>Trwa jeszcze pobieranie z „Moich plików”. Aby je przerwać i zamknąć Modlight, zakończ go jeszcze raz.</value>
+  </data>
 </root>

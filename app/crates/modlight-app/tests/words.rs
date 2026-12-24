@@ -73,7 +73,7 @@ fn problems() -> BTreeMap<String, Vec<String>> {
 
 /// Screens with a window, a menu, a hint or a notice open over the page: what it lies on is
 /// covered, and meant to be.
-const OVER_A_PAGE: [&str; 24] = [
+const OVER_A_PAGE: [&str; 25] = [
     "capture-menu",
     "download-youtube",
     "finder",
@@ -87,6 +87,7 @@ const OVER_A_PAGE: [&str; 24] = [
     "image-history-settings",
     "metadata-strip",
     "my-space-details",
+    "my-space-download",
     "my-space-drop",
     "my-space-menu",
     "my-space-unlocked",

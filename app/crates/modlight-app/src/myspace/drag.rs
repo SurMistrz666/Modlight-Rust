@@ -250,6 +250,7 @@ impl AppState {
         self.drag.over = self.drag.over_next.take();
 
         if !self.drag.is_active() {
+            self.show_held_up();
             let Some(press) = &self.drag.press else {
                 return;
             };
@@ -663,6 +664,40 @@ mod tests {
         let (_, asked) = carry(&mut harness, card.center(), two);
         let to_two = Some("two".to_string());
         assert_eq!(asked, [Command::MoveTo(vec!["a".into()], to_two)]);
+    }
+
+    /// Escape calls a drag off, as everywhere. It only took the selection away, and the files
+    /// went where they were let go.
+    #[test]
+    fn escape_calls_a_drag_off() {
+        let mut harness = window();
+        let ctx = harness.ctx.clone();
+        let one = tile(&harness, "one").center();
+        let card = egui::Id::new(("cloud-card", "a"));
+        let card = harness.ctx.read_response(card).expect("it is drawn").rect;
+        for from in [card.center(), tile(&harness, "two").center()] {
+            harness.state_mut().pending.clear();
+            harness.hover_at(from);
+            harness.step();
+            harness.drag_at(from);
+            harness.step();
+            let selected = harness.state().space.selected_ids();
+            for at in [from + vec2(12.0, 0.0), one, one] {
+                harness.hover_at(at);
+                harness.step();
+            }
+            assert!(harness.state().drag.is_active());
+            let state = harness.state_mut();
+            state.my_space_key(&ctx, egui::Key::Escape, Modifiers::NONE);
+            harness.run_steps(2);
+            assert!(!harness.state().drag.is_active());
+            assert_eq!(harness.state().space.selected_ids(), selected);
+            harness.drop_at(one);
+            harness.run_steps(2);
+            let moves = |c: &Command| matches!(c, Command::MoveFolder(..) | Command::MoveTo(..));
+            let pending = &harness.state().pending;
+            assert!(!pending.iter().any(moves), "{pending:?}");
+        }
     }
 
     /// The system tells nothing of the pointer during a drag from Finder, and a file let go

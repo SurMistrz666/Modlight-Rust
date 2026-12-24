@@ -15,6 +15,7 @@ use modlight_core::library::{
     CloudFile, LIBRARY_VIEWS, LinkFormat, MAX_FOLDER_DEPTH, convert, pager,
 };
 use modlight_core::messages;
+use modlight_core::names::file_helpers::INVALID_FILE_NAME_CHARS;
 
 use crate::commands::Command;
 use crate::dialogs::confirm::{Confirm, ConfirmAction, ConfirmOutcome};
@@ -24,7 +25,7 @@ use crate::dialogs::link_settings::{LinkSettings, LinkSettingsOutcome};
 use crate::dialogs::prompt::{Prompt, PromptOutcome, PromptPurpose};
 use crate::myspace::Shelves;
 use crate::myspace::search::SortBy;
-use crate::state::{AppState, UNDO_TOAST_SECONDS};
+use crate::state::{AppState, MAX_TOASTS, Toast, UNDO_TOAST_SECONDS};
 use crate::vault::Waiting;
 
 /// Emptying the trash reads it in pages of this size...
@@ -207,6 +208,7 @@ impl AppState {
         self.space.merging = false;
         self.space.merge_queued = false;
         self.space.refreshing = None;
+        self.space.held_up = false;
         let generation = self.space.generation;
         if reload_folders {
             self.load_folders(credential.clone());
@@ -223,7 +225,8 @@ impl AppState {
             return;
         }
         self.space.folders_asked += 1;
-        let asked = self.space.folders_asked;
+        let (asked, changes) = (self.space.folders_asked, self.space.changes);
+        let landed = self.space.landed;
         let api = self.api.clone();
         self.rt.spawn(async move {
             let answer = api.get_folders(&credential).await;
@@ -233,6 +236,12 @@ impl AppState {
                 {
                     return;
                 }
+                state.space.folders_told = asked;
+                // The tallies of before, over those that were corrected since.
+                if state.space.changes != changes && answer.is_ok() {
+                    state.load_folders(credential);
+                    return;
+                }
                 match answer {
                     Ok(list) => {
                         if state.space.apply_folders(list) {
@@ -240,6 +249,10 @@ impl AppState {
                             if let Some(credential) = state.credential() {
                                 state.start_listing(credential, false, 1);
                             }
+                        }
+                        // Shown all the same: files that are sent land one after another.
+                        if state.space.landed != landed {
+                            state.load_folders(credential);
                         }
                     }
                     Err(error) => log::debug!("Modlight: the folder list did not load: {error}"),
@@ -251,6 +264,7 @@ impl AppState {
     /// `over`: the rows take the place of those that are still on the grid.
     fn load_page(&mut self, credential: Credential, target: i64, generation: u64, over: bool) {
         self.space.is_busy = true;
+        let (changes, landed) = (self.space.changes, self.space.landed);
         let query = self.query(target);
         let api = self.api.clone();
         self.rt.spawn(async move {
@@ -276,6 +290,11 @@ impl AppState {
                             state.start_listing(credential, false, last);
                             return;
                         }
+                        // Files went or came while it was on its way.
+                        if state.space.changes != changes {
+                            state.list_same(credential, false);
+                        }
+                        state.newest_since(landed);
                     }
                     Err(ApiError::Unauthorized) => {
                         state.space.loaded_once = true;
@@ -364,8 +383,13 @@ impl AppState {
     /// The page on the grid asked for once more. `asked_for`: somebody pressed Refresh, so
     /// a line shows that it is under way and a failure is said.
     fn list_same(&mut self, credential: Credential, asked_for: bool) {
+        // Somebody else is signed in since: these are not their files.
+        if self.credential().as_ref() != Some(&credential) {
+            return;
+        }
         self.space.top_up += 1;
         let (generation, asked) = (self.space.generation, self.space.top_up);
+        let (changes, landed) = (self.space.changes, self.space.landed);
         self.space.refreshing = asked_for.then_some(asked);
         self.space.listed_at = self.time;
         let query = self.query(self.space.page);
@@ -376,14 +400,26 @@ impl AppState {
                 if state.space.refreshing == Some(asked) {
                     state.space.refreshing = None;
                 }
-                if (state.space.generation, state.space.top_up) != (generation, asked)
-                    || state.drag.is_active()
+                // Asked before files were trashed or edited here: the ones that went would
+                // be back on the grid.
+                if state.space.generation == generation
+                    && state.space.changes != changes
+                    && answer.is_ok()
                 {
+                    state.list_same(credential, asked_for);
+                    return;
+                }
+                if (state.space.generation, state.space.top_up) != (generation, asked) {
+                    return;
+                }
+                if state.drag.is_active() {
+                    state.space.held_up = true;
                     return;
                 }
                 match answer {
                     Ok(page) => {
                         state.rows_replaced(page);
+                        state.newest_since(landed);
                         state.refill_emptied_page();
                     }
                     Err(error) if asked_for => state.report_failure(&error, &credential.host),
@@ -391,6 +427,15 @@ impl AppState {
                 }
             })
         });
+    }
+
+    /// Nothing is dragged any more: the rows that came meanwhile.
+    pub(super) fn show_held_up(&mut self) {
+        if std::mem::take(&mut self.space.held_up)
+            && let Some(credential) = self.credential()
+        {
+            self.list_same(credential, false);
+        }
     }
 
     /// The folder tallies and names changed on the server (`RefreshFolders`).
@@ -404,12 +449,71 @@ impl AppState {
         self.load_folders(credential);
     }
 
+    /// `ids` were trashed, put back or moved, which no answer asked for before knows of
+    /// ([`MySpace::changes`](crate::myspace::model::MySpace::changes)). When another page or
+    /// folder was opened before this was done, that one is asked for again: files moved up into
+    /// it since, or these belong in it. True when it was.
+    fn files_changed(&mut self, ids: &[String]) -> bool {
+        self.space.changes += 1;
+        let elsewhere = ids.iter().any(|id| self.space.file(id).is_none());
+        let stands = self.space.loaded_once && !self.space.is_busy && !self.space.has_error;
+        let credential = self.credential().filter(|_| elsewhere && stands);
+        let again = credential.is_some();
+        if let Some(credential) = credential {
+            self.list_same(credential, false);
+        }
+        again
+    }
+
+    /// The files and the folders here are not what the server has: some of them are gone.
+    fn read_again(&mut self, credential: &Credential) {
+        self.load_folders(credential.clone());
+        if self.space.loaded_once && !self.space.is_busy && !self.space.has_error {
+            self.list_same(credential.clone(), false);
+        }
+    }
+
+    /// Something was not done, as far as the app knows. When the connection broke or the server
+    /// failed, it may have done it, or some of it; and when it did not find what this was about,
+    /// that is still shown here.
+    fn perhaps_done(&mut self, error: &ApiError, credential: &Credential) {
+        let status = error.status();
+        if status.is_none_or(|status| status == 404 || status >= 500) {
+            self.read_again(credential);
+        }
+    }
+
+    /// The server has done what was sent when things stood at `stand`, and `done` corrects the
+    /// tallies by it. When the folders were read meanwhile, they may have had it already; so
+    /// may the cards, when something else was done to the same files. Then they are read again.
+    fn tallied(
+        &mut self,
+        credential: Credential,
+        stand: (u64, u64),
+        done: impl FnOnce(&mut AppState),
+    ) {
+        let alone = self.space.stand() == stand;
+        let asked = self.space.folders_asked;
+        done(self);
+        if !alone && self.space.folders_asked == asked {
+            self.load_folders(credential);
+        }
+    }
+
     /// The tallies are corrected from the cards on the grid. What cannot be is asked of the
     /// server: when some of `ids` are not on the grid any more (another folder or page was
-    /// opened before the answer came), when files came loose and there was no shelf for
-    /// loose ones yet, and for a folder just made.
-    fn recount(&mut self, ids: &[String], loose: bool, made: bool) {
-        let gone = ids.iter().any(|id| self.space.file(id).is_none());
+    /// opened before the answer came) or not `as_before` (that page has them as they are now),
+    /// when files came loose and there was no shelf for loose ones yet, and for a folder just
+    /// made.
+    fn recount(
+        &mut self,
+        ids: &[String],
+        as_before: impl Fn(&CloudFile) -> bool,
+        loose: bool,
+        made: bool,
+    ) {
+        let gone = |id: &String| !self.space.file(id).is_some_and(&as_before);
+        let gone = ids.iter().any(gone);
         if (gone || made || loose && self.space.unfiled.is_none())
             && let Some(credential) = self.credential()
         {
@@ -428,10 +532,30 @@ impl AppState {
         if !self.space.has_account {
             return;
         }
+        self.strip.behind = true;
+        self.space.landed += 1;
         self.space.adjust_folder_tally(folder_id, 1, bytes);
+        // Not upstream, where no tile counted it: sent to no folder by name, it is in the
+        // account's default one or in none, which the server knows. So it does of a folder that
+        // is not here yet. While the folders are read, that is seen to at the end.
+        let counted = folder_id.is_some_and(|id| self.space.find(id).is_some());
+        if !counted
+            && self.space.folders_told == self.space.folders_asked
+            && let Some(credential) = self.credential()
+        {
+            self.load_folders(credential);
+        }
         let now = self.time;
         self.space.flash(folder_id, now);
         self.merge_newest();
+    }
+
+    /// The rows on the grid were asked for when so many uploads had `landed`. A card that a
+    /// later one has got since is not among them.
+    fn newest_since(&mut self, landed: u64) {
+        if self.space.landed != landed {
+            self.merge_newest();
+        }
     }
 
     fn merge_newest(&mut self) {
@@ -450,7 +574,7 @@ impl AppState {
         }
         self.space.merging = true;
         self.space.merge_queued = false;
-        let generation = self.space.generation;
+        let (generation, changes) = (self.space.generation, self.space.changes);
         let query = self.query(self.space.page);
         let api = self.api.clone();
         self.rt.spawn(async move {
@@ -461,6 +585,8 @@ impl AppState {
                 }
                 state.space.merging = false;
                 match answer {
+                    // As for the page on the grid: a file trashed since is no new one.
+                    Ok(_) if state.space.changes != changes => state.space.merge_queued = true,
                     Ok(page) if sorted => state.rows_replaced(page),
                     Ok(page) => state.merged(page),
                     Err(_) => {}
@@ -696,6 +822,7 @@ impl AppState {
         if ids.is_empty() || edit.is_empty() {
             return;
         }
+        let stand = self.space.stand();
         let api = self.api.clone();
         self.rt.spawn(async move {
             let answer = api.edit_uploads(&credential, &ids, &edit).await;
@@ -703,6 +830,7 @@ impl AppState {
                 move |state: &mut AppState, _ctx: &egui::Context| match answer {
                     // Not upstream, which says "done": none of the files is there any more.
                     Ok(result) if result.affected == 0 => {
+                        state.read_again(&credential);
                         state.notice(
                             icons::TRIANGLE_ALERT,
                             t(s::MySpace_DeleteNothingHappened),
@@ -712,12 +840,19 @@ impl AppState {
                     }
                     Ok(result) => {
                         let rows = result.items.unwrap_or_default();
-                        state.edit_done(done, &rows);
+                        if matches!(done, EditDone::Moved { .. }) {
+                            state.tallied(credential, stand, |state| state.edit_done(done, &rows));
+                        } else {
+                            state.edit_done(done, &rows);
+                        }
                     }
-                    Err(error) => match done {
-                        EditDone::Renamed => state.rename_refused(&error, &credential.host),
-                        _ => state.report_failure(&error, &credential.host),
-                    },
+                    Err(error) => {
+                        state.perhaps_done(&error, &credential);
+                        match done {
+                            EditDone::Renamed => state.rename_refused(&error, &credential.host),
+                            _ => state.report_failure(&error, &credential.host),
+                        }
+                    }
                 },
             )
         });
@@ -737,6 +872,9 @@ impl AppState {
                 self.media.motion_bytes.rename(&old, new);
             }
         }
+        if !matches!(done, EditDone::Moved { .. }) {
+            self.space.changes += 1;
+        }
         match done {
             EditDone::Moved {
                 ids,
@@ -744,7 +882,9 @@ impl AppState {
                 made,
                 from,
             } => {
-                self.recount(&ids, target.is_none(), made.is_some());
+                let asked_again = self.files_changed(&ids);
+                let as_before = |file: &CloudFile| file.folder_id != target;
+                self.recount(&ids, as_before, target.is_none(), made.is_some());
                 let now = self.time;
                 self.space
                     .note_files_moved(&ids, target.as_deref(), rows, now);
@@ -762,7 +902,9 @@ impl AppState {
                 if !from.is_empty() {
                     self.offer_undo(Command::UndoMove(from));
                 }
-                self.refill_emptied_page();
+                if !asked_again {
+                    self.refill_emptied_page();
+                }
             }
             EditDone::Published { published } => {
                 self.space.apply_rows(rows);
@@ -780,9 +922,13 @@ impl AppState {
                     let text = format(t(port::RenameFileToast), &[Arg::from(name)]);
                     self.notice(icons::PENCIL, &text, "", false);
                 }
-                // Its place among them is another one now.
-                if self.space.sort == SortBy::Name {
-                    self.space_reload();
+                // Its place among them is another one now. Not from the first page on: the page,
+                // the selection and the details stay.
+                if self.space.sort == SortBy::Name
+                    && self.space.loaded_once
+                    && let Some(credential) = self.credential()
+                {
+                    self.list_same(credential, false);
                 }
             }
             EditDone::CustomUrl { id, old } => {
@@ -857,49 +1003,77 @@ impl AppState {
         }
     }
 
-    /// It ran: its button is not there to be pressed twice.
-    fn undone(&mut self, undo: &Command) {
-        self.toasts
-            .retain(|toast| toast.undo.as_ref() != Some(undo));
+    /// It runs: its button is not there to be pressed twice.
+    fn undone(&mut self, undo: &Command) -> Option<Toast> {
+        let is = |toast: &Toast| toast.undo.as_ref() == Some(undo);
+        let at = self.toasts.iter().position(is)?;
+        Some(self.toasts.remove(at))
+    }
+
+    /// The server did not do it, or not all of it: the notice is there again with what is
+    /// left, since nothing else knows the way back.
+    fn not_undone(&mut self, notice: Option<Toast>, undo: Command) {
+        if let Some(mut notice) = notice {
+            notice.undo = Some(undo);
+            notice.expires = self.time + UNDO_TOAST_SECONDS;
+            self.toasts.insert(0, notice);
+            self.toasts.truncate(MAX_TOASTS);
+        }
     }
 
     /// Not upstream: files that were moved go back, each to the folder it was in. One let go
     /// over the wrong folder had to be looked for there and carried back.
     pub fn undo_move(&mut self, back: Shelves) {
-        self.undone(&Command::UndoMove(back.clone()));
         let Some(credential) = self.credential_or_sign_in() else {
             return;
         };
+        let notice = self.undone(&Command::UndoMove(back.clone()));
+        let stand = self.space.stand();
         let api = self.api.clone();
         self.rt.spawn(async move {
             let mut done = Vec::new();
+            let mut left = Shelves::new();
             let mut failed = None;
             for (folder, ids) in back {
+                // Nobody answers: the others would wait for that as well.
+                if failed
+                    .as_ref()
+                    .is_some_and(|e: &ApiError| e.status().is_none())
+                {
+                    left.push((folder, ids));
+                    continue;
+                }
                 let edit = UploadEdit::new().move_to(folder.as_deref());
                 match api.edit_uploads(&credential, &ids, &edit).await {
                     Ok(result) => done.push((folder, ids, result)),
+                    // This folder may be gone since; the files of the others go back.
                     Err(error) => {
                         failed = Some(error);
-                        break;
+                        left.push((folder, ids));
                     }
                 }
             }
             Box::new(move |state: &mut AppState, _ctx: &egui::Context| {
-                let mut files = 0;
-                for (folder, ids, result) in done {
-                    files += result.affected;
-                    state.recount(&ids, folder.is_none(), false);
-                    let rows = result.items.unwrap_or_default();
-                    let now = state.time;
-                    let folder = folder.as_deref();
-                    state.space.note_files_moved(&ids, folder, &rows, now);
-                    state.forget_cards_gone(&ids);
-                }
+                let files: i64 = done.iter().map(|(_, _, result)| result.affected).sum();
+                state.tallied(credential.clone(), stand, |state| {
+                    state.space.changes += 1;
+                    for (folder, ids, result) in done {
+                        let as_before = |file: &CloudFile| file.folder_id != folder;
+                        state.recount(&ids, as_before, folder.is_none(), false);
+                        let rows = result.items.unwrap_or_default();
+                        let now = state.time;
+                        let folder = folder.as_deref();
+                        state.space.note_files_moved(&ids, folder, &rows, now);
+                        state.forget_cards_gone(&ids);
+                    }
+                });
                 if files > 0 {
                     let text = format(t(port::MySpaceMovedBack), &[Arg::from(files)]);
                     state.notice(icons::UNDO_2, &text, "", false);
                 }
                 if let Some(error) = &failed {
+                    state.load_folders(credential.clone());
+                    state.not_undone(notice, Command::UndoMove(left));
                     state.report_failure(error, &credential.host);
                 } else if files == 0 {
                     let title = t(s::MySpace_DeleteNothingHappened);
@@ -1058,15 +1232,27 @@ impl AppState {
     }
 
     fn remove_files(&mut self, ids: Vec<String>, mode: &'static str) {
+        self.remove_files_or(ids, mode, |_| {});
+    }
+
+    /// `failed`: what else is to be done when the server did not do it.
+    fn remove_files_or(
+        &mut self,
+        ids: Vec<String>,
+        mode: &'static str,
+        failed: impl FnOnce(&mut AppState) + Send + 'static,
+    ) {
         let Some(credential) = self.credential_or_sign_in() else {
-            return;
+            return failed(self);
         };
+        let stand = self.space.stand();
         let api = self.api.clone();
         self.rt.spawn(async move {
             let answer = api.delete_uploads(&credential, &ids, mode).await;
             Box::new(
                 move |state: &mut AppState, _ctx: &egui::Context| match answer {
                     Ok(result) if result.affected == 0 => {
+                        state.read_again(&credential);
                         state.notice(
                             icons::TRIANGLE_ALERT,
                             t(s::MySpace_DeleteNothingHappened),
@@ -1074,8 +1260,14 @@ impl AppState {
                             true,
                         );
                     }
-                    Ok(result) => state.files_removed(&ids, mode, result.affected),
-                    Err(error) => state.report_failure(&error, &credential.host),
+                    Ok(result) => state.tallied(credential, stand, |state| {
+                        state.files_removed(&ids, mode, result.affected)
+                    }),
+                    Err(error) => {
+                        failed(state);
+                        state.perhaps_done(&error, &credential);
+                        state.report_failure(&error, &credential.host);
+                    }
                 },
             )
         });
@@ -1084,15 +1276,32 @@ impl AppState {
     /// The server trashed, restored or deleted `ids` for good: off the grid, the folder
     /// tallies corrected, said in the corner.
     pub(crate) fn files_removed(&mut self, ids: &[String], mode: &str, affected: i64) {
-        self.recount(ids, mode == "restore", false);
+        let asked_again = self.files_changed(ids);
+        let as_before = |file: &CloudFile| match mode {
+            "trash" => !file.is_trashed,
+            "restore" => file.is_trashed,
+            _ => true,
+        };
+        self.recount(ids, as_before, mode == "restore", false);
+        // The trash was opened, or this page read again, before the answer came: those cards
+        // are where they belong.
+        let trash = self.space.trashed;
+        let belongs = |file: &CloudFile| match mode {
+            "trash" => trash && file.is_trashed,
+            "restore" => !trash && !file.is_trashed,
+            _ => false,
+        };
         for id in ids {
+            if self.space.file(id).is_some_and(belongs) {
+                continue;
+            }
             if mode == "restore" {
                 self.space.note_file_restored(id);
             } else {
                 self.space.note_file_removed(id);
             }
-            self.media.forget(id);
         }
+        self.forget_cards_gone(ids);
         if mode == "permanent" {
             self.storage_changed();
         } else {
@@ -1108,21 +1317,16 @@ impl AppState {
         if mode == "trash" {
             self.offer_undo(Command::UndoTrash(ids.to_vec()));
         }
-        // Restored somewhere else than in the trash: they belong to the files on the grid.
-        if mode == "restore"
-            && !self.space.trashed
-            && self.space.loaded_once
-            && let Some(credential) = self.credential()
-        {
-            self.list_same(credential, false);
+        if !asked_again {
+            self.refill_emptied_page();
         }
-        self.refill_emptied_page();
     }
 
     /// Not upstream: what a "Moved to the trash" notice tells of goes back where it was.
     pub fn undo_trash(&mut self, ids: Vec<String>) {
-        self.undone(&Command::UndoTrash(ids.clone()));
-        self.remove_files(ids, "restore");
+        let undo = Command::UndoTrash(ids.clone());
+        let notice = self.undone(&undo);
+        self.remove_files_or(ids, "restore", |state| state.not_undone(notice, undo));
     }
 
     /// Files left the page on screen and took all of it with them while the listing
@@ -1331,11 +1535,23 @@ impl AppState {
             }
             Box::new(move |state: &mut AppState, _ctx: &egui::Context| {
                 state.emptying_trash = false;
+                // Also when a later batch was refused: those before it are gone for good. The
+                // other views show nothing of the trash, and stay as somebody left them.
+                if affected > 0 {
+                    if state.space.trashed {
+                        state.space_reload();
+                    }
+                    state.storage_changed();
+                }
                 if let Some(error) = failure {
+                    if affected == 0 {
+                        state.perhaps_done(&error, &credential);
+                    }
                     state.report_failure(&error, &credential.host);
                     return;
                 }
                 if affected == 0 {
+                    state.read_again(&credential);
                     state.notice(
                         icons::TRIANGLE_ALERT,
                         t(s::MySpace_DeleteNothingHappened),
@@ -1344,8 +1560,6 @@ impl AppState {
                     );
                     return;
                 }
-                state.space_reload();
-                state.storage_changed();
                 let text = format(
                     t(s::MySpace_EmptyTrashDone),
                     &[Arg::Int(affected), Arg::from(cloud_size(bytes))],
@@ -1505,7 +1719,10 @@ impl AppState {
                             state.edit_files(&files, edit, done);
                         }
                     }
-                    Err(error) => state.report_failure(&error, &credential.host),
+                    Err(error) => {
+                        state.perhaps_done(&error, &credential);
+                        state.report_failure(&error, &credential.host);
+                    }
                 },
             )
         });
@@ -1528,7 +1745,10 @@ impl AppState {
                         );
                         state.notice(icons::FOLDER_PEN, &text, "", false);
                     }
-                    Err(error) => state.report_failure(&error, &credential.host),
+                    Err(error) => {
+                        state.perhaps_done(&error, &credential);
+                        state.report_failure(&error, &credential.host);
+                    }
                 },
             )
         });
@@ -1537,12 +1757,11 @@ impl AppState {
     /// Not upstream: all that is in the folder goes along, and its links stay as they are.
     /// `back`: this undoes a move.
     pub fn move_folder(&mut self, id: &str, parent: Option<String>, back: bool) {
-        if back {
-            self.undone(&Command::UndoMoveFolder(id.to_string(), parent.clone()));
-        }
         let Some(credential) = self.credential_or_sign_in() else {
             return;
         };
+        let again = Command::UndoMoveFolder(id.to_string(), parent.clone());
+        let notice = back.then(|| self.undone(&again)).flatten();
         let Some(folder) = self.space.find(id).filter(|f| f.parent_id != parent) else {
             return;
         };
@@ -1570,7 +1789,10 @@ impl AppState {
                         state.notice(icons::FOLDER_INPUT, &text, "", false);
                         state.offer_undo(undo);
                     }
-                    Err(error) => state.move_refused(&error, &credential.host),
+                    Err(error) => {
+                        state.not_undone(notice, again);
+                        state.move_refused(&error, &credential.host);
+                    }
                 }
             })
         });
@@ -1614,7 +1836,10 @@ impl AppState {
                         };
                         state.notice(icon, t(key), "", false);
                     }
-                    Err(error) => state.report_failure(&error, &credential.host),
+                    Err(error) => {
+                        state.perhaps_done(&error, &credential);
+                        state.report_failure(&error, &credential.host);
+                    }
                 },
             )
         });
@@ -1685,7 +1910,10 @@ impl AppState {
                         };
                         state.notice(icons::TRASH_2, &text, "", false);
                     }
-                    Err(error) => state.report_failure(&error, &credential.host),
+                    Err(error) => {
+                        state.perhaps_done(&error, &credential);
+                        state.report_failure(&error, &credential.host);
+                    }
                 },
             )
         });
@@ -1857,28 +2085,28 @@ impl AppState {
             self.vault_wait(&credential, Waiting::Save { name, link, path });
             return;
         }
-        let text = format(t(s::MySpace_DownloadStarted), &[Arg::from(name.as_str())]);
-        self.notice(icons::DOWNLOAD, &text, "", false);
+        let ticket = self.fetches.begin(&name, self.time);
         let api = self.api.clone();
         self.rt.spawn(async move {
-            let result = api.download_to_file(&credential, &link, &path).await;
-            Box::new(
-                move |state: &mut AppState, _ctx: &egui::Context| match result {
-                    Ok(()) => {
-                        let saved = path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_default();
-                        let text = format(t(s::MySpace_DownloadSaved), &[Arg::from(saved)]);
-                        state.notice(icons::CIRCLE_CHECK, &text, "", false);
-                    }
-                    Err(ApiError::Locked(locked)) => {
+            let result = tokio::select! {
+                () = ticket.stop.cancelled() => None,
+                result = api.download_watched(&credential, &link, &path, &ticket.progress) => {
+                    Some(result)
+                }
+            };
+            Box::new(move |state: &mut AppState, _ctx: &egui::Context| {
+                let took = state.fetches.end(ticket.id, state.time);
+                match result {
+                    Some(Ok(())) => state.file_saved(&path, took),
+                    Some(Err(ApiError::Locked(locked))) => {
                         state.vault_refused(&credential, &locked);
                         state.vault_wait(&credential, Waiting::Save { name, link, path });
                     }
-                    Err(error) => state.report_failure(&error, &credential.host),
-                },
-            )
+                    Some(Err(error)) => state.report_failure(&error, &credential.host),
+                    // "Cancel".
+                    None => {}
+                }
+            })
         });
     }
 
@@ -1894,9 +2122,11 @@ impl AppState {
             .extension()
             .map(|e| e.to_string_lossy().to_string())
             .unwrap_or_default();
+        // Not upstream: a file sent from a Mac or the website may be called what Windows calls
+        // nothing ("Why?.png"), and the panel would refuse the name it came up with.
         let mut dialog = rfd::FileDialog::new()
             .set_title(t(s::MySpace_Download))
-            .set_file_name(suggested);
+            .set_file_name(sanitize_file_name(suggested));
         if !extension.is_empty() {
             dialog = dialog.add_filter(extension.to_uppercase(), &[extension.as_str()]);
         }
@@ -1996,13 +2226,18 @@ impl AppState {
                     .map(|w| w.trashed)
                     .unwrap_or(0);
                 self.scanning_duplicates = false;
-                if trashed > 0 {
-                    self.space_reload();
-                    self.refresh_account_strip();
-                    let text = format(t(s::MySpace_DuplicatesTrashed), &[Arg::Int(trashed)]);
-                    self.notice(icons::COPY, &text, "", false);
-                }
+                self.duplicates_trashed(trashed);
             }
+        }
+    }
+
+    /// The window is closed: the grid without the copies that went, and how many they were.
+    fn duplicates_trashed(&mut self, trashed: i64) {
+        if trashed > 0 {
+            self.space_reload();
+            self.refresh_account_strip();
+            let text = format(t(s::MySpace_DuplicatesTrashed), &[Arg::Int(trashed)]);
+            self.notice(icons::COPY, &text, "", false);
         }
     }
 
@@ -2075,17 +2310,31 @@ impl AppState {
         if window.busy {
             return;
         }
-        let ids = window.selected_ids();
-        if ids.is_empty() {
+        if window.selected_ids().is_empty() {
             return;
         }
         window.busy = true;
         window.failed = false;
         window.status = t(s::MySpace_DuplicatesTrashing).to_string();
+        let ticked = window.clone();
         let api = self.api.clone();
         self.rt.spawn(async move {
             let mut affected: i64 = 0;
             let mut failure = None;
+            // Not upstream: the list may be hours old, so what of it leaves a copy behind is
+            // asked anew (`Duplicates::spare_ids`).
+            let mut scan = None;
+            let ids = match api.get_duplicates(&credential).await {
+                Ok(fresh) => {
+                    let ids = ticked.spare_ids(&fresh);
+                    scan = Some(fresh);
+                    ids
+                }
+                Err(error) => {
+                    failure = Some(error);
+                    Vec::new()
+                }
+            };
             for batch in ids.chunks(MAX_DELETE_IDS) {
                 match api.delete_uploads(&credential, batch, "trash").await {
                     Ok(result) => affected = affected.saturating_add(result.affected),
@@ -2096,7 +2345,13 @@ impl AppState {
                 }
             }
             Box::new(move |state: &mut AppState, _ctx: &egui::Context| {
+                if state.credential().as_ref() != Some(&credential) {
+                    return;
+                }
                 let Some(window) = state.windows.duplicates.as_mut() else {
+                    // Not upstream, where nothing was said of copies trashed after the window
+                    // was closed, and the grid went on showing them.
+                    state.duplicates_trashed(affected);
                     return;
                 };
                 window.busy = false;
@@ -2104,7 +2359,12 @@ impl AppState {
                 match failure {
                     Some(ApiError::Unauthorized) => window.fail(t(s::MySpace_TokenRejected)),
                     Some(error) => window.fail(&messages::reason(&error)),
-                    None if affected == 0 => window.fail(t(s::MySpace_DeleteNothingHappened)),
+                    None if affected == 0 => {
+                        if let Some(scan) = scan {
+                            window.apply_scan(scan, true);
+                        }
+                        window.fail(t(s::MySpace_DeleteNothingHappened));
+                    }
                     None => {
                         window.status =
                             format(t(s::MySpace_DuplicatesTrashed), &[Arg::Int(affected)]);
@@ -2156,12 +2416,13 @@ async fn trash_contents(
     Ok(files)
 }
 
-/// A file name the file system will take: path separators and colons replaced.
+/// A file name the file system will take: path separators and colons replaced, and what no
+/// name can hold on Windows.
 fn sanitize_file_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| {
-            if matches!(c, '/' | '\\' | ':' | '\0') {
+            if matches!(c, '/' | '\\' | ':') || INVALID_FILE_NAME_CHARS.contains(&c) {
                 '_'
             } else {
                 c
@@ -2187,6 +2448,12 @@ pub(crate) mod tests {
     fn saved_names_cannot_climb_out_of_the_folder() {
         assert_eq!(sanitize_file_name("../a/b:c.png"), ".._a_b_c.png");
         assert_eq!(sanitize_file_name("  "), "download");
+        let asked = if cfg!(windows) {
+            "Why_.png"
+        } else {
+            "Why?.png"
+        };
+        assert_eq!(sanitize_file_name("Why?.png"), asked);
     }
 
     /// A signed-in state whose server refuses connections at once (nothing listens on
@@ -2412,11 +2679,7 @@ pub(crate) mod tests {
         state.space.files[0].file.row.kind = Some("video".into());
 
         state.download("a", Some("mp3".into()));
-        let started = format(t(s::MySpace_DownloadStarted), &[Arg::from("a.png")]);
-        assert!(
-            state.toasts.iter().all(|t| t.title != started),
-            "nothing has started yet"
-        );
+        assert!(state.fetches.is_empty(), "nothing has started yet");
         settle(&mut state, |s| s.toasts.iter().any(|t| t.failed));
         let refusal = state.toasts.iter().find(|t| t.failed).expect("the refusal");
         assert_eq!(
@@ -2424,7 +2687,7 @@ pub(crate) mod tests {
             format(t(s::MySpace_ConvertRefusedTitle), &[Arg::from("MP3")])
         );
         assert_eq!(refusal.detail, convert::refusal_text("no-audio"));
-        assert!(state.toasts.iter().all(|t| t.title != started));
+        assert!(state.fetches.is_empty());
         assert!(
             !profile.path().join("Downloads").exists(),
             "no destination was asked for"
@@ -2920,6 +3183,12 @@ pub(crate) mod tests {
         pub(crate) asked: Vec<String>,
         /// Requests that start like this are answered a third of a second late.
         pub(crate) slow: Option<&'static str>,
+        /// The files that are the same, by their checksum.
+        same: Vec<(&'static str, Vec<&'static str>)>,
+        /// Requests that start like this are refused, after so many that were not.
+        down: Option<(&'static str, usize)>,
+        /// Those are carried out, and the answer is an error all the same.
+        lost: Option<&'static str>,
     }
 
     impl Shelf {
@@ -2953,6 +3222,14 @@ pub(crate) mod tests {
             };
             let body: Value = serde_json::from_str(body).unwrap_or_default();
             let ids: Vec<String> = serde_json::from_value(body["ids"].clone()).unwrap_or_default();
+            if let Some((what, left)) = &mut self.down
+                && format!("{method} {path}").starts_with(*what)
+            {
+                if *left == 0 {
+                    return json!({"down": true});
+                }
+                *left -= 1;
+            }
             match (method, url.path()) {
                 ("GET", "/api/uploads") => {
                     let number = |name| get(name).unwrap().parse::<usize>().unwrap();
@@ -2986,6 +3263,10 @@ pub(crate) mod tests {
                     json!({"page": page, "perPage": per_page, "total": all.len(), "items": items})
                 }
                 ("PATCH", "/api/uploads") => {
+                    let folder = body["folderId"].as_str().map(str::to_string);
+                    if folder.is_some_and(|folder| !self.folders.contains(&folder)) {
+                        return json!({"error": "Folder not found."});
+                    }
                     for file in self.files.iter_mut().filter(|f| ids.contains(&f.0)) {
                         if let Some(folder) = body.get("folderId") {
                             file.1 = folder.as_str().map(str::to_string);
@@ -3016,6 +3297,21 @@ pub(crate) mod tests {
                         }
                     }
                     json!({"mode": mode, "requested": ids.len(), "affected": affected})
+                }
+                ("GET", "/api/duplicates") => {
+                    let live = |id: &&&str| self.files.iter().any(|f| f.0 == **id && !f.2);
+                    let mut groups = Vec::new();
+                    for (checksum, ids) in &self.same {
+                        let files = ids.iter().filter(live).map(
+                            |id| json!({"id": id, "filename": format!("{id}.png"), "size": 100}),
+                        );
+                        let files: Vec<Value> = files.collect();
+                        if files.len() > 1 {
+                            groups.push(json!({"checksum": checksum, "copies": files.len(),
+                                "size": 100, "files": files}));
+                        }
+                    }
+                    json!({"totalGroups": groups.len(), "groups": groups})
                 }
                 ("POST", "/api/folders") => {
                     let name = body["name"].as_str().unwrap().to_string();
@@ -3100,11 +3396,17 @@ pub(crate) mod tests {
                 let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or("/"));
                 let answer = served.lock().unwrap().answer(method, path, &body);
                 let slow = served.lock().unwrap().slow;
+                let lost = served.lock().unwrap().lost;
                 if slow.is_some_and(|slow| format!("{method} {path}").starts_with(slow)) {
                     std::thread::sleep(std::time::Duration::from_millis(333));
                 }
-                let gone = answer.get("error").is_some();
-                let status = if gone { "404 Not Found" } else { "200 OK" };
+                let lost = lost.is_some_and(|lost| format!("{method} {path}").starts_with(lost));
+                let status = match (answer.get("error"), answer.get("down")) {
+                    (Some(_), _) => "404 Not Found",
+                    (_, Some(_)) => "503 Service Unavailable",
+                    _ if lost => "502 Bad Gateway",
+                    _ => "200 OK",
+                };
                 let answer = answer.to_string();
                 let _ = write!(
                     stream,
@@ -3211,6 +3513,95 @@ pub(crate) mod tests {
         assert!(state.toasts.iter().all(|t| t.undo.is_none()));
         let one = Some("one".to_string());
         assert_eq!(places(&shelf), [one.clone(), None, one]);
+    }
+
+    /// The server did not answer for a moment, and the notice with the way back was gone. Where
+    /// the files had been was known nowhere else.
+    #[test]
+    fn an_undo_that_failed_can_be_tried_again() {
+        let files = [
+            ("a", Some("one"), false),
+            ("b", Some("two"), false),
+            ("c", None, false),
+        ];
+        let (mut state, shelf) = Shelf::new(&files, &["one", "two", "three"]).serve();
+        open_library(&mut state, 30);
+        let undo = |state: &mut AppState| {
+            state.toasts.retain(|t| !t.failed);
+            let ctx = egui::Context::default();
+            state.my_space_key(&ctx, egui::Key::Z, egui::Modifiers::COMMAND);
+            for command in std::mem::take(&mut state.pending) {
+                state.run(command, &ctx);
+            }
+        };
+        let offered = |s: &AppState| s.toasts.iter().any(|t| t.undo.is_some());
+        let failed = |s: &AppState| s.toasts.iter().any(|t| t.failed);
+        let places = || -> Vec<Option<String>> {
+            let shelf = shelf.lock().unwrap();
+            shelf.files.iter().map(|f| f.1.clone()).collect()
+        };
+        let all = |a: Option<&str>, b: Option<&str>, c: Option<&str>| {
+            [a, b, c].map(|place| place.map(str::to_string)).to_vec()
+        };
+
+        let three = Some("three");
+        state.move_files(&["a", "b", "c"].map(String::from), three.map(String::from));
+        settle(&mut state, offered);
+        assert_eq!(places(), all(three, three, three));
+        shelf.lock().unwrap().down = Some(("PATCH", 1));
+        undo(&mut state);
+        settle(&mut state, failed);
+        assert_eq!(places(), all(Some("one"), three, three));
+        shelf.lock().unwrap().down = None;
+        undo(&mut state);
+        settle(&mut state, |s| {
+            places()[2].is_none() && !s.toasts.is_empty()
+        });
+        assert_eq!(places(), all(Some("one"), Some("two"), None));
+        assert!(!offered(&state));
+
+        state.remove_files(vec!["a".into()], "trash");
+        settle(&mut state, offered);
+        shelf.lock().unwrap().down = Some(("DELETE", 0));
+        undo(&mut state);
+        settle(&mut state, failed);
+        assert!(shelf.lock().unwrap().files[0].2);
+        shelf.lock().unwrap().down = None;
+        undo(&mut state);
+        settle(&mut state, |_| !shelf.lock().unwrap().files[0].2);
+        assert!(!shelf.lock().unwrap().files[0].2);
+
+        settle(&mut state, |s| s.space.find("one").is_some());
+        state.move_folder("one", Some("two".into()), false);
+        settle(&mut state, offered);
+        let parent = |s: &AppState| s.space.find("one").unwrap().parent_id.clone();
+        settle(&mut state, |s| parent(s).is_some());
+        shelf.lock().unwrap().down = Some(("PATCH", 0));
+        undo(&mut state);
+        settle(&mut state, failed);
+        shelf.lock().unwrap().down = None;
+        undo(&mut state);
+        settle(&mut state, |s| parent(s).is_none());
+        assert_eq!(parent(&state), None);
+    }
+
+    /// A folder deleted since: the files of the others stayed where they were let go, too.
+    #[test]
+    fn files_go_back_though_the_folder_of_one_is_gone() {
+        let files = [("a", Some("one"), false), ("b", Some("two"), false)];
+        let (mut state, shelf) = Shelf::new(&files, &["one", "two", "three"]).serve();
+        open_library(&mut state, 30);
+        state.move_files(&["a", "b"].map(String::from), Some("three".into()));
+        settle(&mut state, |s| s.toasts.iter().any(|t| t.undo.is_some()));
+        shelf.lock().unwrap().folders.remove(0);
+        let back = state.toasts[0].undo.clone().unwrap();
+        state.run(back, &egui::Context::default());
+        settle(&mut state, |s| s.toasts.iter().any(|t| t.failed));
+        let places = shelf.lock().unwrap().files.clone();
+        let places: Vec<_> = places.iter().map(|f| f.1.as_deref()).collect();
+        assert_eq!(places, [Some("three"), Some("two")]);
+        let said = format(t(port::MySpaceMovedBack), &[Arg::from(1usize)]);
+        assert!(state.toasts.iter().any(|t| t.title == said));
     }
 
     /// The server's words are English.
@@ -3835,5 +4226,508 @@ pub(crate) mod tests {
             "nothing was sent: {:?}",
             shelf.lock().unwrap().asked
         );
+    }
+
+    // ------------------------------------------------------------------ answers that cross
+
+    /// Run completions for so many milliseconds.
+    fn wait(state: &mut AppState, ms: u64) {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        settle(state, |_| std::time::Instant::now() > until);
+    }
+
+    /// Let the server have a listing that was just asked for; its answer takes its time.
+    fn let_it_be_asked(shelf: &Mutex<Shelf>, before: usize) {
+        let started = std::time::Instant::now();
+        while listings(shelf).len() == before && started.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(listings(shelf).len() > before);
+    }
+
+    /// The question before the trash is a window of its own. Answered, it leads back to this
+    /// one, which asks for its files again at the very moment they are deleted: the answer
+    /// that still had them came last and put them back on the grid. So did an upload that
+    /// landed at that moment, and a search.
+    #[test]
+    fn an_answer_from_before_does_not_bring_files_back() {
+        type Ask = fn(&mut AppState);
+        let asks: [(&str, Ask); 4] = [
+            ("another look", |state| {
+                state.time += LOOK_AGAIN_SECONDS + 1.0;
+                state.space_look_again(false);
+            }),
+            ("Refresh", |state| state.space_refresh()),
+            ("an upload", |state| state.note_upload_landed(None, 100)),
+            ("a search", |state| {
+                state.space.search.text = "may".into();
+                state.space_search();
+            }),
+        ];
+        for (what, ask) in asks {
+            let files = [
+                ("may-1", None, false),
+                ("may-2", None, false),
+                ("may-3", Some("one"), false),
+            ];
+            let (mut state, shelf) = Shelf::new(&files, &["one"]).serve();
+            open_library(&mut state, 30);
+            shelf.lock().unwrap().slow = Some("GET /api/uploads");
+            let before = listings(&shelf).len();
+            ask(&mut state);
+            let_it_be_asked(&shelf, before);
+            state.remove_files(vec!["may-1".into()], "trash");
+            settle(&mut state, |s| shown(s) == ["may-2", "may-3"]);
+            wait(&mut state, 900);
+            settle(&mut state, |s| shown(s) == ["may-2", "may-3"]);
+            assert_eq!(shown(&state), ["may-2", "may-3"], "{what}");
+            assert!(!state.space.is_busy && state.space.refreshing.is_none());
+        }
+    }
+
+    /// The tallies too: a folder kept counting a file that had just left it.
+    #[test]
+    fn an_older_count_of_a_folder_does_not_stay() {
+        let files = [("a", Some("one"), false), ("b", Some("one"), false)];
+        let (mut state, shelf) = Shelf::new(&files, &["one"]).serve();
+        open_library(&mut state, 30);
+        let asked = |shelf: &Mutex<Shelf>| {
+            let asked = &shelf.lock().unwrap().asked;
+            asked.iter().filter(|r| r.contains("/api/folders")).count()
+        };
+        shelf.lock().unwrap().slow = Some("GET /api/folders");
+        let before = asked(&shelf);
+        state.refresh_folders();
+        settle(&mut state, |_| asked(&shelf) > before);
+        state.remove_files(vec!["a".into()], "trash");
+        settle(&mut state, |s| shown(s) == ["b"]);
+        wait(&mut state, 900);
+        assert_eq!(state.space.find("one").unwrap().file_count, 1);
+    }
+
+    /// The folders are read while files are on their way to the trash or to another folder, as
+    /// they are when the question before that has led back to this window. That answer knew of
+    /// it already, and the files were counted twice: "one" said 0 with a file in it.
+    #[test]
+    fn a_folder_is_not_corrected_twice() {
+        type Do = fn(&mut AppState);
+        let dos: [(&str, Do); 2] = [
+            ("DELETE", |state| {
+                state.remove_files(vec!["a".into()], "trash")
+            }),
+            ("PATCH", |state| {
+                state.move_files(&["a".into()], Some("two".into()))
+            }),
+        ];
+        for (request, run) in dos {
+            let files = [("a", Some("one"), false), ("b", Some("one"), false)];
+            let (mut state, shelf) = Shelf::new(&files, &["one", "two"]).serve();
+            open_library(&mut state, 30);
+            let asked = |what: &str| {
+                let asked = &shelf.lock().unwrap().asked;
+                asked.iter().filter(|r| r.starts_with(what)).count()
+            };
+            shelf.lock().unwrap().slow = Some(request);
+            run(&mut state);
+            settle(&mut state, |_| asked(request) > 0);
+            state.refresh_folders();
+            let count = |s: &AppState| s.space.find("one").unwrap().file_count;
+            settle(&mut state, |s| count(s) == 1);
+            assert_eq!(count(&state), 1);
+            wait(&mut state, 900);
+            assert_eq!(count(&state), 1, "{request}");
+        }
+    }
+
+    /// A file deleted, and the trash opened to look at it there before the server had answered:
+    /// the answer took it off that grid as well.
+    #[test]
+    fn a_file_is_in_the_trash_that_was_opened_at_once() {
+        let files = [("a", None, false), ("b", None, false)];
+        let (mut state, shelf) = Shelf::new(&files, &["one"]).serve();
+        open_library(&mut state, 30);
+        let asked = || {
+            let asked = &shelf.lock().unwrap().asked;
+            asked.iter().any(|r| r.starts_with("DELETE"))
+        };
+        shelf.lock().unwrap().slow = Some("DELETE");
+        state.remove_files(vec!["a".into()], "trash");
+        settle(&mut state, |_| asked());
+        let trash = LIBRARY_VIEWS.iter().position(|v| v.is_trash).unwrap();
+        state.space_select_view(trash);
+        settle(&mut state, |s| shown(s) == ["a"]);
+        wait(&mut state, 900);
+        assert_eq!((shown(&state), state.space.total), (vec!["a"], 1));
+
+        // And one put back, on the page that was read again meanwhile.
+        state.space_select_view(0);
+        settle(&mut state, |s| shown(s) == ["b"]);
+        shelf.lock().unwrap().asked.clear();
+        state.remove_files(vec!["a".into()], "restore");
+        settle(&mut state, |_| asked());
+        state.space_refresh();
+        settle(&mut state, |s| shown(s).len() == 2);
+        wait(&mut state, 900);
+        assert_eq!((shown(&state), state.space.total), (vec!["a", "b"], 2));
+        assert_eq!(state.space.unfiled.as_ref().unwrap().file_count, 2);
+    }
+
+    /// The server names a file in the trash as well when it is moved, and may say so before it
+    /// has told that the file went there. The card goes all the same.
+    #[test]
+    fn a_file_moved_while_it_is_trashed_leaves_the_grid() {
+        let files = [("a", None, false), ("b", None, false)];
+        let (mut state, shelf) = Shelf::new(&files, &["one"]).serve();
+        open_library(&mut state, 30);
+        shelf.lock().unwrap().slow = Some("DELETE");
+        state.remove_files(vec!["a".into()], "trash");
+        settle(&mut state, |_| shelf.lock().unwrap().files[0].2);
+        state.move_files(&["a".into()], Some("one".into()));
+        settle(&mut state, |s| shown(s) == ["b"]);
+        wait(&mut state, 500);
+        assert_eq!((shown(&state), state.space.total), (vec!["b"], 1));
+        assert_eq!(state.space.find("one").unwrap().file_count, 0);
+    }
+
+    /// The server had done it, or some of it, when the connection broke or it failed half way:
+    /// the files stayed on the grid, and a second try said that nothing had happened.
+    #[test]
+    fn what_was_done_shows_though_the_answer_is_lost() {
+        type Do = fn(&mut AppState);
+        let dos: [(&str, Do); 3] = [
+            ("DELETE", |state| {
+                state.remove_files(vec!["a".into()], "trash")
+            }),
+            ("PATCH", |state| {
+                state.move_files(&["a".into()], Some("two".into()))
+            }),
+            ("PATCH", |state| {
+                let shelves = vec![(Some("two".to_string()), vec!["a".to_string()])];
+                state.undo_move(shelves);
+            }),
+        ];
+        for (request, run) in dos {
+            let files = [("a", Some("one"), false), ("b", Some("one"), false)];
+            let (mut state, shelf) = Shelf::new(&files, &["one", "two"]).serve();
+            open_library(&mut state, 30);
+            state.space_navigate_to(Some("one".into()));
+            settle(&mut state, |s| shown(s).len() == 2);
+            shelf.lock().unwrap().lost = Some(request);
+            run(&mut state);
+            settle(&mut state, |s| s.toasts.iter().any(|t| t.failed));
+            settle(&mut state, |s| shown(s) == ["b"]);
+            assert_eq!(shown(&state), ["b"], "{request}");
+            let count = |s: &AppState| s.space.find("one").unwrap().file_count;
+            settle(&mut state, |s| count(s) == 1);
+            assert_eq!(count(&state), 1, "{request}");
+        }
+    }
+
+    /// Files deleted in the web panel meanwhile: "The server changed nothing. Those files may
+    /// already be gone", and there they still were, with their folder counting them.
+    #[test]
+    fn files_that_are_gone_do_not_stay() {
+        type Do = fn(&mut AppState);
+        let dos: [Do; 2] = [
+            |state| state.remove_files(vec!["a".into()], "trash"),
+            |state| state.move_files(&["a".into()], Some("two".into())),
+        ];
+        for run in dos {
+            let files = [("a", Some("one"), false), ("b", Some("one"), false)];
+            let (mut state, shelf) = Shelf::new(&files, &["one", "two"]).serve();
+            open_library(&mut state, 30);
+            shelf.lock().unwrap().files.remove(0);
+            run(&mut state);
+            settle(&mut state, |s| s.toasts.iter().any(|t| t.failed));
+            settle(&mut state, |s| shown(s) == ["b"]);
+            assert_eq!(shown(&state), ["b"]);
+            let count = |s: &AppState| s.space.find("one").unwrap().file_count;
+            settle(&mut state, |s| count(s) == 1);
+            assert_eq!(count(&state), 1);
+        }
+    }
+
+    /// Nor does it forget a file that landed while the folders were read.
+    #[test]
+    fn an_upload_that_lands_while_the_folders_are_read_is_counted() {
+        let (mut state, shelf) = Shelf::new(&[("a", Some("one"), false)], &["one"]).serve();
+        open_library(&mut state, 30);
+        shelf.lock().unwrap().slow = Some("GET /api/folders");
+        let asked = || {
+            let asked = &shelf.lock().unwrap().asked;
+            asked.iter().filter(|r| r.contains("/api/folders")).count()
+        };
+        let before = asked();
+        state.refresh_folders();
+        settle(&mut state, |_| asked() > before);
+        let new = ("new".to_string(), Some("one".to_string()), false);
+        shelf.lock().unwrap().files.insert(0, new);
+        state.note_upload_landed(Some("one"), 100);
+        wait(&mut state, 1100);
+        assert_eq!(state.space.find("one").unwrap().file_count, 2);
+    }
+
+    /// A file landed while the page was being read, and that answer, without it, came last:
+    /// the new card was gone again.
+    #[test]
+    fn a_new_file_stays_when_an_older_answer_comes_last() {
+        type Do = fn(&mut AppState);
+        for read in [AppState::space_refresh as Do, AppState::space_reload as Do] {
+            let (mut state, shelf) = Shelf::new(&[("a", None, false)], &["one"]).serve();
+            open_library(&mut state, 30);
+            let before = listings(&shelf).len();
+            shelf.lock().unwrap().slow = Some("GET /api/uploads");
+            read(&mut state);
+            let_it_be_asked(&shelf, before);
+            let mut now = shelf.lock().unwrap();
+            now.slow = None;
+            now.files.insert(0, ("new".to_string(), None, false));
+            drop(now);
+            state.note_upload_landed(Some("root"), 100);
+            settle(&mut state, |s| shown(s).contains(&"new"));
+            wait(&mut state, 900);
+            assert_eq!(shown(&state), ["new", "a"]);
+            assert_eq!(state.space.total, 2);
+        }
+    }
+
+    /// An answer that came while a card was dragged was not put under the pointer, nor shown
+    /// when that was over: a file that was gone stayed.
+    #[test]
+    fn what_came_during_a_drag_shows_after_it() {
+        let files = [("a", None, false), ("b", None, false)];
+        let (mut state, shelf) = Shelf::new(&files, &["one"]).serve();
+        open_library(&mut state, 30);
+        shelf.lock().unwrap().files.remove(0);
+        let asked = listings(&shelf).len();
+        state.space_refresh();
+        state.drag.moving = vec!["b".into()];
+        settle(&mut state, |s| {
+            listings(&shelf).len() > asked && s.space.refreshing.is_none()
+        });
+        assert_eq!(shown(&state), ["a", "b"]);
+        state.drag.clear();
+        state.update_drag(&egui::Context::default());
+        settle(&mut state, |s| shown(s) == ["b"]);
+        assert_eq!(shown(&state), ["b"]);
+    }
+
+    /// Sent with no folder open, files go to the account's default folder, or to none, and
+    /// which it was the answer does not say for a large one. No tile counted them.
+    #[test]
+    fn uploads_count_wherever_the_account_puts_them() {
+        let (mut state, shelf) = Shelf::new(&[("a", Some("one"), false)], &["one"]).serve();
+        open_library(&mut state, 30);
+        shelf.lock().unwrap().asked.clear();
+        for name in ["b", "c", "d", "e", "f"] {
+            let new = (name.to_string(), Some("one".to_string()), false);
+            shelf.lock().unwrap().files.insert(0, new);
+            state.note_upload_landed(None, 100);
+        }
+        // The first one in no folder: there was no tile for it.
+        assert!(state.space.unfiled.is_none());
+        let loose = ("g".to_string(), None, false);
+        shelf.lock().unwrap().files.insert(0, loose);
+        state.note_upload_landed(Some("root"), 100);
+        let count = |s: &AppState| s.space.find("one").unwrap().file_count;
+        settle(&mut state, |s| count(s) == 6 && s.space.unfiled.is_some());
+        assert_eq!(count(&state), 6);
+        assert_eq!(state.space.unfiled.as_ref().unwrap().file_count, 1);
+        wait(&mut state, 200);
+        let asked = shelf.lock().unwrap().asked.clone();
+        let asked = asked.iter().filter(|r| r.contains("/api/folders")).count();
+        assert!(asked <= 2, "not once for each file: {asked}");
+        // Also while another page is on its way.
+        let last = ("h".to_string(), Some("one".to_string()), false);
+        shelf.lock().unwrap().files.insert(0, last);
+        state.space_navigate_to(Some("one".into()));
+        state.note_upload_landed(None, 100);
+        settle(&mut state, |s| count(s) == 7);
+        assert_eq!(count(&state), 7);
+    }
+
+    /// Files of the first page go to the trash, and the second one is opened before the server
+    /// has answered: it stayed as it was before they went, and the ten files that moved up into
+    /// it were on neither that page nor the next.
+    #[test]
+    fn a_page_opened_before_the_trash_was_done_follows() {
+        let ids: Vec<String> = (0..100).map(|i| format!("f{i:02}")).collect();
+        let files: Vec<(&str, Option<&str>, bool)> =
+            ids.iter().map(|id| (id.as_str(), None, false)).collect();
+        let (mut state, shelf) = Shelf::new(&files, &["one"]).serve();
+        open_library(&mut state, 30);
+        state.space_go_to_page(2);
+        settle(&mut state, |s| s.space.loaded_once);
+        assert_eq!(shown(&state)[0], "f30");
+        for file in &mut shelf.lock().unwrap().files[..10] {
+            file.2 = true;
+        }
+        state.files_removed(&ids[..10], "trash", 10);
+        settle(&mut state, |s| s.space.total == 90);
+        assert_eq!((shown(&state)[0], shown(&state)[29]), ("f40", "f69"));
+        assert_eq!((state.space.page, state.space.total), (2, 90));
+    }
+
+    /// Let go over a folder that is opened at once, before the server has moved them: it said
+    /// that it was empty.
+    #[test]
+    fn files_moved_into_the_open_folder_show_in_it() {
+        let files = [("a", None, false), ("b", None, false)];
+        let (mut state, shelf) = Shelf::new(&files, &["one"]).serve();
+        open_library(&mut state, 30);
+        state.space_navigate_to(Some("one".into()));
+        settle(&mut state, |s| s.space.loaded_once);
+        assert!(shown(&state).is_empty());
+        shelf.lock().unwrap().files[0].1 = Some("one".into());
+        let done = EditDone::Moved {
+            ids: vec!["a".into()],
+            target: Some("one".into()),
+            made: None,
+            from: Vec::new(),
+        };
+        state.edit_done(done, &[row("a", Some("one"))]);
+        settle(&mut state, |s| shown(s) == ["a"]);
+        assert_eq!(shown(&state), ["a"]);
+    }
+
+    /// In the order of names a new name led back to the first page, with nothing selected and
+    /// the details closed.
+    #[test]
+    fn a_new_name_keeps_the_page_and_the_selection() {
+        let files = [("a", None, false), ("b", None, false), ("c", None, false)];
+        let (mut state, shelf) = Shelf::new(&files, &["one"]).serve();
+        open_library(&mut state, 30);
+        state.space_sort_by(SortBy::Name);
+        settle(&mut state, |s| !s.space.is_busy);
+        state.space.select_file("b");
+        let before = listings(&shelf).len();
+        state.edit_done(EditDone::Renamed, &[row("b", None)]);
+        assert_eq!(state.space.selected_ids(), ["b"]);
+        let_it_be_asked(&shelf, before);
+        wait(&mut state, 100);
+        assert_eq!(shown(&state), ["a", "b", "c"]);
+        assert_eq!(state.space.selected_ids(), ["b"]);
+    }
+
+    // ------------------------------------------------------------------ the trash, emptied
+
+    /// It goes in batches. When a later one was refused, the files of the first stayed on the
+    /// grid and in the storage figure, though they were gone for good.
+    #[test]
+    fn a_trash_emptied_in_part_shows_what_is_left() {
+        let ids: Vec<String> = (0..510).map(|i| format!("f{i:03}")).collect();
+        let files: Vec<(&str, Option<&str>, bool)> =
+            ids.iter().map(|id| (id.as_str(), None, true)).collect();
+        let (mut state, shelf) = Shelf::new(&files, &["one"]).serve();
+        open_library(&mut state, 30);
+        let trash = LIBRARY_VIEWS.iter().position(|v| v.is_trash).unwrap();
+        state.space_select_view(trash);
+        settle(&mut state, |s| shown(s).len() == 30);
+        shelf.lock().unwrap().down = Some(("DELETE", 1));
+        state.delete_trash(ids);
+        settle(&mut state, |s| s.toasts.iter().any(|t| t.failed));
+        assert_eq!(shelf.lock().unwrap().files.len(), 10);
+        settle(&mut state, |s| s.space.total == 10 && !s.space.is_busy);
+        assert_eq!((shown(&state).len(), state.space.total), (10, 10));
+    }
+
+    /// That takes a while, and the person goes on to other files. When it was done they were
+    /// back on the first page, and what they had selected was not.
+    #[test]
+    fn a_trash_emptied_meanwhile_leaves_the_other_files_alone() {
+        let files = [("a", None, false), ("b", None, false), ("old", None, true)];
+        let (mut state, shelf) = Shelf::new(&files, &["one"]).serve();
+        open_library(&mut state, 30);
+        state.space.select_file("b");
+        state.delete_trash(vec!["old".into()]);
+        settle(&mut state, |s| !s.emptying_trash);
+        assert_eq!(shelf.lock().unwrap().files.len(), 2);
+        assert_eq!(state.space.selected_ids(), ["b"]);
+        assert_eq!(state.toasts.iter().filter(|t| t.failed).count(), 0);
+    }
+
+    // ------------------------------------------------------------------ duplicates
+
+    /// The window with two pairs, "a1" and "a2", "b1" and "b2", the second of each ticked.
+    fn two_pairs() -> (AppState, Arc<Mutex<Shelf>>) {
+        let files = ["a1", "a2", "b1", "b2"].map(|id| (id, None, false));
+        let mut shelf = Shelf::new(&files, &["one"]);
+        shelf.same = vec![("aa", vec!["a1", "a2"]), ("bb", vec!["b1", "b2"])];
+        let (mut state, shelf) = shelf.serve();
+        open_library(&mut state, 30);
+        state.scan_duplicates();
+        settle(&mut state, |s| ticked(s).len() == 2);
+        assert_eq!(ticked(&state), ["a2", "b2"]);
+        (state, shelf)
+    }
+
+    fn ticked(state: &AppState) -> Vec<String> {
+        let window = state.windows.duplicates.as_ref();
+        window.map(|w| w.selected_ids()).unwrap_or_default()
+    }
+
+    fn live(shelf: &Mutex<Shelf>) -> Vec<String> {
+        let shelf = shelf.lock().unwrap();
+        let live = shelf.files.iter().filter(|f| !f.2);
+        live.map(|f| f.0.clone()).collect()
+    }
+
+    /// One pair cleaned up, and the other, of which both were to stay, was ticked again: the
+    /// next press of the button took its copy too.
+    #[test]
+    fn a_cleanup_leaves_the_other_ticks_as_they_were() {
+        let (mut state, shelf) = two_pairs();
+        state.windows.duplicates.as_mut().unwrap().sets[1].clear_selection();
+        state.trash_duplicates();
+        let sets = |s: &AppState| {
+            let window = s.windows.duplicates.as_ref().unwrap();
+            (window.busy, window.sets.len())
+        };
+        settle(&mut state, |s| sets(s) == (false, 1));
+        assert_eq!(live(&shelf), ["a1", "b1", "b2"]);
+        assert_eq!(ticked(&state), Vec::<String>::new());
+    }
+
+    /// The copy that was to stay was deleted on a phone while the window was open: the button
+    /// that keeps a copy of everything took the last one. The other pair is cleaned up.
+    #[test]
+    fn a_cleanup_does_not_take_the_last_copy() {
+        let (mut state, shelf) = two_pairs();
+        shelf.lock().unwrap().files[0].2 = true;
+        state.trash_duplicates();
+        settle(&mut state, |s| ticked(s).is_empty());
+        assert_eq!(live(&shelf), ["a2", "b1"]);
+
+        // Only such a set is left: nothing goes, and the list is the new one.
+        let (mut state, shelf) = two_pairs();
+        shelf.lock().unwrap().files[0].2 = true;
+        shelf.lock().unwrap().files[2].2 = true;
+        state.trash_duplicates();
+        settle(&mut state, |s| ticked(s).is_empty());
+        assert_eq!(live(&shelf), ["a2", "b2"]);
+        let window = state.windows.duplicates.as_ref().unwrap();
+        assert!(window.sets.is_empty() && !window.busy && window.trashed == 0);
+
+        // Both copies ticked by hand are both meant.
+        let (mut state, shelf) = two_pairs();
+        state.windows.duplicates.as_mut().unwrap().sets[0].files[0].selected = true;
+        state.trash_duplicates();
+        settle(&mut state, |s| ticked(s).is_empty());
+        assert_eq!(live(&shelf), ["b1"]);
+    }
+
+    /// The window closed while the copies were on their way to the trash: the grid went on
+    /// showing them, and nothing was said.
+    #[test]
+    fn a_cleanup_whose_window_was_closed_is_told() {
+        let (mut state, shelf) = two_pairs();
+        shelf.lock().unwrap().slow = Some("DELETE");
+        state.trash_duplicates();
+        state.duplicates_action(DuplicatesAction::Close);
+        settle(&mut state, |s| shown(s) == ["a1", "b1"]);
+        assert_eq!(live(&shelf), ["a1", "b1"]);
+        assert_eq!(shown(&state), ["a1", "b1"]);
+        let said = format(t(s::MySpace_DuplicatesTrashed), &[Arg::Int(2)]);
+        assert!(state.toasts.iter().any(|t| t.title == said));
     }
 }

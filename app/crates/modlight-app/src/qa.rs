@@ -30,6 +30,7 @@ pub const SCREENS: &[&str] = &[
     "my-space-search",
     "my-space-search-nothing",
     "my-space-drop",
+    "my-space-download",
     "my-space-error",
     "my-space-loading",
     "my-space-pager",
@@ -927,6 +928,15 @@ pub fn prepare(screen: &str, state: &mut AppState, ctx: &egui::Context) -> Vec2 
             );
             let files = vec!["1".into(), "2".into()];
             state.toasts[0].undo = Some(crate::commands::Command::UndoTrash(files));
+        }
+        "my-space-download" => {
+            load_library(state, ctx, files(), 9);
+            state.time = 0.0;
+            let saved = std::path::Path::new("/Users/alex/Downloads/quarterly-report.pdf");
+            state.file_saved(saved, 1.0);
+            state
+                .fetches
+                .qa("fractal-zoom.mp4", 812_000_000, 2_140_000_000);
         }
         "my-space-empty" => {
             state.space.has_account = true;

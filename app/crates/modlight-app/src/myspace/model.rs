@@ -35,11 +35,21 @@ pub struct MySpace {
     pub generation: u64,
     /// The last reading of the folders asked for; an older one's answer is dropped.
     pub folders_asked: u64,
+    /// The last of those readings that was answered.
+    pub folders_told: u64,
+    /// How many uploads landed. A reading of the folders asked for before the last one may be
+    /// without its file.
+    pub landed: u64,
     /// The last request for the rows that moved up into this page, or for this page as it
     /// is now.
     pub top_up: u64,
     /// The one of them somebody asked for with Refresh, while it is under way.
     pub refreshing: Option<u64>,
+    /// Rows came while something was dragged, and were not put under the pointer.
+    pub held_up: bool,
+    /// How often files were trashed, put back, moved or edited here. An answer asked for
+    /// before the last time tells of them as they were, whenever it comes.
+    pub changes: u64,
     pub identity: String,
 
     pub page: i64,
@@ -85,8 +95,12 @@ impl Default for MySpace {
             count_text: String::new(),
             generation: 0,
             folders_asked: 0,
+            folders_told: 0,
+            landed: 0,
             top_up: 0,
             refreshing: None,
+            held_up: false,
+            changes: 0,
             identity: String::new(),
             page: 1,
             page_size: pager::DEFAULT_PAGE_SIZE,
@@ -631,6 +645,11 @@ impl MySpace {
             });
         }
         arrived
+    }
+
+    /// What a change is sent against, for [`AppState::tallied`](crate::state::AppState).
+    pub fn stand(&self) -> (u64, u64) {
+        (self.folders_told, self.changes)
     }
 
     /// Adjust a folder's direct tally and roll the tree up again.

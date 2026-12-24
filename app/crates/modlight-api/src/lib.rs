@@ -40,8 +40,8 @@ pub use host::{
     escape_data_string, is_plausible_token, rewrite_to_host, same_origin, try_normalize_host,
 };
 pub use library::{
-    MAX_DELETE_IDS, MAX_MOTION_BYTES, MAX_THUMBNAIL_BYTES, ROOT_FOLDER, THUMBNAIL_TIMEOUT,
-    UploadQuery, ZipOf,
+    MAX_DELETE_IDS, MAX_MOTION_BYTES, MAX_THUMBNAIL_BYTES, Progress, ROOT_FOLDER,
+    THUMBNAIL_TIMEOUT, UploadQuery, ZipOf,
 };
 pub use metadata::STRIP_METADATA_PATH;
 pub use mime::{

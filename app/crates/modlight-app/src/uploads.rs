@@ -558,6 +558,7 @@ impl AppState {
             // The countdowns tick once a second.
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
+        self.storage_catches_up(ctx);
         self.answer_sign_in_asks();
         self.pump_watch_folders();
         self.drop_stopped_questions();
@@ -614,10 +615,13 @@ impl AppState {
         }
         // A custom uploader has no folders, and nothing of it lands in My space.
         let custom = info.custom_uploader().is_some();
+        // Not upstream, which takes the folder it was meant for when the server names none:
+        // that one is gone, unless it was meant for none.
+        let meant = info.modlight_folder_id.clone();
         let folder = info
             .modlight_landed_folder_id
             .clone()
-            .or_else(|| info.modlight_folder_id.clone())
+            .or_else(|| meant.filter(|id| id == modlight_api::ROOT_FOLDER))
             .filter(|_| !custom);
         let landed = state.status != TaskStatus::Failed
             && !custom
@@ -3546,6 +3550,51 @@ mod tests {
         state.report_finished(&task.snapshot());
         assert_eq!(state.toasts.len(), 1);
         assert_eq!(state.toasts[0].title, t(s::MainWindow_ToastUploaded));
+    }
+
+    /// The folder a file was meant for had been deleted on the website, and the server put it
+    /// in none: the notice said "Uploaded to Trip", and the tile of what is gone counted it.
+    #[test]
+    fn a_file_is_not_said_to_be_in_a_folder_that_is_gone() {
+        let mut state = crate::qa::state(&crate::qa::Look::default(), true);
+        state.space.has_account = true;
+        let folders = json!({
+            "rootValue": "root",
+            "unfiled": {"fileCount": 1, "size": 100},
+            "folders": [{"id": "trip", "name": "Trip", "fileCount": 3, "size": 300}]
+        });
+        state
+            .space
+            .apply_folders(serde_json::from_value(folders).unwrap());
+        let settings = state.default_task_settings();
+        let mut sent = |asked: &str, landed: Option<&str>| {
+            let task = modlight_core::tasks::worker::WorkerTask::data_upload(
+                DataType::File,
+                b"x".to_vec(),
+                "a.bin",
+                settings.clone(),
+            );
+            task.with(|s| {
+                s.status = TaskStatus::Completed;
+                s.info.result.url = "https://host.example/a".into();
+                s.info.modlight_folder_id = Some(asked.into());
+                s.info.modlight_landed_folder_id = landed.map(str::to_string);
+            });
+            state.toasts.clear();
+            state.report_finished(&task.snapshot());
+            let counts = |id: &str| state.space.find(id).unwrap().file_count;
+            (
+                state.toasts[0].title.clone(),
+                counts("trip"),
+                counts("root"),
+            )
+        };
+        let plain = t(s::MainWindow_ToastUploaded).to_string();
+        assert_eq!(sent("trip", None), (plain, 3, 1));
+        let to_trip = format(t(s::MainWindow_ToastUploadedTo), &[Arg::from("Trip")]);
+        assert_eq!(sent("trip", Some("trip")), (to_trip, 4, 1));
+        // In none, as it was meant to be.
+        assert_eq!(sent("root", None).2, 2);
     }
 
     /// A hotkey's watched folder that names its own Modlight folder is for Modlight, whatever

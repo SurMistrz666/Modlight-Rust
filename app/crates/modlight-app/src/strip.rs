@@ -21,6 +21,8 @@ pub struct AccountStrip {
     pub in_flight: Option<u64>,
     /// Whose reading the request in flight is asking for (host + token).
     pub asking: String,
+    /// Not upstream: a file landed since the last reading was asked for.
+    pub behind: bool,
     pub generation: u64,
     pub has_storage: bool,
     pub has_storage_bar: bool,
@@ -108,6 +110,7 @@ impl AppState {
     pub fn refresh_account_strip(&mut self) {
         let Some(credential) = self.credential() else {
             self.strip.in_flight = None;
+            self.strip.behind = false;
             self.strip.clear_storage();
             self.media.avatar.clear();
             return;
@@ -134,6 +137,7 @@ impl AppState {
         {
             return;
         }
+        self.strip.behind = false;
         self.strip.generation += 1;
         let generation = self.strip.generation;
         self.strip.in_flight = Some(generation);
@@ -170,6 +174,19 @@ impl AppState {
                 }
             })
         });
+    }
+
+    /// Not upstream: of files that land one after another only the first was counted, until
+    /// somebody came back to the window. The others are when the reading is not fresh any more.
+    pub fn storage_catches_up(&mut self, ctx: &egui::Context) {
+        if !self.strip.behind || self.strip.in_flight.is_some() {
+            return;
+        }
+        let age = self.strip.read_at.map_or(FRESH_FOR, |at| at.elapsed());
+        match FRESH_FOR.checked_sub(age) {
+            Some(left) if !left.is_zero() => ctx.request_repaint_after(left),
+            _ => self.refresh_account_strip(),
+        }
     }
 
     /// Files were deleted for good and gave their room back: the figure is read again
@@ -284,6 +301,32 @@ mod tests {
         app.strip.read_at = Some(Instant::now());
         app.set_language_setting(LanguageSetting::English);
         assert!(app.strip.in_flight.is_none(), "that changed nothing");
+    }
+
+    /// Ten files sent at once: the first that landed had the storage read, and the figure
+    /// beside the account stayed without the other nine.
+    #[test]
+    fn the_storage_of_the_last_files_is_read_as_well() {
+        let ctx = egui::Context::default();
+        let mut app = state(&Look::default(), true);
+        app.account = account("first", "first-token");
+        app.space.has_account = true;
+        let info = AccountInfo {
+            quota: Some(Default::default()),
+            ..Default::default()
+        };
+        let identity = identity_of(&app.credential().unwrap());
+        app.strip.show(identity, &info);
+        app.pump_uploads(&ctx);
+        app.note_upload_landed(None, 100);
+        app.pump_uploads(&ctx);
+        assert!(app.strip.in_flight.is_none(), "not for every one of them");
+        app.strip.read_at = Instant::now().checked_sub(FRESH_FOR);
+        app.pump_uploads(&ctx);
+        assert!(app.strip.in_flight.is_some());
+        app.strip.in_flight = None;
+        app.pump_uploads(&ctx);
+        assert!(app.strip.in_flight.is_none(), "once");
     }
 
     /// Another account signs in while the chip's request for the previous one is out:

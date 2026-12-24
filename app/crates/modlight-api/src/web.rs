@@ -46,15 +46,66 @@ fn check(url: &str) -> ApiResult<()> {
     }
 }
 
-/// The file name in a `Content-Disposition: ...; filename="..."` value.
+/// The file name in a `Content-Disposition` value. Not upstream, which knows
+/// `filename="..."` alone: many servers leave the quotes out, and `filename*=UTF-8''...`
+/// goes before it, as it can say any letter (a Modlight server names every download so).
 pub fn file_name_from_disposition(value: &str) -> Option<String> {
-    let marker = "filename=\"";
-    let lower = value.to_ascii_lowercase();
-    let begin = lower.find(marker)? + marker.len();
-    let rest = &value[begin..];
-    let end = rest.find('"')?;
-    let name = &rest[..end];
-    (!name.is_empty()).then(|| name.to_string())
+    let mut plain = None;
+    let mut rest = value;
+    while let Some((before, after)) = rest.split_once('=') {
+        let mut words = before.split([';', ' ', '\t']);
+        let parameter = words.rfind(|word| !word.is_empty());
+        let parameter = parameter.unwrap_or_default().to_ascii_lowercase();
+        let (text, left) = parameter_value(after.trim_start())?;
+        rest = left;
+        match parameter.as_str() {
+            "filename*" => {
+                if let Some(name) = extended_value(&text).filter(|name| !name.is_empty()) {
+                    return Some(name);
+                }
+            }
+            "filename" => plain = plain.or(Some(text)),
+            _ => {}
+        }
+    }
+    plain.filter(|name| !name.is_empty())
+}
+
+/// The value `text` begins with, out of its quotes, and what comes after it. `None` when the
+/// quotes do not end.
+fn parameter_value(text: &str) -> Option<(String, &str)> {
+    let Some(quoted) = text.strip_prefix('"') else {
+        let (value, rest) = text.split_at(text.find(';').unwrap_or(text.len()));
+        return Some((value.trim_end().to_string(), rest));
+    };
+    let mut value = String::new();
+    let mut chars = quoted.char_indices();
+    while let Some((at, c)) = chars.next() {
+        let rest = &quoted[at + c.len_utf8()..];
+        match c {
+            '"' => return Some((value, rest)),
+            '\\' if rest.starts_with(['"', '\\']) => value.extend(chars.next().map(|(_, c)| c)),
+            _ => value.push(c),
+        }
+    }
+    None
+}
+
+/// `UTF-8'en'na%C3%AFve.txt`: the charset, the language, and the bytes percent-encoded.
+fn extended_value(value: &str) -> Option<String> {
+    let (charset, rest) = value.split_once('\'')?;
+    let (_, text) = rest.split_once('\'')?;
+    let bytes: Vec<u8> = percent_encoding::percent_decode_str(text).collect();
+    Some(if charset.eq_ignore_ascii_case("iso-8859-1") {
+        latin(&bytes)
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
+}
+
+/// Bytes that are one letter each.
+fn latin(bytes: &[u8]) -> String {
+    bytes.iter().copied().map(char::from).collect()
 }
 
 impl Api {
@@ -70,8 +121,10 @@ impl Api {
             .send()
             .await
             .ok()?;
-        let value = response.headers().get(CONTENT_DISPOSITION)?.to_str().ok()?;
-        file_name_from_disposition(value)
+        let value = response.headers().get(CONTENT_DISPOSITION)?.as_bytes();
+        // Letters with accents are not allowed here, and sent all the same.
+        let value = String::from_utf8(value.to_vec()).unwrap_or_else(|_| latin(value));
+        file_name_from_disposition(&value)
     }
 
     /// `DownloadFileAsync`: the body of `url` into `path`, streamed. A status that is
@@ -208,6 +261,72 @@ mod tests {
             file_name_from_disposition(r#"attachment; filename="""#),
             None
         );
+    }
+
+    /// Only `filename="..."` was understood. A Modlight server's own downloads, "?download"
+    /// and a ZIP of an album among them, came in as "download", without an ending.
+    #[test]
+    fn the_name_is_understood_however_it_is_written() {
+        for (value, name) in [
+            ("attachment; filename=report.pdf", Some("report.pdf")),
+            (
+                "attachment;filename = report.pdf ; size=3",
+                Some("report.pdf"),
+            ),
+            ("filename=\"a.png\"", Some("a.png")),
+            (
+                r#"attachment; filename="a \"b\"; c=d.txt"; size=3"#,
+                Some(r#"a "b"; c=d.txt"#),
+            ),
+            (
+                "attachment; filename*=UTF-8''Za%C5%BC%C3%B3%C5%82%C4%87%20_x_.zip",
+                Some("Zażółć _x_.zip"),
+            ),
+            (
+                r#"attachment; filename="Za____.zip"; filename*=utf-8'pl'Za%C5%BC%C3%B3.zip"#,
+                Some("Zażó.zip"),
+            ),
+            (
+                "inline; filename*=ISO-8859-1''na%EFve.txt; filename=x",
+                Some("naïve.txt"),
+            ),
+            // One that says nothing leaves it to the other.
+            ("inline; filename*=UTF-8''; filename=x.txt", Some("x.txt")),
+            ("inline; filename*=x.txt", None),
+            ("attachment; name=\"filename=x\"", None),
+            ("attachment; filename=\"never ended", None),
+            ("attachment; filename=", None),
+            ("", None),
+        ] {
+            let found = file_name_from_disposition(value);
+            assert_eq!(found.as_deref(), name, "{value}");
+        }
+    }
+
+    /// Many servers write the letters as they are, and such a header was passed over.
+    #[test]
+    fn a_name_with_accents_is_read_as_it_is_sent() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        for (sent, name) in [
+            ("Zażółć.pdf".as_bytes(), "Zażółć.pdf"),
+            (b"na\xEFve.txt", "naïve.txt"),
+        ] {
+            let found = runtime.block_on(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let url = format!("http://{}/get.php?id=7", listener.local_addr().unwrap());
+                tokio::spawn(async move {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let _ = stream.read(&mut [0u8; 4096]).await;
+                    let head = b"HTTP/1.1 200 OK\r\nConnection: close\r\n";
+                    let line = [b"Content-Disposition: attachment; filename=\"", sent].concat();
+                    let answer = [&head[..], &line[..], b"\"\r\n\r\n"].concat();
+                    let _ = stream.write_all(&answer).await;
+                });
+                Api::new("test").unwrap().file_name_from_server(&url).await
+            });
+            assert_eq!(found.as_deref(), Some(name));
+        }
     }
 
     #[test]

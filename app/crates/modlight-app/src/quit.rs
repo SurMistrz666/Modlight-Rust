@@ -4,8 +4,9 @@
 //! recording is finished, then a watched file that is on its way to the screenshots folder
 //! gets there, then uploads have a moment to end and the rest of them is left to the offline
 //! queue, then the app closes. "Cancel" in an editor cancels the quit. A video that is being
-//! converted may take an hour more: the app says so and goes on running, and closes over it
-//! when it is asked again. Downloads are not waited for: they go on the next time.
+//! converted, or a file that comes down from My space, may take an hour more: the app says so
+//! and goes on running, and closes over it when it is asked again. The downloads of the
+//! Download tab are not waited for: they go on the next time.
 
 use std::time::{Duration, Instant};
 
@@ -23,8 +24,8 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const UPLOADS_END: Duration = Duration::from_secs(3);
 const UPLOADS_LEAVE: Duration = Duration::from_secs(3);
 
-/// How long the word that a video is being converted holds: asked to quit once more in this
-/// time, the app stops it and closes.
+/// How long the word that a video is being converted, or a file downloaded, holds: asked to
+/// quit once more in this time, the app stops it and closes.
 const PUT_OFF: Duration = Duration::from_secs(60);
 
 /// A quit that waits for something.
@@ -65,17 +66,24 @@ impl AppState {
             // Also when the person was told already: only a quit through the window gives
             // ffmpeg the time to finish the file it is stopped in.
             || self.tools.work()
+            || !self.fetches.is_empty()
     }
 
-    /// Whether the quit is put off this time because of a conversion.
+    /// Whether the quit is put off this time because of a conversion or a download.
     fn puts_off(&mut self) -> bool {
         let told = self.quit_put_off.take();
-        if !self.tools.work() || told.is_some_and(|told| told.elapsed() < PUT_OFF) {
+        let converts = self.tools.work();
+        let works = converts || !self.fetches.is_empty();
+        if !works || told.is_some_and(|told| told.elapsed() < PUT_OFF) {
             return false;
         }
         self.quit_put_off = Some(Instant::now());
         self.updates.keep_this_version();
-        let text = t(port::QuitStopsConversion);
+        let text = t(if converts {
+            port::QuitStopsConversion
+        } else {
+            port::QuitStopsDownload
+        });
         self.show_notification_tip(text, "Modlight", Some(8000.0));
         true
     }
@@ -239,7 +247,10 @@ impl AppState {
         // The tools keep their options then as well, and a capture that waits for the Image
         // effects window goes on.
         crate::tools::close_all(self);
-        if self.uploads_hold(&mut quitting) {
+        // Called off, a download takes away what there is of its file: a moment for that.
+        let downloads = !self.fetches.is_empty();
+        self.fetches.stop();
+        if self.uploads_hold(&mut quitting) || downloads {
             self.quitting = Some(quitting);
             ctx.request_repaint_after(Duration::from_millis(100));
             return false;

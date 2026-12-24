@@ -19,6 +19,10 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   its picture, its folder and its age. Enter opens the file with its details, or the capture in the
   viewer; Cmd+Enter copies the link, or the picture of a capture that was never sent. Until now two
   rows led to searches elsewhere, and they are still there for more than the newest five.
+- **New: a download from My space shows how far it is**, how fast it goes and how long it will take
+  yet, and "Cancel" stops it. The notice at its end shows the file in its folder, and after a long one
+  it is said outside the window too when another program is in front. Between "Downloading" and
+  "Saved" nothing was to be seen, and quitting in the middle of one now has to be asked for twice.
 - **New: captures without private data.** "Cover private data in captures", on the page "Format and
   quality" of the settings, pixelates e-mail addresses, telephone, card, account and document
   numbers, passwords and keys before a capture is saved, copied or sent, and the notice says what
@@ -108,6 +112,20 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
 - **The app starts faster**: it ran four of the system's programs one after the other to learn the
   computer's name, the language, the region and whether to go easy on animations. It asks the
   system itself now. The sign-in is read while the window is being made, not before. (Mac)
+- **"Duplicates" always leaves a copy.** When the one that was to stay had been deleted on the website
+  meanwhile, the button took the last one as well. What you unticked stays unticked after a clean-up.
+- **"Undo" in My space can be tried again** when the server did not answer: the notice was gone, and
+  with it the only knowledge of where the files had been. A folder that was deleted since no longer
+  keeps the files of the others from going back.
+- **My space shows what the server has.** Files that had just been trashed or moved came back on the
+  grid, one just uploaded vanished from it, a trash emptied in part looked as if nothing had happened,
+  and folders and the storage counted wrong when several things happened at once.
+- **"Upload from URL" keeps names with accents** and those without quotes around them. Such a file was
+  called "download", without an extension.
+- **Escape calls off what is being dragged** in My space; the files moved all the same. On an open menu
+  it closes the menu and nothing else.
+- **My space, smaller ones**: a new name in the order of names keeps the page and the selection, "Move
+  to folder" marks no folder for files from several ones, and no notice names a folder that is gone.
 - **Image editor: what is drawn goes with the picture.** A border, the frame of a window or "Scale"
   moved the picture away from under its arrows, texts and blurs, so what a blur had hidden was saved
   for everybody to read. Cutting out a strip no longer squeezes texts, balloons and pictures, the tail
@@ -184,6 +202,19 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
 - **A password reset by mail signs the account out everywhere**, as changing it in the panel does.
 - **What is left of a build of the app that was never sent to its end** goes after a day. It could take
   4 GB until the next one was sent.
+
+### Tests
+
+- Downloads and lists against a stand-in for yt-dlp, over an app that is closed in the middle of
+  them, and downloads from My space against a server that stops half way.
+- Captures with private data on them, through everything that is done with a capture; the rules
+  against addresses, numbers, passwords and keys of many kinds, and against what only looks like one.
+- My space against a server that answers late, loses an answer or refuses in the middle.
+- The image editor as it is used, with the mouse and the keys; the effects on clear margins, and
+  what is drawn after every change of the picture's size.
+- The server's bucket with a prefix, against a real MinIO and against a stand-in that refuses things.
+- The panel: galleries, archives, QR codes and the search as they are used. Its tests wait longer on
+  a busy computer when they are told to (`PATIENCE=10`).
 
 ## 0.14.0 (2026-12-23)
 

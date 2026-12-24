@@ -4,6 +4,7 @@ pub mod actions;
 pub mod details;
 pub mod drag;
 pub mod drawer;
+pub mod fetches;
 pub mod keys;
 pub mod menus;
 pub mod model;
@@ -30,7 +31,7 @@ impl AppState {
     /// * Left, Right, Escape: the drawer, when it has the keyboard.
     /// * The arrows, Enter and Space: see [`keys`]. Cmd+C: the links of the selection.
     ///   Cmd+R or F5: Refresh.
-    /// * Escape: clear the selection, then the search.
+    /// * Escape: call off a drag; else clear the selection, then the search.
     /// * Cmd+F: the search field. Cmd+Z: back from the trash or from another folder, while
     ///   the notice of that stands.
     pub fn my_space_keys(&mut self, ctx: &egui::Context) {
@@ -63,9 +64,18 @@ impl AppState {
     }
 
     pub(crate) fn my_space_key(&mut self, ctx: &egui::Context, key: Key, modifiers: Modifiers) {
+        // Not upstream: a drag is called off, as everywhere. Its files went where they were
+        // let go all the same.
+        if key == Key::Escape && self.drag.is_active() {
+            self.drag.clear();
+            return;
+        }
+        // An open menu has the arrows and Escape, which closes it and nothing else: what it is
+        // about stays selected.
+        let menu = egui::Popup::is_any_open(ctx);
         let command = modifiers.mac_cmd || modifiers.command;
         let alt = modifiers.alt;
-        if self.details.present && self.drawer_has_keys && !command && !alt {
+        if self.details.present && self.drawer_has_keys && !command && !alt && !menu {
             match key {
                 Key::ArrowLeft => return self.details_step(-1, ctx),
                 Key::ArrowRight => return self.details_step(1, ctx),
@@ -85,8 +95,7 @@ impl AppState {
             }
             return;
         }
-        // Not under an open menu.
-        if !egui::Popup::is_any_open(ctx) && self.grid_key(ctx, key, modifiers) {
+        if !menu && self.grid_key(ctx, key, modifiers) {
             return;
         }
         if (key == Key::R && command) || key == Key::F5 {
@@ -132,7 +141,7 @@ impl AppState {
             }
             return;
         }
-        if key == Key::Escape && !self.space.clear_selection() {
+        if key == Key::Escape && !menu && !self.space.clear_selection() {
             if self.details.present {
                 self.details.close(self.time);
             } else if self.space.search.is_on() {

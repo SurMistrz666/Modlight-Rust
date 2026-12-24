@@ -1,6 +1,7 @@
 //! The account's own files and folders (`ModlightLibrary.cs`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use reqwest::{Method, StatusCode};
@@ -438,24 +439,33 @@ impl Api {
         link: &str,
         path: &Path,
     ) -> ApiResult<()> {
-        self.download_to_file_within(
-            credential,
-            link,
-            path,
-            DOWNLOAD_ANSWER_TIMEOUT,
-            DOWNLOAD_STALL_TIMEOUT,
-        )
-        .await
+        self.download_watched(credential, link, path, &Progress::default())
+            .await
     }
 
-    /// [`Api::download_to_file`] with other deadlines (the tests' short ones).
+    /// [`Api::download_to_file`] for somebody who watches `progress` meanwhile. Dropped
+    /// before its end it is called off: its part file goes with it.
+    pub async fn download_watched(
+        &self,
+        credential: &Credential,
+        link: &str,
+        path: &Path,
+        progress: &Progress,
+    ) -> ApiResult<()> {
+        let deadlines = (DOWNLOAD_ANSWER_TIMEOUT, DOWNLOAD_STALL_TIMEOUT);
+        self.download_to_file_within(credential, link, path, progress, deadlines)
+            .await
+    }
+
+    /// [`Api::download_watched`] with other deadlines (the tests' short ones), for the
+    /// answer and for each piece of it.
     async fn download_to_file_within(
         &self,
         credential: &Credential,
         link: &str,
         path: &Path,
-        answer: Duration,
-        stall: Duration,
+        progress: &Progress,
+        (answer, stall): (Duration, Duration),
     ) -> ApiResult<()> {
         use futures_util::StreamExt;
 
@@ -487,40 +497,67 @@ impl Api {
             });
         }
 
-        let part = part_path(path);
-        let written = async {
-            let mut file = tokio::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&part)
-                .await
-                .map_err(|e| ApiError::Transport(e.to_string()))?;
-            let mut stream = response.bytes_stream();
-            while let Some(chunk) = tokio::time::timeout(stall, stream.next())
-                .await
-                .map_err(|_| ApiError::Timeout)?
-            {
-                let chunk = chunk.map_err(ApiError::from_reqwest)?;
-                file.write_all(&chunk)
-                    .await
-                    .map_err(|e| ApiError::Transport(e.to_string()))?;
-            }
-            file.flush()
-                .await
-                .map_err(|e| ApiError::Transport(e.to_string()))?;
-            file.sync_all()
-                .await
-                .map_err(|e| ApiError::Transport(e.to_string()))?;
-            drop(file);
-            tokio::fs::rename(&part, path)
-                .await
-                .map_err(|e| ApiError::Transport(e.to_string()))
+        let broken = |e: std::io::Error| ApiError::Transport(e.to_string());
+        let total = response.content_length().unwrap_or_default();
+        progress.total.store(total, Ordering::Relaxed);
+        let part = Part(part_path(path));
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part.0)
+            .await
+            .map_err(broken)?;
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = tokio::time::timeout(stall, stream.next())
+            .await
+            .map_err(|_| ApiError::Timeout)?
+        {
+            let chunk = chunk.map_err(ApiError::from_reqwest)?;
+            file.write_all(&chunk).await.map_err(broken)?;
+            let more = chunk.len() as u64;
+            progress.received.fetch_add(more, Ordering::Relaxed);
         }
-        .await;
-        if written.is_err() {
-            let _ = tokio::fs::remove_file(&part).await;
+        file.flush().await.map_err(broken)?;
+        file.sync_all().await.map_err(broken)?;
+        drop(file);
+        tokio::fs::rename(&part.0, path).await.map_err(broken)
+    }
+}
+
+/// How far a download is, for whoever watches it ([`Api::download_watched`]).
+#[derive(Debug, Default)]
+pub struct Progress {
+    received: AtomicU64,
+    total: AtomicU64,
+}
+
+impl Progress {
+    pub fn received(&self) -> u64 {
+        self.received.load(Ordering::Relaxed)
+    }
+
+    /// How much there is in all, when the server says so: of an archive that is packed on the
+    /// way it does not.
+    pub fn total(&self) -> Option<u64> {
+        Some(self.total.load(Ordering::Relaxed)).filter(|total| *total > 0)
+    }
+
+    /// QA renders and tests: a download that is this far.
+    pub fn at(received: u64, total: u64) -> Progress {
+        Progress {
+            received: received.into(),
+            total: total.into(),
         }
-        written
+    }
+}
+
+/// What a download is written to until it is whole. The file goes when this does: when the
+/// download failed, or nobody waits for it any more. A whole one has its own name by then.
+struct Part(PathBuf);
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -674,12 +711,9 @@ mod tests {
         assert_eq!(leftovers(folder.path()), vec!["report.pdf"]);
     }
 
-    /// A server that answers, sends part of the body and then nothing more (a dropped
-    /// link, a laptop that slept) ends the download as a failure; upstream's ran inside
-    /// HttpClient's 100 s timeout. The file it would have replaced stays, and no hidden
-    /// part file is left in the person's folder.
-    #[tokio::test]
-    async fn a_download_that_stalls_ends_and_cleans_up() {
+    /// A server that promises a thousand bytes, sends ten and then nothing, with the
+    /// connection held open.
+    async fn stops_after_ten_bytes() -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let host = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move {
@@ -691,11 +725,46 @@ mod tests {
                     let _ = stream
                         .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n0123456789")
                         .await;
-                    // Then nothing, with the connection held open.
                     tokio::time::sleep(Duration::from_secs(600)).await;
                 });
             }
         });
+        host
+    }
+
+    /// How far it is can be watched, and nothing is left of one that is called off.
+    #[tokio::test]
+    async fn a_download_can_be_watched_and_called_off() {
+        let host = stops_after_ten_bytes().await;
+        let api = Api::new("test").unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("report.pdf");
+        std::fs::write(&path, b"the old report").unwrap();
+        let credential = Credential::new(host.as_str(), "token");
+        let (link, progress) = (format!("{host}/a/report/download"), Progress::default());
+        let far = async {
+            while progress.received() < 10 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            ended = api.download_watched(&credential, &link, &path, &progress) => {
+                panic!("it goes on: {ended:?}")
+            }
+            () = far => {}
+        }
+        assert_eq!(progress.total(), Some(1000));
+        assert_eq!(leftovers(folder.path()), vec!["report.pdf"]);
+        assert_eq!(std::fs::read(&path).unwrap(), b"the old report");
+    }
+
+    /// A server that answers, sends part of the body and then nothing more (a dropped
+    /// link, a laptop that slept) ends the download as a failure; upstream's ran inside
+    /// HttpClient's 100 s timeout. The file it would have replaced stays, and no hidden
+    /// part file is left in the person's folder.
+    #[tokio::test]
+    async fn a_download_that_stalls_ends_and_cleans_up() {
+        let host = stops_after_ten_bytes().await;
         let api = Api::new("test").unwrap();
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("report.pdf");
@@ -707,8 +776,8 @@ mod tests {
                 &credential,
                 &format!("{host}/a/report/download"),
                 &path,
-                Duration::from_secs(5),
-                Duration::from_millis(500),
+                &Progress::default(),
+                (Duration::from_secs(5), Duration::from_millis(500)),
             ),
         )
         .await
@@ -739,8 +808,8 @@ mod tests {
                 &credential,
                 &format!("{host}/a/clip/download"),
                 &path,
-                Duration::from_millis(500),
-                Duration::from_millis(500),
+                &Progress::default(),
+                (Duration::from_millis(500), Duration::from_millis(500)),
             ),
         )
         .await

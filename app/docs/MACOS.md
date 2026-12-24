@@ -327,8 +327,12 @@ own output and two Developer ID apps.
   or a print that did not work (`AppState::show_error`). A file of the history that could not
   be renamed or deleted keeps its entry as it was.
 - **My space.** The trash is read again before it is emptied, and only what is still in it
-  goes. When files leave the page, those that follow move up into it. The notice after an
-  edit tells what the server did, not what was asked.
+  goes; so is a list of duplicates before a clean-up, and a set whose other copies are gone
+  keeps its last one. When files leave the page, those that follow move up into it. The notice
+  after an edit tells what the server did, not what was asked. An answer that was asked for
+  before files were trashed, moved or uploaded here is asked for again
+  (`MySpace::changes`, `landed`), and after a request whose answer was lost the page and the
+  folders are read again. Escape calls a drag off.
 - **Finding a file in My space** (`myspace/search.rs`). The Windows app has neither a search
   nor an order there, although the server's API always took both and its web panel shows
   them. The field in the header (Cmd+F) looks through the names of all folders, or of the
@@ -589,6 +593,12 @@ own output and two Developer ID apps.
   upstream's 100-second limit ran over the whole download, so a large file on a slow line
   never arrived. Upload from URL writes the same way (upstream read the whole answer
   before opening the file).
+- **A download from My space can be watched and called off** (`myspace/fetches.rs`): a card under
+  the notices with a bar, the speed and the time left, one for all that are under way. Of an
+  archive that is packed on the way the server does not say how large it will be; then the
+  card says how much there is. Upstream says "Downloading ..." and "Saved". The card comes after
+  0.4 seconds, the notice at the end has "Show in folder", and quitting works as over a
+  conversion (`quit.rs`). The Dock and the taskbar show the progress when nothing is sent.
 - **A selection or a folder of My space comes down as one ZIP** ("Download as ZIP" in their
   menus), the open folder, the files in no folder or the whole library too (a right click on
   the empty part). Upstream's app downloads one file at a time. The archive is this port's server's

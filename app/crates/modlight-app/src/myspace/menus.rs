@@ -409,15 +409,15 @@ pub fn move_to(state: &AppState, targets: &[String]) -> Vec<Entry> {
         .filter_map(|id| space.file(id))
         .map(|f| f.folder_id.clone())
         .collect();
-    let shared = match folders.first() {
-        Some(first) if folders.iter().all(|f| f == first) => first.clone(),
-        _ => None,
-    };
+    // Not upstream, which says of files from several folders that they are in none.
+    let shared = folders
+        .first()
+        .filter(|first| folders.iter().all(|f| f == *first));
     let mut entries = vec![
         Entry::check(
             t(s::MySpace_Unfiled),
             icons::INBOX,
-            shared.is_none(),
+            shared == Some(&None),
             Command::MoveTo(targets.to_vec(), None),
         ),
         Entry::Separator,
@@ -430,7 +430,7 @@ pub fn move_to(state: &AppState, targets: &[String]) -> Vec<Entry> {
         entries.push(Entry::check(
             label,
             icons::FOLDER,
-            shared.as_deref() == Some(folder.id.as_str()),
+            shared.is_some_and(|f| f.as_deref() == Some(folder.id.as_str())),
             Command::MoveTo(targets.to_vec(), Some(folder.id.clone())),
         ));
     }
@@ -441,4 +441,39 @@ pub fn move_to(state: &AppState, targets: &[String]) -> Vec<Entry> {
         Command::MoveToNewFolder(targets.to_vec()),
     ));
     entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::myspace::actions::tests::{listing, offline_state};
+
+    /// Files of several folders: the menu said that all of them were in none.
+    #[test]
+    fn files_of_several_folders_share_none() {
+        let mut state = offline_state();
+        listing(&mut state, 1, 30, 3, &["a", "b", "c"]);
+        state.space.folders = vec![CloudFolder::new(&modlight_api::Folder {
+            id: Some("one".into()),
+            name: Some("One".into()),
+            ..Default::default()
+        })];
+        state.space.files[0].file.folder_id = Some("one".into());
+        let ticked = |ids: &[&str]| -> Vec<String> {
+            let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+            let entries = move_to(&state, &ids).into_iter();
+            let ticked = entries.filter_map(|entry| match entry {
+                Entry::Item {
+                    label,
+                    toggle: Toggle::Check(true),
+                    ..
+                } => Some(label),
+                _ => None,
+            });
+            ticked.collect()
+        };
+        assert_eq!(ticked(&["a"]), ["One"]);
+        assert_eq!(ticked(&["b", "c"]), [t(s::MySpace_Unfiled)]);
+        assert_eq!(ticked(&["a", "b"]), Vec::<String>::new());
+    }
 }

@@ -86,6 +86,25 @@ impl DuplicateSet {
         }
     }
 
+    /// Whether every copy there is was ticked, which only the person can have done.
+    fn is_ticked_whole(&self) -> bool {
+        self.group.copies <= self.files.len() as i64 && self.files.iter().all(|f| f.selected)
+    }
+
+    /// The ticks of the same set in the list before. A file that was not in it keeps the one
+    /// that was proposed.
+    fn tick_as(&mut self, before: &DuplicateSet) {
+        for file in &mut self.files {
+            if let Some(known) = before.files.iter().find(|f| f.id == file.id) {
+                file.selected = known.selected;
+            }
+        }
+        // The copy that was to stay is gone.
+        if self.is_ticked_whole() && !before.is_ticked_whole() {
+            self.select_extras();
+        }
+    }
+
     pub fn header(&self) -> String {
         format(
             t(port::MySpaceDuplicatesGroup),
@@ -127,8 +146,10 @@ pub enum DuplicatesAction {
 }
 
 impl Duplicates {
-    /// A fresh scan arrived.
+    /// A fresh scan arrived. Not upstream, which ticks everything anew after each clean-up:
+    /// what the person ticked or cleared stays so.
     pub fn apply_scan(&mut self, scan: DuplicateScan, keep_status: bool) {
+        let before = std::mem::take(&mut self.sets);
         self.sets = scan
             .groups
             .clone()
@@ -137,6 +158,11 @@ impl Duplicates {
             .map(|g| {
                 let mut set = DuplicateSet::new(g);
                 set.select_extras();
+                if let Some(known) = before.iter().find(|known| {
+                    known.checksum() == set.checksum() && known.dismissed == set.dismissed
+                }) {
+                    set.tick_as(known);
+                }
                 set
             })
             .collect();
@@ -178,6 +204,29 @@ impl Duplicates {
             }
         }
         out
+    }
+
+    /// Those of [`Duplicates::selected_ids`] that leave a copy behind by `scan`, which is
+    /// newer than the list on screen; a set ticked whole is meant to go whole. Not upstream,
+    /// which trashes what was ticked: with the copy that was to stay deleted since (on the
+    /// website, on a phone), the last one went too.
+    pub fn spare_ids(&self, scan: &DuplicateScan) -> Vec<String> {
+        let mut ids = self.selected_ids();
+        let groups = scan.groups.as_deref().unwrap_or_default();
+        for set in self.sets.iter().filter(|set| !set.is_ticked_whole()) {
+            let ticked = |id: &str| set.files.iter().any(|f| f.selected && f.id == id);
+            let left = groups
+                .iter()
+                .find(|g| g.checksum == set.group.checksum)
+                .map_or(0, |g| {
+                    let files = g.files.iter().flatten().filter_map(|f| f.id.as_deref());
+                    g.copies - files.filter(|id| ticked(id)).count() as i64
+                });
+            if left < 1 {
+                ids.retain(|id| !ticked(id));
+            }
+        }
+        ids
     }
 
     pub fn can_trash(&self) -> bool {

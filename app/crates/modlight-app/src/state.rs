@@ -65,6 +65,8 @@ pub struct Toast {
     pub failed: bool,
     /// Not upstream: what takes back what this notice says. A button does it, and ⌘Z.
     pub undo: Option<crate::commands::Command>,
+    /// Not upstream: the file it is about. A button shows it in Finder.
+    pub shows: Option<std::path::PathBuf>,
     pub expires: f64,
     pub copied_until: f64,
 }
@@ -97,6 +99,10 @@ pub struct AppState {
     pub windows: Windows,
     pub toasts: Vec<Toast>,
     pub toast_counter: u64,
+    /// Not upstream: the downloads from My space that are under way.
+    pub fetches: crate::myspace::fetches::Fetches,
+    /// Whether the main window has the keyboard, as far as its last frame knows.
+    pub looked_at: bool,
     pub sync: SyncState,
     pub schedule: SyncSchedule,
     pub sync_running: bool,
@@ -250,6 +256,8 @@ impl AppState {
             windows: Windows::default(),
             toasts: Vec::new(),
             toast_counter: 0,
+            fetches: Default::default(),
+            looked_at: true,
             sync: SyncState::default(),
             schedule: SyncSchedule::default(),
             sync_running: false,
@@ -438,6 +446,7 @@ impl AppState {
                 link: String::new(),
                 failed,
                 undo: None,
+                shows: None,
                 expires: self.time + life,
                 copied_until: 0.0,
             },
@@ -472,6 +481,7 @@ impl AppState {
                 link,
                 failed,
                 undo: None,
+                shows: None,
                 expires: self.time + life,
                 copied_until: 0.0,
             },

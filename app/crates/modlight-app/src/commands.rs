@@ -122,6 +122,8 @@ pub enum Command {
     CopyText(String),
     /// Open a file with its app (`FileHelpers.OpenFile`).
     OpenFile(PathBuf),
+    /// Not upstream: a file that was saved, in Finder.
+    ShowInFolder(PathBuf),
 
     // Capturing (`MainMenuBuilder.BuildCaptureMenu`, the Capture tab, the hotkeys).
     /// A capture with the default task settings; `true` hides the main window first.
@@ -266,6 +268,7 @@ impl AppState {
             Command::OpenScreenshotsFolder => self.open_screenshots_folder(),
             Command::CopyText(text) => self.copy_text(&text),
             Command::OpenFile(path) => self.effects.push(crate::state::Effect::OpenFile(path)),
+            Command::ShowInFolder(path) => self.effects.push(crate::state::Effect::Reveal(path)),
             Command::Capture(kind, auto_hide) => self.capture(kind, auto_hide),
             Command::StartRecording(output, method) => {
                 let settings = self.default_task_settings();

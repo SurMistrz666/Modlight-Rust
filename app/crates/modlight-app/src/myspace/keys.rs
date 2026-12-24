@@ -455,6 +455,30 @@ mod tests {
         }
     }
 
+    /// Escape closes the menu that is open. What was selected for it went with it, or the
+    /// details beside it.
+    #[test]
+    fn escape_closes_a_menu_and_nothing_else() {
+        let mut harness = window(12);
+        let menu = egui::Id::new("some-menu");
+        for details in [false, true] {
+            harness.state_mut().space.select_file("file-5");
+            if details {
+                press(&mut harness, Key::Space);
+            }
+            assert_eq!(harness.state().details.open, details);
+            egui::Popup::open_id(&harness.ctx, menu);
+            harness.key_press(Key::Escape);
+            harness.step();
+            assert_eq!(harness.state().space.selected_ids(), ["file-5"]);
+            assert_eq!(harness.state().details.open, details);
+            egui::Popup::close_id(&harness.ctx, menu);
+        }
+        harness.key_press(Key::Escape);
+        harness.step();
+        assert!(!harness.state().details.open);
+    }
+
     /// Up from a folder marks it, and Enter goes back into it.
     #[test]
     fn the_folder_one_comes_from_is_marked() {

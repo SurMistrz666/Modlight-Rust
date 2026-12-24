@@ -1070,8 +1070,25 @@ fn tools_tab(ui: &mut Ui, state: &mut AppState) {
 
 // ---------------------------------------------------------------------- notices and drops
 
+/// What a notice stands on, in an area of its own: a click on it goes no further.
+pub(crate) fn notice_paper(ui: &Ui, colors: &Colors, rect: Rect, id: impl egui::AsId) {
+    let shadow = egui::Shadow {
+        offset: [0, 6],
+        blur: 22,
+        spread: 0,
+        color: Color32::from_black_alpha(0x38),
+    };
+    let border = Stroke::new(1.0, colors.border());
+    let painter = ui.painter();
+    painter.add(shadow.as_shape(rect, 10.0));
+    painter.rect_filled(rect, 10.0, colors.background_popup());
+    painter.rect_stroke(rect, 10.0, border, StrokeKind::Inside);
+    let _ = ui.interact(rect, Id::new(("toast-surface", id)), Sense::click());
+}
+
 /// The completion notices, bottom right, newest on top (`Border.toast`).
 fn toasts(ui: &mut Ui, state: &mut AppState, full: Rect) {
+    let mut bottom = crate::myspace::fetches::card(ui, state, full);
     state.toasts.retain(|toast| toast.expires > state.time);
     if state.toasts.is_empty() {
         return;
@@ -1122,11 +1139,10 @@ fn toasts(ui: &mut Ui, state: &mut AppState, full: Rect) {
             + 2.0;
         heights.push(h.max(28.0 + 24.0));
     }
-    let mut bottom = full.bottom() - 18.0;
     let mut dismissed = Vec::new();
     let mut copy = Vec::new();
     let mut open = Vec::new();
-    let mut undo = Vec::new();
+    let mut commands = Vec::new();
     let now = state.time;
     for (toast, h) in state.toasts.iter().zip(heights).rev() {
         let rect = Rect::from_min_size(
@@ -1139,24 +1155,8 @@ fn toasts(ui: &mut Ui, state: &mut AppState, full: Rect) {
             .fixed_pos(rect.min)
             .constrain(false)
             .show(&ctx, |ui| {
+                notice_paper(ui, &colors, rect, toast.id);
                 let painter = ui.painter().clone();
-                painter.add(
-                    egui::Shadow {
-                        offset: [0, 6],
-                        blur: 22,
-                        spread: 0,
-                        color: Color32::from_black_alpha(0x38),
-                    }
-                    .as_shape(rect, 10.0),
-                );
-                painter.rect_filled(rect, 10.0, colors.background_popup());
-                painter.rect_stroke(
-                    rect,
-                    10.0,
-                    Stroke::new(1.0, colors.border()),
-                    StrokeKind::Inside,
-                );
-                let _ = ui.interact(rect, Id::new(("toast-surface", toast.id)), Sense::click());
                 let inner = rect.shrink2(vec2(13.0 + 1.0, 11.0 + 1.0));
                 let icon_color = if toast.failed {
                     colors.cancel_border()
@@ -1220,17 +1220,24 @@ fn toasts(ui: &mut Ui, state: &mut AppState, full: Rect) {
                 };
                 painter.galley(pos2(text_left, y), title, colors.text());
                 y += line(13.0, Weight::SemiBold) + 2.0;
-                if let Some(command) = &toast.undo {
+                let undo = toast.undo.clone().map(|undo| {
+                    let content = Content::both(icons::UNDO_2, t(port::MySpaceUndo));
+                    (content, undo)
+                });
+                let shows = toast.shows.clone().map(|path| {
+                    let content = Content::both(icons::FOLDER_OPEN, t(s::Download_ShowInFolder));
+                    (content, Command::ShowInFolder(path))
+                });
+                if let Some((content, command)) = undo.or(shows) {
                     let look = Look::compact(&colors)
                         .height(26.0)
                         .radius(6.0)
                         .font(12.0, Weight::Normal)
                         .icon(12.0, None);
-                    let content = Content::both(icons::UNDO_2, t(port::MySpaceUndo));
                     let size = vec2(button_width(ui, &look, content), look.height);
                     let at = Rect::from_min_size(pos2(text_left, y + 4.0), size);
                     if button_at(ui, &colors, &look, content, true, at).clicked() {
-                        undo.push(command.clone());
+                        commands.push(command);
                     }
                     return;
                 }
@@ -1267,7 +1274,7 @@ fn toasts(ui: &mut Ui, state: &mut AppState, full: Rect) {
     for link in open {
         state.open_url(&link);
     }
-    for command in undo {
+    for command in commands {
         state.push(command);
     }
 }
