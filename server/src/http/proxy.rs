@@ -37,7 +37,7 @@ pub fn is_passthrough(pathname: &str) -> bool {
         return false;
     };
     const PREFIXES: &[&str] = &["_next", "s/", ".well-known", "_page", "_rpc", "assets/"];
-    const FILES: &[&str] = &["favicon", "icon", "apple-icon", "robots", "sitemap"];
+    const FILES: &[&str] = &["favicon", "icon", "apple-icon", "manifest", "robots", "sitemap"];
     let first = rest.split('/').next().unwrap_or_default();
     first == "api"
         || PREFIXES.iter().any(|p| rest.starts_with(p))

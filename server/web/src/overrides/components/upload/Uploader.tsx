@@ -5,7 +5,8 @@
 // a component of its own (src/library/UploadFolder.tsx: the encrypted uploader has it too),
 // an engine that did not load is no unhandled error, whole folders can be picked and not only
 // dropped, and Uppy's window is `isolate`d: its bars have a z-index of 1000 and more, and lay
-// across the panel's own dialogs ("This file is already here").
+// across the panel's own dialogs ("This file is already here"). A phone is not told to drag
+// anything (src/library/finger.ts).
 // @upstream components/upload/Uploader.tsx
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -20,6 +21,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { copyText } from "@/components/transfers/clipboard";
 import { useTransfers } from "@/components/transfers/TransfersProvider";
+import { useFinger } from "../../../library/finger";
 import { UploadDestination } from "../../../library/UploadFolder";
 
 import "@uppy/core/css/style.min.css";
@@ -40,6 +42,8 @@ const picksFolders = () => "webkitdirectory" in document.createElement("input");
 
 function UppyPanel() {
   const t = useTranslations("upload");
+  const tLibrary = useTranslations("library");
+  const finger = useFinger();
   const { resolvedTheme } = useTheme();
   const { uppy, ensure, setDockHidden, items, stats } = useTransfers();
 
@@ -105,7 +109,7 @@ function UppyPanel() {
             width="100%"
             height={460}
             proudlyDisplayPoweredByUppy={false}
-            note={t("dashboardNote")}
+            note={finger ? tLibrary("finger.any") : t("dashboardNote")}
             fileManagerSelectionType={picksFolders() ? "both" : "files"}
           />
         ) : (

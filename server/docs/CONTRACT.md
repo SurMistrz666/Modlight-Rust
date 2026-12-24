@@ -4539,6 +4539,7 @@ components call them directly:
 |---|---|---|
 | tus protocol on `/api/files` and `/api/files/<id>` (`POST`, `HEAD`, `PATCH`, `DELETE`, `OPTIONS`) | components/upload/uppy-client.ts, EncryptedUploader.tsx (`@uppy/tus`, `withCredentials`, chunk size `NEXT_PUBLIC_TUS_CHUNK_SIZE` at build time, else `DEFAULT_CHUNK_SIZE` in uppy-client.ts) | metadata key `folderId` (`components/upload/protocol.ts`: a folder id, `"root"`, or absent for the account default), not upstream also `account` (the id of the page's account; another one's session gets 403) and the header `X-Modlight-Folder` (as `folderId`, of this request); the finished upload's link comes back in the `X-Media-Url` and `X-Media-Copy-Url` response headers |
 | `POST /api/uploads/check` | components/upload/duplicate-preflight.ts | checksum preflight (`lib/upload/duplicate-check.ts` request/response types) |
+| `/share-target.js` (registered with the scope `/dashboard/share`) | src/library/install.ts | not upstream: what a phone shares with the installed panel (section 11) |
 | `HEAD`, then `GET /api/uploads/zip?...` | src/library/download-zip.ts | not upstream: several files, a folder or the library as one ZIP (section 11) |
 | `POST /api/avatar`, `DELETE /api/avatar` | components/profile/AvatarSection.tsx | then `router.refresh()` |
 | `POST /api/background`, `DELETE /api/background` | components/profile/BackgroundSection.tsx | then `router.refresh()` |
@@ -4991,6 +4992,25 @@ open one file; what stands after `#` never reaches the server.
   `{ total: 0, items: [] }` for an empty text. Revalidates nothing.
 - `/dashboard?...#{code}` opens the details of that file when the page of the list has it,
   `/dashboard/profile#{card}` leads to a card, `/dashboard/admin#{tab}` to a tab.
+
+**Not upstream: the panel as an app, and what a phone shares with it** (SKELETON.md section 9
+item 68).
+
+- Every document with an `(app)` or `(auth)` layout ends its head with
+  `<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"/>`.
+- `GET /manifest.webmanifest` (nobody has to be signed in): 200, `application/manifest+json`,
+  `Cache-Control: private, no-cache`, `Vary: Cookie, Accept-Language`; the words are those of the
+  request's locale. `id` and `start_url` are `/dashboard`, `scope` is `/`.
+- `POST /dashboard/share` (`multipart/form-data`: `title`, `text`, `url`, `files`): in an installed
+  panel `/share-target.js` answers it in the browser, with 303 to `/dashboard#shared`, or
+  `/dashboard#not-shared` when the browser has no room. The server takes nothing: without reading
+  the body, and without a session, it answers 303 to `/dashboard#share-again`. The path is one of
+  the raw uploads (`is_raw_upload` in `http.rs`): no gate, no limit of a body. A `GET` of it is no
+  page (404).
+- Where `(hover: none) and (pointer: coarse)` holds, `dashboard.folderBrowser.{subtitle,
+  subtitleEmpty,empty.desc}`, `dashboard.scope.inFolder`, `upload.page.lead`,
+  `upload.dashboardNote` and `upload.highlights.anywhere` give way to `library.finger.*`, and the
+  hints about dragging in empty folders are left out.
 
 **Not upstream: the Graphite skin and layout** (the default skin).
 

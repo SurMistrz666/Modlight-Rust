@@ -185,7 +185,8 @@ accepts an API token names its capability (`api_token::authenticate_api_token`,
 The raw upload paths of `server.ts` (`/api/files*`, `POST /upload`,
 `POST /api/upload`) bypass all of the above: replace the placeholder in
 `http::raw_upload_router` with the tus and ShareX routers. They see the request
-before normalisation, with no body limit and no timeouts.
+before normalisation, with no body limit and no timeouts. Not upstream:
+`POST /dashboard/share` is one of them (section 9, item 68).
 
 ## 5. Adding a server action (`app/actions/<module>.ts`)
 
@@ -1584,6 +1585,32 @@ Deliberate, each for a reason:
       a moment, and a reload stays on the tab, which went back to the first one.
     - The window is loaded two seconds after the panel, not with it.
     Tests: `web/tests/finder.test.tsx`, `tests/library_actions_db.rs`.
+
+68. **The panel as an app, and "Share" of a phone** (2026-12-24, `routes/install.rs`,
+    `public/share-target.js`, `web/src/library/{SharedDialog,PhoneCard}.tsx`,
+    `web/src/library/{shared,install}.ts`). Upstream is a page in a browser's tab.
+    - *`GET /manifest.webmanifest`*, named by the panel and the sign-in pages, not by the pages
+      of a file: a visitor has nothing to install. In the language of the panel, with the name of
+      the installation (`APP_NAME`), icons (`public/icon-{192,512,maskable}.png`) and three
+      shortcuts. Android and Chrome or Edge on a computer install the panel by it, an iPhone puts
+      it on the home screen. The bar above its window has the colour of the skin.
+    - *Modlight in the "Share" menu of an Android phone* (`share_target`). What is shared is posted
+      to `/dashboard/share`, where a worker of the browser takes it: it never reaches the server
+      like that. The panel shows it first: files with the folder they are to go to, an address to
+      shorten, a text to save as a paste. Nothing is sent before the answer, as a finger slips
+      and the page of a stranger can post a form to that address too.
+    - *Files go through the panel's own queue*, with its progress, the question about duplicates
+      and what an interrupted upload has got already. They stay kept on the phone until they have
+      arrived or are called off, a day at most: the next share opens the panel anew. A share is for
+      the account that has seen it first and for the window that shows it.
+    - *The worker is there once the installed app has been opened*, and has that one address as its
+      scope, so no page or file of Modlight ever comes out of a cache of its own. A share before
+      that reaches the server, which leads to the panel, and that asks to share once more.
+    - No browser on an iPhone has such a menu entry.
+    - *A phone is told what a finger does* (`web/src/library/finger.ts`, words in `library.finger`).
+      Upstream tells it to double-click, right-click and drag, on the pages of the folders, of a
+      folder's files and of the upload, and Uppy's window says "Drop files here".
+    Tests: `web/tests/{shared,finger}.test.tsx`, `tests/panel_pages_db.rs`.
 
 ## 10. Verified on 2026-10-18
 

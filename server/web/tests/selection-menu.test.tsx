@@ -59,6 +59,28 @@ describe("the menu of a selection", () => {
     view.unmount();
   });
 
+  /** On a phone the way of a link leads into another app, not through the clipboard. */
+  it("hands them to the other apps of a phone", async () => {
+    const usual = window.matchMedia;
+    const handed = vi.fn(async (_: ShareData) => {});
+    Object.defineProperty(navigator, "share", { value: handed, configurable: true });
+    // Safari on a Mac has it as well.
+    const computer = await open([true, true]);
+    await screen.findByRole("menuitem", { name: "Copy 2 links" });
+    expect(screen.queryByRole("menuitem", { name: /^Share/ })).toBeNull();
+    computer.view.unmount();
+
+    window.matchMedia = (query) => ({ ...usual(query), matches: query === "(pointer: coarse)" });
+    const { view } = await open([true, true]);
+    await choose("Share 2 links…");
+    window.matchMedia = usual;
+    delete (navigator as { share?: unknown }).share;
+    const [{ text, url }] = handed.mock.calls[0];
+    expect(url).toBeUndefined();
+    expect(text).toMatch(/^https:\S+\nhttps:\S+$/);
+    view.unmount();
+  });
+
   it("makes every file private", async () => {
     const { view, ids } = await open([true, true]);
     expect(screen.queryByRole("menuitem", { name: /public$/ })).toBeNull();

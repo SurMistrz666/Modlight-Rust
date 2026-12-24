@@ -35,6 +35,7 @@
   "zipSelection": "As one ZIP file",
   "zipSeparately": "Each file separately",
   "copyLinks": "Copy {count, plural, one {# link} other {# links}}",
+  "shareLinks": "{count, plural, one {Share link…} other {Share # links…}}",
   "linksCopied": "{count, plural, one {# link} other {# links}} copied",
   "makePrivate": "Make {count, plural, one {# file} other {# files}} private",
   "makePublic": "Make {count, plural, one {# file} other {# files}} public",
@@ -305,7 +306,7 @@
         "upload": "send add drop",
         "newPaste": "text code note",
         "shortLinks": "shorten url",
-        "sharexApi": "api key token sharex uploader",
+        "sharexApi": "api key token sharex uploader phone android iphone install",
         "downloads": "app macos windows install"
       },
       "cards": {
@@ -331,5 +332,38 @@
         "log": "events audit history"
       }
     }
+  },
+  "shared": {
+    "files": "{count, plural, one {A shared file} other {# shared files}}",
+    "notYet": "{size}. Nothing has been sent yet.",
+    "more": "{count, plural, one {and one more} other {and # more}}",
+    "drop": "Discard",
+    "send": "Upload",
+    "link": "A shared link",
+    "text": "A shared text",
+    "paste": "Save as a paste",
+    "shorten": "Shorten the link",
+    "made": "The link is ready",
+    "share": "Share",
+    "notMade": "That did not work. Check the connection and try again.",
+    "again": "Share it once more, please. Modlight can take it now.",
+    "failed": "What you shared could not be taken over. This device may be short of space."
+  },
+  "phone": {
+    "title": "{appName} on your phone",
+    "what": "On a phone the panel works like an app, with an icon on the home screen and a window of its own.",
+    "android": "Android (Chrome): the ⋮ menu, then “Add to home screen”. Once you have opened it, {appName} is in the “Share” menu of your other apps as well.",
+    "iphone": "iPhone and iPad (Safari): “Share”, then “Add to Home Screen”.",
+    "code": "QR code of the panel",
+    "install": "Install on this device"
+  },
+  "finger": {
+    "folders": "Your library, by folder. Tap a folder to open it; its options are under ⋯.",
+    "noFolders": "Folders keep a growing library navigable. Create one and move files into it.",
+    "inFolder": "Files in {name}. To move them, tick them or use ⋯.",
+    "upload": "Choose files from this device and they land in the folder below. Uploads resume automatically if your connection drops, so multi-GB files survive a bad line.",
+    "any": "Any size, any type, and uploads resume on their own.",
+    "otherApps": "From other apps",
+    "otherAppsHint": "Put the panel on your home screen (see Integrations) and on Android Modlight is in every app's \"Share\" menu."
   }
 }

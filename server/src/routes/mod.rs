@@ -16,6 +16,7 @@ pub mod api;
 pub mod avatar;
 pub mod download_app;
 pub mod embed_card;
+pub mod install;
 pub mod media_action;
 pub mod media_delete;
 pub mod oembed;

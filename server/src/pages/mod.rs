@@ -708,6 +708,10 @@ async fn document_response(state: &AppState, ctx: &PageCtx, outcome: PageOutcome
     // inlined redirect payload itself, and a live refresh would load the
     // target a second time a second later.
     let mut head_html = meta::render_head(&head);
+    // Not upstream (`routes::install`).
+    if ctx.route.layouts.iter().any(|layout| matches!(layout, Layout::App | Layout::Auth)) {
+        head_html.push_str(crate::routes::install::HEAD);
+    }
     if let PageOutcome::Redirect { to, boundary: Some(_), .. } = &outcome {
         head_html.push_str(&format!(
             "<noscript><meta id=\"__next-page-redirect\" http-equiv=\"refresh\" content=\"1;url={}\"/></noscript>",

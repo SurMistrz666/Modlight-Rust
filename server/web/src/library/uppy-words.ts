@@ -6,6 +6,7 @@
 
 import { useEffect } from "react";
 import { useLocale } from "next-intl";
+import { useFinger } from "./finger";
 
 type Words = Record<string, string | Record<number, string>>;
 export type UppyWords = { strings: Words; pluralize?: (n: number) => number };
@@ -170,14 +171,35 @@ export const POLISH: UppyWords = {
 /** What Uppy says by itself. */
 const ENGLISH: UppyWords = { strings: {} };
 
-export function uppyWords(locale: string): UppyWords {
-  return locale === "pl" ? POLISH : ENGLISH;
+/** On a phone, where nothing can be dropped: "Drop files here or" goes, what is pressed stays. */
+const FINGER: Record<"en" | "pl", Words> = {
+  en: {
+    dropPasteFiles: "%{browseFiles}",
+    dropPasteFolders: "%{browseFolders}",
+    dropPasteBoth: "%{browseFiles} or %{browseFolders}",
+    browseFiles: "Choose files",
+    browseFolders: "choose a folder",
+  },
+  pl: {
+    dropPasteFiles: "%{browseFiles}",
+    dropPasteFolders: "%{browseFolders}",
+    dropPasteBoth: "%{browseFiles} albo %{browseFolders}",
+    browseFiles: "Wybierz pliki",
+    browseFolders: "wybierz folder",
+  },
+};
+
+export function uppyWords(locale: string, finger = false): UppyWords {
+  const words = locale === "pl" ? POLISH : ENGLISH;
+  if (!finger) return words;
+  return { ...words, strings: { ...words.strings, ...FINGER[locale === "pl" ? "pl" : "en"] } };
 }
 
 /** Keeps `uppy`, and the window it is shown in, in the language of the panel. */
 export function useUppyWords(uppy: { setOptions(options: { locale: UppyWords }): void } | null): void {
   const locale = useLocale();
+  const finger = useFinger();
   useEffect(() => {
-    uppy?.setOptions({ locale: uppyWords(locale) });
-  }, [uppy, locale]);
+    uppy?.setOptions({ locale: uppyWords(locale, finger) });
+  }, [uppy, locale, finger]);
 }

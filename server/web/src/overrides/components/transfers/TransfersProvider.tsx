@@ -11,6 +11,8 @@
 // one that has arrived can be sent again and one that failed says why
 // (src/library/upload-engine.ts), a drop that did not come in whole is reported
 // (drag.ts), one that came in folders may keep them (src/library/KeepFolders.tsx),
+// what a phone shares goes to the folder chosen for it (src/library/SharedDialog.tsx), and
+// the links of what has arrived can be handed to its other apps (src/library/share.ts),
 // and Uppy speaks the panel's language (src/library/uppy-words.ts).
 // @upstream components/transfers/TransfersProvider.tsx
 
@@ -40,6 +42,7 @@ import {
 import { RateMeter } from "@/lib/transfer-rate";
 import type { ModlightMeta, ModlightUppy } from "@/components/upload/uppy-client";
 import { KeepFoldersDialog, useKeptFolders, usePreProcessor } from "../../../library/KeepFolders";
+import { canShare, share } from "../../../library/share";
 import { adaptEngine, whyNot } from "../../../library/upload-engine";
 import { useUppyWords } from "../../../library/uppy-words";
 
@@ -113,8 +116,9 @@ interface TransfersContextValue {
   uppy: ModlightUppy | null;
   /** Load (once) and return the shared engine. */
   ensure: () => Promise<ModlightUppy>;
-  /** Add files and start uploading them into the currently open folder. */
-  startFiles: (files: File[]) => Promise<void>;
+  /** Add files and start uploading them into the currently open folder. Not upstream: or into
+   *  `into`, as the protocol names a folder; empty is the account's default. */
+  startFiles: (files: File[], into?: string) => Promise<void>;
   target: UploadTarget;
   /** Not upstream: the id of who is signed in. */
   account: string;
@@ -423,17 +427,23 @@ export function TransfersProvider({
       const ok = result.successful ?? [];
       const bad = result.failed ?? [];
 
+      // Not upstream: a phone sends a link on by its own "Share".
+      const links = ok.flatMap((file) => urls.current.get(file.id) ?? []);
+      const further =
+        links.length > 0 && canShare()
+          ? { action: { label: words("shared.share"), onClick: () => share(links) }, duration: 15_000 }
+          : {};
       if (ok.length === 1) {
         const url = urls.current.get(ok[0].id);
         if (url) {
           void copyText(url).then((copied) => {
-            toast.success(t("toast.one"), { description: copied ? t("toast.copied") : url });
+            toast.success(t("toast.one"), { description: copied ? t("toast.copied") : url, ...further });
           });
         } else {
           toast.success(t("toast.one"));
         }
       } else if (ok.length > 1) {
-        toast.success(t("toast.many", { count: ok.length }));
+        toast.success(t("toast.many", { count: ok.length }), further);
       }
 
       if (bad.length > 0) {
@@ -715,7 +725,7 @@ export function TransfersProvider({
   useEffect(() => {
     if (!uppy) return;
     const aim: Events["file-added"] = (file) => {
-      if (aimed.current.isDefault || file.meta[FOLDER_META_KEY]) return;
+      if (aimed.current.isDefault || file.meta[FOLDER_META_KEY] !== undefined) return;
       uppy.setFileMeta(file.id, { [FOLDER_META_KEY]: aimed.current.folderId ?? ROOT_FOLDER_META });
     };
     uppy.on("file-added", aim);
@@ -757,7 +767,7 @@ export function TransfersProvider({
   /* ---- actions ---------------------------------------------------------- */
 
   const startFiles = useCallback(
-    async (files: File[]) => {
+    async (files: File[], into?: string) => {
       if (files.length === 0) return;
       const engine = await ensure().catch(() => null);
       if (!engine) return;
@@ -765,7 +775,7 @@ export function TransfersProvider({
 
       // Absent metadata means "use the account default", which is exactly what
       // the server does for ShareX. Only an explicit choice is transmitted.
-      const folderMeta = target.isDefault ? undefined : (target.folderId ?? ROOT_FOLDER_META);
+      const folderMeta = into ?? (target.isDefault ? undefined : (target.folderId ?? ROOT_FOLDER_META));
 
       // Not upstream, where they were added one by one: at some thousands of files that kept
       // the page busy for seconds. What Uppy refuses (a file that is in the queue already) it
@@ -782,7 +792,7 @@ export function TransfersProvider({
             type: file.type,
             data: file,
             meta: {
-              ...(folderMeta ? { [FOLDER_META_KEY]: folderMeta } : {}),
+              ...(folderMeta !== undefined ? { [FOLDER_META_KEY]: folderMeta } : {}),
               // Not upstream: as Uppy's own window has it, a part of the file's id.
               relativePath: placeOf(file) ?? null,
             },

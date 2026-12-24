@@ -205,6 +205,20 @@ to the original:
    loopback port). Or paste a token created in the panel under **Integracje** (Integrations).
 3. The token goes into the macOS Keychain (the service `Modlight`).
 
+## The panel on a phone
+
+The panel can be put on the home screen, where it works like an app, with a window of its own.
+The page **Integracje** (Integrations) has a QR code that leads there, and says what to press:
+
+- **Android (Chrome)**: the menu, then "Add to home screen". Once that has been opened, Modlight
+  is also in the "Share" menu of the other apps: photos and films are uploaded to a chosen folder,
+  an address becomes a short link, a text a paste. Nothing is sent before you have seen it.
+- **iPhone, iPad (Safari)**: "Share", then "Add to Home Screen". No website can be in the "Share"
+  menu of an iPhone.
+- Chrome and Edge on a computer install it too, from the button on the same page.
+
+Browsers offer this only for an address with `https://` (or for `localhost`).
+
 ## Downloads (Do pobrania): the desktop app's builds
 
 A novelty the original does not have. The server keeps the builds of the

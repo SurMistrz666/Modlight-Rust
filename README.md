@@ -50,6 +50,8 @@ both directions. The only intended differences are security and bug fixes, liste
   invitations, admin roles and bans.
 - Optional Cloudflare Turnstile on sign-in, sign-up, password reset and invitations
   (Admin → Settings; off until keys are entered).
+- The panel installs on a phone's home screen, and on Android other apps can share photos, films,
+  links and texts with it.
 - English and Polish.
 
 ### macOS app

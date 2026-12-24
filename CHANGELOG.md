@@ -174,6 +174,11 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   the administration has an address of its own and is still open after a reload.
 - **New: a link as a QR code**, to scan or to save as a picture: in a file's menu, in the window where a
   folder is shared and in the list of short links.
+- **New: Modlight on the home screen of a phone.** The panel installs like an app, with a window of its
+  own; "Integrations" has a QR code that leads there and says what to press. On Android it is in the
+  "Share" menu of the other apps then: photos and films go to the folder you choose, an address becomes a
+  short link, a text a paste. What was shared is shown first, and nothing is sent before you say so.
+- **The panel tells a phone what a finger does.** It said to double-click, right-click and drag there.
 - **The QR code that switches on two-factor sign-in can be scanned.** No camera read it, and the key
   had to be typed into the phone.
 - **S3 with `S3_PREFIX`**: files sent from the panel or the app open, and go from the bucket when they
@@ -213,7 +218,7 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
 - The image editor as it is used, with the mouse and the keys; the effects on clear margins, and
   what is drawn after every change of the picture's size.
 - The server's bucket with a prefix, against a real MinIO and against a stand-in that refuses things.
-- The panel: galleries, archives, QR codes and the search as they are used. Its tests wait longer on
+- The panel: galleries, archives, QR codes, sharing and the search as they are used. Its tests wait longer on
   a busy computer when they are told to (`PATIENCE=10`).
 
 ## 0.14.0 (2026-12-23)

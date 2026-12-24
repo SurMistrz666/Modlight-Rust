@@ -13,6 +13,7 @@ import { TokenManager } from "@/components/tokens/TokenManager";
 import { SetupGuide } from "@/components/tokens/SetupGuide";
 import { OneClickShareX } from "@/components/tokens/OneClickShareX";
 import { AppCard } from "@/components/tokens/AppCard";
+import { PhoneCard } from "../../../../library/PhoneCard";
 
 export interface TokensPageProps {
   /** myTokens() rows mapped as upstream maps them (no tokenHash) */
@@ -48,6 +49,8 @@ export default function TokensPage({ props }: { props: TokensPageProps }) {
           arriving here should install our app, sign in, and be done, and the
           order of the page is the clearest way to say that. */}
       <AppCard release={props.release} />
+      {/* Not upstream. */}
+      <PhoneCard />
 
       <section className="space-y-3">
         <div className="space-y-1">

@@ -5,13 +5,15 @@
 // listUserFolders(), folderPath() (when a folder is open), unfiledStats() (at the
 // root only); buildFolderTree(); notFound() when the folder id is not in the
 // tree; children mapped with toBrowserFolder().
-// Not upstream: a folder can be dropped on one of the path above (src/library/MoveFolder.tsx).
+// Not upstream: a folder can be dropped on one of the path above (src/library/MoveFolder.tsx),
+// and a phone is told what a finger does (src/library/finger.ts).
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { ExternalLink, FileStack, Globe, UploadCloud } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FolderBrowser } from "@/components/dashboard/FolderBrowser";
 import type { BrowserFolder } from "@/components/dashboard/FolderCard";
+import { useFinger } from "../../../../library/finger";
 import { FolderCrumb } from "../../../../library/MoveFolder";
 
 export interface FoldersPageProps {
@@ -38,6 +40,8 @@ export interface FoldersPageProps {
 export default function FoldersPage({ props }: { props: FoldersPageProps }) {
   const t = useTranslations("dashboard.folderBrowser");
   const tNav = useTranslations("nav");
+  const tFinger = useTranslations("library.finger");
+  const finger = useFinger();
   const { current, breadcrumb, children, totalFolders, unsorted, userCode } = props;
   const filesHere = current ? { count: current.count, size: current.size } : null;
   return (
@@ -102,9 +106,11 @@ export default function FoldersPage({ props }: { props: FoldersPageProps }) {
           <p className="text-muted-foreground text-sm">
             {current
               ? t("subtitleInside", { name: current.name })
-              : totalFolders > 0
-                ? t("subtitle")
-                : t("subtitleEmpty")}
+              : finger
+                ? tFinger(totalFolders > 0 ? "folders" : "noFolders")
+                : totalFolders > 0
+                  ? t("subtitle")
+                  : t("subtitleEmpty")}
           </p>
           <div className="flex shrink-0 items-center gap-2">
             <Button variant="outline" size="sm" asChild>

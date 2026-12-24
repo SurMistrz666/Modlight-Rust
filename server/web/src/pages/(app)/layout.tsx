@@ -15,6 +15,7 @@ import { TransferDock } from "@/components/transfers/TransferDock";
 import { DuplicateReminderSlot } from "@/components/duplicates/DuplicateReminderSlot";
 import { EncryptedUploadsWatch } from "../../encrypted-uploads/EncryptedUploadsWatch";
 import { PasteUpload } from "../../library/bring-files";
+import { SharedDialog } from "../../library/SharedDialog";
 import type { AppLayoutData } from "../../contract/layouts";
 
 export default function AppLayout({ data, children }: { data: AppLayoutData; children: React.ReactNode }) {
@@ -47,6 +48,8 @@ export default function AppLayout({ data, children }: { data: AppLayoutData; chi
         <GlobalDropZone />
         {/* Not upstream: Ctrl+V does what a drop does. */}
         <PasteUpload />
+        {/* Not upstream: what other apps of a phone share. */}
+        <SharedDialog />
         <TransferDock />
         {/* Not upstream: encrypted uploads outlive their page as well. */}
         <EncryptedUploadsWatch account={data.user.email} />

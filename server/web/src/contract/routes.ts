@@ -154,6 +154,12 @@ export const SERVER_PATHS = [
   "/api/downloads/*", // not upstream: Downloads' publishing and deleting
   "/api/strip-metadata", // not upstream: the switch that removes metadata on upload
   "/api/uploads/zip", // not upstream: files, a folder or the library as one ZIP
+  "/dashboard/share", // not upstream: what a phone shares (server/src/routes/install.rs)
+  "/manifest.webmanifest", // not upstream: the panel as an app (there as well)
+  "/share-target.js", // not upstream: its worker (public/share-target.js)
+  "/icon-192.png", // not upstream: its icons
+  "/icon-512.png",
+  "/icon-maskable.png",
   "/icon.svg", // app/icon.svg
   "/apple-icon.png", // app/apple-icon.png
   "/brand/*", // public/brand

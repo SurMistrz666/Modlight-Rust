@@ -3,9 +3,11 @@
 //
 // No page data. generateMetadata:
 // { title: t("upload.page.title"), description: t("upload.page.metaDescription") }.
+// Not upstream: a phone is not told to drag anything (src/library/finger.ts).
 import { useTranslations } from "next-intl";
 import { UploadCloud, Infinity as InfinityIcon, ClipboardPaste, Wifi } from "lucide-react";
 import { UploadModes } from "@/components/upload/UploadModes";
+import { useFinger } from "../../../../library/finger";
 
 export type UploadPageProps = Record<string, never>;
 const HIGHLIGHTS = [
@@ -16,6 +18,8 @@ const HIGHLIGHTS = [
 
 export default function UploadPage(_: { props: UploadPageProps }) {
   const t = useTranslations("upload");
+  const tFinger = useTranslations("library.finger");
+  const finger = useFinger();
 
   return (
     <div className="mx-auto w-full max-w-3xl space-y-8">
@@ -27,7 +31,7 @@ export default function UploadPage(_: { props: UploadPageProps }) {
           <h1 className="text-2xl font-semibold tracking-tight">{t("page.title")}</h1>
         </div>
         <p className="text-muted-foreground max-w-prose text-sm leading-relaxed">
-          {t("page.lead")}
+          {finger ? tFinger("upload") : t("page.lead")}
         </p>
       </header>
 
@@ -51,9 +55,15 @@ export default function UploadPage(_: { props: UploadPageProps }) {
             <span className="bg-primary/10 text-primary mb-3 grid size-9 place-items-center rounded-lg">
               <item.icon className="size-4" />
             </span>
-            <h2 className="text-sm font-medium">{t(`highlights.${item.key}.title`)}</h2>
+            <h2 className="text-sm font-medium">
+              {finger && item.key === "anywhere"
+                ? tFinger("otherApps")
+                : t(`highlights.${item.key}.title`)}
+            </h2>
             <p className="text-muted-foreground mt-1 text-xs leading-relaxed">
-              {t(`highlights.${item.key}.body`)}
+              {finger && item.key === "anywhere"
+                ? tFinger("otherAppsHint")
+                : t(`highlights.${item.key}.body`)}
             </p>
           </div>
         ))}

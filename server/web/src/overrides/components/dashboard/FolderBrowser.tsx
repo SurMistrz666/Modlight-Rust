@@ -3,8 +3,9 @@
 // Port of upstream components/dashboard/FolderBrowser.tsx. Everything is upstream's, line for
 // line, except that a folder's menu can download the folder (src/library/download-zip.ts),
 // that a folder can be moved into another one (src/library/MoveFolder.tsx), that moving files
-// can be undone (src/library/undo-move.ts), and that the share dialog shows the folder as it
-// is, not as it was when it was opened.
+// can be undone (src/library/undo-move.ts), that the share dialog shows the folder as it
+// is, not as it was when it was opened, and that a phone is not told to drag anything
+// (src/library/finger.ts).
 // @upstream components/dashboard/FolderBrowser.tsx
 
 import Link from "next/link";
@@ -57,6 +58,7 @@ import { DeleteFolderDialog, type DeleteFolderTarget } from "@/components/dashbo
 import { ShareFolderDialog } from "@/components/dashboard/FolderTree";
 import { FolderCard, type BrowserFolder } from "@/components/dashboard/FolderCard";
 import { useZipDownload } from "../../../library/download-zip";
+import { useFinger } from "../../../library/finger";
 import { FolderTile, MoveFolderDialog, useMoveFolder, type FolderToMove } from "../../../library/MoveFolder";
 import { moveFiles } from "../../../library/actions";
 import { useUndoMove } from "../../../library/undo-move";
@@ -682,6 +684,8 @@ function EmptyFolders({
   onCreate: () => void;
 }) {
   const t = useTranslations("dashboard.folderBrowser");
+  const tFinger = useTranslations("library.finger");
+  const finger = useFinger();
 
   return (
     <div className="bg-card/40 ring-foreground/10 relative flex flex-col items-center justify-center gap-5 overflow-hidden rounded-xl px-4 py-14 text-center ring-1 sm:px-6 sm:py-20">
@@ -696,12 +700,16 @@ function EmptyFolders({
         <h3 className="text-base font-medium">
           {currentFolderName ? t("empty.insideTitle", { name: currentFolderName }) : t("empty.title")}
         </h3>
-        <p className="text-muted-foreground mx-auto max-w-md text-sm">{t("empty.desc")}</p>
+        <p className="text-muted-foreground mx-auto max-w-md text-sm">
+          {finger ? tFinger("noFolders") : t("empty.desc")}
+        </p>
       </div>
-      <div className="text-muted-foreground/90 bg-muted/60 ring-foreground/10 relative flex items-center gap-2 rounded-full px-3 py-1.5 text-xs ring-1">
-        <FolderInput className="size-3.5" />
-        {t("empty.dragHint")}
-      </div>
+      {finger ? null : (
+        <div className="text-muted-foreground/90 bg-muted/60 ring-foreground/10 relative flex items-center gap-2 rounded-full px-3 py-1.5 text-xs ring-1">
+          <FolderInput className="size-3.5" />
+          {t("empty.dragHint")}
+        </div>
+      )}
       <Button onClick={onCreate} className="relative max-sm:h-11">
         <FolderPlus className="size-4" />
         {currentFolderName ? t("newSubfolder") : t("newFolder")}

@@ -10,7 +10,8 @@
 // and a folder is found without its accents (src/runtime/fold.ts); "Day 2" stands before
 // "Day 10". The window that moves files moves a folder as well (src/library/MoveFolder.tsx),
 // and moving files can be undone (src/library/undo-move.ts). The link of a file can be shown
-// as a QR code (src/library/QrDialog.tsx).
+// as a QR code (src/library/QrDialog.tsx), and on a phone handed to its other apps
+// (src/library/share.ts).
 // @upstream components/dashboard/FileMenu.tsx
 
 import { useRouter } from "next/navigation";
@@ -40,6 +41,7 @@ import {
   Pencil,
   QrCode,
   Search,
+  Share2,
   CornerDownRight,
   Inbox,
 } from "lucide-react";
@@ -80,6 +82,7 @@ import { here } from "../../../library/here";
 import { publishFile, usePublishFiles } from "../../../library/publish";
 import { QrDialog } from "../../../library/QrDialog";
 import { RenameFileDialog } from "../../../library/RenameFile";
+import { canShare, share } from "../../../library/share";
 import { fold } from "../../../runtime/fold";
 import { listFolders, createFolder } from "@/app/actions/folders";
 import {
@@ -283,19 +286,25 @@ function useFileActions({
     isImage: image,
   });
 
+  // Not upstream: of a selection, a line for each file.
+  const linesOf = useCallback(
+    (key: keyof LinkFormats) =>
+      convertItems.map(
+        (i) =>
+          buildLinkFormats({
+            url: buildPublicUrl(appUrl, userCode, i.code, i.ext),
+            rawUrl: buildRawUrl(appUrl, userCode, i.code, i.ext),
+            filename: i.filename,
+            isImage: isImage(i.mimeType, i.ext),
+          })[key],
+      ),
+    [convertItems, appUrl, userCode],
+  );
+
   const copyFormat = useCallback(
     (key: keyof LinkFormats) => {
-      // Not upstream: of a selection, a line for each file.
-      if (convertItems.length > 1) {
-        const lines = convertItems.map(
-          (i) =>
-            buildLinkFormats({
-              url: buildPublicUrl(appUrl, userCode, i.code, i.ext),
-              rawUrl: buildRawUrl(appUrl, userCode, i.code, i.ext),
-              filename: i.filename,
-              isImage: isImage(i.mimeType, i.ext),
-            })[key],
-        );
+      const lines = linesOf(key);
+      if (lines.length > 1) {
         writeClipboard(
           lines.join("\n"),
           tLibrary("linksCopied", { count: lines.length }),
@@ -309,7 +318,7 @@ function useFileActions({
         t("toast.couldntCopy"),
       );
     },
-    [formats, convertItems, appUrl, userCode, t, tLibrary],
+    [formats, linesOf, t, tLibrary],
   );
 
   function onTogglePublish() {
@@ -363,6 +372,7 @@ function useFileActions({
     downloadHref,
     quickCopyKey: (copyRaw ? "raw" : "direct") as keyof LinkFormats,
     copyFormat,
+    linesOf,
     onTogglePublish,
     setPublished,
     onTrash,
@@ -459,6 +469,14 @@ function MenuItems({
         <Copy />{" "}
         {many ? tLibrary("copyLinks", { count: convertItems.length }) : t("menu.copyLink")}
       </Item>
+      {/* Not upstream. */}
+      {canShare() ? (
+        <Item
+          onSelect={() => share(actions.linesOf(actions.quickCopyKey), many ? undefined : item.filename)}
+        >
+          <Share2 /> {tLibrary("shareLinks", { count: convertItems.length })}
+        </Item>
+      ) : null}
       <Sub>
         <SubTrigger>
           <Link2 /> {t("menu.copyAs")}

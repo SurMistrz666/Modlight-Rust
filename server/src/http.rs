@@ -98,6 +98,7 @@ pub fn router(state: &AppState) -> Router {
         .merge(crate::routes::album_zip::routes()) // app/a/[userCode]/[slug]/zip/route.ts
         .merge(crate::routes::embed_card::routes()) // app/embed/[version]/[card]/route.ts
         .merge(crate::routes::oembed::routes()) // app/oembed/route.ts
+        .merge(crate::routes::install::routes()) // not upstream: the panel on a home screen
         // ── Frameworks ──
         .merge(crate::rpc::routes())
         .merge(crate::pages::routes())
@@ -113,6 +114,7 @@ pub fn router(state: &AppState) -> Router {
 pub fn raw_upload_router(state: &AppState) -> Router {
     Router::new()
         .merge(crate::upload::sharex::routes()) // lib/upload/sharex.ts: POST /upload, POST /api/upload
+        .merge(crate::routes::install::share_routes()) // not upstream: what a phone shares with the panel
         .fallback(raw_upload_dispatch) // lib/upload/tus.ts: everything under /api/files
         .with_state(state.clone())
 }
@@ -129,10 +131,11 @@ async fn raw_upload_dispatch(
     StatusCode::NOT_FOUND.into_response()
 }
 
-/// `pathname.startsWith("/api/files")` or `POST /upload | /api/upload`.
+/// `pathname.startsWith("/api/files")` or `POST /upload | /api/upload`; not upstream: what a
+/// phone shares, which is as long as a film.
 pub fn is_raw_upload(method: &Method, pathname: &str) -> bool {
     pathname.starts_with("/api/files")
-        || (method == Method::POST && (pathname == "/upload" || pathname == "/api/upload"))
+        || (method == Method::POST && matches!(pathname, "/upload" | "/api/upload" | crate::routes::install::SHARE))
 }
 
 /// `new URL(req.url, "http://" + host).pathname`: dot segments resolved, the
@@ -427,6 +430,8 @@ mod tests {
         assert!(!is_raw_upload(&Method::GET, "/upload"));
         assert!(is_raw_upload(&Method::POST, "/api/upload"));
         assert!(!is_raw_upload(&Method::POST, "/upload/"));
+        assert!(is_raw_upload(&Method::POST, "/dashboard/share"));
+        assert!(!is_raw_upload(&Method::GET, "/dashboard/share"));
         let uri: Uri = "/x/../api/files/1?a=b".parse().unwrap();
         assert_eq!(whatwg_pathname(&uri), "/api/files/1");
     }

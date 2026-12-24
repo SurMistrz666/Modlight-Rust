@@ -35,6 +35,7 @@
   "zipSelection": "Jako jeden plik ZIP",
   "zipSeparately": "Każdy plik osobno",
   "copyLinks": "Kopiuj {count, plural, one {# link} few {# linki} many {# linków} other {# linku}}",
+  "shareLinks": "{count, plural, one {Udostępnij link…} few {Udostępnij # linki…} many {Udostępnij # linków…} other {Udostępnij # linku…}}",
   "linksCopied": "Skopiowano {count, plural, one {# link} few {# linki} many {# linków} other {# linku}}",
   "makePrivate": "Ukryj {count, plural, one {# plik} few {# pliki} many {# plików} other {# pliku}}",
   "makePublic": "Opublikuj {count, plural, one {# plik} few {# pliki} many {# plików} other {# pliku}}",
@@ -305,7 +306,7 @@
         "upload": "dodaj prześlij",
         "newPaste": "tekst kod notatka",
         "shortLinks": "skróć adres url",
-        "sharexApi": "api klucz token sharex uploader",
+        "sharexApi": "api klucz token sharex uploader telefon android iphone zainstaluj",
         "downloads": "aplikacja macos windows instalacja"
       },
       "cards": {
@@ -331,5 +332,38 @@
         "log": "zdarzenia historia audyt"
       }
     }
+  },
+  "shared": {
+    "files": "{count, plural, one {Udostępniony plik} few {# udostępnione pliki} many {# udostępnionych plików} other {# udostępnionego pliku}}",
+    "notYet": "{size}. Nic nie zostało jeszcze wysłane.",
+    "more": "{count, plural, one {i jeszcze jeden} few {i jeszcze #} many {i jeszcze #} other {i jeszcze #}}",
+    "drop": "Odrzuć",
+    "send": "Wyślij",
+    "link": "Udostępniony link",
+    "text": "Udostępniony tekst",
+    "paste": "Zapisz jako wklejkę",
+    "shorten": "Skróć link",
+    "made": "Link gotowy",
+    "share": "Udostępnij",
+    "notMade": "Nie udało się. Sprawdź połączenie i spróbuj ponownie.",
+    "again": "Udostępnij to jeszcze raz. Teraz Modlight może to przyjąć.",
+    "failed": "Nie udało się przejąć tego, co udostępniasz. Na tym urządzeniu może brakować miejsca."
+  },
+  "phone": {
+    "title": "{appName} w telefonie",
+    "what": "W telefonie panel działa jak aplikacja: ma ikonę na ekranie głównym i własne okno.",
+    "android": "Android (Chrome): menu ⋮, potem „Dodaj do ekranu głównego”. Po pierwszym otwarciu {appName} jest też w menu „Udostępnij” innych aplikacji.",
+    "iphone": "iPhone i iPad (Safari): „Udostępnij”, potem „Do ekranu początkowego”.",
+    "code": "Kod QR panelu",
+    "install": "Zainstaluj na tym urządzeniu"
+  },
+  "finger": {
+    "folders": "Twoja biblioteka w podziale na foldery. Dotknij folderu, aby go otworzyć; opcje są pod ⋯.",
+    "noFolders": "Foldery utrzymują porządek w rosnącej bibliotece. Utwórz pierwszy i przenieś do niego pliki.",
+    "inFolder": "Pliki w folderze {name}. Aby je przenieść, zaznacz je albo użyj ⋯.",
+    "upload": "Wybierz pliki z tego urządzenia, a trafią do folderu poniżej. Wysyłanie wznawia się samo po zerwaniu połączenia, więc pliki wielogigabajtowe przetrwają słabe łącze.",
+    "any": "Dowolny rozmiar, dowolny typ, a wysyłanie wznawia się samo.",
+    "otherApps": "Z innych aplikacji",
+    "otherAppsHint": "Dodaj panel do ekranu głównego (patrz: Integracje), a na Androidzie Modlight będzie w menu „Udostępnij” każdej aplikacji."
   }
 }

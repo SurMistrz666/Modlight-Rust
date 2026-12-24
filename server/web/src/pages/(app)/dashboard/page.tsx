@@ -8,8 +8,8 @@
 // before); kindCounts(), listUploads(), folderPath(), getUserPrefs(); the rows
 // become FileItems. Everything below "Heading" is the upstream JSX verbatim, except
 // what the views are told when no folder is open (upstream: the same as in "Unsorted",
-// so a file moved out of the list of all files left the list) and the state of an
-// empty "Unsorted".
+// so a file moved out of the list of all files left the list), the state of an
+// empty "Unsorted", and what a phone is told about moving files (src/library/finger.ts).
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { ExternalLink, Globe } from "lucide-react";
@@ -22,6 +22,7 @@ import { Pagination } from "@/components/dashboard/Pagination";
 import { EmptyState } from "@/components/dashboard/EmptyState";
 import type { FileItem } from "@/components/dashboard/types";
 import { VaultBanner, type LibraryVault } from "../../../encryption/VaultBanner";
+import { useFinger } from "../../../library/finger";
 
 export interface DashboardPageProps {
   /** first(sp.search)?.trim() || undefined */
@@ -69,6 +70,8 @@ export interface DashboardPageProps {
 export default function DashboardPage({ props }: { props: DashboardPageProps }) {
   const t = useTranslations("dashboard");
   const tNav = useTranslations("nav");
+  const tFinger = useTranslations("library.finger");
+  const finger = useFinger();
   const {
     search,
     sort,
@@ -101,7 +104,9 @@ export default function DashboardPage({ props }: { props: DashboardPageProps }) 
         : t("yourFiles");
 
   const subtitle = currentFolder
-    ? t("scope.inFolder", { name: currentFolder.name })
+    ? finger
+      ? tFinger("inFolder", { name: currentFolder.name })
+      : t("scope.inFolder", { name: currentFolder.name })
     : folderId === null
       ? t("scope.unsorted")
       : kind

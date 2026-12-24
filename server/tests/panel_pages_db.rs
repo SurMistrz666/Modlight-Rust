@@ -485,3 +485,45 @@ async fn a_change_that_is_refused_changes_nothing() {
     assert_eq!(answer["items"][0]["published"], true);
     w.drop().await;
 }
+
+/// The panel on the home screen of a phone, and among the apps it shares with (`routes::install`).
+#[tokio::test]
+async fn the_panel_can_be_installed() {
+    let Some(w) = World::new().await else { return eprintln!("skipped") };
+    let ana = w.user("ana", "user").await;
+    w.file("ana", "pic", "pic.png", "image/png", None).await;
+    // A visitor of a file has nothing to install.
+    for (page, cookie, can) in [("/dashboard", Some(&*ana), true), ("/login", None, true), ("/ana/pic", None, false)] {
+        let answer = w.get(page, cookie).await;
+        assert_eq!(answer.status.as_u16(), 200, "{page}");
+        assert_eq!(answer.text().contains(r#"<link rel="manifest""#), can, "{page}");
+    }
+
+    let answer = w.get("/manifest.webmanifest", None).await;
+    assert_eq!(answer.header("content-type").as_deref(), Some("application/manifest+json; charset=utf-8"));
+    let manifest = answer.json();
+    assert_eq!(manifest["shortcuts"][0]["name"], "Upload file");
+    let polish = w.get("/manifest.webmanifest", Some("ml_locale=pl")).await.json();
+    assert_eq!(polish["shortcuts"][0]["name"], "Wyślij plik");
+    // A browser that finds an icon of another size than it was told installs nothing.
+    for icon in manifest["icons"].as_array().unwrap() {
+        let answer = w.get(icon["src"].as_str().unwrap(), None).await;
+        let side = |at: usize| u32::from_be_bytes(answer.body[at..at + 4].try_into().unwrap());
+        assert_eq!(icon["sizes"], format!("{}x{}", side(16), side(20)), "{icon}");
+    }
+
+    // What is shared goes to the worker of the browser. Before there is one it comes here.
+    let share = manifest["share_target"]["action"].as_str().unwrap();
+    let worker = w.get("/share-target.js", None).await;
+    assert!(worker.header("content-type").unwrap().contains("javascript"));
+    assert!(worker.text().contains(&format!("`{share}/")), "it keeps things elsewhere");
+    let film = Request::post(share)
+        .header("host", HOST)
+        .header("content-type", "multipart/form-data; boundary=x")
+        .body(Body::from(vec![b'x'; 3 << 20]))
+        .unwrap();
+    let answer = call(&w.app, film).await;
+    assert_eq!(answer.status.as_u16(), 303);
+    assert_eq!(answer.header("location").as_deref(), Some("/dashboard#share-again"));
+    w.drop().await;
+}

@@ -3,7 +3,8 @@
 // Deviation: `async` dropped and getTranslations (next-intl/server) replaced by
 // useTranslations (next-intl). Not upstream: `folderId`, so that "Upload files" in
 // an empty folder uploads into that folder; "Browse all files" shows all files, and not
-// the folders (which is where a bare /dashboard leads); and the mode "unsorted".
+// the folders (which is where a bare /dashboard leads); the mode "unsorted"; and no hint
+// about dragging on a phone (src/library/finger.ts).
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import {
@@ -17,6 +18,7 @@ import {
   MousePointer2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useFinger } from "../../../library/finger";
 
 export type EmptyStateMode = "empty" | "filtered" | "folder" | "unsorted";
 
@@ -47,6 +49,7 @@ export function EmptyState({
   clearHref?: string;
 }) {
   const t = useTranslations("files");
+  const finger = useFinger();
   const resolved: EmptyStateMode = mode ?? (filtering ? "filtered" : "empty");
 
   if (resolved === "filtered") {
@@ -103,10 +106,12 @@ export function EmptyState({
             {t("empty.folderDesc")}
           </p>
         </div>
-        <div className="text-muted-foreground/90 bg-muted/60 ring-foreground/10 relative flex items-center gap-2 rounded-full px-3 py-1.5 text-xs ring-1">
-          <MousePointer2 className="size-3.5" />
-          {t("empty.folderDragHint")}
-        </div>
+        {finger ? null : (
+          <div className="text-muted-foreground/90 bg-muted/60 ring-foreground/10 relative flex items-center gap-2 rounded-full px-3 py-1.5 text-xs ring-1">
+            <MousePointer2 className="size-3.5" />
+            {t("empty.folderDragHint")}
+          </div>
+        )}
         <div className="relative flex flex-col items-center gap-2 sm:flex-row">
           <Button asChild>
             <Link href={folderId ? `/dashboard/upload?folder=${folderId}` : "/dashboard/upload"}>

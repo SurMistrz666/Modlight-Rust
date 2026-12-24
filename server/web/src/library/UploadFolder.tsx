@@ -7,10 +7,11 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useTransfers } from "@/components/transfers/TransfersProvider";
+import { cn } from "@/lib/utils";
 
-const DEFAULT = "default";
+export const DEFAULT = "default";
 /** What the address calls the files outside any folder. */
-const NONE = "none";
+export const NONE = "none";
 
 /** Where the files will land, in upstream's words, with the choice beside it. */
 export function UploadDestination() {
@@ -35,7 +36,6 @@ export function UploadDestination() {
 }
 
 function UploadFolder() {
-  const t = useTranslations("sharex.uploads");
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
@@ -50,10 +50,24 @@ function UploadFolder() {
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
   }
 
-  const value = target.isDefault ? DEFAULT : (target.folderId ?? NONE);
+  return <FolderChoice value={target.isDefault ? DEFAULT : (target.folderId ?? NONE)} onChange={choose} />;
+}
+
+/** `value` is `DEFAULT`, `NONE` or the id of a folder. */
+export function FolderChoice({
+  value,
+  onChange,
+  className,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  className?: string;
+}) {
+  const t = useTranslations("sharex.uploads");
+  const { folders } = useTransfers();
   return (
-    <Select value={value} onValueChange={choose}>
-      <SelectTrigger className="h-8 max-w-full max-sm:h-11 sm:max-w-64" aria-label={t("folder")}>
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger className={cn("h-8 max-w-full max-sm:h-11 sm:max-w-64", className)} aria-label={t("folder")}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent align="end" position="popper">
