@@ -1074,7 +1074,7 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
     <value>Szukaj w aplikacji</value>
   </data>
   <data name="FinderHint" xml:space="preserve">
-    <value>Znajdź polecenie, ustawienie albo folder</value>
+    <value>Znajdź plik, zrzut, polecenie albo ustawienie</value>
   </data>
   <data name="FinderRow" xml:space="preserve">
     <value>Szukaj...</value>
@@ -1303,5 +1303,14 @@ Czy chcesz je zapisać, zanim ten obraz zostanie zastąpiony innym?</value>
   </data>
   <data name="PrivateDataBroke" xml:space="preserve">
     <value>Odczytywanie zostało przerwane.</value>
+  </data>
+  <data name="FinderKeysCopyLink" xml:space="preserve">
+    <value>kopiuj link</value>
+  </data>
+  <data name="FinderKeysCopyPicture" xml:space="preserve">
+    <value>kopiuj obraz</value>
+  </data>
+  <data name="FinderLinkCopied" xml:space="preserve">
+    <value>Link skopiowany</value>
   </data>
 </root>

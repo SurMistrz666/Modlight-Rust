@@ -2,9 +2,12 @@
 //! returns a [`Command`]; [`AppState::run`] carries it out after the frame, where the
 //! whole state is free to change.
 
+use std::path::PathBuf;
+
 use modlight_api::ZipOf;
 use modlight_core::library::LinkFormat;
 
+use crate::finder_files::FoundFile;
 use crate::myspace::search::SortBy;
 use crate::state::{AppState, Tab};
 
@@ -22,6 +25,12 @@ pub enum Command {
     FindFiles(String),
     /// Not upstream: the pictures of the history with these words in their names or on them.
     FindPictures(String),
+    /// Not upstream: a file the search through the app found, in My space.
+    ShowFoundFile(FoundFile),
+    /// … and one of the history, with the pictures that were found.
+    OpenFoundCapture(PathBuf, Vec<PathBuf>),
+    CopyFoundLink(String),
+    CopyFoundPicture(PathBuf),
     SignOut,
     ShowMainWindow,
     Quit,
@@ -112,7 +121,7 @@ pub enum Command {
     OpenScreenshotsFolder,
     CopyText(String),
     /// Open a file with its app (`FileHelpers.OpenFile`).
-    OpenFile(std::path::PathBuf),
+    OpenFile(PathBuf),
 
     // Capturing (`MainMenuBuilder.BuildCaptureMenu`, the Capture tab, the hotkeys).
     /// A capture with the default task settings; `true` hides the main window first.
@@ -157,6 +166,10 @@ impl AppState {
             Command::Find => self.toggle_finder(ctx),
             Command::FindFiles(words) => self.find_files(words),
             Command::FindPictures(words) => self.find_pictures(words),
+            Command::ShowFoundFile(file) => self.show_found_file(file),
+            Command::OpenFoundCapture(path, pictures) => self.open_found_capture(path, pictures),
+            Command::CopyFoundLink(link) => self.copy_found_link(&link),
+            Command::CopyFoundPicture(path) => self.copy_found_picture(path),
             Command::SignOut => {
                 self.sign_out();
                 self.refresh_account_strip();

@@ -14,6 +14,11 @@ published as 0.7.7. Details and measurements: [`docs/audit/hunt-2026-12-22`](doc
   Cmd+K looks for pictures too ("Look for ... in the image history"). The system reads them on this
   computer while a history window is open, and what it read stays here. "Find pictures by the text
   on them" in the settings of the history switches it off and deletes it.
+- **New: Cmd+K finds files too.** The files of My space with these words in their names and what is
+  in the history, also by the text on a picture, stand under the commands and settings, each with
+  its picture, its folder and its age. Enter opens the file with its details, or the capture in the
+  viewer; Cmd+Enter copies the link, or the picture of a capture that was never sent. Until now two
+  rows led to searches elsewhere, and they are still there for more than the newest five.
 - **New: captures without private data.** "Cover private data in captures", on the page "Format and
   quality" of the settings, pixelates e-mail addresses, telephone, card, account and document
   numbers, passwords and keys before a capture is saved, copied or sent, and the notice says what

@@ -282,7 +282,12 @@ own output and two Developer ID apps.
   main window, there was none at all. This one finds the tabs, the entries of the menus, the
   pages of the settings and every setting on them, the folders of My space; words may stand in
   any order and without accents, and some are known by another word ("autostart"). What it
-  finds is run as the menu's entry would be. The settings are listed in `settings_index.rs`; a
+  finds is run as the menu's entry would be. Below come files (`finder_files.rs`): a fifth of a
+  second after the last letter, two letters at least, the server is asked for the five newest of
+  My space (`GET /api/uploads?search=`), and `History.db` is looked through here with what is
+  known of the texts on its pictures. What was captured and sent is one row, that of My space.
+  Enter shows a file in My space with its details and a capture in the viewer; Cmd+Enter copies
+  the link, or the picture where there is none. The settings are listed in `settings_index.rs`; a
   test draws every page and compares, so a new setting that is not in the list fails it.
   `landmarks.rs` scrolls a page to the setting and frames it for 2.6 seconds. The search field
   of the settings window lists single settings too, at most six under a page. New keys of the

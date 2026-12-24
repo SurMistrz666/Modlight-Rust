@@ -255,7 +255,7 @@ impl AppState {
         let api = self.api.clone();
         self.rt.spawn(async move {
             let answer = api.get_uploads(&credential, &query).await;
-            Box::new(move |state: &mut AppState, _ctx: &egui::Context| {
+            Box::new(move |state: &mut AppState, ctx: &egui::Context| {
                 if state.space.generation != generation {
                     return;
                 }
@@ -293,6 +293,7 @@ impl AppState {
                     }
                 }
                 state.space.is_busy = false;
+                state.show_file_of_search(ctx);
             })
         });
     }
@@ -2918,7 +2919,7 @@ pub(crate) mod tests {
         /// Every request: method, path and body.
         pub(crate) asked: Vec<String>,
         /// Requests that start like this are answered a third of a second late.
-        slow: Option<&'static str>,
+        pub(crate) slow: Option<&'static str>,
     }
 
     impl Shelf {
@@ -2971,7 +2972,8 @@ pub(crate) mod tests {
                             some => f.1.as_deref() == some,
                         })
                         .filter(|f| {
-                            get("search").is_none_or(|s| crate::myspace::search::matches(&f.0, &s))
+                            let name = format!("{}.png", f.0);
+                            get("search").is_none_or(|s| crate::myspace::search::matches(&name, &s))
                         })
                         .map(|f| f.0.clone())
                         .collect();

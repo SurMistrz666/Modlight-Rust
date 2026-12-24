@@ -12,6 +12,7 @@ use modlight_core::l10n::{Arg, format, port, t};
 use modlight_core::names::helpers::fold;
 
 use crate::commands::Command;
+use crate::finder_files::FoundFile;
 use crate::menus::Entry;
 use crate::state::AppState;
 use crate::theme::Colors;
@@ -89,6 +90,8 @@ pub struct Search {
     /// The field had the keyboard when it was drawn last. The Escape that takes it away
     /// is the field's, not the grid's too.
     pub typing: bool,
+    /// One of the files that are looked for, whose details open once they are listed.
+    pub shows: Option<FoundFile>,
 }
 
 impl Search {

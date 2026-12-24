@@ -35,6 +35,7 @@ pub const SCREENS: &[&str] = &[
     "my-space-pager",
     "finder",
     "finder-found",
+    "finder-files",
     "side-settings",
     "side-information",
     "signed-out",
@@ -860,12 +861,29 @@ pub fn prepare(screen: &str, state: &mut AppState, ctx: &egui::Context) -> Vec2 
                 state.show_information();
             }
         }
-        "finder" | "finder-found" => {
+        "finder" | "finder-found" | "finder-files" => {
             load_library(state, ctx, files(), 9);
             let mut finder = crate::finder::Finder::new(state);
             if screen == "finder-found" {
                 let polish = state.language == Language::Polish;
                 finder.text = if polish { "kolor" } else { "color" }.into();
+            }
+            if screen == "finder-files" {
+                // Two of the history: one by its name, one by what stands on the picture.
+                let line = "Q4 plan: sunset of the old API";
+                let items = crate::tools::qa::history_items().into_iter().rev();
+                let found = items.filter_map(|item| match item.id {
+                    12 => Some((item, None)),
+                    9 => Some((item, Some(line.to_string()))),
+                    _ => None,
+                });
+                finder.text = "sunset".into();
+                finder.things = crate::finder_files::Things::qa("sunset", state, found.collect());
+                for (item, file) in [(12, "9"), (9, "4")] {
+                    if let Some(picture) = state.media.thumbs.get(file) {
+                        finder.things.qa_picture(item, picture);
+                    }
+                }
             }
             state.finder = Some(finder);
         }

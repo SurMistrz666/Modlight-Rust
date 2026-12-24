@@ -2,26 +2,29 @@
 //! command of the menus, the kinds and folders of My space, every page of the settings and every
 //! single setting on them, and opens what was chosen. Upstream's settings window has a search,
 //! which knows the pages alone; the Graphite skin, which draws the settings in the main window,
-//! has none.
+//! has none. The files of My space and of the history follow a moment later (`finder_files`).
 //!
 //! What was typed is compared as the other searches compare it (`fold`: no accents, no capital
 //! letters). A setting opens its page and is framed there for a moment (`landmarks`); a command
 //! that turns something on or off shows which it is and leaves the list open.
 
 use egui::{
-    Align, Context, Id, Key, Modifiers, Order, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+    Align, Context, Id, Key, Modifiers, Order, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui,
+    pos2, vec2,
 };
 use modlight_core::capture::CaptureKind;
 use modlight_core::capture::region::RegionKind;
 use modlight_core::hotkeys::HotkeyType;
 use modlight_core::icons;
-use modlight_core::l10n::{Arg, format, port, s, t};
+use modlight_core::l10n::{Arg, Key as Text, format, port, s, t};
 use modlight_core::library::{LIBRARY_VIEWS, crumbs};
 use modlight_core::names::helpers::fold;
 use modlight_core::recording::ScreenRecordOutput;
 
 use crate::commands::Command;
+use crate::finder_files::Things;
 use crate::menus::{Entry, Toggle};
+use crate::myspace::drag::paint_cover;
 use crate::settings::GROUPS;
 use crate::settings_index;
 use crate::state::{AppState, Tab};
@@ -34,36 +37,43 @@ const ROW: f32 = 36.0;
 const FIELD: f32 = 40.0;
 const FOOTER: f32 = 30.0;
 const WIDTH: f32 = 620.0;
+/// The picture of a file, in place of the icon.
+const PICTURE: f32 = 26.0;
 
 /// What a row is: of rows that fit as well, the earlier kind stands first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Kind {
+pub(crate) enum Kind {
     Place,
     Command,
     Page,
     Folder,
     Setting,
+    File,
 }
 
 /// Something that can be found.
 #[derive(Clone, Debug)]
-struct Found {
-    kind: Kind,
-    icon: char,
-    label: String,
+pub(crate) struct Found {
+    pub kind: Kind,
+    pub icon: char,
+    pub label: String,
     /// The menu or the page it is in, as somebody would get there by hand.
-    place: String,
-    toggle: Toggle,
+    pub place: String,
+    pub toggle: Toggle,
     /// The keys that do the same.
-    keys: String,
-    commands: Vec<Command>,
+    pub keys: String,
+    pub commands: Vec<Command>,
+    /// What the command key with Enter does with it instead, and what that is called.
+    pub copies: Option<(Text, Command)>,
+    /// Tells it from the others, where rows come and go while the search is open.
+    pub id: String,
     /// `label`, and everything else it answers to, as `fold` leaves them.
     name: String,
     more: String,
 }
 
 impl Found {
-    fn new(kind: Kind, icon: char, label: &str, place: &str, words: &str) -> Found {
+    pub fn new(kind: Kind, icon: char, label: &str, place: &str, words: &str) -> Found {
         // A row names a thing, not a menu command: no "...".
         let label = label.trim_end_matches("...").trim_end_matches('…').trim();
         Found {
@@ -74,12 +84,14 @@ impl Found {
             toggle: Toggle::None,
             keys: String::new(),
             commands: Vec::new(),
+            copies: None,
+            id: String::new(),
             name: fold(label),
             more: fold(&format!("{place} {words}")),
         }
     }
 
-    fn doing(mut self, commands: impl Into<Vec<Command>>) -> Found {
+    pub fn doing(mut self, commands: impl Into<Vec<Command>>) -> Found {
         self.commands = commands.into();
         self
     }
@@ -126,10 +138,16 @@ pub fn fit(name: &str, more: &str, words: &[&str]) -> Option<u8> {
 pub struct Finder {
     pub text: String,
     all: Vec<Found>,
-    /// The rows on screen, by their place in `all`, and what they answer.
+    /// The first rows on screen, by their place in `all`, and what they answer.
     shown: Vec<usize>,
     answers: Option<String>,
+    /// The rows below them.
+    pub things: Things,
+    /// My space can be searched.
+    signed_in: bool,
     marked: usize,
+    /// Somebody put the mark where it is.
+    moved: bool,
     /// The marked row is to be scrolled into view.
     reveal: bool,
     /// A switch was turned: its mark is read again once that was done.
@@ -145,7 +163,10 @@ impl Finder {
             all: everything(state),
             shown: Vec::new(),
             answers: None,
+            things: Things::default(),
+            signed_in: state.space.has_account,
             marked: 0,
+            moved: false,
             reveal: false,
             stale: false,
             opening: true,
@@ -161,9 +182,69 @@ impl Finder {
         self.shown = find(&self.all, &asked);
         if self.answers.is_some() {
             self.marked = 0;
+            self.moved = false;
             self.reveal = true;
         }
         self.answers = Some(asked);
+    }
+
+    /// The last rows: the searches of My space and of the image history for what was typed.
+    fn beyond(&self) -> Vec<Found> {
+        let typed = self.text.trim();
+        if typed.is_empty() {
+            return Vec::new();
+        }
+        let look_for = |icon, label: Text, place, command: fn(String) -> Command| {
+            let name = format(t(label), &[Arg::from(typed)]);
+            Found {
+                id: t(label).to_string(),
+                ..Found::new(Kind::Place, icon, &name, t(place), "")
+                    .doing([command(typed.to_string())])
+            }
+        };
+        let files = look_for(
+            icons::FILE_SEARCH,
+            port::FinderFiles,
+            s::MainWindow_TabMySpace,
+            Command::FindFiles,
+        );
+        let pictures = look_for(
+            icons::SCAN_TEXT,
+            port::FinderPictures,
+            s::MainWindow_TabTools,
+            Command::FindPictures,
+        );
+        let files = self.signed_in.then_some(files);
+        files.into_iter().chain([pictures]).collect()
+    }
+
+    /// The rows below those of the app itself, by their ids.
+    fn below(&self) -> Vec<String> {
+        let beyond = self.beyond();
+        let all = self.things.rows().chain(&beyond);
+        all.map(|found| found.id.clone()).collect()
+    }
+
+    /// Once a frame: the files are looked for that have the words in the field.
+    pub(crate) fn follow(&mut self, state: &mut AppState, ctx: &Context) {
+        let typed = self.text.trim().to_string();
+        let now = state.time;
+        self.things_change(|things| things.changed(&typed, now));
+        state.look_for_things(&mut self.things, ctx);
+    }
+
+    /// Files come or go. The mark stays on its row, where somebody put it on one, and at the
+    /// top otherwise.
+    pub fn things_change(&mut self, change: impl FnOnce(&mut Things)) {
+        let own = self.shown.len();
+        let at = self.marked.checked_sub(own).filter(|_| self.moved);
+        let on = at.and_then(|at| self.below().into_iter().nth(at));
+        change(&mut self.things);
+        self.things.settle();
+        if let Some(on) = on {
+            let at = self.below().iter().position(|id| *id == on);
+            self.marked = own + at.unwrap_or(0);
+        }
     }
 }
 
@@ -542,8 +623,8 @@ pub fn ui(ctx: &Context, state: &mut AppState, full: Rect) {
     if std::mem::take(&mut finder.stale) {
         finder.all = everything(state);
     }
+    finder.follow(state, ctx);
     let colors = state.colors.clone();
-    let signed_in = state.space.has_account;
     let mut chosen = None;
     let mut open = true;
     egui::Area::new(Id::new("finder"))
@@ -556,7 +637,7 @@ pub fn ui(ctx: &Context, state: &mut AppState, full: Rect) {
             ui.painter().rect_filled(full, 0.0, colors.overlay_modal());
             let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
             open = !behind.clicked() && !pressed(Key::Escape);
-            chosen = card(ui, &colors, &mut finder, full, signed_in);
+            chosen = card(ui, &colors, &mut finder, full);
         });
     if let Some(found) = chosen {
         let stays = found.toggle != Toggle::None;
@@ -573,13 +654,7 @@ pub fn ui(ctx: &Context, state: &mut AppState, full: Rect) {
 }
 
 /// The card: the field, what was found, the keys. Returns the row that was chosen.
-fn card(
-    ui: &mut Ui,
-    colors: &Colors,
-    finder: &mut Finder,
-    full: Rect,
-    signed_in: bool,
-) -> Option<Found> {
+fn card(ui: &mut Ui, colors: &Colors, finder: &mut Finder, full: Rect) -> Option<Found> {
     let pressed = |ui: &Ui, key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
     // Before the field gets them: Up and Down would move its cursor, Enter leave it.
     let steps = [
@@ -591,6 +666,7 @@ fn card(
     .map(|(key, by)| if pressed(ui, key) { by } else { 0 })
     .iter()
     .sum::<i64>();
+    let copy = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
     let enter = pressed(ui, Key::Enter);
 
     let width = WIDTH.min(full.width() - 48.0);
@@ -601,29 +677,10 @@ fn card(
 
     // The files and the pictures with these words are searches of their own, one row away.
     let typed = finder.text.trim().to_string();
-    let look_for = |icon, label, place, command: fn(String) -> Command| {
-        let label = format(t(label), &[Arg::from(typed.as_str())]);
-        Found::new(Kind::Place, icon, &label, t(place), "").doing([command(typed.clone())])
-    };
-    let mut beyond = Vec::new();
-    if !typed.is_empty() {
-        if signed_in {
-            beyond.push(look_for(
-                icons::FILE_SEARCH,
-                port::FinderFiles,
-                s::MainWindow_TabMySpace,
-                Command::FindFiles,
-            ));
-        }
-        beyond.push(look_for(
-            icons::SCAN_TEXT,
-            port::FinderPictures,
-            s::MainWindow_TabTools,
-            Command::FindPictures,
-        ));
-    }
-    let count = finder.shown.len() + beyond.len();
+    let beyond = finder.beyond();
+    let count = finder.shown.len() + finder.things.rows().count() + beyond.len();
     if steps != 0 && count > 0 {
+        finder.moved = true;
         let to = finder.marked as i64 + steps;
         finder.marked = match steps {
             // One step goes round, a page stops at the end.
@@ -698,6 +755,7 @@ fn card(
         vec2(inner + 6.0, rows),
     );
     let mut chosen = None;
+    let mut copies = None;
     let marked = finder.marked;
     let reveal = std::mem::take(&mut finder.reveal);
     let mut mark = None;
@@ -720,8 +778,10 @@ fn card(
             nothing(ui, colors, inner, &typed);
         }
         let shown = finder.shown.iter().map(|index| &finder.all[*index]);
-        for (index, found) in shown.chain(&beyond).enumerate() {
-            let response = row(ui, colors, inner, found, index, index == marked);
+        let rows = shown.chain(finder.things.rows()).chain(&beyond);
+        for (index, found) in rows.enumerate() {
+            let picture = finder.things.picture(&found.id);
+            let response = row(ui, colors, inner, found, picture, index, index == marked);
             if index == marked && reveal && !ui.clip_rect().contains_rect(response.rect) {
                 let still = egui::style::ScrollAnimation::none();
                 response.scroll_to_me_animation(None, still);
@@ -734,13 +794,22 @@ fn card(
                 chosen = Some(found.clone());
                 mark = Some(index);
             }
+            if index == marked
+                && let Some((name, command)) = &found.copies
+            {
+                copies = Some(*name);
+                if copy {
+                    chosen = Some(found.clone().doing([command.clone()]));
+                }
+            }
         }
     });
     if let Some(index) = mark {
         finder.marked = index;
+        finder.moved = true;
     }
 
-    footer(ui, colors, card);
+    footer(ui, colors, card, copies);
     chosen
 }
 
@@ -757,12 +826,14 @@ fn nothing(ui: &mut Ui, colors: &Colors, width: f32, typed: &str) {
     ui.painter().galley(at, galley, color);
 }
 
-/// One row: the icon and the name, at the right end where it is, its keys, its state.
+/// One row: the icon or the picture and the name, at the right end where it is, its keys, its
+/// state.
 fn row(
     ui: &mut Ui,
     colors: &Colors,
     width: f32,
     found: &Found,
+    picture: Option<&TextureHandle>,
     index: usize,
     marked: bool,
 ) -> egui::Response {
@@ -787,14 +858,14 @@ fn row(
     let cy = rect.center().y;
     let (text, faint) = (colors.text(), colors.text_secondary());
     let icon = colors.accent_ink();
-    paint_icon(
-        ui,
-        &painter,
-        pos2(rect.left() + 20.0, cy),
-        found.icon,
-        16.0,
-        icon,
-    );
+    let at = pos2(rect.left() + 20.0, cy);
+    match picture {
+        Some(picture) => {
+            let square = Rect::from_center_size(at, egui::Vec2::splat(PICTURE));
+            paint_cover(&painter, square, picture, 5);
+        }
+        None => paint_icon(ui, &painter, at, found.icon, 16.0, icon),
+    }
 
     // From the right: a switch, the keys, the place.
     let mut right = rect.right() - 12.0;
@@ -859,8 +930,8 @@ fn row(
     }
 }
 
-/// The keys, at the bottom of the card.
-fn footer(ui: &Ui, colors: &Colors, card: Rect) {
+/// The keys, at the bottom of the card. `copies`: what the marked row puts into the clipboard.
+fn footer(ui: &Ui, colors: &Colors, card: Rect, copies: Option<Text>) {
     let painter = ui.painter();
     let bar = Rect::from_min_max(pos2(card.left(), card.bottom() - FOOTER), card.max);
     painter.hline(
@@ -870,15 +941,22 @@ fn footer(ui: &Ui, colors: &Colors, card: Rect) {
     );
     let color = colors.text_secondary();
     let mut x = bar.left() + 16.0;
-    let keys: [(&[char], _); 3] = [
-        (
-            &[icons::ARROW_UP, icons::ARROW_DOWN],
-            port::FinderKeysChoose,
-        ),
-        (&[icons::CORNER_DOWN_LEFT], port::FinderKeysOpen),
-        (&[], port::FinderKeysClose),
+    let command = command_key("");
+    let arrows: &[char] = &[icons::ARROW_UP, icons::ARROW_DOWN];
+    let enter: &[char] = &[icons::CORNER_DOWN_LEFT];
+    let keys = [
+        Some(("", arrows, port::FinderKeysChoose)),
+        Some(("", enter, port::FinderKeysOpen)),
+        copies.map(|copies| (command.as_str(), enter, copies)),
+        Some(("", &[][..], port::FinderKeysClose)),
     ];
-    for (glyphs, words) in keys {
+    for (held, glyphs, words) in keys.into_iter().flatten() {
+        if !held.is_empty() {
+            let held = layout(ui, job(held, 11.0, Weight::Normal, color));
+            let at = pos2(x, bar.center().y - held.size().y / 2.0);
+            x += held.size().x + 1.0;
+            painter.galley(at, held, color);
+        }
         for glyph in glyphs {
             paint_icon(
                 ui,
@@ -1133,6 +1211,48 @@ mod tests {
         app.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
         app.run_steps(3);
         assert_eq!(state(&app).page(), crate::side_panel::Page::Settings);
+    }
+
+    /// Files come while the list is open. The mark stays at the top, or on the row somebody
+    /// put it on; the command key with Enter copies the link of what it is on.
+    #[test]
+    fn files_come_under_the_mark_and_not_in_its_place() {
+        let look = Look {
+            language: Language::Polish,
+            ..Look::default()
+        };
+        let mut app = crate::qa::app("finder-files", &look);
+        app.run_steps(2);
+        let marked = |app: &App| {
+            let finder = state(app).finder.as_ref().expect("it is open");
+            let below = finder.below();
+            (
+                finder.marked,
+                below[finder.marked - finder.shown.len()].clone(),
+            )
+        };
+        assert!(state(&app).finder.as_ref().unwrap().shown.is_empty());
+        assert_eq!(marked(&app), (0, "file-8".to_string()));
+        let without = |app: &mut App, id: &str| {
+            let finder = app.state_mut().app.state.finder.as_mut().unwrap();
+            finder.things_change(|things| things.qa_without(id));
+        };
+        without(&mut app, "file-8");
+        assert_eq!(marked(&app), (0, "capture-12".to_string()));
+        press(&mut app, Key::ArrowDown);
+        press(&mut app, Key::ArrowDown);
+        let (at, id) = marked(&app);
+        assert_eq!(at, 2);
+        without(&mut app, "capture-12");
+        assert_eq!(marked(&app), (1, id));
+
+        let mut app = crate::qa::app("finder-files", &look);
+        app.run_steps(2);
+        app.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+        app.run_steps(3);
+        assert!(state(&app).finder.is_none());
+        let title = t(port::FinderLinkCopied);
+        assert!(state(&app).toasts.iter().any(|toast| toast.title == title));
     }
 
     /// The last row looks for files with the words, in all of My space, whatever was open there.

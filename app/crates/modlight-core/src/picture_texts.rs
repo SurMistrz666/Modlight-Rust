@@ -135,6 +135,14 @@ impl PictureTexts {
         Ok(known)
     }
 
+    /// Every text there is, by the path of its picture. The disk is not asked whether the
+    /// pictures are still there.
+    pub fn texts(&self) -> rusqlite::Result<HashMap<String, String>> {
+        let all = self.all()?.into_iter();
+        let texts = all.map(|(path, (_, text))| (path, text));
+        Ok(texts.filter(|(_, text)| !text.is_empty()).collect())
+    }
+
     /// Every text by the path of its picture, with the file it was read from.
     fn all(&self) -> rusqlite::Result<HashMap<String, (Stamp, String)>> {
         self.with(|connection| {

@@ -22,6 +22,7 @@ pub mod dialogs;
 pub mod editor_window;
 pub mod ffmpeg_window;
 pub mod finder;
+pub mod finder_files;
 pub mod first_run;
 pub mod frame_strips;
 pub mod hotkey_page;

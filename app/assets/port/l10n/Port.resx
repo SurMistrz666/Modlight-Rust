@@ -1074,7 +1074,7 @@ Would you like to save them before another picture takes the place of this one?<
     <value>Search the app</value>
   </data>
   <data name="FinderHint" xml:space="preserve">
-    <value>Look for a command, a setting or a folder</value>
+    <value>Look for a file, a capture, a command or a setting</value>
   </data>
   <data name="FinderRow" xml:space="preserve">
     <value>Search...</value>
@@ -1303,5 +1303,14 @@ Would you like to save them before another picture takes the place of this one?<
   </data>
   <data name="PrivateDataBroke" xml:space="preserve">
     <value>The reading was broken off.</value>
+  </data>
+  <data name="FinderKeysCopyLink" xml:space="preserve">
+    <value>copy link</value>
+  </data>
+  <data name="FinderKeysCopyPicture" xml:space="preserve">
+    <value>copy picture</value>
+  </data>
+  <data name="FinderLinkCopied" xml:space="preserve">
+    <value>Link copied</value>
   </data>
 </root>

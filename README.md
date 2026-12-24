@@ -57,7 +57,7 @@ both directions. The only intended differences are security and bug fixes, liste
 - Sign-in through the browser (loopback, RFC 8252); the token is stored in the Keychain.
 - Your library as tiles: thumbnails, animated previews, a details drawer with every link
   format, drag and drop between folders and from Finder, trash.
-- Cmd+K: one field for commands, settings, folders and pictures.
+- Cmd+K: one field for commands, settings, folders, files and captures.
 - Uploads with live progress, speed and time left; an offline queue, which also takes what is
   under way when the app is closed; large files resume where they stopped.
 - Screen capture: full screen, monitor, window, region (with on-the-spot annotation), last
